@@ -196,6 +196,7 @@ scripts/f2_sources.py	script	storico	ponte testuale di Violetto per F2 (superato
 scripts/f2_yield.py	script	storico	ponte testuale di Violetto per F2 (superato, pipeline §9)	-
 scripts/fetch.sh	script	corrente	kit: ambiente, download controllati, cache HF, verifica	-
 scripts/fetch_manifest.sh	script	corrente	kit: ambiente, download controllati, cache HF, verifica	-
+scripts/forward_smoke.py	script	corrente	collaudo minimo di inferenza: un forward di Violetto (snapshot b1f3d572) su GPU con venvs/current, offline; controlli su CUDA, forma e valori finiti dei logits e sha256 dei pesi; rapporto JSON, uscita 1 se un controllo fallisce	solo in un job GPU (slurm/forward_smoke.sbatch)
 scripts/guarded_run.sh	script	corrente	kit: ambiente, download controllati, cache HF, verifica	-
 scripts/hf_manifest.py	script	corrente	kit: ambiente, download controllati, cache HF, verifica	-
 scripts/image_sizes.py	script	riutilizzabile	ispezione dei dati senza training	-
@@ -298,6 +299,7 @@ slurm/f0_vl_checks.sbatch	launcher	da adeguare	launcher di uno strumento da adeg
 slurm/f1_error_gen.sbatch	launcher	da adeguare	launcher di uno strumento da adeguare (vedi lo script)	-
 slurm/f1_error_report.sbatch	launcher	da adeguare	launcher di uno strumento da adeguare (vedi lo script)	-
 slurm/f1_mavis_check.sbatch	launcher	riutilizzabile	launcher di ispezione, shard, controllo, decontaminazione o valutazione	-
+slurm/forward_smoke.sbatch	launcher	corrente	collaudo minimo di inferenza di Violetto su una GPU (scripts/forward_smoke.py); rapporto in outputs/forward_smoke/forward-<jobid>.json	1 GPU, 2 CPU, 12G, 15 minuti
 slurm/image_sizes.sbatch	launcher	riutilizzabile	launcher di ispezione, shard, controllo, decontaminazione o valutazione	-
 slurm/inspect_zip.sbatch	launcher	riutilizzabile	launcher di ispezione, shard, controllo, decontaminazione o valutazione	-
 slurm/js_engine_probe.sbatch	launcher	corrente	sonda di sola lettura dei motori JavaScript e dei browser su lagrange0: programmi, JDK, librerie condivise, moduli Python di sistema e del venv (job 30562: Duktape 2.7 di sistema; Node in ~/.nvm e Firefox snap fuori dal progetto)	non installa e non scrive nulla fuori dal log
