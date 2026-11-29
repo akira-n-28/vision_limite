@@ -52,10 +52,13 @@ submit() {  # script [env assignments...]
 
 wheels_missing() {
   [[ -f $WHEEL_MANIFEST ]] || { echo "?"; return; }
+  # La colonna dest registra dove la wheel fu scaricata, anche nella radice storica (/home/prignano/...):
+  # conta il file con lo stesso nome nel wheelhouse attuale, senza toccare il percorso registrato.
   awk -F'\t' '!/^#/ && NF >= 3 { print $2 "\t" $3 }' "$WHEEL_MANIFEST" | {
     n=0
     while IFS=$'\t' read -r dest size; do
-      if [[ ! -f $dest ]] || { [[ $size != "-" ]] && [[ $(stat -c %s -- "$dest") != "$size" ]]; }; then n=$((n + 1)); fi
+      whl="$WHEELHOUSE/${dest##*/}"
+      if [[ ! -f $whl ]] || { [[ $size != "-" ]] && [[ $(stat -c %s -- "$whl") != "$size" ]]; }; then n=$((n + 1)); fi
     done
     echo "$n"
   }

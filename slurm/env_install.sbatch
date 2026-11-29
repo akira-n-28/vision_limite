@@ -16,12 +16,12 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
 #SBATCH --time=01:30:00
-#SBATCH --output=/home/prignano/vision_limite/outputs/logs/%x-%j.out
-#SBATCH --error=/home/prignano/vision_limite/outputs/logs/%x-%j.err
+#SBATCH --output=/home/lebone/vision_limite/outputs/logs/%x-%j.out
+#SBATCH --error=/home/lebone/vision_limite/outputs/logs/%x-%j.err
 
 set -euo pipefail
 : "${SLURM_JOB_ID:?Submit through SLURM}"
-source /home/prignano/vision_limite/config/paths.env
+source /home/lebone/vision_limite/config/paths.env
 export SEED=0 CONFIG_PATH=-
 cd "$PROJECT_ROOT"
 source slurm/prologue.sh
@@ -93,6 +93,31 @@ if grep -E '^[A-Za-z0-9._-]+ @ https://' "$reqs"; then
 fi
 grep -E ' @ file://' "$reqs" | cut -c1-200 || true
 echo "requisiti: $(grep -c '==' "$reqs") pacchetti ($reqs)"
+# Prima di creare il venv: ogni requisito del lock deve avere la sua wheel nel wheelhouse (il job è offline e non
+# scarica). Elenca con nome e versione tutti quelli che mancano e si ferma senza creare nulla.
+"$BASE_PYTHON" -I - "$reqs" "$WHEELHOUSE" << 'PY' || { echo "requisiti senza wheel nel wheelhouse (sopra): nessun venv creato" >&2; exit 1; }
+import os, re, sys
+reqs, wheelhouse = sys.argv[1], sys.argv[2]
+def norm(name):
+    return re.sub(r"[-_.]+", "_", name).lower()
+have = {(norm(f.split("-")[0]), f.split("-")[1]) for f in os.listdir(wheelhouse) if f.endswith(".whl")}
+n, missing = 0, []
+for line in open(reqs, encoding="utf-8"):
+    pinned = re.match(r"([A-Za-z0-9._-]+)==([^\s;\\]+)", line)
+    local = re.match(r"([A-Za-z0-9._-]+) @ file://(\S+)", line)
+    if pinned:
+        n += 1
+        if (norm(pinned[1]), pinned[2]) not in have:
+            missing.append(f"{pinned[1]} {pinned[2]}")
+    elif local:
+        n += 1
+        if not os.path.isfile(local[2]):
+            missing.append(f"{local[1]} {os.path.basename(local[2])}")
+for item in missing:
+    print("manca:", item)
+print(f"wheel nel wheelhouse per {n - len(missing)} requisiti su {n}")
+sys.exit(1 if missing else 0)
+PY
 
 "$UV" venv --python "$BASE_PYTHON" "$NEW_ENV"
 srun "$UV" pip install --offline --no-index --find-links "$WHEELHOUSE" \
@@ -125,6 +150,8 @@ fi
 # torchvision/torchaudio devono avere la stessa build CUDA di torch; transformers.modeling_utils
 # importa torchvision (import pigro: `import transformers` da solo non lo verifica).
 "$NEW_ENV/bin/python" -I -c 'import torch, torchvision, torchaudio, torchcodec, transformers.modeling_utils; print("torchvision", torchvision.__version__, "torchaudio", torchaudio.__version__, "torchcodec", torchcodec.__version__, "ops nms:", torch.ops.torchvision.nms is not None)'
+# Il pacchetto del progetto non sta nel venv: gli script lo importano da src/ (sys.path.insert(0, ROOT/"src")).
+"$NEW_ENV/bin/python" -I -c "import sys; sys.path.insert(0, '$PROJECT_ROOT/src'); import torch, transformers, limite_vl; print('python', sys.version.split()[0], sys.executable); print('import torch, transformers, limite_vl: ok; limite_vl da', limite_vl.__file__)"
 
 # Nessuna libreria nativa compilata per un'altra CUDA (es. wheel PyPI per cu130 con torch cu129:
 # job 29375 torchvision, job 29379 torchcodec). Solo intestazioni ELF, nessun caricamento.
