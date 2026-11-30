@@ -2,7 +2,9 @@
 
 **Stato:** proposta del 2026-11-30, da approvare. Il job CPU 31876 ha verificato gli ingressi dei tre encoder. Il job GPU
 31878 ha completato un passo tecnico per encoder, che controlla il percorso e non è un addestramento. Il job CPU
-31880 ha preparato gli insiemi del confronto e il correttore (§7). I tre addestramenti comparativi non sono iniziati.
+31880 ha preparato gli insiemi del confronto e il correttore (§7). Il job CPU 31895 ha verificato il correttore corretto,
+la metrica dagli ID attesi e il percorso dei dati del trainer comune, e ha selezionato le coppie della revisione visiva
+delle intersezioni (§§7.1.6, 7.4, 10). I tre addestramenti comparativi non sono iniziati.
 
 **Che cosa misura il pilota.** La generalizzazione a geometrie nuove dello stesso generatore: stessi stili e famiglie di
 scene, istanze geometriche disgiunte fra gli insiemi. Prima di scegliere l'encoder per tutto Limite-VL servirà una
@@ -48,7 +50,8 @@ verificabile. Gli altri compiti dei sintetici, MAVIS e UniMER restano fuori finc
 
 Coord è uguale in v4 e v5. Per le intersezioni v5 cambia solo i nomi dei grafici nella domanda. Il punto di prova della
 retta, quando la retta c'è, può finire su una coordinata dispari con R = 8: lì il numero manca e il valore si legge
-contando le tacche.
+contando le tacche. Negli insiemi del pilota questo riguarda solo 4 scene di addestramento: nessun esempio di sviluppo o
+di test richiede di contare tacche senza numero per ricavare una coordinata (§7.1.4).
 
 ## 2. Encoder, codice e licenze
 
@@ -288,12 +291,27 @@ non entrano nelle stime. Le due varianti di ogni coppia stanno nello stesso insi
 4. **Risposte bilanciate.** Quadranti e transizioni delle intersezioni sono in parti uguali; per `coords` lo sono asse e
    verso, con R a un terzo ciascuno. Le scene `coords` che richiedono di contare tacche senza numero sono 4 in
    addestramento (2 coppie con R = 8 e x dispari) e 0 in sviluppo e riservato. Si riportano a parte.
+   **Nessun esempio di sviluppo o di test richiede di contare tacche senza numero per ricavare una coordinata.** Nel
+   manifest del job 31880 le coordinate del punto chiesto si leggono entrambe da un numero in 300 scene `coords` di
+   sviluppo su 300 e in 600 riservate su 600 (`insiemi.<insieme>.coords.lettura_coords` = `numero/numero`,
+   `scene_con_tacche_da_contare` = 0); `quadrant` e `intersections` non chiedono coordinate.
 5. **Numerosità:** 600, 150 e 300 coppie per compito, come chiesto da Davide. Con 300 coppie riservate la semiampiezza al
    95% è di circa 5,7 punti a un'accuratezza del 50%. Gli insiemi di QA singole proposti nella versione precedente (600
    riservate e 300 di sviluppo per compito) non sono stati generati: il confronto usa le coppie.
 6. **Casi limite delle intersezioni.** Il gold è giusto sul disegno, ma ci sono incroci sotto 10° (minimo 2,9°) e quasi
    contatti sotto 5 px. Hanno almeno una variante sotto 10° o 5 px 8 coppie riservate su 300, 5 di sviluppo su 150 e 30
    di addestramento su 600. Tenerli, filtrarli o guardarli è una decisione da prendere prima dei training (§10).
+   - **Revisione visiva cieca predisposta** (pacchetto `809cc3e7`, `revisioni/revisione-intersezioni-01/` sul Mac). Il
+     job 31895 (`scripts/pilota1_revisione_selezione.py`) ha ritrovato le 5 coppie di sviluppo segnalate dal job 31880
+     (4 incroci sotto 10°, il minimo a 4,4°, e un quasi contatto a 3,5 px) e ha scelto a caso 5 coppie di controllo non
+     segnalate, una per ciascuna con la stessa transizione di risposte, così conteggi e risposte hanno la stessa
+     distribuzione nei due gruppi.
+   - Il pacchetto (`scripts/revisione_conteggio.py`) mostra le 20 immagini alla risoluzione nativa, con ID opachi,
+     ordine mescolato e la sola domanda; si risponde con un conteggio intero oppure «indeterminabile». Motivo della
+     selezione, misure e risposte stanno solo nella chiave (`rapporti/revisione-intersezioni-01-chiave/` sul Mac).
+   - Le 8 coppie segnalate del riservato restano intatte: lo script legge solo le righe di sviluppo di `intersections`.
+   - L'esito non decide da solo: serve a scegliere fra tenere, filtrare con soglie in pixel o guardare un campione più
+     ampio.
 7. **Ingressi del modello:** solo immagine e domanda. I pacchetti di valutazione hanno ID opachi (`limite_vl.cieco`) e
    immagini con gli stessi byte, senza metadati. La chiave sta in `data/pilota-1/insiemi-1-chiave/`, fuori dalla cartella
    degli ingressi.
@@ -338,25 +356,40 @@ compito e per transizione. La soglia di riuscita si fissa con Davide prima dei r
   con un'immagine bianca della stessa dimensione (`neutre.tar`, 49 dimensioni). `pilota1_correttore.immagine_neutra` la
   genera anche al volo.
 
-### 7.4 Correttore delle risposte
+### 7.4 Correttore delle risposte e metrica per coppie
 
 È implementato in `src/limite_vl/pilota1_correttore.py` e collaudato prima di vedere gli esiti in
-`tests/test_pilota1_correttore.py`, con 19 controlli su 62 casi. Sui dati del job 31880 legge il gold di tutte le 6300
-scene e giudica errata la risposta dell'altra variante in ogni coppia.
-- **Estrazione:** contenuto dell'ultimo `\boxed{}` oppure testo dopo l'ultimo `</think>`; poi prima riga, senza
-  punteggiatura finale. Il prompt di valutazione è una domanda alla volta; il contratto D3 resta aperto.
-- **`quadrant`:** da `first` a `fourth`, `1st`..`4th`, e un numerale romano o una cifra accanto a «quadrant» o come
-  risposta intera. Più quadranti nella risposta valgono errore (contraddittoria), le coordinate del punto al posto del
-  quadrante valgono non determinato.
-- **`coords`:** una sola coppia di interi con segno, con o senza parentesi e spazi, oppure `x = .., y = ..`, con il meno
-  Unicode normalizzato e l'ordine `(x, y)`. L'ordine inverso è un errore con motivo «coordinate invertite»; due coppie
-  diverse valgono errore; decimali o un numero solo valgono non determinato.
-- **`intersections`:** cifre o parole (`zero`..`five`, `none`, `once`, `twice`, `thrice`, «no intersections»); «two
-  graphs» e simili non contano come numero. Due numeri diversi valgono errore. Conta solo il tratto disegnato.
-- **Metrica primaria** (`metriche_coppie`): quota di coppie con entrambe le risposte corrette, per compito, con
-  intervallo esatto di Clopper-Pearson al 95%; più accuratezza per variante e quota di risposte che cambiano.
-- **Esiti:** `corretto`, `errato`, `non determinato` (formato non riconosciuto) ed errore tecnico. I non determinati
-  contano come errori e si riportano a parte (pipeline §5.10.4).
+`tests/test_pilota1_correttore.py`. La versione del 2026-11-30 sera (commit `ad71789`) corregge l'interpretazione delle
+risposte e la metrica; i test sono passati nel job 31895 (§10).
+- **Risposta finale prima di `\boxed{}`:** se c'è `</think>`, conta solo il testo dopo l'ultimo `</think>`, e un `\boxed{}`
+  nel ragionamento non conta (`<think>\boxed{1}</think>2` vale 2). Poi l'ultimo `\boxed{}` della risposta finale, se c'è,
+  e la prima riga, senza punteggiatura finale. Un `<think>` mai chiuso o un `\boxed{` senza chiusura lasciano senza risposta
+  finale, e l'esito è non interpretabile. Il prompt di valutazione è una domanda alla volta; il contratto D3 resta aperto.
+- **Alternative escluse e risposte in conflitto.** Un valore preceduto da una negazione (not, no, never, neither, nor,
+  n't, rather than, instead of, …), separato da lei solo da parole di raccordo, è un'alternativa esclusa. Un solo valore
+  affermato è la risposta: «second quadrant, not the third» vale il secondo. Solo esclusioni non identificano nulla: «Not
+  in the second quadrant» è non interpretabile. Due valori affermati diversi sono in conflitto e valgono errore.
+- **`quadrant`:** da `first` a `fourth`, `1st`..`4th`, un numerale romano o una cifra accanto a «quadrant» (I solo dopo
+  «quadrant» e in fondo alla frase, perché altrimenti è il pronome) o come risposta intera.
+- **`coords`:** coppie di interi fra parentesi, `x = .., y = ..` e, se mancano, una coppia senza parentesi; meno Unicode
+  normalizzato, ordine `(x, y)`, l'inverso è errore con motivo «coordinate invertite». `x=-4, y=-6 or (1, 2)` è in
+  conflitto. Un decimale rende la risposta non interpretabile.
+- **`intersections`:** cifre o parole, «no intersections», «do not intersect», «never intersect». «two graphs» e simili,
+  coppie fra parentesi e coordinate etichettate non sono conteggi. Un intero negativo (`-2`) rende la risposta non
+  interpretabile. Conta solo il tratto disegnato.
+- **Esiti:** `corretto`; `errato`, cioè diverso dal gold o in conflitto; `non interpretabile`, cioè formato non
+  riconosciuto, solo esclusioni, decimali, conteggio negativo o risposta finale mancante; `mancante`, cioè nessuna
+  predizione per l'ID. Gli ultimi tre contano come errori e si riportano separati (pipeline §5.10.4).
+- **Collaudo:** 53 controlli, con le forme già accettate, tutte le risposte canoniche dei tre compiti (4 quadranti,
+  conteggi da 0 a 5, coppie con coordinate da −9 a 9) e le regressioni sopra.
+- **Metrica primaria** (`metriche_esecuzione`): parte dall'elenco degli ID opachi attesi, letto dalla chiave del pacchetto
+  (`attesi_da_chiave`), 150 coppie per compito sullo sviluppo e 300 sul riservato. Una coppia è corretta solo se lo sono
+  entrambe le varianti, e il denominatore resta quello delle coppie attese. Un'esecuzione con predizioni mancanti, anche
+  di una coppia intera, risulta incompleta. Sono rifiutati ID duplicati o inattesi e campi diversi da id, testo, eos e
+  token_generati. Per compito: coppie corrette con intervallo esatto di Clopper-Pearson al 95%, accuratezza per variante,
+  esiti, motivi e quota di risposte che cambiano.
+- **Punteggio dopo l'inferenza:** `scripts/pilota1_punteggio.py` unisce le predizioni con l'ID opaco alla chiave; il
+  riservato si apre solo con `--conferma-riservato`.
 
 ## 8. Protocollo dei tre addestramenti brevi
 
@@ -365,8 +398,9 @@ Tre run, uno per encoder, che differiscono solo per l'encoder e per la larghezza
 | Elemento | Uguale nei tre run |
 | --- | --- |
 | Decoder | Violetto `b1f3d572`, congelato |
-| Encoder | preaddestrato e congelato, alla revisione di §2.1, in precisione `tf32` (`VLConfig.vision_precision`) |
-| Proiettore | nuovo per ogni run e con la stessa architettura: 2×2 delle patch, poi MLP `4C → 2560 → 1280` con GELU. Ha 15,1 M parametri per SigLIP2, 11,1 M per medium e 8,5 M per tiny, più le righe addestrabili di `<\|vision_start\|>` e `<\|vision_end\|>` |
+| Encoder | preaddestrato e congelato, alla revisione di §2.1, in FP32 (`vision_precision: "fp32"`), con l'ordine delle patch proprio dell'encoder |
+| Decoder in precisione | Violetto in BF16 |
+| Proiettore | nuovo per ogni run, inizializzato col seme della config, con la stessa architettura: LayerNorm per patch senza parametri appresi, poi 2×2 delle patch, poi MLP `4C → 2560 → 1280` con GELU. Ha 15,1 M parametri per SigLIP2, 11,1 M per medium e 8,5 M per tiny, più le righe addestrabili di `<\|vision_start\|>` e `<\|vision_end\|>` |
 | Ingresso | politica nativa (§4.4): stessi pixel, stessa griglia e stessi token per immagine nei tre run |
 | Dati | le stesse coppie di training, nuove e separate per geometria da sviluppo e valutazione (§7.1); le due varianti di una coppia nello stesso split |
 | Split e valutazione | stesso sviluppo per le scelte, stesso riservato valutato una volta per run e annotato nel ledger |
@@ -394,17 +428,36 @@ transizione e per sottogruppi, cioè SigLIP2 fino a 1024 patch e oltre, famiglia
 
 Hardware, risoluzione, token visivi e batch vanno dichiarati.
 
-**Da decidere prima dei tre addestramenti**, con le misure del primo passo (job 31878):
+**Scelte di Davide del 2026-11-30 per il primo confronto:** risoluzione nativa, ordine delle patch di ogni encoder,
+encoder congelato in FP32, Violetto congelato in BF16, proiettore 2×2 + MLP nuovo per ogni modello e la stessa LayerNorm
+per patch, senza parametri appresi, prima del 2×2 (`VLConfig.projector_input_norm: "layernorm"`, `modeling.py`). La
+LayerNorm è una **scelta sperimentale comune** ai tre encoder: cambia anche il riferimento SigLIP2 implementato, che
+resta disponibile con `"none"`. Le misure del primo passo (job 31878) che hanno motivato le due scelte di norm e
+precisione sono queste:
 1. **Norm all'ingresso del proiettore.** Kanana-2 restituisce le feature senza norm finale, perché secondo il suo codice la
    applica il merger a valle; SigLIP2 le restituisce dopo `post_layernorm`. Col proiettore attuale l'RMS delle feature è
    1,33 per SigLIP2, 4,8 per medium e 9,9 per tiny, con canali fino a 20 volte la mediana. I preattivati di fc1 superano
-   \|3\| nello 0,01%, nel 28% e nel 60% dei casi. Proposta: una LayerNorm sulle feature di ogni patch prima del 2×2, uguale
-   nei tre run, che cambia anche il riferimento SigLIP2 implementato.
+   \|3\| nello 0,01%, nel 28% e nel 60% dei casi. Scelta: una LayerNorm sulle feature di ogni patch prima del 2×2, uguale
+   nei tre run.
 2. **Precisione dell'encoder.** In TF32 le feature di Kanana si scostano da fp32 dello 0,5-1,5% in media, con singole patch
    fino a coseno 0,92 (SigLIP2: 1,2-1,3%, coseno minimo 0,987). In fp32 l'encoder costa 22-85 ms per immagine invece di
-   14-57: proposta fp32 per tutti e tre. Nella precisione del run il minibatch non cambia le feature.
-3. **Feature precalcolate.** Con l'encoder congelato le feature si possono calcolare una volta per immagine e riusare nei
-   passi, a parità di risultato. Si decide in base al tempo misurato.
+   14-57: scelta fp32 per tutti e tre. Nella precisione del run il minibatch non cambia le feature.
+3. **Feature precalcolate** (ancora da decidere). Con l'encoder congelato le feature si possono calcolare una volta per
+   immagine e riusare nei passi, a parità di risultato. Il trainer le ricalcola a ogni passo; si decide in base al tempo
+   misurato nel primo job GPU.
+
+**Trainer comune** (`scripts/pilota1_addestramento.py`, `src/limite_vl/pilota1_dati.py`, dal commit `ad71789`). Riusa il
+percorso del job 31878: `LimiteVLProcessor` con `patch_order=model.patch_order`, patch esatte dell'immagine,
+`PackedCollator` con un esempio per riga, `set_trainable("f1")`, AdamW sui soli parametri addestrabili.
+- **Dati di addestramento.** Filtra `insieme == "addestramento"` in `coppie.jsonl` prima di costruire o mescolare i lotti
+  e usa solo `png/addestramento.tar`, con gli sha256 verificati. Scrive le scene consumate in `consumati.tsv` e a fine
+  run controlla che siano tutte di addestramento, ciascuna una volta per epoca.
+- **Registro del run.** Config con tutte e sole le chiavi previste (`FORMATO_CONFIG`), checkpoint e ripresa, impronta
+  sha256 di encoder e decoder prima e dopo, `manifest-<job>.json` ed `esito-<job>.json`.
+- **Valutazione.** `predici` dà al modello solo immagine e domanda degli ingressi ciechi (anche quelli neutri per T2) e
+  scrive le predizioni con l'ID opaco; il punteggio si calcola dopo (§7.4).
+- **Contratto di risposta provvisorio** `f1-prefill-vuoto`, quello del job 31878: prefill `<think></think>` senza label,
+  risposta del gold con label. Resta da fissare con D3.
 
 ## 9. Proprietà verificate e da collaudare
 
@@ -419,13 +472,14 @@ Hardware, risoluzione, token visivi e batch vanno dichiarati.
 | Ordine delle patch fino al proiettore | verificato | job 31876, §5 |
 | Coppie dei tre compiti | implementate, generate per lo sviluppo | `pilota1.py`, job 31850 |
 | Insiemi di addestramento, sviluppo e riservato con istanze disgiunte | generati | job 31880, §7.1 |
-| Correttore delle risposte per compito e metrica per coppie | implementati e collaudati | §7.4 |
+| Correttore delle risposte per compito e metrica per coppie | corretti e collaudati | §7.4; regressioni e metrica dagli ID attesi nel job 31895 |
 | Controllo con immagine neutra (T2) | predisposto | §7.3 |
-| Leggibilità dei casi limite delle intersezioni | da decidere | §7.1.6 |
+| Leggibilità dei casi limite delle intersezioni | revisione cieca predisposta, da eseguire | §7.1.6, pacchetto `809cc3e7` |
+| Esempi di sviluppo o test con tacche senza numero da contare | nessuno | §7.1.4, manifest del job 31880 |
 | Pesi di Kanana-2 | scaricati col kit e verificati | 0,85 GB medium, 0,20 GB tiny; sha256 nel job 31877 e in `kanana_code.WEIGHTS_SHA256` |
 | Primo passo con i pesi reali, Violetto ed encoder congelati | conforme per i tre encoder | job 31878: loss finita, gradienti, congelamento bit per bit, aggiornamento |
-| Norm all'ingresso del proiettore, precisione dell'encoder | misurate, da decidere | §8 |
-| Script di training e valutazione con l'ordine delle patch | da adeguare; `pilota1_minibatch.py` lo passa già | §10 |
+| Norm all'ingresso del proiettore, precisione dell'encoder | decise: LayerNorm per patch senza parametri, FP32 | §8 |
+| Trainer comune con l'ordine delle patch, filtro dell'addestramento e predizioni cieche | percorso dei dati verificato su CPU; da provare su GPU | §8, §10, job 31895 |
 | Assenza di scorciatoie testuali per i tre compiti | da misurare | T0 e T1 di §7.3 |
 | File di font, versioni delle librerie, testi di licenza | registrati | job 31850, §6 |
 | Condizioni di Kanana per i pesi pubblicati | riportate, da applicare alla scelta dei pesi | §2.2 |
@@ -435,18 +489,41 @@ Hardware, risoluzione, token visivi e batch vanno dichiarati.
 
 ## 10. Stato e prossimo intervento
 
-Gli insiemi e il correttore sono pronti (job 31880, §§7.1-7.4).
+Gli insiemi sono pronti (job 31880, §7.1). Il correttore e la metrica sono corretti e il trainer comune è preparato
+(§§7.4, 8).
 
-Il primo passo con i pesi reali (job 31878, `scripts/pilota1_minibatch.py`) è conforme per i tre encoder. Ha usato gli
-stessi due PNG di sviluppo, uno entro 1024 patch e uno oltre, con `patch_order=model.patch_order` e
-`max_patches=exact_patches(H, W)`, Violetto ed encoder congelati e il proiettore attuale. Rapporto in
-`rapporti/pilota1-minibatch-31878/` sul Mac. Prima dei tre addestramenti brevi servono:
-1. **Le decisioni di Davide:** norm del proiettore e precisione dell'encoder (§8), risoluzione (§4.4), contratto di
-   risposta (D3), soglie di riuscita, eventuale stile tenuto fuori dal training (§7.1.3), corpus v4 o v5 e mix per le
-   fasi successive. Le numerosità del pilota sono fissate e il pilota usa v4 (§7.1).
-2. **Un trainer del pilota** che costruisca `LimiteVLProcessor` con `patch_order=model.patch_order`, come
-   `pilota1_minibatch.py`. Gli script esistenti di training e valutazione (`train_f1.py`, `train_f2.py`, `eval_f1_*.py`,
-   `f1c_eval.py`) usano l'ordine di default e vanno usati solo con SigLIP2 finché non si adeguano.
-3. **I casi limite delle intersezioni** (§7.1.6): tenerli, filtrarli con soglie in pixel o guardarne un campione.
-4. **Misure dei costi su più passi dopo il riscaldamento.** Nel job 31878 il primo encoder paga l'inizializzazione dei
-   kernel di Violetto.
+**Job CPU 31895** (commit `ad71789`, 4 CPU, 16G, COMPLETED 0:0 in 5 min 23 s, `.err` vuoto; rapporto in
+`rapporti/pilota1-percorso-31895/` sul Mac):
+- **Test CPU, tutti superati** (controlli per file): correttore 53, trainer con modelli finti 46, passo del job 31878 16,
+  ordine delle patch 37 (col tokenizer di Violetto), regola cieca 28, insiemi 12, coppie 47.
+- **Percorso dei dati sui dati veri, 30 controlli su 30:**
+  - file uguali al manifest del job 31880; filtro dell'addestramento, cioè 600 coppie per compito e 3600 scene, con le
+    900 righe riservate e le 450 di sviluppo solo contate;
+  - le 3600 scene nei due ordini con griglia, token, label (risposta + `<|endoftext|>`), prefill e domanda giusti, e lo
+    stesso prompt per le due varianti di ogni coppia;
+  - lotti e scene consumate; training con modello finto, interruzione e ripresa dal checkpoint;
+  - sullo sviluppo, prompt di generazione senza label e senza ID, uguali a quelli di addestramento con stessa domanda e
+    griglia in 592 casi confrontabili su 900; immagini neutre della stessa dimensione;
+  - predizioni di prova unite alla chiave dopo l'inferenza: gold 150/150 per compito, una coppia intera mancante dà
+    un'esecuzione incompleta, ID duplicati o inattesi rifiutati.
+- **Selezione della revisione delle intersezioni:** 5 coppie segnalate e 5 di controllo (§7.1.6).
+
+**Prima del primo run GPU servono:**
+1. **Decisioni di Davide:**
+   - contratto di risposta (D3): il trainer ha il provvisorio `f1-prefill-vuoto`;
+   - iperparametri comuni: lr, epoche, esempi per passo, riscaldamento, schedule, weight decay e seme, che la config
+     richiede tutti esplicitamente;
+   - soglie di riuscita;
+   - casi limite delle intersezioni, dopo la revisione cieca (§7.1.6);
+   - eventuale stile tenuto fuori dal training (§7.1.3).
+2. **Da provare su GPU, in un job breve, prima dei tre run:**
+   - con i pesi reali, la LayerNorm e l'encoder in FP32: loss, gradienti, impronta bit per bit di encoder e Violetto su
+     più passi, memoria e tempo per passo al batch scelto;
+   - salvataggio e ripresa del checkpoint con AdamW fused;
+   - generazione a batch con padding a sinistra contro un esempio alla volta, per SigLIP2 e Kanana (ordine «blocks»),
+     col prefill e lo stop su `<|endoftext|>`;
+   - costi per encoder di §8 (tempo di encoder e proiettore per immagine, tempo al primo token);
+   - decisione sulle feature precalcolate (§8.3).
+3. **Ancora da implementare:** T1, il prompt senza immagine a Violetto congelato, e T0, i prior delle etichette sui dati
+   (§7.3). Il trainer copre T2 con gli ingressi neutri.
+4. **Il riservato** si valuta una volta per run, con `--conferma-riservato` e una riga nel ledger.

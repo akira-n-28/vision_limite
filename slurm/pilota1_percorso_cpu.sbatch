@@ -8,6 +8,7 @@
 # 3. scripts/pilota1_revisione_selezione.py: le 5 coppie di sviluppo con incroci stretti o quasi contatti e 5 coppie di
 #    controllo con le stesse transizioni, per la revisione visiva cieca costruita poi sul portatile.
 # Solo CPU, nessun peso. Uscite in outputs/pilota1-percorso/cpu-<job> e outputs/pilota1-revisione/intersezioni-<job>.
+# Con l'argomento "solo-test" esegue soltanto il punto 1 (regressioni su un commit nuovo, senza nuove uscite).
 #SBATCH --job-name=lvl-p1-percorso
 #SBATCH --partition=mat
 #SBATCH --nodes=1
@@ -43,6 +44,10 @@ for t in tests/test_pilota1_correttore.py tests/test_pilota1_addestramento.py te
     exit 1
   fi
 done
+if [ "${1:-}" = "solo-test" ]; then
+  ledger_note ok "pilota 1, verifiche CPU: solo i test (correttore, trainer, passo, ordine, regola cieca, insiemi, coppie) superati"
+  exit 0
+fi
 if ! srun "$RUN_PYTHON" -u -B scripts/pilota1_percorso_cpu.py --insiemi "$sets" --chiave-sviluppo "$key" --out "$out"; then
   ledger_note failed "pilota 1, percorso dei dati del trainer: controllo fallito -> $out"
   exit 1

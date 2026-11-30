@@ -18,8 +18,11 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
   eseguibile, e non autorizza a lanciare job.
 - **Stato.** Il job CPU 31876 ha verificato gli ingressi dei tre encoder. Il job GPU 31878 ha eseguito un solo passo
   tecnico per encoder, che non è un addestramento. Il job CPU 31880 ha preparato gli insiemi (600 coppie di
-  addestramento, 150 di sviluppo e 300 riservate per compito, separate per geometria) e il correttore. I tre
-  addestramenti comparativi non sono iniziati.
+  addestramento, 150 di sviluppo e 300 riservate per compito, separate per geometria) e il correttore. Il job CPU 31895
+  ha verificato il correttore corretto (risposta finale prima di `\boxed{}`, esclusioni e conflitti), la metrica dagli ID
+  attesi e il percorso dei dati del trainer comune (`scripts/pilota1_addestramento.py`), e ha selezionato le coppie della
+  revisione visiva delle intersezioni. Il primo confronto usa risoluzione nativa, encoder in FP32, Violetto in BF16 e una
+  LayerNorm per patch senza parametri prima del 2×2 (scheda §8). I tre addestramenti comparativi non sono iniziati.
 - **Si riusa:** il generatore sintetico v4 (`synth.py`), i verificatori geometrici (`synth_check.py`, `pilota1.py`), la
   preparazione dei batch (`processing.py`, `collator.py`), i checkpoint di Violetto (`b1f3d572`) e di SigLIP2
   (`cc24074f`) e la struttura del proiettore 2×2 + MLP. I pesi dei precedenti adapter F1/F2 restano fuori dal pilota.

@@ -134,7 +134,7 @@ def impronta(module: torch.nn.Module) -> dict[str, str]:
     """sha256 dei byte di ogni tensore (parametri e buffer), copiati su CPU uno alla volta: congelamento bit per bit."""
     out = {}
     for name, t in list(module.named_parameters()) + list(module.named_buffers()):
-        data = t.detach().to("cpu").contiguous()
+        data = t.detach().to("cpu").contiguous().reshape(-1)  # anche i tensori scalari
         out[name] = hashlib.sha256(data.view(torch.uint8).numpy().tobytes() if data.numel() else b"").hexdigest()
     return out
 

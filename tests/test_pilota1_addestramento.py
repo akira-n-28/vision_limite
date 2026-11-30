@@ -325,6 +325,18 @@ def test_scoring(tmp: Path):
           and res["per_compito"]["coords"]["coppie_senza_predizioni"] == 1)
 
 
+def test_fingerprint():
+    m = torch.nn.Module()
+    m.register_buffer("scalare", torch.tensor(1.5, dtype=torch.bfloat16))
+    m.peso = torch.nn.Parameter(torch.zeros(3, 2, dtype=torch.bfloat16))
+    a = trainer.impronta(m)
+    with torch.no_grad():
+        m.peso[0, 0] = 1e-3
+    b = trainer.impronta(m)
+    check("impronta: tensori scalari e bf16, un solo elemento cambiato si vede",
+          set(a) == {"scalare", "peso"} and a["scalare"] == b["scalare"] and a["peso"] != b["peso"])
+
+
 def test_config():
     check("config completa accettata", trainer.valida_config(config()) == config())
     check("config con chiave mancante, in più, tipo o valore sbagliato rifiutata",
@@ -347,6 +359,7 @@ if __name__ == "__main__":
         test_training(scenes, pngs, tmp)
         test_predictions(pngs, tmp)
         test_scoring(tmp)
+        test_fingerprint()
         test_config()
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)
