@@ -36,6 +36,11 @@ CONFIG_SHA256 = {
     "kakaocorp/kanana-2-vision-encoder-medium": "ef05779338da04d62902a79d9e3c67cd6db3f83cc1354eaa9f85ab4e75946b81",
     "kakaocorp/kanana-2-vision-encoder-tiny": "e41b33b7029052d1cf0ad90f55198fe90613df8952aaeb03475f4f1831c1fefa",
 }
+# model.safetensors (file LFS: il blob nella cache HF ha per nome lo sha256), dal manifest del gruppo pilota1-encoder-pesi.
+WEIGHTS_SHA256 = {
+    "kakaocorp/kanana-2-vision-encoder-medium": "9bb9a510d421ca7ecc08afc5fad2a151d71e249ea81ee70901015e1a3b505359",
+    "kakaocorp/kanana-2-vision-encoder-tiny": "92c1631f14756cc1006071726fa45ced973513cad1579c23672add239f7a712d",
+}
 
 
 def snapshot(repo: str, hf_home: str | None = None) -> Path:

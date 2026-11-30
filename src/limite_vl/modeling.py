@@ -275,12 +275,14 @@ class LimiteVLForConditionalGeneration(nn.Module):
             current.append(i)
         groups.append(current)
         pieces: list[Tensor | None] = [None] * len(lengths)
-        tf32 = torch.backends.cuda.matmul.allow_tf32
-        torch.backends.cuda.matmul.allow_tf32 = self.config.vision_precision == "tf32"
+        # anche le convoluzioni: Kanana-2 proietta le patch con una Conv3d, che con cudnn.allow_tf32 (vero per default)
+        # resterebbe in TF32 pure con vision_precision="fp32"
+        tf32 = (torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32)
+        torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = self.config.vision_precision == "tf32"
         try:
             self._encode_groups(groups, lengths, pieces, pixel_values, pixel_attention_mask, spatial_shapes, dtype, frozen)
         finally:
-            torch.backends.cuda.matmul.allow_tf32 = tf32
+            torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = tf32
         return torch.cat(pieces)
 
     def _encode_groups(self, groups, lengths, pieces, pixel_values, pixel_attention_mask, spatial_shapes,
