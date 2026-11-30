@@ -1,10 +1,11 @@
 # Scheda del primo pilota: tre encoder preaddestrati su coordinate e intersezioni visibili
 
-**Stato:** proposta del 2026-11-30, da approvare. Il job CPU 31876 ha verificato gli ingressi dei tre encoder. Il job GPU
-31878 ha completato un passo tecnico per encoder, che controlla il percorso e non è un addestramento. Il job CPU
-31880 ha preparato gli insiemi del confronto e il correttore (§7). Il job CPU 31895 ha verificato il correttore corretto,
-la metrica dagli ID attesi e il percorso dei dati del trainer comune, e ha selezionato le coppie della revisione visiva
-delle intersezioni (§§7.1.6, 7.4, 10). I tre addestramenti comparativi non sono iniziati.
+**Stato:** proposta del 2026-11-30, da approvare; aggiornata il 2026-12-01. Il job CPU 31876 ha verificato gli ingressi
+dei tre encoder. Il job GPU 31878 ha completato un passo tecnico per encoder, che controlla il percorso e non è un
+addestramento. Il job CPU 31880 ha preparato gli insiemi del confronto e il correttore (§7). I job CPU 31895-31906 hanno
+verificato correttore, metrica, trainer comune e ripresa. Davide ha letto correttamente tutte le coppie della revisione
+cieca delle intersezioni (§7.1.6). Il collaudo GPU breve dei tre encoder (job 31905 e 31907) ha verificato il percorso
+tecnico e misurato memoria e tempi (§10). I tre addestramenti comparativi non sono iniziati.
 
 **Che cosa misura il pilota.** La generalizzazione a geometrie nuove dello stesso generatore: stessi stili e famiglie di
 scene, istanze geometriche disgiunte fra gli insiemi. Prima di scegliere l'encoder per tutto Limite-VL servirà una
@@ -470,12 +471,36 @@ percorso del job 31878: `LimiteVLProcessor` con `patch_order=model.patch_order`,
 - **Dati di addestramento.** Filtra `insieme == "addestramento"` in `coppie.jsonl` prima di costruire o mescolare i lotti
   e usa solo `png/addestramento.tar`, con gli sha256 verificati. Scrive le scene consumate in `consumati.tsv` e a fine
   run controlla che siano tutte di addestramento, ciascuna una volta per epoca.
-- **Registro del run.** Config con tutte e sole le chiavi previste (`FORMATO_CONFIG`), checkpoint e ripresa, impronta
-  sha256 di encoder e decoder prima e dopo, `manifest-<job>.json` ed `esito-<job>.json`.
+- **Registro del run.** Config con tutte e sole le chiavi previste (`FORMATO_CONFIG`), checkpoint e ripresa,
+  `manifest-<job>.json` ed `esito-<job>.json`. L'impronta sha256 di encoder e decoder, prima e dopo, copre parametri e
+  buffer persistenti. I buffer non persistenti `_inference_*` di Violetto sono costanti bf16 derivate dai pesi, che
+  train() azzera ed eval() ricalcola, e restano fuori (commit `7626628`, §10).
+- **Ripresa** (commit `5ba92c8`). `passi.jsonl` e `consumati.tsv` si allineano all'ultimo checkpoint valido. I passi
+  registrati dopo di esso da un tentativo interrotto passano in `passi-scartati.jsonl`, e ogni tentativo si registra in
+  `tentativi.jsonl`. Il riepilogo dei tempi separa il tentativo interrotto dal costo dei passi del run. Ogni passo
+  registra anche le norme del gradiente per tensore, la memoria di picco e il tempo di preparazione dei dati.
 - **Valutazione.** `predici` dà al modello solo immagine e domanda degli ingressi ciechi (anche quelli neutri per T2) e
   scrive le predizioni con l'ID opaco; il punteggio si calcola dopo (§7.4).
 - **Contratto di risposta provvisorio** `f1-prefill-vuoto`, quello del job 31878: prefill `<think></think>` senza label,
   risposta del gold con label. Resta da fissare con D3.
+- **Decodifica di valutazione.** In bf16 la risposta greedy può dipendere dalla composizione del batch nei
+  quasi-pareggi (§10). Proposta: `generazione_batch: 1` per le valutazioni ufficiali.
+
+**Configurazione comune proposta per i tre run** (2026-12-01, da approvare; misure del job 31907 in §10):
+
+```json
+{"formato": "pilota1-addestramento/1", "encoder": "<siglip2|kanana-medium|kanana-tiny>", "seme": 0,
+ "epoche": 3, "esempi_per_passo": 16, "lr": 0.001, "warmup_passi": 20, "schedule": "coseno",
+ "betas": [0.9, 0.95], "eps": 1e-08, "weight_decay": 0.0, "grad_clip": 1.0,
+ "contratto": "f1-prefill-vuoto", "risoluzione": "nativa", "vision_precision": "fp32",
+ "projector_input_norm": "layernorm", "checkpoint_ogni_passi": 225, "max_nuovi_token": 32,
+ "generazione_batch": 1, "valuta_sviluppo_alla_fine": true}
+```
+
+- **Passi:** 675 (3 epoche da 225 passi), con un checkpoint per epoca e la valutazione del solo checkpoint finale.
+- **Memoria a 16 esempi:** circa 38–40 GiB di picco allocato e 68 GiB riservati su 93.
+- **Durata stimata dei passi:** 7, 12 e 16 minuti per tiny, SigLIP2 e medium.
+- **Feature dell'encoder:** ricalcolate a ogni passo, senza precalcolo.
 
 ## 9. Proprietà verificate e da collaudare
 
@@ -497,7 +522,9 @@ percorso del job 31878: `LimiteVLProcessor` con `patch_order=model.patch_order`,
 | Pesi di Kanana-2 | scaricati col kit e verificati | 0,85 GB medium, 0,20 GB tiny; sha256 nel job 31877 e in `kanana_code.WEIGHTS_SHA256` |
 | Primo passo con i pesi reali, Violetto ed encoder congelati | conforme per i tre encoder | job 31878: loss finita, gradienti, congelamento bit per bit, aggiornamento |
 | Norm all'ingresso del proiettore, precisione dell'encoder | decise: LayerNorm per patch senza parametri, FP32 | §8 |
-| Trainer comune con l'ordine delle patch, filtro dell'addestramento e predizioni cieche | percorso dei dati verificato su CPU; da provare su GPU | §8, §10, job 31895 |
+| Trainer comune con l'ordine delle patch, filtro dell'addestramento e predizioni cieche | percorso dei dati verificato su CPU (job 31895) e collaudato su GPU coi tre encoder (job 31907) | §8, §10 |
+| Ripresa da un'interruzione dopo un passo registrato | verificata su CPU (adapter uguale al run intero) e su GPU con AdamW fused (passo rifatto con la stessa loss) | §10 |
+| Generazione singola uguale al batch | 0/8 divergenze con SigLIP2 e medium, 2/8 con tiny, nei quasi-pareggi della numerica bf16 | §10 |
 | Assenza di scorciatoie testuali per i tre compiti | da misurare | T0 e T1 di §7.3 |
 | File di font, versioni delle librerie, testi di licenza | registrati | job 31850, §6 |
 | Condizioni di Kanana per i pesi pubblicati | riportate, da applicare alla scelta dei pesi | §2.2 |
@@ -507,41 +534,61 @@ percorso del job 31878: `LimiteVLProcessor` con `patch_order=model.patch_order`,
 
 ## 10. Stato e prossimo intervento
 
-Gli insiemi sono pronti (job 31880, §7.1). Il correttore e la metrica sono corretti e il trainer comune è preparato
-(§§7.4, 8).
+Gli insiemi sono pronti (job 31880, §7.1); correttore, metrica e trainer comune sono verificati (§§7.4, 8). Davide ha
+letto correttamente tutte le coppie della revisione cieca delle intersezioni, e le coppie segnalate restano nel
+punteggio primario (§7.1.6).
 
-**Job CPU 31895** (commit `ad71789`, 4 CPU, 16G, COMPLETED 0:0 in 5 min 23 s, `.err` vuoto; rapporto in
-`rapporti/pilota1-percorso-31895/` sul Mac):
-- **Test CPU, tutti superati** (controlli per file): correttore 53, trainer con modelli finti 46, passo del job 31878 16,
-  ordine delle patch 37 (col tokenizer di Violetto), regola cieca 28, insiemi 12, coppie 47.
-- **Percorso dei dati sui dati veri, 30 controlli su 30:**
-  - file uguali al manifest del job 31880; filtro dell'addestramento, cioè 600 coppie per compito e 3600 scene, con le
-    900 righe riservate e le 450 di sviluppo solo contate;
-  - le 3600 scene nei due ordini con griglia, token, label (risposta + `<|endoftext|>`), prefill e domanda giusti, e lo
-    stesso prompt per le due varianti di ogni coppia;
-  - lotti e scene consumate; training con modello finto, interruzione e ripresa dal checkpoint;
-  - sullo sviluppo, prompt di generazione senza label e senza ID, uguali a quelli di addestramento con stessa domanda e
-    griglia in 592 casi confrontabili su 900; immagini neutre della stessa dimensione;
-  - predizioni di prova unite alla chiave dopo l'inferenza: gold 150/150 per compito, una coppia intera mancante dà
-    un'esecuzione incompleta, ID duplicati o inattesi rifiutati.
-- **Selezione della revisione delle intersezioni:** 5 coppie segnalate e 5 di controllo (§7.1.6).
+**Verifiche CPU:**
+- **Job 31895:** percorso dei dati del trainer sui dati veri, 30 controlli su 30; selezione della revisione.
+- **Job 31900 e 31906:** test e collaudo con modelli finti sui dati veri. Nel 31906, sul commit `7626628`, i controlli
+  sono: correttore 61, trainer 71, collaudo 16, passo 16, ordine 37, regola cieca 28, insiemi 12, coppie 47, tutti
+  superati; il collaudo finto è conforme per i tre encoder.
+- **Interruzione simulata su CPU,** dopo un passo già registrato e prima del checkpoint successivo: dopo la ripresa ogni
+  passo compare una volta, nell'ordine, con gli esempi e i tempi del tentativo che lo ha mantenuto, e l'adapter è uguale
+  al run senza interruzioni.
 
-**Prima del primo run GPU servono:**
+**Collaudo GPU** (job 31907, H100 NVL, commit `7626628`; rapporto in `rapporti/pilota1-collaudo-31907/` sul Mac).
+- **Configurazione:** quella di §8 con 8 passi e checkpoint ogni 2, lr 1e-3 e coseno su 675 passi. Interruzione simulata
+  dopo il passo 4 e ripresa da un caricamento nuovo con AdamW fused.
+- **Criterio dei costi:** passi mantenuti, esclusi i primi di ciascun tentativo (0 e 4), uguale per i tre encoder.
+
+| | SigLIP2 so400m | Kanana-2 medium | Kanana-2 tiny |
+| --- | ---: | ---: | ---: |
+| Picco allocato per passo, massimo | 38,32 GiB | 38,26 GiB | 37,00 GiB |
+| Picco riservato, massimo | 67,62 GiB | 67,57 GiB | 66,29 GiB |
+| Tempo per passo, mediana (min–max) | 1,063 s (1,024–1,168) | 1,426 s (1,281–1,445) | 0,640 s (0,570–0,650) |
+| Esempi al secondo | 14,67 | 11,38 | 25,40 |
+| Tentativo interrotto: secondi dei passi 0-4, di cui il 4 scartato | 5,80 (1,00) | 7,02 (1,26) | 3,14 (0,57) |
+| Costo dei passi del run, 8 passi mantenuti | 9,05 s | 11,29 s | 5,11 s |
+| Controlli | 14/14 | 14/14 | 13/14 |
+
+- **Controlli superati coi tre encoder:**
+  - loss e norme del gradiente finite e non nulle su ciascun tensore addestrabile;
+  - proiettore e righe di `<|vision_start|>` e `<|vision_end|>` aggiornati;
+  - parametri e buffer persistenti di encoder e Violetto identici bit per bit fra caricamenti, interruzione, ripresa e
+    fine;
+  - passi, esempi e scene consumate continui dopo la ripresa; il passo 4, rifatto dal checkpoint, ha la stessa loss.
+- **Primo collaudo (job 31905).** Il controllo dei pesi congelati era fallito per un difetto dell'impronta, che
+  includeva i buffer non persistenti `_inference_*` di Violetto. Nel 31907 l'impronta completa cambia in 45 tensori,
+  tutti di quel tipo.
+- **Generazione greedy** su 8 immagini di sviluppo fisse (prompt da 242 a 454 token, solo ID opachi): singola uguale al
+  batch con SigLIP2 e medium. Con tiny 2 divergenze, con margini fra i due logit migliori di 0,049 e 0,058.
+  - **Diagnosi.** In teacher forcing i logit da soli e nel batch con padding differiscono al massimo di 0,38–0,72; lo
+    stesso esempio ripetuto in un batch senza padding differisce di 0,40–0,53. Gli argmax cambiano solo dove il margine
+    è più piccolo dello scarto.
+  - **Conclusione.** Sono quasi-pareggi della numerica bf16 che dipende dalla composizione del batch, non un errore del
+    padding. Di qui la proposta di valutare con `generazione_batch: 1`.
+
+**Il trainer è pronto per i tre run** per il percorso tecnico, con la configurazione proposta in §8. Prima servono:
 1. **Decisioni di Davide:**
-   - contratto di risposta (D3): il trainer ha il provvisorio `f1-prefill-vuoto`;
-   - iperparametri comuni: lr, epoche, esempi per passo, riscaldamento, schedule, weight decay e seme, che la config
-     richiede tutti esplicitamente;
-   - soglie di riuscita;
-   - casi limite delle intersezioni, dopo la revisione cieca (§7.1.6);
-   - eventuale stile tenuto fuori dal training (§7.1.3).
-2. **Da provare su GPU, in un job breve, prima dei tre run:**
-   - con i pesi reali, la LayerNorm e l'encoder in FP32: loss, gradienti, impronta bit per bit di encoder e Violetto su
-     più passi, memoria e tempo per passo al batch scelto;
-   - salvataggio e ripresa del checkpoint con AdamW fused;
-   - generazione a batch con padding a sinistra contro un esempio alla volta, per SigLIP2 e Kanana (ordine «blocks»),
-     col prefill e lo stop su `<|endoftext|>`;
-   - costi per encoder di §8 (tempo di encoder e proiettore per immagine, tempo al primo token);
-   - decisione sulle feature precalcolate (§8.3).
-3. **Ancora da implementare:** T1, il prompt senza immagine a Violetto congelato, e T0, i prior delle etichette sui dati
-   (§7.3). Il trainer copre T2 con gli ingressi neutri.
-4. **Il riservato** si valuta una volta per run, con `--conferma-riservato` e una riga nel ledger.
+   - contratto D3, oggi `f1-prefill-vuoto` provvisorio;
+   - iperparametri comuni (proposta in §8);
+   - soglie di riuscita e confronto appaiato fra encoder;
+   - decodifica di valutazione (batch 1 proposto);
+   - sottogruppi da riportare oltre alle coppie segnalate;
+   - eventuale stile tenuto fuori.
+2. **Controlli senza informazione visiva da implementare:**
+   - T0, i prior delle risposte di addestramento: classe più frequente, caso uniforme, regola per lettera;
+   - T1, la sola domanda a Violetto congelato. T2 è già implementato.
+3. **Un launcher dei tre run** con la configurazione approvata.
+4. **Il riservato:** una valutazione per run, con `--conferma-riservato` e una riga nel ledger.
