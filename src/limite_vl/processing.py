@@ -4,8 +4,9 @@ Immagini. Patch 16 e pixel shuffle 2x2 danno 1 token ogni 32x32 pixel, quindi la
 deve essere pari in entrambe le direzioni. Si riusa la ricerca della scala di SigLIP2 NaFlex
 (`get_image_size_for_max_num_patches` di transformers) con passo 32 e un quarto del budget di patch:
 lati multipli di 32, al più `max_patches` patch da 16, aspect ratio conservato come in NaFlex
-(immagini piccole comprese, che vengono ingrandite fino al budget). Le patch restano uint8 nell'ordine
-di SigLIP2 (riga per riga, canali in fondo); la normalizzazione (x/255 - 0.5) / 0.5 si fa in GPU.
+(immagini piccole comprese, che vengono ingrandite fino al budget). Le patch restano uint8, con i pixel
+di ciascuna riga per riga e i canali in fondo, nell'ordine che vuole l'encoder: riga per riga per SigLIP2, per blocchi
+2x2 per Kanana-2 (tiny e medium, come il suo processore). La normalizzazione (x/255 - 0.5) / 0.5 si fa in GPU.
 
 Testo. La conversazione passa dal chat template ufficiale di Violetto (system prompt fisso); ogni
 immagine diventa `<|vision_start|><|image_pad|><|vision_end|>` nel messaggio utente, prima del
@@ -31,6 +32,9 @@ UNIT = PATCH_SIZE * MERGE  # pixel per lato di un token
 DEFAULT_MAX_PATCHES = 1024  # 256 token
 DIAGRAM_MAX_PATCHES = 2304  # 576 token, diagrammi con testo piccolo
 MAX_IMAGE_TOKENS = 768  # tetto rigido: 36 layer su 48 vedono solo 1024 token
+# Ordine delle patch: "rows" riga per riga (SigLIP2); "blocks" per blocchi MERGE x MERGE, cioè riga e colonna del blocco,
+# poi riga e colonna dentro il blocco (Kanana-2, il suo processore e il suo encoder).
+PATCH_ORDERS = ("rows", "blocks")
 
 VISION_START = "<|vision_start|>"
 VISION_END = "<|vision_end|>"
@@ -95,16 +99,23 @@ def to_rgb(image: Image.Image) -> Image.Image:
     return image.convert("RGB")
 
 
-def image_to_patches(image: Image.Image, max_patches: int = DEFAULT_MAX_PATCHES) -> tuple[np.ndarray, tuple[int, int]]:
-    """Patch uint8 (n, 16·16·3) nell'ordine di SigLIP2 e griglia (righe, colonne), entrambe pari."""
+def image_to_patches(image: Image.Image, max_patches: int = DEFAULT_MAX_PATCHES,
+                     order: str = "rows") -> tuple[np.ndarray, tuple[int, int]]:
+    """Patch uint8 (n, 16·16·3) e griglia (righe, colonne), entrambe pari; `order` in PATCH_ORDERS."""
+    if order not in PATCH_ORDERS:
+        raise ValueError(f"ordine delle patch {order!r}, ammessi {PATCH_ORDERS}")
     image = to_rgb(image)
     height, width = target_size(image.height, image.width, max_patches)
     if (image.width, image.height) != (width, height):
         image = image.resize((width, height), Image.BILINEAR)  # resample=2 di preprocessor_config.json
     pixels = np.asarray(image, dtype=np.uint8)
     rows, cols = height // PATCH_SIZE, width // PATCH_SIZE
-    patches = pixels.reshape(rows, PATCH_SIZE, cols, PATCH_SIZE, 3).transpose(0, 2, 1, 3, 4).reshape(rows * cols, -1)
-    return np.ascontiguousarray(patches), (rows, cols)
+    if order == "rows":
+        patches = pixels.reshape(rows, PATCH_SIZE, cols, PATCH_SIZE, 3).transpose(0, 2, 1, 3, 4)
+    else:
+        patches = pixels.reshape(rows // MERGE, MERGE, PATCH_SIZE, cols // MERGE, MERGE, PATCH_SIZE, 3)
+        patches = patches.transpose(0, 3, 1, 4, 2, 5, 6)
+    return np.ascontiguousarray(patches.reshape(rows * cols, -1)), (rows, cols)
 
 
 def image_tokens(grid: tuple[int, int]) -> int:
@@ -132,9 +143,12 @@ class LimiteVLProcessor:
     """Messaggi: {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": ...}]} oppure
     content stringa; {"role": "assistant", "content": ..., "reasoning_content": ... (facoltativo)}."""
 
-    def __init__(self, tokenizer, max_patches: int = DEFAULT_MAX_PATCHES):
+    def __init__(self, tokenizer, max_patches: int = DEFAULT_MAX_PATCHES, patch_order: str = "rows"):
+        if patch_order not in PATCH_ORDERS:
+            raise ValueError(f"ordine delle patch {patch_order!r}, ammessi {PATCH_ORDERS}")
         self.tokenizer = tokenizer
         self.max_patches = max_patches
+        self.patch_order = patch_order  # modeling.PATCH_ORDER dell'encoder
         for token, expected in ((VISION_START, VISION_START_ID), (VISION_END, VISION_END_ID),
                                 (IMAGE_PAD, IMAGE_PAD_ID), ("<|endoftext|>", EOS_ID), ("<|im_end|>", IM_END_ID)):
             if tokenizer.convert_tokens_to_ids(token) != expected:
@@ -250,7 +264,8 @@ class LimiteVLProcessor:
 
         patches, grids = [], []
         for image in images:
-            p, g = image if isinstance(image, tuple) else image_to_patches(image, max_patches or self.max_patches)
+            p, g = (image if isinstance(image, tuple)
+                    else image_to_patches(image, max_patches or self.max_patches, self.patch_order))
             patches.append(p)
             grids.append(g)
         if ids.count(IMAGE_PAD_ID) != len(grids) or ids.count(VISION_START_ID) != len(grids):

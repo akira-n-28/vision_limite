@@ -1,4 +1,10 @@
-"""LimiteVLForConditionalGeneration: encoder SigLIP2 NaFlex, proiettore pixel shuffle 2x2 + MLP, Limite invariato.
+"""LimiteVLForConditionalGeneration: encoder SigLIP2 NaFlex o Kanana-2 (tiny, medium), proiettore pixel shuffle 2x2 + MLP,
+Limite invariato.
+
+Ordine delle patch (PATCH_ORDER): SigLIP2 le riceve e le restituisce riga per riga, e il proiettore le raggruppa nei
+blocchi 2x2; Kanana-2 le riceve e le restituisce già per blocchi 2x2 (processing.image_to_patches(order="blocks"), come il
+suo processore), e il proiettore concatena 4 patch consecutive senza riordinarle. Tiny e medium usano lo stesso codice
+(kanana_code) e lo stesso percorso.
 
 Il decoder è il LimiteForCausalLM originale (copia verificata, limite_code.py), senza modifiche al
 suo forward: LimiteModel rifiuta inputs_embeds perché i value embeddings sono un secondo lookup per
@@ -26,20 +32,39 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from . import limite_code
-from .processing import IMAGE_PAD_ID, MERGE, VISION_END_ID, VISION_START_ID
+from .processing import IMAGE_PAD_ID, MERGE, PATCH_SIZE, VISION_END_ID, VISION_START_ID
 from .train_utils import chunked_ce
 
-# Normalizzazione di SigLIP2 (preprocessor_config.json): rescale 1/255, media e deviazione 0.5.
+# Normalizzazione (preprocessor_config.json), uguale per SigLIP2 e Kanana-2: rescale 1/255, media e deviazione 0.5.
 PIXEL_MEAN = 0.5
 PIXEL_STD = 0.5
 ADAPTER_WEIGHTS = "vl_adapter.safetensors"
 ADAPTER_CONFIG = "vl_config.json"
+# Ordine delle patch in ingresso e in uscita per model_type: del config.json dello snapshot e del config dell'encoder.
+PATCH_ORDER = {"siglip2": "rows", "siglip2_vision_model": "rows", "kanana2_vision_encoder": "blocks"}
+
+
+def vision_model_type(path: str) -> str:
+    """model_type del config.json dello snapshot dell'encoder."""
+    model_type = json.loads((Path(path) / "config.json").read_text()).get("model_type")
+    if model_type not in PATCH_ORDER:
+        raise ValueError(f"{path}: encoder {model_type!r} non supportato ({sorted(PATCH_ORDER)})")
+    return model_type
+
+
+def kanana_patches(pixels: Tensor, temporal: int) -> Tensor:
+    """Patch normalizzate (..., 16·16·3), pixel riga per riga e canali in fondo -> formato del processore di Kanana-2
+    (..., 3·temporal·16·16): canali, poi i fotogrammi (l'immagine ripetuta), poi righe e colonne della patch.
+    Non cambia l'ordine delle patch."""
+    lead = pixels.shape[:-1]
+    x = pixels.reshape(*lead, PATCH_SIZE, PATCH_SIZE, 3).movedim(-1, -3).unsqueeze(-3)
+    return x.expand(*lead, 3, temporal, PATCH_SIZE, PATCH_SIZE).reshape(*lead, 3 * temporal * PATCH_SIZE * PATCH_SIZE)
 
 
 @dataclass
 class VLConfig:
     decoder_path: str  # snapshot di Violetto (o checkpoint del decoder addestrato)
-    vision_path: str  # snapshot di SigLIP2 NaFlex (so400m o base)
+    vision_path: str  # snapshot di SigLIP2 NaFlex (so400m o base) o di Kanana-2 Vision Encoder (tiny o medium)
     projector_hidden: int = 2560
     image_value_embeds: str = "zero"  # "zero" | "token" (ablation: vettore di <|image_pad|>)
     vision_token_rows: bool = True
@@ -57,8 +82,9 @@ class VLOutput:
     past_key_values: object | None = None
 
 
-def load_vision_tower(path: str, dtype: torch.dtype, attn_implementation: str = "sdpa"):
-    """Siglip2VisionModel senza testa di pooling, pesi letti dalle sole chiavi vision_model.* del checkpoint."""
+def load_vision_tower(path: str, dtype: torch.dtype, attn_implementation: str = "sdpa", weights: bool = True):
+    """Siglip2VisionModel senza testa di pooling, pesi letti dalle sole chiavi vision_model.* del checkpoint.
+    weights=False: pesi casuali, per i controlli su CPU che dipendono solo dal codice e dalla configurazione."""
     from safetensors import safe_open
     from transformers import Siglip2Config, Siglip2VisionModel
 
@@ -66,34 +92,71 @@ def load_vision_tower(path: str, dtype: torch.dtype, attn_implementation: str = 
     config.vision_use_head = False
     config._attn_implementation = attn_implementation
     model = Siglip2VisionModel(config)
-    prefix, state = "vision_model.", {}
-    with safe_open(str(Path(path) / "model.safetensors"), framework="pt") as f:
-        for key in f.keys():
-            if key.startswith(prefix) and not key.startswith(prefix + "head."):
-                state[key[len(prefix):]] = f.get_tensor(key)
-    missing, unexpected = model.load_state_dict(state, strict=False)
-    if missing or unexpected:
-        raise RuntimeError(f"encoder visivo: chiavi mancanti {missing[:5]}, inattese {unexpected[:5]}")
+    if weights:
+        prefix, state = "vision_model.", {}
+        with safe_open(str(Path(path) / "model.safetensors"), framework="pt") as f:
+            for key in f.keys():
+                if key.startswith(prefix) and not key.startswith(prefix + "head."):
+                    state[key[len(prefix):]] = f.get_tensor(key)
+        missing, unexpected = model.load_state_dict(state, strict=False)
+        if missing or unexpected:
+            raise RuntimeError(f"encoder visivo: chiavi mancanti {missing[:5]}, inattese {unexpected[:5]}")
+    return model.to(dtype).eval()
+
+
+def load_kanana_vision(path: str, dtype: torch.dtype, attn_implementation: str = "sdpa", weights: bool = True):
+    """Kanana2VisionEncoder (tiny o medium) dal codice verificato dello snapshot (kanana_code, niente
+    trust_remote_code); pesi da model.safetensors con tutte e sole le chiavi del modello. Senza norm finale: secondo il
+    codice di Kanana la applica il merger a valle. weights=False: pesi casuali, come in load_vision_tower."""
+    from . import kanana_code
+
+    modeling = kanana_code.load(path)
+    pre = kanana_code.preprocessor_config(path)
+    if (pre["patch_size"], pre["merge_size"], pre["image_mean"], pre["image_std"]) != (
+            PATCH_SIZE, MERGE, [PIXEL_MEAN] * 3, [PIXEL_STD] * 3):
+        raise ValueError(f"{path}: preprocessor_config.json diverso da patch {PATCH_SIZE}, blocchi {MERGE}, media e "
+                         f"deviazione {PIXEL_MEAN}")
+    config = modeling.Kanana2VisionEncoderConfig.from_pretrained(path, local_files_only=True)
+    config._attn_implementation = attn_implementation
+    model = modeling.Kanana2VisionEncoder(config)
+    if weights:
+        from safetensors.torch import load_file
+
+        missing, unexpected = model.load_state_dict(load_file(str(Path(path) / "model.safetensors")), strict=False)
+        if missing or unexpected:
+            raise RuntimeError(f"encoder Kanana-2: chiavi mancanti {missing[:5]}, inattese {unexpected[:5]}")
     return model.to(dtype).eval()
 
 
 class PixelShuffleProjector(nn.Module):
-    """Pixel shuffle 2x2 (1152 -> 4608) per immagine, poi MLP 4608 -> 2560 -> 1280 con GELU."""
+    """Pixel shuffle 2x2 (C -> 4C) per immagine, poi MLP 4C -> hidden -> 1280 con GELU: 4608 in ingresso per SigLIP2
+    so400m, 3072 per Kanana-2 medium, 2048 per tiny.
 
-    def __init__(self, vision_dim: int, text_dim: int, hidden: int, merge: int = MERGE):
+    `order` è l'ordine delle patch nelle feature dell'encoder. "rows" (SigLIP2): riga per riga, raggruppate qui nei
+    blocchi m x m. "blocks" (Kanana-2): già per blocchi, m·m patch consecutive per blocco, che qui si concatenano
+    senza riordinarle. Raggruppare come "rows" feature già per blocchi mescola regioni lontane della figura e lascia
+    giuste tutte le forme dei tensori."""
+
+    def __init__(self, vision_dim: int, text_dim: int, hidden: int, merge: int = MERGE, order: str = "rows"):
         super().__init__()
+        if order not in ("rows", "blocks"):
+            raise ValueError(f"order={order!r}")
         self.merge = merge
+        self.order = order
         self.fc1 = nn.Linear(vision_dim * merge * merge, hidden)
         self.fc2 = nn.Linear(hidden, text_dim)
 
     def shuffle(self, features: Tensor, spatial_shapes: Tensor) -> Tensor:
-        """(N, P, C) con padding -> (token totali, C·m·m), token riga per riga, immagini in ordine."""
+        """(N, P, C) con padding -> (token totali, C·m·m): token riga per riga sulla griglia dei blocchi, immagini in
+        ordine; ogni token concatena le patch del suo blocco riga per riga."""
         m, out = self.merge, []
         for i, (rows, cols) in enumerate(spatial_shapes.tolist()):
             if rows % m or cols % m:
                 raise ValueError(f"immagine {i}: griglia {rows}x{cols} non divisibile per {m}")
-            x = features[i, : rows * cols].view(rows // m, m, cols // m, m, -1)
-            out.append(x.permute(0, 2, 1, 3, 4).reshape((rows // m) * (cols // m), -1))
+            x = features[i, : rows * cols]
+            if self.order == "rows":
+                x = x.view(rows // m, m, cols // m, m, -1).permute(0, 2, 1, 3, 4)
+            out.append(x.reshape((rows // m) * (cols // m), -1))
         return torch.cat(out)
 
     def forward(self, features: Tensor, spatial_shapes: Tensor) -> Tensor:
@@ -111,8 +174,9 @@ class LimiteVLForConditionalGeneration(nn.Module):
         self.config = config
         self.language_model = language_model
         self.vision = vision
+        self.patch_order = PATCH_ORDER[vision.config.model_type]  # anche per processing.LimiteVLProcessor
         self.projector = PixelShuffleProjector(int(vision.config.hidden_size), int(language_model.config.hidden_size),
-                                               config.projector_hidden)
+                                               config.projector_hidden, order=self.patch_order)
         embed = language_model.get_input_embeddings()
         if config.vision_token_rows:
             rows = embed.weight.detach()[[VISION_START_ID, VISION_END_ID]].float().clone()
@@ -132,7 +196,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
         language_model = modeling.LimiteForCausalLM.from_pretrained(
             config.decoder_path, local_files_only=True, dtype=dtype, attn_implementation=attn_implementation)
         vision_dtype = torch.bfloat16 if config.vision_precision == "bf16" else torch.float32
-        model = cls(config, language_model, load_vision_tower(config.vision_path, vision_dtype))
+        load = load_kanana_vision if PATCH_ORDER[vision_model_type(config.vision_path)] == "blocks" else load_vision_tower
+        model = cls(config, language_model, load(config.vision_path, vision_dtype))
         if adapter_dir:
             model.load_adapter(adapter_dir)
         return model.to(device)
@@ -195,9 +260,10 @@ class LimiteVLForConditionalGeneration(nn.Module):
         max_group_patches patch per gruppo contando il padding), invece che tutte allineate alla più lunga
         del batch: con formule da poche decine di patch e diagrammi da 2304 nello stesso micro-batch il
         padding sarebbe quasi tutto il lavoro. Con la maschera ogni immagine è indipendente dalle altre,
-        quindi il risultato non cambia; None = un solo gruppo.
+        quindi il risultato non cambia; None = un solo gruppo. Le patch arrivano nell'ordine dell'encoder
+        (self.patch_order) e ogni embedding corrisponde a un blocco 2x2, riga per riga sulla griglia dei blocchi.
         """
-        dtype = self.vision.embeddings.patch_embedding.weight.dtype
+        dtype = next(self.vision.parameters()).dtype
         frozen = not any(p.requires_grad for p in self.vision.parameters())
         lengths = pixel_attention_mask.sum(dim=1).tolist()
         order = sorted(range(len(lengths)), key=lambda i: lengths[i])
@@ -227,9 +293,14 @@ class LimiteVLForConditionalGeneration(nn.Module):
                 pixels = (pixels / 255.0 - PIXEL_MEAN) / PIXEL_STD
             shapes = spatial_shapes[index]
             with torch.no_grad() if frozen else nullcontext():
-                features = self.vision(pixel_values=pixels.to(dtype),
-                                       pixel_attention_mask=pixel_attention_mask[index, :longest],
-                                       spatial_shapes=shapes).last_hidden_state
+                if self.patch_order == "blocks":  # Kanana-2: formato del suo processore, griglie (1, righe, colonne)
+                    thw = torch.cat([torch.ones_like(shapes[:, :1]), shapes], dim=1)
+                    features = self.vision(pixel_values=kanana_patches(pixels, self.vision.config.temporal_patch_size)
+                                           .to(dtype), grid_thw=thw).last_hidden_state
+                else:
+                    features = self.vision(pixel_values=pixels.to(dtype),
+                                           pixel_attention_mask=pixel_attention_mask[index, :longest],
+                                           spatial_shapes=shapes).last_hidden_state
             tokens = [(r // self.projector.merge) * (c // self.projector.merge) for r, c in shapes.tolist()]
             for i, piece in zip(group, self.projector(features, shapes).split(tokens)):
                 pieces[i] = piece
