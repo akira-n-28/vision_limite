@@ -1,20 +1,28 @@
-# Scheda del primo pilota: coordinate e intersezioni visibili
+# Scheda del primo pilota: tre encoder preaddestrati su coordinate e intersezioni visibili
 
-**Stato:** proposta documentale del 2026-11-28, da approvare. Nessun job eseguito e nessun dato generato. Segue
-l'indirizzo della tesi del 28 novembre in testa alla [pipeline](../PIPELINE_ADDESTRAMENTO_LIMITE_VL.md). Le fonti sono
-`src/limite_vl/synth.py`, `src/limite_vl/synth_check.py`, [S2](specs/S2_AMMISSIONE_PRIME_FAMIGLIE.md) §§1-2.14 e §5 e
-i rapporti dei job citati. I valori non ancora misurati sono indicati come tali.
+**Stato:** proposta del 2026-11-30, da approvare. Nessun training eseguito. Aggiorna la versione del 2026-11-28 (`9888c9e`,
+branch `claude/pilota-1`), che prevedeva un piccolo encoder a pesi casuali. Le fonti sono `src/limite_vl/synth.py`,
+`synth_check.py` e `pilota1.py`, [S2](specs/S2_AMMISSIONE_PRIME_FAMIGLIE.md), l'insieme di sviluppo del job 31850, la
+revisione cieca di Davide del 2026-11-30 e la verifica su CPU degli ingressi del job 31876. I valori non ancora misurati
+sono indicati come tali.
+
+**Decisione di Davide del 2026-11-30.** Il primo pilota confronta tre encoder preaddestrati con lo stesso Violetto e rinvia
+l'encoder da zero. La decisione supera le indicazioni precedenti sull'encoder da zero e sul confronto col ViT di Qwen,
+compresa la riga «F1 · Apprendimento visivo da zero» dell'indirizzo della tesi del 28 novembre. Quell'indirizzo sta in
+testa alla pipeline sul branch `claude/pilota-1` (`e512796`) e va allineato quando si uniscono i branch. Tesi, codice e
+pesi sono destinati alla pubblicazione. La scelta dei tre candidati autorizza il confronto sperimentale, mentre i pesi da
+pubblicare si scelgono dopo (§2.2).
 
 ## 1. Perimetro
 
-È il primo esperimento di F1: un piccolo encoder a pesi casuali e un proiettore semplice, addestrati insieme, con
-Violetto congelato. Il pilota usa solo sintetici propri, su tre compiti percettivi con risposta verificabile. Gli altri
-compiti dei sintetici, MAVIS e UniMER restano fuori finché non si decide il mix.
+È il primo esperimento di F1, con lo stesso Violetto (`b1f3d572`) congelato e tre encoder preaddestrati e congelati, ciascuno
+con un proiettore nuovo (§8). Il pilota usa solo sintetici propri, su tre compiti percettivi con risposta aperta
+verificabile. Gli altri compiti dei sintetici, MAVIS e UniMER restano fuori finché non si decide il mix.
 
 | | `coord/quadrant` | `coord/coords` | `function/intersections` |
 | --- | --- | --- | --- |
 | Domanda | `In which quadrant is point L?` | `What are the coordinates of point L?` | `How many times do the graphs of f and g intersect in the figure?` |
-| Risposta | `first`, `second`, `third`, `fourth` | `(x, y)`, interi | `0`, `1`, `2` |
+| Risposta aperta | `first`, `second`, `third`, `fourth` | `(x, y)`, interi | `0`, `1`, `2` |
 | Scena | R ∈ {5, 6, 8}; da 2 a 5 punti etichettati, a distanza ≥ 2 dagli assi e fra loro | solo scene con tacche (60%); numeri a ogni unità (R ≤ 6) o ogni 2 (R = 8); da v4 la tacca −1 non ha numero | due grafici (metà delle scene function), R = 6. Rette: a ∈ {±0,5, ±1, ±2}, b ∈ {±1..±4}. Parabole: a ∈ {±0,25, ±0,5, ±1}, h ∈ {−3..3}, k ∈ {±1..±4}; \|f(0)\| ∈ [1, 5,5] |
 | Tratto che conta | tutto il piano disegnato | la tacca sotto il punto | x ∈ [−7, 7] e \|y\| ≤ 7 (`visible_bound` = R + 1) |
 | Domanda omessa | mai: i punti stanno a ≥ 2 dagli assi | senza tacche | intersezione a meno di 0,4 dal bordo del tratto, tangenza, radici a meno di 0,6, rette parallele, grafici a meno di 0,3 senza incrociarsi |
@@ -24,55 +32,181 @@ Coord è uguale in v4 e v5. Per le intersezioni v5 cambia solo i nomi dei grafic
 retta, quando la retta c'è, può finire su una coordinata dispari con R = 8: lì il numero manca e il valore si legge
 contando le tacche.
 
-## 2. Controlli del gold
+## 2. Encoder, codice e licenze
+
+### 2.1 I tre encoder
+
+| | SigLIP2 so400m NaFlex | Kanana-2 medium | Kanana-2 tiny |
+| --- | --- | --- | --- |
+| Ruolo | riferimento, già integrato nel codice | confronto a dimensione simile | confronto per efficienza |
+| Repository e revisione | `google/siglip2-so400m-patch16-naflex` `cc24074f` | `kakaocorp/kanana-2-vision-encoder-medium` `f97bf1d1` | `kakaocorp/kanana-2-vision-encoder-tiny` `df5f3b77` |
+| Parametri della torre visiva | 412,6 M, senza testa | 426,9 M | 98,7 M |
+| Larghezza delle feature, strati | 1152, 27 | 768, 28 | 512, 18 |
+| Patch | 16 px | 16 px, l'immagine ripetuta su 2 fotogrammi | come medium |
+| Posizioni, attenzione | apprese su 16×16 e interpolate; attenzione piena | apprese su 48×48 e interpolate, RoPE 2D; strati ad attenzione piena e a finestra di 1024 token | come medium |
+| Ordine delle patch in ingresso e in uscita | riga per riga | per blocchi 2×2 | per blocchi 2×2 |
+| Norm finale nell'encoder | sì (`post_layernorm`) | no: secondo il codice la applica il merger a valle | no |
+| Ingresso del proiettore dopo il 2×2 | 4608 | 3072 | 2048 |
+| Codice | transformers 5.6.2 | file dello snapshot importati solo con gli SHA-256 fissati (`kanana_code`), senza `trust_remote_code` | gli stessi file di medium |
+| Nel progetto | configurazione e pesi dal 2026-10-07 | codice, configurazioni, LICENSE e README (gruppo `pilota1-encoder`); pesi da scaricare, 0,85 GB | come medium; pesi 0,20 GB |
+| Licenza | Apache-2.0 | Kanana Open License Agreement | la stessa |
+
+Il codice di Kanana-2 funziona con l'ambiente adottato, `venvs/build-31843` con transformers 5.6.2: costruzione dalla
+configurazione e forward su CPU nel job 31876. Le chiavi dei pesi, lette dall'intestazione di `model.safetensors`,
+coincidono coi nomi dei moduli: 339 tensori bf16 per medium e 219 per tiny, senza norm finale.
+
+### 2.2 Licenza di Kanana
+
+I due repository hanno lo stesso `LICENSE` (Kanana Open License Agreement, sha256 `80745468…`). Ne riporto le condizioni
+pertinenti, senza trarne una conclusione giuridica.
+- **Uso e modifiche** (§2.1-2.2): licenza non esclusiva e gratuita per usare, riprodurre, distribuire, creare derivati e
+  modificare. L'uso deve rispettare le leggi e le Guidelines For Responsible AI di Kakao, che l'accordo incorpora. Le
+  Guidelines non stanno nello snapshot e vanno lette prima di pubblicare.
+- **Ridistribuzione** (§3.1(i)-(iv)): chi distribuisce Kanana o un derivato deve riportare l'obbligo di §2.2 negli accordi
+  d'uso, consegnare una copia dell'accordo e segnare i file modificati. Deve anche aggiungere un file «Notice» con il
+  testo «Kanana is licensed in accordance with the Kanana Open License Agreement. Copyright © KAKAO Corp. All Rights
+  Reserved.».
+- **Nome del modello distribuito** (§3.1(v)): «Powered by Kanana» va mostrato in modo riconoscibile nella documentazione e
+  nelle pagine collegate. Chi usa materiali Kanana o i loro output per creare, addestrare, migliorare o potenziare altri
+  modelli e li distribuisce deve mettere «Kanana» come prefisso del nome di quei modelli. La clausola vale per i pesi
+  pubblicati che derivano da un encoder Kanana o dalle sue feature, non per quelli col solo SigLIP2.
+- **Usi commerciali** (§4): servono licenze separate per offrire l'accesso via API o cloud, per le integrazioni o le
+  installazioni presso terzi e per l'uso su dispositivo.
+- **Pesi** (§9.4): non si estraggono, copiano, distribuiscono o modificano, né si usano per addestrare nuovi modelli, se
+  non nei modi previsti dall'accordo.
+- **Legge e foro** (§11): diritto coreano, arbitrato a Seoul.
+
+Nel repository non entra nessun file di Kanana: il codice resta nella cache HF e `kanana_code` lo verifica. La scelta dei
+pesi da pubblicare, e quindi del loro nome, segue il confronto.
+
+## 3. Controlli del gold
 
 | Controllo | `quadrant` | `coords` | `intersections` |
 | --- | --- | --- | --- |
 | Risposta del generatore | segni di x e y della specifica | coordinate della specifica | radici di f − g nel quadrato visibile (`_intersections`) |
 | Verifica indipendente sul layout (`synth_check`) | segni dal marcatore disegnato, scarto minimo `SIDE` = 0,5 | valore alla tacca sotto il centro del marcatore: il numero centrato sulla tacca, oppure le tacche vicine numerate su una scala lineare (`axis_value`). Deve coincidere col punto | radici che cadono in un tratto disegnato di entrambi i grafici, con `EDGE` = 0,4, `CLOSE_ROOTS` = 0,6, `TANGENT` = 0,25 e il passo di campionamento (`visible_intersections`) |
-| Secondo calcolo | — | — | cambi di segno sulle spezzate: coincide su 10.000 scene, 4.449 domande (job 30448) |
-| Collaudi in `tests/test_synth.py` | `test_rendered_checks`: su 40 scene per famiglia nessuna risposta alterata risulta ok | `test_coords_from_ticks`, con positivi, negativi e risposta alterata; `test_origin_labels_v4` | `test_intersections`: `audit-68`, `synth-0049798`, casi costruiti, buchi del disegno |
+| Secondo calcolo | centro in pixel del marcatore rispetto all'origine in pixel (`pilota1.quadrant_from_pixels`) | tacche e numeri disegnati sotto il centro in pixel del marcatore | incroci delle spezzate disegnate da matplotlib; coincide su 10.000 scene, 4.449 domande (job 30448) |
+| Collaudi in `tests/test_synth.py` e `tests/test_pilota1.py` | `test_rendered_checks`: su 40 scene per famiglia nessuna risposta alterata risulta ok; quadrante dai pixel su un layout costruito | `test_coords_from_ticks`, con positivi, negativi e risposta alterata; `test_origin_labels_v4` | `test_intersections`: `audit-68`, `synth-0049798`, casi costruiti, buchi del disegno; spezzate costruite |
 | Esito sui dati v4 | tutte le QA ok sui 60.900 record degli shard, col digest del PNG nel layout (job 30448-30449) | idem. Sulle 20.000 scene in memoria del job 30418 le 58 coordinate senza numero si leggono dalle tacche | idem; in v3 il tipo era escluso per 37 target errati (S2 §2.1) |
-| Revisione umana di `campione-2` (S2 §2.13) | fra 75 QA coord a caso, di tutti i tipi | 8 casi letti contando le tacche; una prima risposta (5, −5) per (−5, 5), poi corretta dal revisore | 75 QA function a caso e 26 casi mirati: 8 vicini al bordo, 8 grafici vicini, 10 della regola v4 |
+| Insieme di sviluppo (job 31850, 10 coppie per compito) | checker e secondo calcolo 20/20 | 20/20, tutte lette dal numero sulla tacca | 20/20 |
+| Revisione cieca di Davide sui 60 PNG nativi | 19/20 alla consegna, 20/20 dopo il riesame | 18/20, poi 20/20 | 18/20, poi 20/20 |
+
+Nella consegna cieca i disaccordi sono stati cinque: un quadrante dato con le coordinate del punto, due coordinate in
+ordine inverso, un conteggio che includeva un incrocio fuori dal tratto disegnato e uno che mancava l'incrocio vicino al
+vertice di una parabola. Il riesame ha confermato i gold. Prima del confronto fra modelli vanno fissati due criteri: l'ordine `(x, y)` e,
+per le intersezioni, il conteggio sul solo tratto disegnato (§7.4).
 
 Limiti (S2 §§2.6, 2.10, 2.13):
 - **Checker.** Approva le risposte sul layout e non legge i pixel.
 - **Intersezioni.** Prendono le formule dalla specifica, quindi l'indipendenza è parziale. Il conteggio sulle spezzate
   usa le stesse formule.
-- **Revisione.** È di un solo revisore, su un campione, e non dà una stima: C8 non è applicato.
+- **Revisione.** È di un solo revisore, su 60 scene di sviluppo, e non dà una stima: C8 non è applicato.
 - **Stato.** Nessun record è `gold_verificato`. I tre tipi sono `ammessi` in candidato-3 e S2 è ancora una bozza.
 
-Proposta per il checker del pilota: ricalcolare il segno di `quadrant` dal centro in pixel del marcatore rispetto
-all'origine in pixel (`transform` del layout), invece che dai dati del marcatore.
+## 4. Ingressi dei tre encoder e leggibilità (job 31876)
 
-## 3. Leggibilità
+### 4.1 Politiche e processori
 
-**Verificato, sul layout e alla risoluzione nativa:**
-- immagini da 448 a 640 px per lato; il processor della baseline SigLIP2 lascia invariate tutte le 49 dimensioni
-  (job 30449);
-- testi dentro l'immagine e alti almeno 10 px, soglia ancora proposta. Il testo più basso del candidato misura 11,1 px
-  (S2 §2.10);
-- nessun testo sovrapposto a un altro testo o a un marcatore. Le 67 scene in quarantena per testi sovrapposti (65 coord,
-  2 function) sono state riviste e riammesse. La regola vale per quelle 67, non per dati nuovi.
+Le due politiche valgono per tutti e tre gli encoder.
+- **Nativa:** l'immagine com'è. Le 60 scene hanno lati multipli di 32, da 448 a 640 px, e il budget di patch è quello
+  esatto dell'immagine.
+- **448:** il lato lungo passa a 448 px con le proporzioni, col bicubico di Pillow e senza mai ingrandire. Poi si
+  aggiunge bianco a destra e in basso fino al multiplo di 32 successivo, al più 30 px. La figura resta intera.
 
-**Non verificato:**
-- la lettura dei pixel;
-- un grafico che attraversa un numero di tacca (job 30400) o il nome dell'altro grafico: per le sovrapposizioni il checker
-  guarda solo testi e marcatori;
-- le vicinanze ambigue senza sovrapposizione, come "R8" (S2 §2.5);
-- l'immagine all'ingresso dell'encoder del pilota.
+Il percorso del progetto è `processing.image_to_patches` con l'ordine dell'encoder e, per Kanana, `modeling.kanana_patches`.
+- **Nessun ridimensionamento né padding dei processori**, con entrambe le politiche e per tutti e tre gli encoder. I pixel
+  ricostruiti dalle patch sono quelli dell'immagine data al processore in 120 casi su 120, e le griglie coincidono.
+- **Processori ufficiali.** Il percorso del progetto coincide entro 5,9·10⁻⁸ sui valori normalizzati con
+  `Siglip2ImageProcessor`, con `max_num_patches` uguale alle patch dell'immagine, e con `Kanana2VisionEncoderImageProcessor`.
+- **Tiny e medium ricevono ingressi identici.** Hanno gli stessi `preprocessor_config.json` e `image_processing_kanana2_ve.py`,
+  e il processore non legge `config.json`. I tensori dei due processori sono identici su 120 immagini su 120, quindi la
+  colonna «Kanana-2» vale per entrambi.
+- **Configurazione fissata di SigLIP2.** Con il `max_num_patches` 256 del suo `preprocessor_config.json` il processore
+  ufficiale ridurrebbe le scene native a 56-64 token. Il progetto passa sempre il budget esatto.
+- **Perché il bianco a 448.** Con le dimensioni proporzionali senza bianco, il processore di Kanana ridimensionerebbe di
+  nuovo 50 immagini su 60 al multiplo di 32 più vicino, deformandole fino al 4,1%. Il percorso SigLIP2 le porterebbe
+  invece al multiplo superiore, e gli encoder vedrebbero pixel diversi.
 
-**Conseguenza.** La leggibilità va ricalcolata sull'immagine che vede il modello del pilota. Con la soglia di 10 px, i
-testi più bassi tollerano una riduzione di al più il 10%. Se il pilota riduce le immagini, conviene ridisegnare le scene
-alla dimensione d'ingresso e ripetere il checker: le invarianti in pixel valgono solo per il layout disegnato.
-L'alternativa è tenere la risoluzione nativa. Da controllare alla risoluzione scelta:
-- **`quadrant`:** marcatore, lettera e assi; associazione univoca fra lettera e punto;
-- **`coords`:** tacche, che sporgono di 2,5-4,0 px per lato con R = 8 (S2 §2.5), numeri e allineamento del marcatore
-  alla tacca. Il sottogruppo letto contando le tacche si riporta a parte;
-- **`intersections`:** i due tratti, spessi 1,0-2,2 pt (1,4-3,1 px nativi) e tutti e due neri quando lo spessore è sotto
-  1,5 pt. Gli incroci devono restare lontani dal bordo: 0,4 unità sono 12-17 px nativi.
+### 4.2 Griglie e token
 
-## 4. Risorse grafiche e termini da verificare
+| | Nativa | 448 |
+| --- | --- | --- |
+| Dimensioni date ai processori | come l'originale, 448-640 px per lato | da 352×448 a 448×448; lato corto scalato 330-448 px, scala 0,70-1 |
+| Bianco aggiunto | nessuno | in 50 immagini su 60, fino a 30 px; 4,2% dell'area in media |
+| Griglia di patch | da 28 a 40 per lato | da 22 a 28 per lato |
+| Patch nell'encoder | 784-1600; 42 immagini su 60 oltre 1024 | 616-784 |
+| Token visivi dopo il 2×2 | 196-400, media 286,1 | 154-196, media 180,6 |
+| Media per compito: quadrant, coords, intersections | 301,8; 266,4; 290,0 | 182,0; 179,2; 180,6 |
+| Totale sulle 60 scene | 17.164 | 10.836, cioè 0,631 della nativa |
+
+Per ogni immagine dimensioni, passi, griglia e token sono in `ingressi.tsv` del job 31876. Le due varianti di ogni coppia
+hanno la stessa dimensione e quindi gli stessi token.
+
+### 4.3 Leggibilità sui pixel trasformati
+
+I ritagli sono i pixel ricostruiti dalle patch che riceve l'encoder, affiancati a scala 1:1. Le misure vengono dal layout
+ridisegnato, che ha gli stessi pixel dei PNG del job 31850.
+
+| Caso | Nativa | 448 |
+| --- | --- | --- |
+| Coordinate negative, `coords-01-b`, G(−4, −6), scala 0,82 | numeri alti 12,5 px, meno netto | 10,3 px, meno ancora leggibile ma più sottile e chiaro |
+| Associazione fra punto e lettera, `quadrant-02-b`, dove la lettera chiesta è più vicina a un altro elemento | R a 12,0 px dal suo punto, l'elemento più vicino a 23,4 px | 9,9 e 19,3 px: la geometria relativa non cambia e l'associazione resta univoca |
+| Tacche piccole, `coords-08-a`, E(−8, 6), R = 8, scala 0,74 | tacca lunga 5,6 px in tutto, «−8» alto 12,5 px | tacca di 4,1 px, circa 2 per lato; «−8» di 9,2 px col meno grigio chiaro, letto a fatica |
+| Quasi contatto, `intersections-08-b`, risposta 0, scala 0,82 | centri dei tratti a 5,3 px, bianco pieno fra i due | centri a 4,4 px; il bianco resta, contrasto 0,98 contro 1,00 |
+| Incrocio a 12,5°, `intersections-03-b`, scala 0,70 | i due tratti sembrano uno solo per 26 px | per 31 px, misurati in pixel nativi; l'incrocio si vede ancora perché le curve hanno colori diversi; i numeri delle tacche, come −4, −5 e −6 accanto, scendono da 12,4 a 8,7 px |
+
+Su tutte le scene, a 448:
+- il testo più basso scende da 11,1 a 8,2 px, e 10 immagini su 60 vanno sotto la soglia proposta di 10 px: 4 quadrant,
+  4 coords e 2 intersections;
+- in coords le tacche più corte scendono da 5,6 a 4,1 px, e 4 immagini su 20 hanno tacche sotto 5 px;
+- le distanze fra lettere e punti scalano tutte insieme. La lettera dista dal suo punto al più 12,0 px nativi, 9,9 a 448;
+  dal punto o dalla lettera più vicini almeno 23,4 px, 19,3 a 448.
+
+Le 77 sovrapposizioni delle 67 scene riammesse restano casi giudicati leggibili alla risoluzione nativa. Sono 73 fra la
+lettera di un punto e il numero di una tacca, 2 fra la `O` dell'origine e una lettera e 2 fra il nome `g` e la tacca −3
+(S2). A 448 non sono state riesaminate.
+
+Limite: nei due casi di intersezione le curve hanno colori diversi. In 5 coppie su 10 dell'insieme di sviluppo le due
+curve sono entrambe nere, e lì quasi contatti e incroci stretti a 448 non sono stati misurati.
+
+### 4.4 Raccomandazione: risoluzione nativa
+
+La nativa conserva le invarianti verificate sul layout, cioè testo ≥ 11,1 px, tacche ≥ 5,6 px e segni meno pieni. Sono le
+stesse immagini lette da Davide nella revisione cieca. A 448 si perdono proprio i dettagli da cui dipende `coords`, il meno
+dei numeri negativi e le tacche di R = 8, mentre quadranti e intersezioni restano leggibili. Il costo è di 286 token in
+media per immagine contro 181, cioè 1,58 volte, con un massimo di 400 sotto il tetto di 768 del processore. Immagine,
+domanda e risposta stanno nella finestra locale di 1024 token di Violetto.
+
+Va tenuto presente che alla nativa SigLIP2 riceve più di 1024 patch in 42 immagini su 60. È oltre la lunghezza delle
+sequenze del suo addestramento NaFlex (articolo di SigLIP 2), mentre Kanana-2 è previsto fino a 1.638.400 pixel. Le
+accuratezze si riportano quindi anche separate per immagini fino a 1024 patch e oltre. Se Davide preferisce restare entro
+1024 patch per tutti, serve un terzo punto da misurare, per esempio un lato lungo di 512 px, non provato qui.
+
+## 5. Ordine delle patch fino al proiettore (job 31876)
+
+SigLIP2 riceve e restituisce le patch riga per riga, Kanana-2 per blocchi 2×2, come il suo processore e le sue tabelle di
+posizione. Il proiettore del progetto raggruppava sempre come se le patch arrivassero per righe. Con le feature di Kanana
+avrebbe formato token con patch lontane, lasciando giuste tutte le forme dei tensori. La modifica è minima e comune ai due
+Kanana (commit `3b52d7f`):
+- `PATCH_ORDER` per tipo di encoder;
+- `image_to_patches` e `LimiteVLProcessor` con l'ordine dell'encoder;
+- `PixelShuffleProjector`, che per l'ordine «blocks» concatena 4 patch consecutive senza riordinarle;
+- `load_kanana_vision` e `kanana_patches` per il formato d'ingresso di Kanana.
+
+Verifiche, tutte superate:
+- **Patch numerate.** Su griglie 22×30, 20×28 e 12×20, con tre immagini nello stesso batch e 1 o 3 gruppi di lunghezza, i
+  365 token che escono da `encode_images` portano i 4 numeri attesi dal blocco 2×2, riga per riga, in entrambi gli ordini.
+- **Tabelle di posizione.** Le coordinate RoPE di Kanana (`image_position_tables`) coincidono con quelle delle patch del
+  processore, e le posizioni ridimensionate di SigLIP2 seguono la griglia riga per riga.
+- **Perturbazione di 8 patch** con i tre encoder veri a pesi casuali. Cambia di più la posizione della patch nell'encoder
+  e, dopo il proiettore, il token del suo blocco. Il rapporto fra il primo e il secondo token è almeno 3,1 per SigLIP2,
+  10,7 per medium e 6,3 per tiny.
+- **Ricostruzione** di `intersections-03-b` dai token del proiettore: identica per SigLIP2 e per Kanana.
+- **Controlli negativi.** Con l'ordine sbagliato tutti i 365 token sono errati, e nello stesso token finiscono patch
+  distanti fino a 29 posizioni della griglia (feature di SigLIP2) o 17 (feature di Kanana). La perturbazione finisce nel token sbagliato previsto in 6 prove informative su 6, e la scena
+  ricostruita è rimescolata con le stesse forme dei tensori.
+
+## 6. Risorse grafiche e termini
 
 Le risorse sono le stesse per i tre compiti e cambia solo che cosa si disegna:
 - **disegno:** matplotlib, backend Agg, PNG scritto con Pillow, campioni dei grafici con numpy;
@@ -80,171 +214,189 @@ Le risorse sono le stesse per i tre compiti e cambia solo che cosa si disegna:
 - **specifiche e semi:** libreria standard (`random`, `hashlib`);
 - nessuna immagine esterna e nessun template.
 
-Versioni nel lock dell'ambiente adottato (`env/uv.lock`): matplotlib 3.11.2, Pillow 12.3.0, numpy 2.3.5, fonttools
-4.66.1. Dopo il ripristino vanno confermate con `outputs/env/freeze-29382.txt`.
-
 | Compito | Elementi disegnati |
 | --- | --- |
 | `quadrant` | assi con frecce, marcatori `o`, lettere dei punti (dritte), `O`, `x` e `y` in corsivo; eventuali tacche, numeri e retta |
 | `coords` | come `quadrant`, più tacche e numeri con il segno meno ASCII |
 | `intersections` | assi ed eventuali tacche e numeri, due curve (nero e `#1f4e9c` da 1,5 pt), nomi dei grafici in corsivo |
 
-Non è registrato quali file di font risolva matplotlib per "DejaVu Sans" e "DejaVu Serif". Possono essere le copie del
-wheel (`mpl-data/fonts/ttf`) o quelle di sistema del nodo. La differenza conta per le licenze e per riottenere gli
-stessi pixel nel nuovo account. Nel job di generazione vanno registrati percorso e sha256 dei quattro file usati (Sans,
-Sans Oblique, Serif, Serif Italic), oppure i file vanno fissati nel generatore.
+**Condizioni effettive (job 31850).** Il backend Agg ha caricato i quattro file DejaVu del wheel di matplotlib di
+`venvs/build-31843` (`mpl-data/fonts/ttf`), non le copie di sistema del nodo: `DejaVuSans.ttf` (`3fdf69ca…`),
+`DejaVuSans-Oblique.ttf` (`ccdf74b3…`), `DejaVuSerif.ttf` (`10724495…`) e `DejaVuSerif-Italic.ttf` (`3e7994fb…`). Accanto
+ai font c'è la licenza `LICENSE_DEJAVU` (`d75938de…`); è registrata anche quella di matplotlib (`822e8e52…`). L'ambiente è
+Python 3.12.3, matplotlib 3.11.2, numpy 2.3.5, Pillow 12.3.0, fonttools 4.66.1 e FreeType 2.14.3. Nel job 31876 le 60 scene
+si ridisegnano dalla specifica con gli stessi byte.
 
 | Risorsa | Tesi (figure d'esempio) | Codice pubblicato | Pesi pubblicati |
 | --- | --- | --- | --- |
 | Font DejaVu (licenza derivata da Bitstream Vera e Arev; modifiche di DejaVu di pubblico dominio) | confermare sul testo distribuito che le condizioni riguardano copie e modifiche dei file di font e non le immagini prodotte. Con figure raster (PNG) nessun font si incorpora; con PDF o SVG si incorpora un sottoinsieme, e va conservato l'avviso | nessun file di font nel repository, da controllare | confermare che nessuna condizione si estende alle immagini di training o al modello |
 | matplotlib e le librerie che incorpora nel wheel (per esempio FreeType e Agg) | licenza Matplotlib, di tipo PSF: da confermare l'assenza di condizioni sulle figure prodotte | il codice importa la libreria senza ridistribuirla; gli avvisi servono solo se si distribuiscono un ambiente o le wheel | nessuna condizione attesa, da confermare |
 | Pillow (MIT-CMU) e numpy (BSD-3) | come matplotlib | come matplotlib | — |
-| Codice del progetto (`synth.py`, `synth_check.py`, script) | — | nel repository non c'è un file di licenza: va scelta. I due moduli importano solo libreria standard, matplotlib, numpy e Pillow | — |
+| SigLIP2 so400m (Apache-2.0) | citare | il codice lo carica con transformers, senza ridistribuirlo | se i pesi lo contengono: testo della licenza e attribuzione |
+| Kanana-2 medium e tiny (Kanana Open License) | citare; Kakao non rivendica diritti sugli output (§5) | nessun file di Kanana nel repository; il codice li verifica nella cache HF | le condizioni di §2.2, compreso il prefisso «Kanana» nel nome |
+| Codice del progetto (`synth.py`, `synth_check.py`, `pilota1.py`, script) | — | nel repository non c'è un file di licenza: va scelta | — |
 | Violetto, revisione `b1f3d572` | — | — | termini della scheda del modello nello snapshot, per ridistribuire pesi che lo contengono o lo richiedono, tokenizer compreso |
 
 Le immagini e le risposte sono generate dal progetto, quindi non ci sono diritti di terzi su immagini o annotazioni. Il
 corpus non si pubblica: bastano il generatore e le chiavi. Le figure della tesi conviene prenderle dallo stesso
 generatore, in PNG.
 
-## 5. Misura dell'uso dell'immagine
+## 7. Misura dell'uso dell'immagine
 
-### 5.1 Scene riservate e di sviluppo
+### 7.1 Insiemi
 
-Gli insiemi esistenti non bastano:
-- il test ha 253 QA `quadrant`, 134 `coords` e 26 `intersections`;
-- le 300 coppie chiedono `side_x` e `side_y` (coord) e `opens` e `slope` (function), mai i tre compiti del pilota;
-- test e coppie condividono 10 gruppi function;
-- entrambi sono serviti alla valutazione storica di `scripts/f1c_eval.py`.
-
-Proposta:
-1. **Chiavi nuove** con un prefisso proprio, stessa versione del generatore e stessi stili del training. Elenco delle
+L'insieme di sviluppo esiste: job 31850, 10 coppie per compito con chiavi `pilota1-sviluppo-*`, istanze fuori dal corpus
+v4 e sha256 delle istanze nel manifest. Serve alle scelte, non alle stime. Restano da generare le coppie di training e
+l'insieme riservato.
+1. **Chiavi nuove** con un prefisso per insieme, stessa versione del generatore e stessi stili del training. Elenco delle
    chiavi, specifiche e sha256 di PNG e QA si fissano in un manifest prima di ogni training del pilota.
-2. **Istanza per compito,** più larga dello stato esatto di oggi:
-   - coord: R e coordinate dei punti, senza lettere, tacche e stile;
-   - intersezioni: coppia non ordinata di formule, senza nomi, etichette, tacche e stile.
+2. **Separazione per geometria.** Valgono le istanze per compito di `pilota1.instance`: per coord R e coordinate dei punti,
+   per le intersezioni la coppia non ordinata di formule. Una scena è esclusa se la sua istanza compare nel corpus v4,
+   nello sviluppo o in un altro insieme del pilota. Nel job 31850 erano già nel corpus l'11,0% delle scene di base
+   `quadrant`, il 12,3% di `coords` e il 34,2% di `intersections`: per le intersezioni servono più chiavi. Anche il dev di
+   candidato-3 va ricontrollato con questa regola.
+3. **Gruppi indipendenti per le stime.** Le unità sono le coppie e, negli insiemi di QA, una domanda per scena e compito.
+   Per `quadrant` e `coords` il punto si estrae col seme.
+4. **Scene nuove e stili riservati.** Il riservato ha due parti da riportare separate: scene nuove negli stili del
+   training e, se Davide lo approva, uno stile tenuto fuori dal training, per esempio DejaVu Serif con un training in
+   solo DejaVu Sans. Il generatore alterna già le due famiglie.
+5. **Risposte bilanciate:** i quattro quadranti in parti uguali; 0, 1 e 2 intersezioni in parti uguali; per `coords`
+   strati per R e per sottogruppo, numero sulla tacca oppure conteggio delle tacche, col secondo riportato a parte.
+6. **Numerosità proposte:** per compito 300 coppie riservate e 150 di sviluppo, con una semiampiezza al 95% di circa 5,7
+   punti; negli insiemi di QA 600 riservate e 300 di sviluppo, circa 4 punti a un'accuratezza del 50%.
+7. **Uso:** le scelte si fanno sullo sviluppo. Il riservato si valuta una volta per ogni configurazione da riportare, e
+   ogni valutazione si annota nel ledger.
 
-   Una scena riservata o di sviluppo è esclusa se la sua istanza compare nel training o nell'altro insieme. Con un solo
-   grafico gli stati function sono circa 600 (S2 §2.6), e due scene con le stesse formule e tacche diverse oggi non sono
-   legate. Il tasso di collisione va misurato. Anche il dev di candidato-3 va ricontrollato con questa regola.
-3. **Una QA per scena e compito,** così le unità sono indipendenti. Per `quadrant` e `coords` il punto si estrae col
-   seme.
-4. **Risposte bilanciate:**
-   - `quadrant`: i quattro quadranti in parti uguali;
-   - `intersections`: 0, 1 e 2 in parti uguali;
-   - `coords`: strati per R e per sottogruppo, numero sulla tacca oppure conteggio delle tacche, con il secondo
-     riportato a parte.
-5. **Numerosità proposte:**
-   - QA: 600 riservate e 300 di sviluppo per compito, con semiampiezza al 95% di circa 4 punti a un'accuratezza del 50%;
-   - coppie: 300 riservate e 150 di sviluppo per compito, circa 5,7 punti.
-6. **Uso:** le scelte si fanno sul dev. Il riservato si valuta una volta per ogni configurazione da riportare, e ogni
-   valutazione si annota nel ledger.
-7. **Facoltativo, stile non visto:** training con il solo DejaVu Sans e un riservato in DejaVu Serif. Il generatore
-   alterna già le due famiglie.
+### 7.2 Coppie con la stessa domanda e risposte diverse
 
-### 5.2 Confronto solo testo
-
-| Condizione | Che cosa misura | Quando |
-| --- | --- | --- |
-| T0, senza modello | prior delle etichette di training: classe più frequente, caso uniforme (25% `quadrant`, 33% `intersections`, quasi 0 `coords`), regola per lettera del punto come in S2 §2.14 | sui dati, prima del training |
-| T1, senza immagine | stesso prompt senza immagine a Violetto congelato: indizi nel testo e prior del decoder | una volta, perché il decoder non cambia |
-| T2, immagine neutra | immagine bianca della stessa dimensione attraverso encoder e proiettore addestrati: ciò che il canale visivo ha imparato senza contenuto | per ogni checkpoint valutato |
-
-- **Guadagno visivo:** accuratezza con l'immagine meno la migliore di T0, T1 e T2, per compito e sugli stessi elementi.
-  Il confronto con T2 è appaiato (McNemar esatto).
-- **Formato.** Violetto non è addestrato al formato delle risposte, quindi T1 potrebbe sbagliare solo per il formato.
-  Per questo si riporta anche la scelta forzata fra le opzioni dichiarate: `quadrant` e `intersections`, e come misura
-  secondaria `coords` fra i 4 candidati del generatore.
-- **Prompt di training.** Il loader attuale mette fino a 5 domande della stessa scena in un prompt. Prima di `quadrant`
-  possono comparire `side_x`, `side_y` o `coords` sullo stesso punto, e le loro risposte nel target determinano il
-  quadrante. È il caso già visto per `has_type` e `count_type` in S2 §2.14. Non è una scorciatoia in valutazione, che
-  pone una domanda alla volta, ma riduce il segnale visivo nel training. Se ne misura la frequenza. Poi una domanda per
-  esempio per i tre compiti, oppure nessuna domanda precedente sullo stesso punto.
-
-### 5.3 Coppie con la stessa domanda e risposte diverse
-
-Contratto, come `pair_contract` di `scripts/synth_candidate.py`:
-- stessa domanda e stesse opzioni, risposte diverse, immagini diverse;
+Contratto (`pilota1.pair_contract`, esteso dal job 31850):
+- stessa domanda, risposte diverse, immagini diverse;
 - un solo dettaglio cambiato;
 - entrambe le varianti approvate dal checker;
 - coppia nello stesso split.
 
 | Compito | Variante b | Risposte | Bilanciamento |
 | --- | --- | --- | --- |
-| `quadrant` | il punto chiesto riflesso su un asse, come nelle coppie coord esistenti, senza la retta | il quadrante cambia sempre | quattro quadranti per due assi |
-| `coords` | il punto chiesto spostato di un passo numerato lungo un asse; resta nello stesso quadrante, a ≥ 2 dagli assi e dagli altri punti | cambia una coordinata | x e y, verso + e − |
-| `intersections` | un solo coefficiente di un solo grafico, per esempio il segno di a come nelle coppie function o il termine costante. Entrambe le varianti rispettano i margini; i nomi possono spostarsi | conteggi diversi | le sei transizioni fra 0, 1 e 2, per quanto si può |
+| `quadrant` | il punto chiesto riflesso su un asse, senza la retta; supera anche il contratto storico di `scripts/synth_candidate.py` | il quadrante cambia sempre | quattro quadranti per due assi |
+| `coords` | il punto chiesto spostato di un passo numerato lungo un asse, nello stesso quadrante, a ≥ 2 dagli assi e dagli altri punti | cambia una coordinata | x e y, verso + e − |
+| `intersections` | un solo coefficiente di un solo grafico: il segno di a o il termine costante. Entrambe le varianti rispettano i margini | conteggi diversi | le sei transizioni fra 0, 1 e 2, per quanto si può |
 
-**Misure:**
-- **accuratezza di coppia:** coppie con entrambe le risposte giuste diviso coppie;
-- **accuratezza per variante;**
-- **quota di cambi:** coppie in cui la risposta del modello cambia.
+**Misure:** accuratezza di coppia, cioè coppie con entrambe le risposte giuste diviso coppie; accuratezza per variante;
+quota di cambi, cioè coppie in cui la risposta del modello cambia. Un modello che non guarda l'immagine, con decodifica
+deterministica, dà la stessa risposta alle due varianti e ha accuratezza di coppia 0 per costruzione. Chi tira a caso in
+modo uniforme ottiene 1/16 su `quadrant`, 1/9 su `intersections` e quasi 0 su `coords`. Si riportano intervalli esatti per
+compito e per transizione. La soglia di riuscita si fissa con Davide prima dei risultati comparativi (pipeline §15.2).
 
-Un modello che risponde senza guardare l'immagine, con decodifica deterministica, dà la stessa risposta alle due
-varianti. Le risposte attese sono diverse, quindi la sua accuratezza di coppia è 0 per costruzione. Chi tira a caso in
-modo uniforme ottiene 1/16 su `quadrant`, 1/9 su `intersections` e quasi 0 su `coords`. Si riportano intervalli esatti
-per compito e per transizione. La soglia di riuscita si fissa con Davide prima dei risultati comparativi (pipeline
-§15.2).
+### 7.3 Controlli senza informazione visiva
 
-### 5.4 Correttore delle risposte
+| Condizione | Che cosa misura | Quando |
+| --- | --- | --- |
+| T0, senza modello | prior delle etichette di training: classe più frequente, caso uniforme (25% `quadrant`, 33% `intersections`, quasi 0 `coords`), regola per lettera del punto come in S2 §2.14 | sui dati, prima del training |
+| T1, senza immagine | stesso prompt senza immagine a Violetto congelato: indizi nel testo e prior del decoder | una volta, perché il decoder non cambia |
+| T2, immagine neutra | immagine bianca della stessa dimensione attraverso encoder e proiettore addestrati: ciò che il canale visivo ha imparato senza contenuto | per ogni run e checkpoint valutato |
 
-Va scritto per compito, versionato e collaudato con casi positivi e negativi prima di vedere gli esiti:
-- **estrazione:** secondo il contratto di risposta (D3, ancora aperto), la risposta dopo l'eventuale prefill, prima riga,
-  senza punteggiatura finale. Il prompt di valutazione è una domanda alla volta, col prefisso di una domanda
-  (`f1c.QA_ONE`);
-- **`quadrant`:** da `first` a `fourth`. Le equivalenze ammesse si fissano prima, per esempio `1st`, `I`,
-  `quadrant I`. Più quadranti nella risposta valgono errore;
+- **Guadagno visivo:** accuratezza con l'immagine meno la migliore di T0, T1 e T2, per compito e sugli stessi elementi. Il
+  confronto con T2 è appaiato (McNemar esatto).
+- **Risposta aperta come misura primaria**, anche per le coordinate. I distrattori del generatore dipendono dal valore
+  corretto. Una prova a scelta forzata, se serve, usa un insieme di opzioni comune alle due immagini della coppia e misura
+  prima quanto si deduce dalle sole opzioni.
+- **Prompt di training.** Il loader attuale mette fino a 5 domande della stessa scena in un prompt, e le risposte di
+  `side_x`, `side_y` o `coords` sullo stesso punto determinano il quadrante (come `has_type` e `count_type` in S2 §2.14).
+  Nel pilota c'è una domanda per esempio.
+
+### 7.4 Correttore delle risposte
+
+Va scritto per compito, versionato e collaudato con casi positivi e negativi prima di vedere gli esiti.
+- **Estrazione:** secondo il contratto di risposta (D3, ancora aperto), la risposta dopo l'eventuale prefill, prima riga,
+  senza punteggiatura finale. Il prompt di valutazione è una domanda alla volta.
+- **`quadrant`:** da `first` a `fourth`. Le equivalenze ammesse si fissano prima, per esempio `1st`, `I` o `quadrant I`.
+  Più quadranti nella risposta valgono errore, come le coordinate del punto al posto del quadrante.
 - **`coords`:** esattamente una coppia di interi con segno, con o senza parentesi e spazi, segno meno Unicode
-  normalizzato, ordine (x, y);
-- **`intersections`:** cifre da 0 a 2 o parole, con l'elenco fissato prima (`zero`, `one`, `two`, `once`, `twice`);
-- **esiti:** `corretto`, `errato`, `non determinato` (formato non riconosciuto) ed errore tecnico. I non determinati
+  normalizzato, ordine `(x, y)`. L'ordine inverso è un errore.
+- **`intersections`:** cifre da 0 a 2 o parole, con l'elenco fissato prima (`zero`, `one`, `two`, `once`, `twice`). Conta
+  solo il tratto disegnato.
+- **Esiti:** `corretto`, `errato`, `non determinato` (formato non riconosciuto) ed errore tecnico. I non determinati
   contano come errori e si riportano a parte (pipeline §5.10.4).
 
-## 6. Proprietà verificate e da collaudare
+## 8. Protocollo dei tre addestramenti brevi
+
+Tre run, uno per encoder, che differiscono solo per l'encoder e per la larghezza d'ingresso del proiettore.
+
+| Elemento | Uguale nei tre run |
+| --- | --- |
+| Decoder | Violetto `b1f3d572`, congelato |
+| Encoder | preaddestrato e congelato, alla revisione di §2.1, in precisione `tf32` (`VLConfig.vision_precision`) |
+| Proiettore | nuovo per ogni run e con la stessa architettura: 2×2 delle patch, poi MLP `4C → 2560 → 1280` con GELU. Ha 15,1 M parametri per SigLIP2, 11,1 M per medium e 8,5 M per tiny, più le righe addestrabili di `<\|vision_start\|>` e `<\|vision_end\|>` |
+| Ingresso | politica nativa (§4.4): stessi pixel, stessa griglia e stessi token per immagine nei tre run |
+| Dati | le stesse coppie di training, nuove e separate per geometria da sviluppo e valutazione (§7.1); le due varianti di una coppia nello stesso split |
+| Split e valutazione | stesso sviluppo per le scelte, stesso riservato valutato una volta per run e annotato nel ledger |
+| Budget | stesso numero di esempi, passi e token visivi; stesso ottimizzatore (AdamW), schedule, batch e seme |
+| Contratto di risposta | lo stesso, fissato prima del training (D3) |
+
+**Ingressi del modello.** Al modello arrivano soltanto l'immagine e la domanda. I nomi dei PNG del generatore, come
+`pilota1-sviluppo-coords-08-a`, e le chiavi rivelano compito, variante e talvolta la risposta. I dati del modello passano
+quindi dagli ID opachi di `limite_vl.cieco` (`write_model_inputs`), con PNG senza metadati testuali. La chiave che riporta
+agli esiti resta fuori dal training e dalla generazione.
+
+**Metrica primaria:** quota di coppie con entrambe le risposte aperte corrette, separata per `quadrant`, `coords` e
+`intersections`, con intervallo esatto. **Secondarie:** accuratezza per variante, quota di cambi, accuratezza per
+transizione e per sottogruppi, cioè SigLIP2 fino a 1024 patch e oltre, famiglia del font e curve entrambe nere.
+
+**Controllo senza informazione visiva:** T1, una volta per tutti, e T2 per ogni run, con confronto appaiato (§7.3).
+
+**Costi, per encoder:**
+- parametri di encoder e proiettore;
+- tempo di encoder e proiettore per immagine, a batch 1 e al batch del training;
+- immagini al secondo nel training;
+- tempo al primo token in generazione;
+- memoria GPU di picco nel training e in generazione;
+- ore GPU del run, da `sacct`.
+
+Hardware, risoluzione, token visivi e batch vanno dichiarati.
+
+**Da decidere prima del minibatch:**
+1. **Norm all'ingresso del proiettore.** Kanana-2 restituisce le feature senza norm finale, perché secondo il suo codice la
+   applica il merger a valle; SigLIP2 le restituisce dopo `post_layernorm`. Proposta: una LayerNorm sulle feature di ogni
+   patch prima del 2×2, uguale nei tre run, che cambia anche il riferimento SigLIP2 implementato. In alternativa nessuna
+   norm, sapendo che la scala delle feature di Kanana non è controllata.
+2. **Precisione di Kanana.** I pesi sono in bf16, e per SigLIP2 bf16 si allontana molto da fp32 (job 29446). Il minibatch
+   misura la differenza fra bf16 e tf32 anche per i due Kanana.
+3. **Feature precalcolate.** Con l'encoder congelato le feature si possono calcolare una volta per immagine e riusare nei
+   passi, a parità di risultato. Si decide in base al tempo misurato.
+
+## 9. Proprietà verificate e da collaudare
 
 | Proprietà | Stato | Evidenza o intervento |
 | --- | --- | --- |
-| Risposta giusta sul layout, nei tre compiti | verificata | 60.900 record v4 (job 30448-30449), collaudi di S2 §5 |
-| Conteggio delle intersezioni con un secondo calcolo | verificato | 4.449 domande su 10.000 scene (job 30448) |
-| Corrispondenza fra layout e PNG, riproducibilità dalla chiave | verificata nell'ambiente adottato | job 30449; nel nuovo account va rifatta |
-| Correttezza sui pixel | parziale | revisione di un campione, senza stima (S2 §2.13) |
-| Leggibilità alla risoluzione nativa | verificata sul layout | invarianti del renderer; 67 scene riviste |
-| Leggibilità all'ingresso dell'encoder del pilota | da collaudare | §3; dipende dalla risoluzione, da fissare |
-| Assenza di scorciatoie testuali per i tre compiti | da misurare | S2 §2.14 copre solo le domande di presenza; T0 in §5.2 |
-| Domande che si rivelano nello stesso prompt di training | da misurare | §5.2 |
-| Distribuzione delle risposte per compito | da misurare | il report del candidato è fuori da git |
-| Coppie dei tre compiti | da implementare | `synth.counterfactual` non le costruisce |
-| Scene riservate e dev del pilota con istanze disgiunte | da generare | §5.1 |
-| Correttore delle risposte per compito | da implementare e collaudare | §5.4 |
-| File di font, versioni delle librerie, testi di licenza | da registrare e verificare | §4 |
+| Risposta giusta sul layout, nei tre compiti | verificata | 60.900 record v4 (job 30448-30449), collaudi di S2 §5, insieme di sviluppo (job 31850) |
+| Conteggio delle intersezioni con un secondo calcolo | verificato | 4.449 domande su 10.000 scene (job 30448); 20 varianti (job 31850) |
+| Corrispondenza fra layout e PNG, riproducibilità dalla chiave | verificata nel nuovo account | job 31850; nel job 31876 le 60 scene si ridisegnano con gli stessi byte |
+| Correttezza sui pixel | parziale | revisione cieca di Davide sulle 60 scene di sviluppo, 60/60 dopo il riesame; nessuna stima |
+| Leggibilità all'ingresso degli encoder | verificata sui casi di §4.3, alla nativa e a 448 | job 31876 |
+| Stessi ingressi per i tre encoder, tiny uguale a medium | verificato | job 31876, §4.1 |
+| Ordine delle patch fino al proiettore | verificato | job 31876, §5 |
+| Coppie dei tre compiti | implementate, generate per lo sviluppo | `pilota1.py`, job 31850 |
+| Coppie di training e insieme riservato con istanze disgiunte | da generare | §7.1 |
+| Correttore delle risposte per compito | da implementare e collaudare | §7.4 |
+| Pesi di Kanana-2 | da scaricare col kit | 0,85 GB medium, 0,20 GB tiny |
+| Norm all'ingresso del proiettore, precisione di Kanana | da decidere e misurare | §8 |
+| Script di training e valutazione con l'ordine delle patch | da adeguare | §10 |
+| Assenza di scorciatoie testuali per i tre compiti | da misurare | T0 e T1 di §7.3 |
+| File di font, versioni delle librerie, testi di licenza | registrati | job 31850, §6 |
+| Condizioni di Kanana per i pesi pubblicati | riportate, da applicare alla scelta dei pesi | §2.2 |
 | Licenza del codice del progetto | da decidere | nessun file di licenza nel repository |
 | Termini di Violetto per i pesi | da verificare | scheda del modello nello snapshot `b1f3d572` |
 | Stato S2 dei tre tipi | da decidere | `ammesso` in candidato-3, non `gold_verificato` |
 
-## 7. Primo intervento necessario
+## 10. Prossimo passo: un minibatch per encoder
 
-Il primo intervento costruisce gli insiemi di misura del pilota. Sul Mac, con i collaudi, va scritto il codice che
-produce:
-- le coppie dei tre compiti, col loro contratto;
-- le scene riservate e di sviluppo, con istanze disgiunte e una QA per scena;
-- il correttore per compito.
-
-Poi un job CPU genera questi insiemi, li passa al checker e al controllo del contratto, registra versioni e file di font
-e misura senza modello la distribuzione delle risposte e le domande che si rivelano nei prompt. Il job richiede
-l'ambiente ricostruito nel nuovo account; il codice e i suoi collaudi no.
-
-Viene per primo per due motivi:
-- senza questi insiemi il pilota misura l'accuratezza ma non l'uso dell'immagine;
-- le scene riservate vanno fissate prima di qualsiasi training (pipeline §5.8.1).
-
-Inoltre non dipende dall'encoder.
-
-**Decisioni di Davide prima del run:**
-1. risoluzione e token visivi dell'encoder, da cui dipende la leggibilità (§3);
-2. contratto di risposta (D3) per training e valutazione;
-3. numerosità degli insiemi e soglie di riuscita;
-4. corpus: shard v4 ripristinati con candidato-3, già rivisto, oppure rigenerato nel nuovo account con l'ambiente
-   registrato. In entrambi i casi le scene riservate sono nuove;
-5. versione del generatore (v4 o v5) e mix: solo i tre compiti o anche gli altri compiti ammessi.
-
-Restano fuori da questa scheda la costruzione dell'encoder da configurazione e seme, la verifica dei gradienti, il
-salvataggio e il ricaricamento (pipeline, «Prima del run»), oltre alla ricostruzione dell'ambiente dopo il ripristino.
+Il passo successivo gira su GPU, con i pesi. Per ciascun encoder si fanno un forward e un backward su un minibatch di scene
+di sviluppo, con Violetto congelato. Si controllano la loss finita, i gradienti solo su proiettore e righe visive, la
+memoria e il tempo per passo. Il percorso del modello è pronto: caricamento dei tre encoder, ordine delle patch, formato
+di Kanana e proiettore con la larghezza giusta sono provati su CPU. Prima servono:
+1. **I pesi di Kanana-2 col kit**, in un gruppo con `model.safetensors`: medium 0,85 GB e tiny 0,20 GB.
+2. **Uno script del minibatch** che costruisca `LimiteVLProcessor` con `patch_order=model.patch_order`. Gli script
+   esistenti di training e valutazione (`train_f1.py`, `train_f2.py`, `eval_f1_*.py`, `f1c_eval.py`) lo costruiscono con
+   l'ordine di default. Finché non si adeguano vanno usati solo con SigLIP2.
+3. **Le decisioni di Davide:** risoluzione (§4.4), norm del proiettore (§8), contratto di risposta (D3), numerosità e
+   soglie di riuscita, corpus v4 o v5 e mix.
