@@ -1,5 +1,23 @@
 # Limite-VL — Pipeline completa di addestramento
 
+> **Decisioni attuali, del 2026-11-30.** Dove contraddicono questo documento, prevalgono.
+> - **Esperimento.** Il primo esperimento confronta SigLIP2 SO400M NaFlex, Kanana-2 Medium e Kanana-2 Tiny con lo stesso
+>   Limite 1B Violetto. Nel primo confronto encoder e decoder sono congelati e ogni run parte con un proiettore nuovo,
+>   2×2 + MLP.
+> - **Fuori dalla tesi.** L'encoder da zero è rinviato, il ViT di Qwen è escluso e la tesi non prevede RL: F3-M, F4 e
+>   F4-M sono fuori.
+> - **Pubblicazione.** L'obiettivo è pubblicare tesi, codice e pesi. I dati che entrano nei pesi pubblicati richiedono
+>   quindi licenze verificate per l'uso previsto.
+> - **Riferimento operativo:** la scheda [`docs/SCHEDA_PILOTA_1.md`](docs/SCHEDA_PILOTA_1.md), con protocollo, insiemi,
+>   correttore e stato dei job.
+> - **Ancora validi**, salvo diversa indicazione della scheda: il protocollo dei dati (gold, pulizia, decontaminazione e
+>   ammissione, §§5.6-5.10) e le misure per capacità (§15).
+>
+> **Storia:**
+> - 2026-10-30: versione 1.5, qui sotto, con il confronto SigLIP2 / ViT di Qwen e le fasi F0-F4;
+> - 2026-11-28: indirizzo della tesi con un encoder addestrato da zero (branch `claude/pilota-1`, commit `e512796`);
+> - 2026-11-30: tre encoder preaddestrati, Qwen escluso, niente RL.
+
 **Versione:** 1.5 — 30 ottobre 2026
 
 **Stato:** progetto di addestramento; non è una configurazione esecutiva né un'autorizzazione a lanciare job.

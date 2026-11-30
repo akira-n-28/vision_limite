@@ -1,7 +1,25 @@
 # Scheda del primo pilota: tre encoder preaddestrati su coordinate e intersezioni visibili
 
-**Stato:** proposta del 2026-11-30, da approvare. Nessun training eseguito. Aggiorna la versione del 2026-11-28 (`9888c9e`,
-branch `claude/pilota-1`), che prevedeva un piccolo encoder a pesi casuali. Le fonti sono `src/limite_vl/synth.py`,
+**Stato:** proposta del 2026-11-30, da approvare. Il job CPU 31876 ha verificato gli ingressi dei tre encoder. Il job GPU
+31878 ha completato un passo tecnico per encoder, che controlla il percorso e non è un addestramento. Il job CPU 31880, in corso il 2026-11-30, prepara
+gli insiemi del confronto (§7.1); l'esito va registrato. I tre addestramenti comparativi non sono iniziati.
+
+**Che cosa misura il pilota.** La generalizzazione a geometrie nuove dello stesso generatore: stessi stili e famiglie di
+scene, istanze geometriche disgiunte fra gli insiemi. Prima di scegliere l'encoder per tutto Limite-VL servirà una
+conferma su grafici prodotti indipendentemente; è un passaggio futuro, fuori da questo pilota.
+
+**Che cosa si riusa:**
+- il generatore sintetico v4;
+- i verificatori geometrici (`synth_check.py`, `pilota1.py`);
+- la preparazione dei batch (`processing.py`, `collator.py`);
+- i checkpoint di Violetto e SigLIP2;
+- la struttura del proiettore 2×2 + MLP.
+
+I pesi dei precedenti adapter F1/F2 restano fuori dal pilota. È escluso anche `function/exists`, per la scorciatoia
+sui nomi `f`/`g` (`docs/inventari/synth-v4-scorciatoia-exists-lotto-1.json`).
+
+Questa versione aggiorna quella del 2026-11-28 (`9888c9e`, branch `claude/pilota-1`), che prevedeva un piccolo encoder
+a pesi casuali. Le fonti sono `src/limite_vl/synth.py`,
 `synth_check.py` e `pilota1.py`, [S2](specs/S2_AMMISSIONE_PRIME_FAMIGLIE.md), l'insieme di sviluppo del job 31850, la
 revisione cieca di Davide del 2026-11-30 e la verifica su CPU degli ingressi del job 31876. I valori non ancora misurati
 sono indicati come tali.

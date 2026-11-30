@@ -3,11 +3,36 @@
 Progetto: aggiungere la visione a Limite 1B - Violetto su una H100 NVL del cluster Lagrange, per leggere immagini,
 documenti e formule, collegare più immagini e risolvere problemi di matematica e scienze.
 
-**Riferimento corrente:** [`PIPELINE_ADDESTRAMENTO_LIMITE_VL.md`](PIPELINE_ADDESTRAMENTO_LIMITE_VL.md), versione 1.5
-del 2026-10-30. Contiene obiettivi, fasi F0-F4, protocollo dei dati (gold, split, decontaminazione, audit) e decisioni
-aperte. È un progetto: non è una configurazione eseguibile e non autorizza a lanciare job.
+## Stato e decisioni attuali (da leggere per primo; aggiornato il 2026-11-30)
 
-**Perimetro della prima versione** (v1.5, decisione dell'utente del 2026-10-30).
+- **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
+  1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
+  (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
+  parte con un proiettore nuovo. L'encoder da zero è rinviato, il ViT di Qwen è escluso e la tesi non prevede RL.
+- **Pubblicazione.** L'obiettivo è pubblicare tesi, codice e pesi. Per i pesi derivati da Kanana valgono le condizioni
+  della Kanana Open License (scheda §2.2).
+- **Riferimento operativo:** [`docs/SCHEDA_PILOTA_1.md`](docs/SCHEDA_PILOTA_1.md), con protocollo, insiemi, correttore e
+  stato dei job. La [pipeline](PIPELINE_ADDESTRAMENTO_LIMITE_VL.md) v1.5 resta il riferimento per il protocollo dei dati
+  (gold, split, decontaminazione, audit) e come storia. Le sue parti sul ViT di Qwen, su F4 (RL) e sulle interpolazioni
+  sono superate: lo ricorda il richiamo in testa al documento. La pipeline è un progetto, non una configurazione
+  eseguibile, e non autorizza a lanciare job.
+- **Stato.** Il job CPU 31876 ha verificato gli ingressi dei tre encoder. Il job GPU 31878 ha eseguito un solo passo
+  tecnico per encoder, che non è un addestramento. I tre addestramenti comparativi non sono iniziati.
+- **Si riusa:** il generatore sintetico v4 (`synth.py`), i verificatori geometrici (`synth_check.py`, `pilota1.py`), la
+  preparazione dei batch (`processing.py`, `collator.py`), i checkpoint di Violetto (`b1f3d572`) e di SigLIP2
+  (`cc24074f`) e la struttura del proiettore 2×2 + MLP. I pesi dei precedenti adapter F1/F2 restano fuori dal pilota.
+- **Account e modo di lavoro.** Dal 2026-11-29 il progetto vive in `/home/lebone/vision_limite`, account `lebone`; la
+  radice storica `/home/prignano/vision_limite` resta nei dati di provenienza. Il codice si sviluppa sul Mac, nel clone
+  `repo/` sotto la cartella di avvio, che ha il suo `CLAUDE.md`. I comandi sul cluster passano dal master SSH di Davide
+  (`CLAUDE.local.md`), e le regole del frontend qui sotto valgono per quei comandi.
+- **Storia delle decisioni:**
+  - 2026-10-12: progetto solo di ricerca;
+  - 2026-10-30: pipeline v1.5, con confronto SigLIP2 / ViT di Qwen e fasi F0-F4 compreso l'RL;
+  - 2026-11-28: indirizzo della tesi con encoder da zero (branch `claude/pilota-1`, `e512796`) e prima scheda (`9888c9e`);
+  - 2026-11-30: tre encoder preaddestrati, Qwen escluso, niente RL, pubblicazione di tesi, codice e pesi.
+
+**Perimetro della prima versione** (v1.5, decisione dell'utente del 2026-10-30; la tesi parte dal pilota sui sintetici
+propri della scheda).
 - **Comprende:** matematica/STEM, geometria e formule stampate; grafici, tabelle, OCR e documenti a pagina singola;
   visione generale di supporto; pochi compiti con più immagini, legati alla matematica e al confronto visivo;
   l'inglese.
@@ -33,17 +58,19 @@ La strategia precedente (F1, F1b, F1c, ponte teacher di F2, gate f2-cert, replay
 `archive/pipeline-precedente/`, con la copia integrale delle vecchie istruzioni. Non si riprendono i run storici, non
 si rilanciano i loro launcher e non si usano i vecchi esiti come gold o come prova che una scelta sia validata.
 
-Il progetto è **solo di ricerca** (decisione dell'utente, 2026-10-12): la licenza di un dataset non è un
+Il progetto era **solo di ricerca** (decisione dell'utente, 2026-10-12): la licenza di un dataset non era un
 motivo per escluderlo (es. MAVIS-Geometry senza licenza dichiarata, `images.zip` di LLaVA-Pretrain "per la
 ricerca"). Si citano sempre le fonti, i dati non si ridistribuiscono e si rispettano le richieste di
-rimozione. Se l'utente parla di pubblicare i pesi o di uso commerciale, riaprire la questione.
+rimozione. **Superato dal 2026-11-28/30:** Davide intende pubblicare tesi, codice e pesi. Per ogni dato che entra nei
+pesi pubblicati va quindi verificata la licenza per l'uso previsto. Il primo pilota usa solo sintetici propri, senza
+diritti di terzi su immagini e risposte.
 
 ## Dove si lavora
 
 | Luogo | Cosa si fa |
 | --- | --- |
-| Portatile dell'utente | Stesura di pipeline e revisioni, consegnate tramite GitHub; `uv lock` se il frontend lo ferma |
-| Frontend `lagrangectl` (Claude Code) | Editing, git, `sbatch`/`squeue`/`sacct`/`scancel` sui propri job, lettura di log, download e lock con gli script del kit. Nessun altro programma, nemmeno di sola libreria standard |
+| Mac di Davide (Claude Code, dal 2026-11-29) | Sviluppo nel clone `repo/`, test in un ambiente temporaneo con le versioni del lock, rapporti leggeri in `../rapporti/`; i commit arrivano al cluster con bundle incrementali (`../consegne/bundle-*`); `uv lock` se il frontend lo ferma |
+| Frontend `lagrangectl` (comandi via il master SSH) | Git, `sbatch`/`squeue`/`sacct`/`scancel` sui propri job, lettura di log, download e lock con gli script del kit. Nessun altro programma, nemmeno di sola libreria standard |
 | Job SLURM su `lagrange0` | Tutto il calcolo: test, import di torch, tokenizzazione, hash, estrazione, shard, training, valutazione |
 
 Il pacchetto del portatile contiene documenti, non codice da sovrapporre in blocco alla cartella del cluster.
@@ -53,8 +80,9 @@ Il pacchetto del portatile contiene documenti, non codice da sovrapporre in bloc
 1. Leggere **tutto** `LAGRANGE.md` (guida del cluster, incluso il chiarimento sui download
    del 2026-10-06), poi questo file, poi le sezioni della pipeline e di `docs/F0_IMPLEMENTATION_PLAN.md` che
    riguardano il lavoro richiesto.
-2. `hostname; whoami; pwd; echo "${SLURM_JOB_ID:-nessun job}"`. Claude Code lavora sul
-   frontend `lagrangectl`: se l'host è un altro, fermarsi e chiedere.
+2. `hostname; whoami; pwd; echo "${SLURM_JOB_ID:-nessun job}"`. I comandi sul cluster girano
+   sul frontend `lagrangectl` come `lebone` (via il master SSH dal Mac): se l'host o l'utente sono altri, fermarsi
+   e chiedere. Controllare anche branch, commit e modifiche non committate sul Mac e sul cluster.
 3. `squeue -u "$USER"` e `tail -n 20 runs/ledger.tsv`: sapere cosa è già in corso prima
    di lanciare qualsiasi cosa. Mai duplicare un job dopo una disconnessione.
 4. `source config/paths.env`.
@@ -82,15 +110,17 @@ Il pacchetto del portatile contiene documenti, non codice da sovrapporre in bloc
   `scripts/guarded_run.sh`. Non lanciare `curl`, `wget`, `pip download`, `uv sync`,
   `huggingface-cli` o `hf_transfer` direttamente. Non abbassare le soglie e non riavviare
   in loop dopo uno stop per memoria: riferire all'utente.
-- Destinazioni solo dentro `/home/prignano/vision_limite`, nei percorsi di `config/paths.env`; mai
+- Destinazioni solo dentro `/home/lebone/vision_limite`, nei percorsi di `config/paths.env`; mai
   `/dev/shm`, mai la root del frontend, mai file grandi dentro il repository.
-- QoS `castelnuovo_qos`: in totale 1 GPU, 12 CPU, 150 GB di RAM fra tutti i job attivi.
+- QoS `castelnuovo_qos`: in totale 1 GPU, 12 CPU, 150 GB di RAM fra tutti i job attivi (la stessa QoS e l'account
+  `castelnuovo` anche per `lebone`: job 31876-31880).
   Non usare altre QoS o account, non toccare `CUDA_VISIBLE_DEVICES`, non usare
   `LD_LIBRARY_PATH` per forzare librerie CUDA.
-- **Una sola cartella.** Tutto il progetto vive in `/home/prignano/vision_limite` (la cartella da
-  cui gira Claude Code) e usa solo ciò che sta lì dentro: niente interpreti, venv, codice, cache o
-  dati di altri progetti (es. `/home/prignano/modded-nanogpt`, `/home/prignano/pg`), nemmeno
-  in sola lettura. Quello che serve si scarica con gli script del kit o si scrive nel repository.
+- **Una sola cartella.** Tutto il progetto vive in `/home/lebone/vision_limite` (la radice del progetto
+  sul cluster) e usa solo ciò che sta lì dentro: niente interpreti, venv, codice, cache o
+  dati di altri progetti o di altre cartelle della home, nemmeno
+  in sola lettura. Fa eccezione la cartella di recupero `/home/lebone/limite-vl-recupero` (kit, bundle Git, copie
+  conservate). Quello che serve si scarica con gli script del kit o si scrive nel repository.
 - Non cancellare file che non ha creato questo progetto. Niente `du`/`find`/`rg` ricorsivi
   su tutta `/home`. Dataset, checkpoint e ambienti del progetto non si cancellano senza una proposta
   (motivo, dimensione, dipendenze, recuperabilità) approvata dall'utente.
@@ -99,7 +129,7 @@ Il pacchetto del portatile contiene documenti, non codice da sovrapporre in bloc
 
 ## Percorsi
 
-Tutto sotto `/home/prignano/vision_limite`, definito in `config/paths.env`. La radice è il
+Tutto sotto `/home/lebone/vision_limite`, definito in `config/paths.env`. La radice è il
 repository git; le cartelle pesanti sono sottocartelle escluse da `.gitignore`:
 
 | Cartella | Contenuto | In git |
@@ -126,15 +156,18 @@ Catalogo: `downloads/sources.tsv` (identità, revisioni, filtri; letto da `build
 Scaricato non vuol dire ammesso: ogni sorgente resta candidata fino ai controlli di F0 (pipeline §4). Nuovi
 trasferimenti solo su richiesta esplicita dell'utente.
 
-1. Controllare lo spazio: `df -hT /home; df -i /home`. Nessuna quota personale (confermato
-   dall'utente il 2026-10-07), ma /home è condiviso: avvisare l'utente prima che il progetto
+1. Controllare lo spazio: `df -hT /home; df -i /home`. Nessuna quota personale per l'account
+   storico (confermato dall'utente il 2026-10-07; per `lebone` la quota resta da accertare), ma /home è condiviso: avvisare l'utente prima che il progetto
    superi 1 TB in totale o se lo spazio libero su /home scende sotto 2 TB.
 2. Generare i manifest con `downloads/build_manifests.sh <gruppo>` (righe di
    `downloads/sources.tsv`; quelle con VERIFICARE vanno prima corrette controllando la
    pagina del repository Hugging Face). Per le wheel: `scripts/uvlock_manifest.py`.
 3. Avviare: `nohup setsid scripts/fetch_manifest.sh downloads/manifests/<gruppo>.tsv >
-   /home/prignano/vision_limite/data/logs/fetch-<data>.log 2>&1 &` (creare prima la cartella).
-   Un solo `fetch_manifest.sh` alla volta. Stop gentile: `touch /home/prignano/vision_limite/data/.fetch.stop`.
+   /home/lebone/vision_limite/data/logs/fetch-<data>.log 2>&1 &` (creare prima la cartella).
+   Un solo `fetch_manifest.sh` alla volta. Stop gentile: `touch /home/lebone/vision_limite/data/.fetch.stop`.
+   Gli script del kit hanno ancora come default la radice storica: dopo `source config/paths.env` esportare
+   `FETCH_STATE_DIR=$DATA_ROOT FETCH_ALLOWED_ROOT=$PROJECT_ROOT/` (come nei gruppi `pilota1-encoder` del 2026-11-30) e
+   passare a `link_hf_snapshot.py` le sole specifiche nuove: quelle storiche puntano a `/home/prignano`.
 4. A download finito: `scripts/link_hf_snapshot.py` (crea gli snapshot nella cache HF) e
    `sbatch --parsable slurm/verify_hashes.sbatch downloads/manifests/<gruppo>.tsv`.
 5. Gli archivi (es. `images.zip` di LLaVA-Pretrain) si estraggono e si convertono in shard
@@ -170,10 +203,12 @@ elenchi generati in `docs/backup/`.
 
 ## Ambiente (venv in vision_limite/venvs, senza carico sul frontend)
 
-Ambiente adottato: `venvs/current` → `build-29382` (Python 3.12, torch 2.11.0+cu129, transformers 5.6.2, vLLM
-0.26.0+cu129, plugin Limite); client del valutatore in `venvs/evals-current` → `evals-build-29390`. Lock e pyproject
-in `env/` e `env-evals/` sono artefatti riproducibili. Un encoder candidato diverso da SigLIP2 (ViT di Qwen) può
-richiedere un'altra versione di transformers o di vLLM: va verificato prima del confronto, con un nuovo build e l'ok
+Ambiente adottato nell'account `lebone`: `venvs/current` → `build-31843` (job 31843, freeze uguale a `build-29382`
+dell'account storico salvo la radice: Python 3.12, torch 2.11.0+cu129, transformers 5.6.2, vLLM 0.26.0+cu129, plugin
+Limite). Il client del valutatore era in `venvs/evals-current` → `evals-build-29390` nell'account storico. Lock e
+pyproject in `env/` e `env-evals/` sono artefatti riproducibili. Kanana-2 tiny e medium funzionano con transformers
+5.6.2 dell'ambiente adottato, codice dallo snapshot verificato (`kanana_code`, jobs 31876 e 31878): per il pilota non
+serve un nuovo build. Un encoder diverso richiederebbe la verifica prima del confronto, con un nuovo build e l'ok
 dell'utente, senza toccare quello adottato.
 
 Tutto passa da `scripts/setup_env.sh`, una fase per comando; `status` dice sempre il prossimo passo.
@@ -195,7 +230,7 @@ Tutto passa da `scripts/setup_env.sh`, una fase per comando; `status` dice sempr
 4. `scripts/setup_env.sh wheels` — download delle wheel in background (circa 4 GB con torch, ~7 minuti
    a 10 MiB/s), sopravvive alla disconnessione. Controllare con `status`.
 5. `scripts/setup_env.sh install` — invia `slurm/env_install.sbatch`: venv offline in
-   `/home/prignano/vision_limite/venvs/build-<jobid>`, hash verificati, plugin Limite compilato offline.
+   `/home/lebone/vision_limite/venvs/build-<jobid>`, hash verificati, plugin Limite compilato offline.
 6. Leggere il log del job; con l'ok dell'utente `ln -sfn build-<jobid> venvs/current`.
 7. Primo test GPU dell'ambiente: `slurm/f0_checks.sbatch`.
 
@@ -226,26 +261,34 @@ Procedura per ogni job:
 2. Un solo invio: `jobid=$(sbatch --parsable slurm/<script>.sbatch [argomenti])`, poi
    annotare subito in `runs/ledger.tsv`: data, job ID, nome, `submitted`, scopo e config.
 3. Controllo: `squeue -j $jobid -o '%.18i %.8T %.10M %R'`, `tail -n 50` sul log in
-   `/home/prignano/vision_limite/outputs/logs/`, a fine job `sacct -j $jobid --format=JobID,State,ExitCode,Elapsed,AllocTRES,MaxRSS -P`.
+   `/home/lebone/vision_limite/outputs/logs/`, a fine job `sacct -j $jobid --format=JobID,State,ExitCode,Elapsed,AllocTRES,MaxRSS -P`.
 4. Pending per `QOSMaxGRESPerUser` = un altro nostro job usa la GPU: aspettare, non aggirare.
 5. Job lunghi: salvare checkpoint e posizione nel dataset almeno ogni ora; il job
    successivo riparte dall'ultimo checkpoint (`--dependency=afterany:<jobid>` per concatenarli).
 6. Ogni run scrive un manifest (config effettiva, commit git, eventuale diff, dati con hash,
-   seed, job ID) in `/home/prignano/vision_limite/outputs/<run>/manifest.json`.
+   seed, job ID) in `/home/lebone/vision_limite/outputs/<run>/manifest.json`.
 
 ## Fasi e decisioni
 
-Sequenza (pipeline §2): F0 dati, protocollo e piloti di encoder/proiettore/integrazione → F1 allineamento →
-F2 adattamento congiunto con ViT addestrabile → F3 specializzazione → F3-M interpolazione facoltativa → F4 RL
-verificabile → F4-M facoltativa → valutazione finale. **Oggi il progetto è in F0 preparatorio**: nessun pilota,
-training o audit è approvato. Il primo perimetro di lavoro è in `docs/F0_IMPLEMENTATION_PLAN.md`.
+**Sequenza attuale (2026-11-30):**
+1. F0: dati e protocollo del pilota.
+2. Primo pilota: tre encoder congelati con Violetto congelato e un proiettore nuovo per run (scheda §8).
+3. Conferma su grafici prodotti indipendentemente, prima di scegliere l'encoder per tutto Limite-VL (scheda §1).
+4. Fasi successive di adattamento e supervisione matematica, da fissare con Davide.
+5. Valutazione finale.
+
+La tesi non prevede RL: F4, F4-M e F3-M della pipeline v1.5 sono fuori. La sequenza storica della v1.5 era F0 dati,
+protocollo e piloti → F1 allineamento → F2 adattamento congiunto con ViT addestrabile → F3 specializzazione → F3-M →
+F4 RL verificabile → F4-M → valutazione finale. Gli insiemi del primo pilota sono in preparazione (job 31880); i suoi addestramenti richiedono
+l'ok di Davide e le decisioni elencate nella scheda.
 
 - Claude Code **non passa alla fase successiva da solo** e non avvia senza ok esplicito dell'utente: training,
   piloti GPU, generazioni teacher, audit con agenti, download, scansioni pesanti. Stesso per: adottare un
   ambiente, superare 1 TB di spazio totale, lanciare job più lunghi di 24 ore, cambiare dati, architettura o
   iperparametri approvati. A fine fase riporta le misure per capacità (pipeline §15) e aspetta.
 - **Decisioni aperte**, da chiudere col protocollo della pipeline (§§3.3-3.5, 6.2-6.5, 16, 18) e non adottate per
-  default: checkpoint Qwen da cui estrarre il ViT; budget in ore GPU o euro; contratto di risposta diretta/ragionata;
+  default (il checkpoint Qwen da cui estrarre il ViT non è più una decisione: Qwen è escluso dal 2026-11-30; quelle del
+  pilota sono nella scheda §§8-10): budget in ore GPU o euro; contratto di risposta diretta/ragionata;
   layer del ViT, proiettore e fusione; DeepStack; rami visivi verso MUDD e value embeddings; precisione; risoluzione e
   token per immagine; mix, volumi e durate; metriche primarie, margini e soglie; budget degli audit per sorgente.
 - La baseline implementata (SigLIP2 so400m NaFlex, ultimo hidden state, pixel shuffle 2x2 e MLP 4608 → 2560 → 1280,
@@ -748,8 +791,12 @@ parametri in `groups.py` sono ipotesi da verificare con `f0_checks.py` (sezione 
 - `third_party/` — `limite-violetto` (plugin vLLM e valutatore @ 7ddad34f), `verifiers` @ d30a3f48,
   `limite-modeling` (copia verificata del codice del modello)
 - `src/limite_vl/` — codice del progetto:
-  - `modeling.py`: modello VL baseline (SigLIP2, proiettore, hook);
-  - `processing.py`: immagini in patch a griglia pari, chat in token e label;
+  - `modeling.py`: modello VL (SigLIP2 o Kanana-2 tiny e medium, proiettore che raggruppa le patch secondo
+    `PATCH_ORDER`, hook);
+  - `processing.py`: immagini in patch a griglia pari nell'ordine dell'encoder, chat in token e label;
+  - `kanana_code.py`: import verificato del codice di Kanana-2 dalla cache HF e sha256 dei pesi;
+  - `pilota1.py`, `pilota1_correttore.py`: coppie del primo pilota con la loro istanza, correttore delle risposte
+    aperte e metrica per coppie;
   - `collator.py`: packing e collate;
   - `data.py`: lettura degli shard tar ed esempi per tipo di sorgente (un'immagine per `Sample`);
   - `stream.py`: flusso misto e riprendibile di micro-batch, esclusioni, rietichettature e filtro del manifest (per
