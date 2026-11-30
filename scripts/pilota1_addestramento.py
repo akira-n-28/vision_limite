@@ -41,6 +41,7 @@ import platform
 import sys
 import time
 import traceback
+from datetime import datetime
 from pathlib import Path
 
 import torch
@@ -156,6 +157,66 @@ def ultimo_checkpoint(run: Path) -> Path | None:
     return run / CHECKPOINT_DIR / p.read_text().strip() if p.is_file() else None
 
 
+class InterruzioneSimulata(Exception):
+    """Interruzione provocata dal callback dopo_passo (prove di ripresa su CPU e nel collaudo GPU)."""
+
+
+def ora() -> str:
+    return datetime.now().astimezone().isoformat(timespec="milliseconds")
+
+
+def impronta_sintetica(digests: dict[str, str]) -> str:
+    """sha256 dell'elenco ordinato (nome, sha256) di un'impronta: un solo valore per confrontare due caricamenti."""
+    return hashlib.sha256("\n".join(f"{k}\t{v}" for k, v in sorted(digests.items())).encode()).hexdigest()
+
+
+def allinea_passi(run: Path, start: int, batches: list[list[str]], tentativo: int) -> dict:
+    """Allinea passi.jsonl all'ultimo checkpoint valido, come consumati.tsv: tiene i passi < start, che devono essere
+    0..start-1, ciascuno una volta, nell'ordine e con gli esempi dei lotti; sposta gli altri (scritti dopo l'ultimo
+    checkpoint da un tentativo interrotto) in passi-scartati.jsonl, col numero del tentativo che li scarta."""
+    path = run / "passi.jsonl"
+    rows = dati.leggi_jsonl(path) if path.is_file() else []
+    kept = [r for r in rows if r["passo"] < start]
+    dropped = [r for r in rows if r["passo"] >= start]
+    if [r["passo"] for r in kept] != list(range(start)) or any(r["esempi"] != len(batches[r["passo"]]) for r in kept):
+        raise RuntimeError(f"passi.jsonl non corrisponde ai lotti fino all'ultimo checkpoint (passo {start})")
+    if dropped:
+        with open(run / "passi-scartati.jsonl", "a", encoding="utf-8") as fh:
+            fh.writelines(json.dumps({**r, "scartato_dal_tentativo": tentativo}) + "\n" for r in dropped)
+    tmp = run / "passi.jsonl.tmp"
+    tmp.write_text("".join(json.dumps(r) + "\n" for r in kept), encoding="utf-8")
+    os.replace(tmp, path)
+    return {"mantenuti": len(kept), "scartati": len(dropped), "passi_scartati": [r["passo"] for r in dropped]}
+
+
+def riepilogo_tempi(run: Path) -> dict:
+    """Tempi per tentativo (passi eseguiti, mantenuti e scartati, secondi dei passi, interrotto se manca la fine) e costo
+    dei passi del run, cioè la somma dei secondi dei passi in passi.jsonl, uno per passo."""
+    events = dati.leggi_jsonl(run / "tentativi.jsonl") if (run / "tentativi.jsonl").is_file() else []
+    kept = dati.leggi_jsonl(run / "passi.jsonl") if (run / "passi.jsonl").is_file() else []
+    dropped = dati.leggi_jsonl(run / "passi-scartati.jsonl") if (run / "passi-scartati.jsonl").is_file() else []
+    attempts = {}
+    for e in events:
+        a = attempts.setdefault(e["tentativo"], {"tentativo": e["tentativo"], "id": e.get("id"), "interrotto": True})
+        if e["evento"] == "inizio":
+            a.update(inizio=e["ora"], passo_iniziale=e["passo_iniziale"])
+        else:
+            a.update(fine=e["ora"], passo_finale=e["passo_finale"], interrotto=False)
+    for a in attempts.values():
+        mine_kept = [r for r in kept if r.get("tentativo") == a["tentativo"]]
+        mine_dropped = [r for r in dropped if r.get("tentativo") == a["tentativo"]]
+        steps = sorted(mine_kept + mine_dropped, key=lambda r: r["passo"])
+        a.update(passi_eseguiti=[r["passo"] for r in steps], passi_mantenuti=[r["passo"] for r in mine_kept],
+                 passi_scartati=[r["passo"] for r in mine_dropped],
+                 secondi_passi_eseguiti=round(sum(r["secondi"] for r in steps), 3),
+                 secondi_passi_scartati=round(sum(r["secondi"] for r in mine_dropped), 3),
+                 ultimo_passo_ora=steps[-1]["ora"] if steps else None)
+    return {"tentativi": [attempts[k] for k in sorted(attempts)], "passi_del_run": len(kept),
+            "secondi_passi_del_run": round(sum(r["secondi"] for r in kept), 3),
+            "esempi_del_run": sum(r["esempi"] for r in kept),
+            "secondi_passi_scartati": round(sum(r["secondi"] for r in dropped), 3)}
+
+
 def leggi_consumati(path: Path, fino_a: int) -> list[tuple[int, str]]:
     """Righe (passo, scena) di consumati.tsv dei passi < fino_a; le altre (dopo l'ultimo checkpoint) si scartano."""
     if not path.is_file():
@@ -167,8 +228,13 @@ def leggi_consumati(path: Path, fino_a: int) -> list[tuple[int, str]]:
 # ---------------------------------------------------------------- addestramento
 
 def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: dict, run: Path, device,
-             log=print, riprendi: bool = False, max_passi: int | None = None) -> dict:
-    """Training sulle scene date (già filtrate all'addestramento). max_passi: si ferma prima (prove su CPU)."""
+             log=print, riprendi: bool = False, max_passi: int | None = None, dopo_passo=None,
+             tentativo_id: str | None = None) -> dict:
+    """Training sulle scene date (già filtrate all'addestramento). max_passi: si ferma prima (prove e collaudo).
+    dopo_passo(passo): chiamato dopo aver scritto il passo nei registri e prima del suo eventuale checkpoint; se solleva
+    un'eccezione (InterruzioneSimulata) il tentativo si interrompe lì. Ogni chiamata è un tentativo, registrato in
+    tentativi.jsonl (inizio e, se arriva in fondo, fine); passi.jsonl e consumati.tsv si allineano all'ultimo
+    checkpoint valido prima di ripartire."""
     model.set_trainable("f1")
     trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
     expected = {f"projector.{n}" for n, _ in model.projector.named_parameters()}
@@ -194,6 +260,10 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
         sched.load_state_dict(state["schedule"])
         start = int(state["passo"])
         log(f"ripresa da {last.name}, passo {start} di {total}")
+    tentativi_path = run / "tentativi.jsonl"
+    attempt = sum(1 for e in (dati.leggi_jsonl(tentativi_path) if tentativi_path.is_file() else [])
+                  if e["evento"] == "inizio")
+    aligned = allinea_passi(run, start, batches, attempt)
     consumed_path = run / "consumati.tsv"
     kept = leggi_consumati(consumed_path, start)
     if len(kept) != sum(len(b) for b in batches[:start]) or [s for _, s in kept] != [s for b in batches[:start] for s in b]:
@@ -206,7 +276,11 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     model.train()
     model.vision.eval()
     end = total if max_passi is None else min(total, start + max_passi)
+    with open(tentativi_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"tentativo": attempt, "evento": "inizio", "ora": ora(), "id": tentativo_id,
+                             "passo_iniziale": start, "passo_finale_previsto": end, "allineamento": aligned}) + "\n")
     t_run = time.time()
+    step_seconds = 0.0
     with open(consumed_path, "a", encoding="utf-8") as cons, open(run / "passi.jsonl", "a", encoding="utf-8") as steps_log:
         for step in range(start, end):
             t0 = time.time()
@@ -220,6 +294,7 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
             if not torch.isfinite(loss.detach()):
                 raise FloatingPointError(f"passo {step}: loss non finita")
             loss.backward()
+            tensor_norms = {n: float(p.grad.norm()) if p.grad is not None else None for n, p in trainable}
             norm = torch.nn.utils.clip_grad_norm_(params, cfg["grad_clip"])
             if not torch.isfinite(norm):
                 raise FloatingPointError(f"passo {step}: gradiente non finito")
@@ -229,14 +304,21 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
             opt.zero_grad(set_to_none=True)
             cons.writelines(f"{step}\t{n}\n" for n in names)
             cons.flush()
-            rec = {"passo": step, "esempi": len(names), "loss": float(loss.detach()), "lr": lr, "norma_gradiente": float(norm),
+            if torch.device(device).type == "cuda":
+                torch.cuda.synchronize(device)
+            rec = {"passo": step, "tentativo": attempt, "ora": ora(), "esempi": len(names), "loss": float(loss.detach()),
+                   "lr": lr, "norma_gradiente": float(norm), "norme_gradiente_tensori": tensor_norms,
                    "token_con_label": int((batch["labels"] != IGNORE).sum()),
                    "token_immagine": int((batch["input_ids"] == IMAGE_PAD_ID).sum()),
-                   "secondi": round(time.time() - t0, 3)}
+                   "token_totali": int(batch["input_ids"].numel()), "secondi": round(time.time() - t0, 3)}
             if torch.device(device).type == "cuda":
                 rec["memoria_picco_byte"] = torch.cuda.max_memory_allocated(device)
+                rec["memoria_riservata_picco_byte"] = torch.cuda.max_memory_reserved(device)
+            step_seconds += rec["secondi"]
             steps_log.write(json.dumps(rec) + "\n")
             steps_log.flush()
+            if dopo_passo is not None:
+                dopo_passo(step)
             if (step + 1) % cfg["checkpoint_ogni_passi"] == 0 or step + 1 == total:
                 salva_checkpoint(run, model, opt, sched, step + 1)
             if step % 50 == 0 or step + 1 == end:
@@ -248,10 +330,13 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     frozen_after = {k: impronta(m) for k, m in frozen_modules.items()}
     changed = {k: sorted(n for n in frozen_before[k] if frozen_before[k][n] != frozen_after[k][n])[:5] for k in frozen_modules}
     consumed = [s for _, s in leggi_consumati(consumed_path, end)]
-    out = {"passi_totali": total, "passo_iniziale": start, "passo_finale": end, "completo": end == total,
-           "secondi": round(time.time() - t_run, 1),
+    out = {"tentativo": attempt, "passi_totali": total, "passo_iniziale": start, "passo_finale": end,
+           "completo": end == total, "secondi": round(time.time() - t_run, 1), "secondi_passi": round(step_seconds, 3),
+           "allineamento": aligned,
            "congelati_identici": {k: not v for k, v in changed.items()}, "congelati_cambiati": changed,
            "tensori_congelati": {k: len(v) for k, v in frozen_before.items()},
+           "impronta_congelati": {k: {"prima": impronta_sintetica(frozen_before[k]), "dopo": impronta_sintetica(frozen_after[k])}
+                                  for k in frozen_modules},
            "parametri_addestrabili": sum(p.numel() for p in params)}
     if end == total:
         out["consumati"] = dati.verifica_consumati(consumed, scenes, cfg["epoche"])
@@ -260,7 +345,14 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
         out["consumati"] = {"consumate": len(consumed), "uguali_ai_lotti": consumed == expected_prefix,
                             "fuori_addestramento": sorted(set(consumed) - set(by_name))[:10],
                             "ok": consumed == expected_prefix and set(consumed) <= set(by_name)}
-    out["ok"] = out["consumati"]["ok"] and all(out["congelati_identici"].values())
+    steps = dati.leggi_jsonl(run / "passi.jsonl")
+    out["passi_registrati"] = {"passi": len(steps), "in_ordine_una_volta": [r["passo"] for r in steps] == list(range(end)),
+                               "esempi_uguali_ai_lotti": all(r["esempi"] == len(batches[r["passo"]]) for r in steps)}
+    out["ok"] = (out["consumati"]["ok"] and all(out["congelati_identici"].values())
+                 and out["passi_registrati"]["in_ordine_una_volta"] and out["passi_registrati"]["esempi_uguali_ai_lotti"])
+    with open(tentativi_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"tentativo": attempt, "evento": "fine", "ora": ora(), "id": tentativo_id, "passo_finale": end,
+                             "secondi": out["secondi"], "secondi_passi": out["secondi_passi"]}) + "\n")
     return out
 
 

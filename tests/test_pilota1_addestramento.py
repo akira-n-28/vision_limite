@@ -8,6 +8,9 @@ finti nei due ordini delle patch, processore finto con la stessa interfaccia di 
   "none" invariato;
 - passi di training con proiettore e righe visive addestrati, encoder e decoder identici bit per bit, ripresa dal
   checkpoint con lo stesso risultato di un run senza interruzioni;
+- interruzione dopo un passo già scritto nel registro e prima del checkpoint successivo: passi.jsonl e consumati.tsv
+  allineati all'ultimo checkpoint, passo rifatto in passi-scartati.jsonl, tempi del tentativo interrotto distinti dal
+  costo dei passi del run;
 - predizioni con soli immagine e domanda, file con ID opaco e testo, punteggio dopo l'inferenza con la chiave;
 - config con tutte e sole le chiavi previste.
 Importa torch: solo in un job (slurm/pilota1_percorso_cpu.sbatch) o sul portatile."""
@@ -257,6 +260,7 @@ def test_training(scenes, pngs, tmp: Path):
         cons = (part / "consumati.tsv").read_text().splitlines()[1:]
         check(f"ripresa {order}: consumati.tsv senza righe duplicate dopo l'interruzione",
               len(cons) == 2 * len(scenes) and [x.split("\t")[1] for x in cons] == dati.ordine(scenes, 0, 2))
+        test_interruption(scenes, pngs, tmp, model_type, order, proc, cfg, after)
     m = stub_model("kanana2_vision_encoder")
     set_trainable = m.set_trainable
 
@@ -268,6 +272,68 @@ def test_training(scenes, pngs, tmp: Path):
     check("training: un decoder addestrabile ferma il run",
           raises(lambda: trainer.addestra(m, FakeProcessor("blocks"), scenes, pngs, config(), run_dir(tmp, "neg"), CPU,
                                           log=lambda s: None), RuntimeError))
+
+
+def test_interruption(scenes, pngs, tmp: Path, model_type: str, order: str, proc, cfg: dict, reference: dict):
+    """Interruzione dopo un passo già scritto in passi.jsonl e consumati.tsv ma prima del checkpoint successivo, poi
+    ripresa con un modello nuovo: ogni passo una volta, nell'ordine, con gli esempi dei lotti e i tempi del tentativo che
+    lo ha mantenuto; il passo rifatto va in passi-scartati.jsonl; stesso adapter del run senza interruzioni."""
+    run = run_dir(tmp, f"interrotto-{order}")
+    batches = dati.lotti(dati.ordine(scenes, cfg["seme"], cfg["epoche"]), cfg["esempi_per_passo"])
+
+    def stop(step):
+        if step == 2:  # checkpoint dopo il passo 1 (passo-000002); il prossimo sarebbe dopo il passo 3
+            raise trainer.InterruzioneSimulata(f"dopo il passo {step}")
+
+    interrupted = raises(lambda: trainer.addestra(stub_model(model_type), proc, scenes, pngs, cfg, run, CPU,
+                                                  log=lambda s: None, dopo_passo=stop, tentativo_id="primo"),
+                         trainer.InterruzioneSimulata)
+    before = dati.leggi_jsonl(run / "passi.jsonl")
+    check(f"interruzione {order}: passo 2 scritto nel registro, ultimo checkpoint al passo 2",
+          interrupted and [r["passo"] for r in before] == [0, 1, 2]
+          and trainer.ultimo_checkpoint(run).name == "passo-000002")
+    resumed = stub_model(model_type)
+    out = trainer.addestra(resumed, proc, scenes, pngs, cfg, run, CPU, log=lambda s: None, riprendi=True,
+                           tentativo_id="secondo")
+    steps = dati.leggi_jsonl(run / "passi.jsonl")
+    dropped = dati.leggi_jsonl(run / "passi-scartati.jsonl")
+    total = len(batches)
+    check(f"ripresa {order}: ogni passo una volta, nell'ordine, con gli esempi dei lotti",
+          [r["passo"] for r in steps] == list(range(total))
+          and [r["esempi"] for r in steps] == [len(b) for b in batches] and out["passi_registrati"]["in_ordine_una_volta"]
+          and out["ok"], [r["passo"] for r in steps])
+    check(f"ripresa {order}: il passo 2 del tentativo interrotto è in passi-scartati.jsonl, non nel registro",
+          [(r["passo"], r["tentativo"], r["scartato_dal_tentativo"]) for r in dropped] == [(2, 0, 1)]
+          and [r["tentativo"] for r in steps] == [0, 0, 1, 1, 1] and out["allineamento"]["passi_scartati"] == [2])
+    check(f"ripresa {order}: tempi e ore del passo 2 sono quelli del tentativo che lo ha mantenuto",
+          steps[2]["ora"] > dropped[0]["ora"] and steps[2]["ora"] > before[1]["ora"])
+    cons = [x.split("\t") for x in (run / "consumati.tsv").read_text().splitlines()[1:]]
+    check(f"ripresa {order}: consumati.tsv uguale ai lotti, senza le scene del passo rifatto ripetute",
+          [b for _, b in cons] == [x for b in batches for x in b] and [int(a) for a, _ in cons] ==
+          [i for i, b in enumerate(batches) for _ in b])
+    t = trainer.riepilogo_tempi(run)
+    a0, a1 = t["tentativi"]
+    check(f"tempi {order}: tentativo interrotto distinto dal costo dei passi del run",
+          a0["interrotto"] and not a1["interrotto"] and a0["passi_eseguiti"] == [0, 1, 2] and a0["passi_mantenuti"] == [0, 1]
+          and a0["passi_scartati"] == [2] and a1["passi_eseguiti"] == [2, 3, 4] and t["passi_del_run"] == total
+          and abs(t["secondi_passi_del_run"] - sum(r["secondi"] for r in steps)) < 1e-6
+          and abs(a0["secondi_passi_eseguiti"] - sum(r["secondi"] for r in before)) < 1e-6
+          and abs(t["secondi_passi_scartati"] - dropped[0]["secondi"]) < 1e-6 and t["esempi_del_run"] == 2 * len(scenes),
+          {k: t[k] for k in ("secondi_passi_del_run", "secondi_passi_scartati")})
+    same = all(torch.equal(resumed.adapter_state_dict()[k], reference[k]) for k in reference)
+    check(f"ripresa {order}: stesso adapter del run senza interruzioni", same)
+    norms = [v for r in steps for v in r["norme_gradiente_tensori"].values()]
+    check(f"ripresa {order}: norme del gradiente per tensore finite e non nulle in ogni passo",
+          all(v is not None and np.isfinite(v) and v > 0 for v in norms) and len(norms) == 5 * total)
+    check(f"ripresa {order}: impronta dei congelati uguale prima e dopo il tentativo ripreso",
+          len({x for v in out["impronta_congelati"].values() for x in v.values()}) == 2)
+    bad = run_dir(tmp, f"registro-alterato-{order}")
+    trainer.addestra(stub_model(model_type), proc, scenes, pngs, cfg, bad, CPU, log=lambda s: None, max_passi=2)
+    rows = dati.leggi_jsonl(bad / "passi.jsonl")
+    (bad / "passi.jsonl").write_text("".join(json.dumps(r) + "\n" for r in [rows[1], rows[0]]))
+    check(f"ripresa {order}: un registro con i passi fuori ordine ferma la ripresa",
+          raises(lambda: trainer.addestra(stub_model(model_type), proc, scenes, pngs, cfg, bad, CPU, log=lambda s: None,
+                                          riprendi=True), RuntimeError))
 
 
 def test_predictions(pngs, tmp: Path):

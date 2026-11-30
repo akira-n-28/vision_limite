@@ -5,6 +5,9 @@ fissati prima di vedere gli esiti dei modelli:
 - risposte canoniche del generatore, su tutti i valori possibili;
 - regressioni del 2026-11-30: risposta finale isolata prima di \\boxed{} (`<think>\\boxed{1}</think>2` → 2), ragionamento
   non chiuso, conteggio negativo, alternative escluse contro risposte in conflitto, coordinate ambigue;
+- regressioni del 2026-12-01: conteggio non esatto senza credito («more than 2 intersections»), coordinata etichettata
+  da sola in conflitto con la coppia («(-4, -6), but x = 1»), coi positivi «exactly 2 intersections» e
+  «(-4, -6), so x = -4»;
 - metrica per coppie dagli ID opachi attesi (150 e 300 coppie per compito, con chiavi e predizioni di prova): coppia
   corretta solo con entrambe le varianti, denominatore fisso, errate, non interpretabili e mancanti separate, esecuzione
   incompleta anche con una coppia intera mancante, ID duplicati o inattesi rifiutati;
@@ -193,6 +196,28 @@ def test_excluded_alternatives():
     ], "coordinate ambigue: due risposte in conflitto")
 
 
+def test_inexact_and_partial():
+    """Regressioni del collaudo del 2026-12-01: conteggio non esatto senza credito, coordinata etichettata da sola che
+    contraddice la coppia."""
+    expect("intersections", "2", [
+        ("more than 2 intersections", NI, "conteggio non esatto"), ("at least 2", NI, "conteggio non esatto"),
+        ("fewer than two intersections", NI, "conteggio non esatto"), ("2 or more", NI, "conteggio non esatto"),
+        ("about two", NI, "conteggio non esatto"), ("no more than 2", NI, "conteggio non esatto"),
+        ("2+", NI, "conteggio non esatto"), ("\\boxed{\\text{at most 2}}", NI, "conteggio non esatto"),
+    ], "conteggio non esatto: nessun credito")
+    expect("intersections", "2", [("exactly 2 intersections", "corretto"), ("Exactly two.", "corretto"),
+                                  ("The question is about the graphs: 2", "corretto")], "conteggio esatto")
+    expect("intersections", "1", [("They intersect once over the interval", "corretto")],
+           "«over» non davanti a un numero")
+    expect("coords", "(-4, -6)", [
+        ("(-4, -6), but x = 1", "errato", CONFLICT), ("(-4, -6); y = 2", "errato", CONFLICT),
+        ("(-4, -6) or x = 1", "errato", CONFLICT),
+    ], "coordinata etichettata in conflitto con la coppia")
+    expect("coords", "(-4, -6)", [("(-4, -6), so x = -4", "corretto"), ("(-4, -6), y = -6", "corretto"),
+                                  ("(-4, -6), not x = 1", "corretto")], "coordinata etichettata concorde o esclusa")
+    expect("coords", "(-4, -6)", [("x = -4", NI, "non riconosciuta")], "una sola coordinata senza coppia")
+
+
 def test_gold_and_extraction():
     check("gold leggibili", c.valore_atteso("quadrant", "first") == 1 and c.valore_atteso("coords", "(-4, -6)") == (-4, -6)
           and c.valore_atteso("intersections", "2") == 2)
@@ -323,6 +348,7 @@ if __name__ == "__main__":
     test_final_answer()
     test_negative_count()
     test_excluded_alternatives()
+    test_inexact_and_partial()
     test_gold_and_extraction()
     test_pair_metrics()
     test_neutral()

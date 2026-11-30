@@ -28,15 +28,19 @@ parola chiudono la portata della negazione. Poi:
   risposta nomina «quadrant»; un numerale o una cifra come risposta intera.
 - **coords:** coppie di interi con segno fra parentesi, coordinate etichettate «x = .., y = ..» e, se mancano entrambe,
   una coppia senza parentesi quando la risposta ha esattamente due interi. L'ordine è (x, y): l'inverso vale errato con
-  motivo «coordinate invertite». Valori diversi (per esempio «x=-4, y=-6 or (1, 2)») sono in conflitto. Un numero
-  decimale rende la risposta non interpretabile.
+  motivo «coordinate invertite». Valori diversi (per esempio «x=-4, y=-6 or (1, 2)») sono in conflitto. Una coordinata
+  etichettata da sola deve concordare con la coppia affermata: «(-4, -6), but x = 1» è in conflitto, «(-4, -6), so
+  x = -4» vale (-4, -6). Un numero decimale rende la risposta non interpretabile.
 - **intersections:** cifre o parole (zero..five, none, once, twice, thrice), «no intersections» e simili, «do not
   intersect», «never intersect». «two/2 graphs, curves, functions, lines, parabolas» non è un conteggio; coppie fra
   parentesi e coordinate etichettate (punti d'intersezione) non sono conteggi. Un intero negativo («-2») rende la
-  risposta non interpretabile, come un decimale. Conta solo il tratto disegnato, come nel gold.
+  risposta non interpretabile, come un decimale, e così un conteggio non esatto: un qualificatore prima del numero
+  (more/fewer/less/greater than, at least, at most, up to, over, under, about, around, approximately, roughly, nearly,
+  almost) o «or more», «or fewer», «+» dopo («more than 2 intersections» non riceve credito, «exactly 2
+  intersections» vale 2). Conta solo il tratto disegnato, come nel gold.
 
 **Esiti** (`ESITI`): corretto; errato, cioè risposta diversa dal gold o in conflitto; non interpretabile, cioè formato
-non riconosciuto, solo alternative escluse, decimali, conteggio negativo o risposta finale mancante; mancante, cioè
+non riconosciuto, solo alternative escluse, decimali, conteggio negativo o non esatto, risposta finale mancante; mancante, cioè
 nessuna predizione per quell'ID. Errati, non interpretabili e mancanti contano come errori e si riportano separati.
 
 **Metrica primaria** (`metriche_esecuzione`). Si parte dall'elenco degli ID opachi attesi per insieme e compito, letto
@@ -92,6 +96,12 @@ _ZERO_PHRASE = re.compile(
     r"|\bnever\s+(?:intersect|cross|meet)\b")
 _COUNT_DIGITS = re.compile(r"(?<![\w.])(-?)(\d+)(?![\w.])")
 _COUNT_WORDS = re.compile(r"\b(" + "|".join(_N_WORDS) + r")\b")
+_COUNT_TOKEN = r"(?:\d+|" + "|".join(_N_WORDS) + r")\b"
+_INEXACT = re.compile(
+    r"(?:\b(?:more|fewer|less|greater)\s+than|\bat\s+(?:least|most)|\bup\s+to|"
+    r"\b(?:over|under|about|around|approximately|approx|roughly|nearly|almost))"
+    r"(?:\s+(?:the|a|an))*\s+" + _COUNT_TOKEN
+    + r"|(?<![\w.])" + _COUNT_TOKEN + r"(?:\s+or\s+(?:more|fewer|less)\b|\s*\+(?![\d]))")
 
 _NEG_PHRASES = re.compile(r"\b(?:rather\s+than|instead\s+of|other\s+than)\b")
 _NEG_WORDS = {"not", "no", "never", "neither", "nor", "except", "excluding", "cannot"}
@@ -228,6 +238,11 @@ def _coords(answer: str) -> tuple[tuple[int, int] | None, str]:
         return None, CONFLITTO
     if xs and ys:
         pairs.append(((xs.pop(), ys.pop()), False))
+    elif xs or ys:  # una sola coordinata etichettata: deve concordare con ogni coppia affermata
+        affirmed = {v for v, ex in pairs if not ex}
+        axis, value = (0, next(iter(xs))) if xs else (1, next(iter(ys)))
+        if any(p[axis] != value for p in affirmed):
+            return None, CONFLITTO
     elif any(ex for v, ex in labeled["x"] | labeled["y"]) and not pairs:
         return None, "solo alternative escluse"
     return _decidi(pairs)
@@ -242,6 +257,8 @@ def _count(answer: str) -> tuple[int | None, str]:
     def free(m: re.Match) -> bool:
         return not any(a < m.end() and m.start() < b for a, b in blocked)
 
+    if any(free(m) for m in _INEXACT.finditer(text)):
+        return None, "conteggio non esatto"
     zero = [(m.start(), m.end(), 0) for m in _ZERO_PHRASE.finditer(text) if free(m)]
     blocked += [(a, b) for a, b, _ in zero]
     digits = [m for m in _COUNT_DIGITS.finditer(text) if free(m)]
