@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Punteggio di un'esecuzione del pilota 1 (docs/SCHEDA_PILOTA_1.md §7.4), dopo l'inferenza: unisce le predizioni con
+l'ID opaco (scripts/pilota1_addestramento.py predici) alla chiave del pacchetto di valutazione e calcola la metrica per
+coppie di limite_vl.pilota1_correttore.metriche_esecuzione.
+
+- La chiave (`insiemi-1-chiave/<insieme>/chiave.jsonl`) dà l'elenco degli ID attesi per insieme e compito: 150 coppie
+  per compito sullo sviluppo, 300 sul riservato.
+- Predizioni duplicate, ID inattesi o campi diversi da id, testo, eos e token_generati fanno fallire il punteggio.
+- Le predizioni mancanti restano nel denominatore e rendono l'esecuzione «incompleta» (uscita 2).
+- Il riservato si apre solo con --conferma-riservato: una valutazione per run, annotata nel ledger.
+
+Scrive --out (JSON nuovo) con metrica per compito, esiti per ID e sha256 di chiave e predizioni. Solo libreria standard;
+in un job CPU sul cluster.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from limite_vl import pilota1_correttore as corr  # noqa: E402
+from limite_vl import pilota1_dati as dati  # noqa: E402
+from limite_vl import provenance  # noqa: E402
+
+
+def punteggio(chiave: Path, predizioni: Path, insieme: str) -> dict:
+    attesi = corr.attesi_da_chiave(dati.leggi_jsonl(chiave), insieme)
+    result = corr.metriche_esecuzione(attesi, dati.leggi_jsonl(predizioni), insieme)
+    result["file"] = {"chiave": {"percorso": str(chiave), "sha256": provenance.sha256_file(chiave)},
+                      "predizioni": {"percorso": str(predizioni), "sha256": provenance.sha256_file(predizioni)}}
+    return result
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--chiave", type=Path, required=True)
+    ap.add_argument("--predizioni", type=Path, required=True)
+    ap.add_argument("--insieme", choices=sorted(corr.COPPIE_ATTESE), required=True)
+    ap.add_argument("--conferma-riservato", action="store_true")
+    ap.add_argument("--out", type=Path, required=True)
+    args = ap.parse_args()
+    if args.insieme == "riservato" and not args.conferma_riservato:
+        sys.exit("il riservato si apre una volta per run: serve --conferma-riservato")
+    provenance.refuse_existing(args.out)
+    result = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT),
+              **punteggio(args.chiave, args.predizioni, args.insieme)}
+    provenance.write_new_json(args.out, result)
+    for task, m in result["per_compito"].items():
+        print(f"{task}: {m['coppie_corrette']}/{m['coppie_attese']} coppie, IC95 [{m['ic95'][0]:.3f}, {m['ic95'][1]:.3f}], "
+              f"esiti {m['esiti']}")
+    print(f"ESECUZIONE: {result['esecuzione']} ({result['predizioni']} predizioni, {result['mancanti']} mancanti) -> {args.out}")
+    return 0 if result["completa"] else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

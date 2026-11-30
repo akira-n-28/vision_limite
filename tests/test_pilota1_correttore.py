@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
 """Collaudo del correttore deterministico del pilota 1 (limite_vl.pilota1_correttore), con casi positivi e negativi
-fissati prima di vedere gli esiti dei modelli: quadranti equivalenti, segno meno Unicode, coordinate invertite, conteggi
-in cifre o in parole, risposte contraddittorie, estrazione dopo </think> e da \\boxed{}, metrica per coppie con
-intervallo esatto, immagine neutra. Pillow serve solo all'ultimo controllo. Si esegue in un job o sul portatile."""
+fissati prima di vedere gli esiti dei modelli:
+- forme equivalenti già accettate (quadranti, segno meno Unicode, coordinate, conteggi in cifre e parole);
+- risposte canoniche del generatore, su tutti i valori possibili;
+- regressioni del 2026-11-30: risposta finale isolata prima di \\boxed{} (`<think>\\boxed{1}</think>2` → 2), ragionamento
+  non chiuso, conteggio negativo, alternative escluse contro risposte in conflitto, coordinate ambigue;
+- metrica per coppie dagli ID opachi attesi (150 e 300 coppie per compito, con chiavi e predizioni di prova): coppia
+  corretta solo con entrambe le varianti, denominatore fisso, errate, non interpretabili e mancanti separate, esecuzione
+  incompleta anche con una coppia intera mancante, ID duplicati o inattesi rifiutati;
+- immagine neutra.
+Nessun dato reale: il test riservato non si apre. Pillow serve solo all'ultimo controllo. Si esegue in un job o sul
+portatile."""
 from __future__ import annotations
 
+import random
 import sys
 from pathlib import Path
 
@@ -13,6 +22,8 @@ sys.path.insert(0, str(ROOT / "src"))
 from limite_vl import pilota1_correttore as c  # noqa: E402
 
 FAILS = []
+NI = "non interpretabile"
+CONFLICT = c.CONFLITTO
 
 
 def check(name, cond, detail=""):
@@ -32,6 +43,8 @@ def expect(task: str, gold: str, cases: list[tuple], label: str) -> None:
     check(f"{task}, {label}: {len(cases)} casi", not bad, bad)
 
 
+# ---------------------------------------------------------------- forme già accettate (invariate)
+
 def test_quadrant():
     expect("quadrant", "second", [
         ("second", "corretto"), ("Second.", "corretto"), ("The point is in the second quadrant.", "corretto"),
@@ -42,11 +55,12 @@ def test_quadrant():
     ], "forme equivalenti")
     expect("quadrant", "fourth", [("IV", "corretto"), ("4th", "corretto"), ("Quadrant IV.", "corretto")],
            "quarto quadrante")
+    expect("quadrant", "first", [("I", "corretto"), ("Quadrant I", "corretto"), ("quadrant I.", "corretto")],
+           "primo quadrante col numerale I")
     expect("quadrant", "second", [
-        ("first", "errato", "diversa"), ("first or second", "errato", "contraddittoria"),
-        ("second, not third", "errato", "contraddittoria"), ("secondo", "non determinato", "non riconosciuta"),
-        ("", "non determinato", "non riconosciuta"), ("(-4, 6)", "non determinato", "non riconosciuta"),
-        (None, "errore tecnico"),
+        ("first", "errato", "diversa"), ("first or second", "errato", CONFLICT),
+        ("secondo", NI, "non riconosciuta"), ("", NI, "non riconosciuta"), ("(-4, 6)", NI, "non riconosciuta"),
+        (None, "mancante"),
     ], "negativi")
 
 
@@ -59,8 +73,8 @@ def test_coords():
     ], "forme equivalenti e meno Unicode")
     expect("coords", "(-4, -6)", [
         ("(-6, -4)", "errato", "coordinate invertite"), ("(4, 6)", "errato", "diversa"),
-        ("(-4, -6) or (-6, -4)", "errato", "contraddittoria"), ("(-4.0, -6.0)", "non determinato", "decimali"),
-        ("-4", "non determinato", "non riconosciuta"), ("G", "non determinato", "non riconosciuta"),
+        ("(-4, -6) or (-6, -4)", "errato", CONFLICT), ("(-4.0, -6.0)", NI, "decimali"),
+        ("-4", NI, "non riconosciuta"), ("G", NI, "non riconosciuta"),
     ], "negativi")
     expect("coords", "(5, -4)", [("(5, −4)", "corretto"), ("(-4, 5)", "errato", "coordinate invertite")],
            "coordinata positiva e negativa")
@@ -78,9 +92,105 @@ def test_intersections():
                                   ("They have no intersections", "corretto"), ("no intersection points", "corretto")],
            "nessun incrocio")
     expect("intersections", "2", [
-        ("3", "errato", "diversa"), ("1 or 2", "errato", "contraddittoria"), ("two or three", "errato", "contraddittoria"),
-        ("2.0", "non determinato", "decimali"), ("many", "non determinato", "non riconosciuta"),
+        ("3", "errato", "diversa"), ("1 or 2", "errato", CONFLICT), ("two or three", "errato", CONFLICT),
+        ("2.0", NI, "decimali"), ("many", NI, "non riconosciuta"),
     ], "negativi")
+
+
+# ---------------------------------------------------------------- risposte canoniche
+
+def test_canonical():
+    """Ogni risposta canonica del generatore è un gold leggibile, la stessa stringa è corretta e ogni altro valore canonico
+    dello stesso compito è errato."""
+    canon = {"quadrant": list(c.QUADRANTS), "intersections": [str(n) for n in range(6)],
+             "coords": [f"({x}, {y})" for x in range(-9, 10) for y in range(-9, 10)]}
+    bad = []
+    for task, answers in canon.items():
+        for gold in answers:
+            if c.valuta(task, gold, gold)["esito"] != "corretto":
+                bad.append((task, gold, "non corretta"))
+            others = [a for a in answers if a != gold]
+            for other in (others if task != "coords" else random.Random(gold).sample(others, 12)):
+                if c.valuta(task, other, gold)["esito"] != "errato":
+                    bad.append((task, gold, other))
+    check(f"risposte canoniche: {sum(len(v) for v in canon.values())} gold corretti, altri valori errati", not bad,
+          bad[:10])
+    expect("coords", "(0, 3)", [("(0, 3)", "corretto"), ("(3, 0)", "errato", "coordinate invertite")], "zero nel gold")
+
+
+# ---------------------------------------------------------------- regressioni del 2026-11-30
+
+def test_final_answer():
+    check("risposta finale prima di \\boxed: <think>\\boxed{1}</think>2 → 2", c.estrai("<think>\\boxed{1}</think>2") == "2",
+          c.estrai("<think>\\boxed{1}</think>2"))
+    expect("intersections", "2", [("<think>\\boxed{1}</think>2", "corretto")], "boxed nel ragionamento, gold 2")
+    expect("intersections", "1", [("<think>\\boxed{1}</think>2", "errato", "diversa")], "boxed nel ragionamento, gold 1")
+    expect("quadrant", "second", [
+        ("<think>maybe \\boxed{second}</think>first", "errato", "diversa"),
+        ("<think>x<0</think>The answer is \\boxed{second}.", "corretto"),
+        ("<think>a</think>\n\n\\boxed{\\text{second}}", "corretto"),
+    ], "boxed solo nella risposta finale")
+    expect("intersections", "2", [
+        ("<think>so the answer is \\boxed{2}", NI, "ragionamento non chiuso"),
+        ("<think>a</think>2<think>b", NI, "ragionamento non chiuso"),
+        ("\\boxed{2", NI, "\\boxed non chiuso"),
+        ("<think>a</think>", NI, "non riconosciuta"),
+    ], "risposta finale mancante")
+    expect("coords", "(-4, -6)", [("\\boxed{\\left(-4, -6\\right)}", "corretto"), ("$(-4, -6)$", "corretto"),
+                                  ("\\boxed{(\\text{-4}, -6)}", "corretto")], "LaTeX intorno alla coppia")
+
+
+def test_negative_count():
+    expect("intersections", "2", [
+        ("-2", NI, "conteggio negativo"), ("−2", NI, "conteggio negativo"), ("\\boxed{-2}", NI, "conteggio negativo"),
+        ("<think>a</think>-2", NI, "conteggio negativo"), ("They intersect -2 times", NI, "conteggio negativo"),
+    ], "conteggio negativo non interpretabile")
+    expect("intersections", "2", [("Intersections - 2", "corretto"), ("+2", "corretto")],
+           "trattino separatore e segno più")
+
+
+def test_excluded_alternatives():
+    expect("quadrant", "second", [
+        ("Not in the second quadrant", NI, "solo alternative escluse"),
+        ("The point is not in the second quadrant.", NI, "solo alternative escluse"),
+        ("neither first nor third", NI, "solo alternative escluse"),
+    ], "solo esclusioni: nessun quadrante identificato")
+    expect("quadrant", "third", [("Not in the second quadrant", NI, "solo alternative escluse")],
+           "solo esclusioni, qualunque sia il gold")
+    expect("quadrant", "second", [
+        ("second quadrant, not the third", "corretto"), ("second, not third", "corretto"),
+        ("It's not in the third quadrant but in the second", "corretto"),
+        ("It isn't the first quadrant, it's the second.", "corretto"),
+        ("the second rather than the third", "corretto"), ("Rather than the third, the second.", "corretto"),
+        ("**not** the third, the second", "corretto"), ("Quadrant II, not quadrant III", "corretto"),
+        ("It is not difficult to see that it is the second quadrant", "corretto"),
+        ("No, it is the second quadrant", "corretto"), ("second quadrant I think", "corretto"),
+    ], "alternativa esplicitamente scartata")
+    expect("quadrant", "second", [
+        ("second or third quadrant", "errato", CONFLICT), ("Quadrant II or III", "errato", CONFLICT),
+        ("second, or maybe third", "errato", CONFLICT), ("second and third quadrants", "errato", CONFLICT),
+        ("second, not second", "errato", CONFLICT),
+    ], "due risposte in conflitto")
+    expect("intersections", "2", [
+        ("2, not 3", "corretto"), ("two, not three", "corretto"), ("They intersect twice, not three times", "corretto"),
+        ("not 3 but 2", "corretto"),
+        ("not 3", NI, "solo alternative escluse"), ("2 or 3", "errato", CONFLICT),
+    ], "conteggi: alternativa scartata e conflitto")
+    expect("intersections", "0", [("They don't intersect", "corretto"), ("They do not intersect.", "corretto"),
+                                  ("The graphs never intersect", "corretto")], "nessun incrocio a parole")
+    expect("intersections", "2", [("They intersect at 2 points: (1, 3) and (-2, 0)", "corretto"),
+                                  ("The 2 graphs intersect twice", "corretto"),
+                                  ("twice, at x = -2 and x = 1", "corretto")],
+           "coordinate dei punti e «2 graphs» non sono conteggi")
+    expect("coords", "(-4, -6)", [
+        ("(-4, -6), not (-6, -4)", "corretto"), ("not (-6, -4) but (-4, -6)", "corretto"),
+        ("x = -4, y = -6, i.e. (-4, -6)", "corretto"),
+        ("not (-4, -6)", NI, "solo alternative escluse"),
+    ], "coordinate: alternativa scartata")
+    expect("coords", "(-4, -6)", [
+        ("x=-4, y=-6 or (1, 2)", "errato", CONFLICT), ("(-4, -6) or (1, 2)", "errato", CONFLICT),
+        ("x = -4, y = -6 or y = 6", "errato", CONFLICT),
+    ], "coordinate ambigue: due risposte in conflitto")
 
 
 def test_gold_and_extraction():
@@ -97,32 +207,107 @@ def test_gold_and_extraction():
           and c.estrai("`(1, 2)`") == "(1, 2)")
 
 
-def rows_for(task: str, outcomes: list[tuple[str, str]]) -> list[dict]:
-    out = []
-    for i, (oa, ob) in enumerate(outcomes):
-        for v, o in (("a", oa), ("b", ob)):
-            out.append({"coppia": f"p{i}", "compito": task, "variante": v, "esito": o, "valore": f"{v}{o}", "motivo": ""})
-    return out
+# ---------------------------------------------------------------- metrica per coppie
+
+def fake_key(insieme: str, seed: int = 0) -> list[dict]:
+    """Chiave di prova con la forma di insiemi-1-chiave/<insieme>/chiave.jsonl: ID opachi casuali, ordine mescolato."""
+    rng = random.Random(seed)
+    n = c.COPPIE_ATTESE[insieme]
+    gold = {"quadrant": ("first", "second"), "coords": ("(2, 3)", "(2, 5)"), "intersections": ("0", "2")}
+    rows, ids = [], set()
+    for task in c.TASKS:
+        for j in range(n):
+            for v, answer in zip("ab", gold[task]):
+                while (rid := "".join(rng.choice("ACDEFHJKMN3479") for _ in range(6))) in ids:
+                    pass
+                ids.add(rid)
+                rows.append({"id": rid, "coppia": f"prova-{task}-{j:04d}", "compito": task, "variante": v,
+                             "risposta": answer, "scena": f"prova-{task}-{j:04d}-{v}"})
+    rng.shuffle(rows)
+    return rows
+
+
+def perfect(key: list[dict]) -> list[dict]:
+    return [{"id": r["id"], "testo": r["risposta"]} for r in key]
+
+
+def raises(fn) -> str | None:
+    try:
+        fn()
+    except ValueError as exc:
+        return str(exc)
+    return None
 
 
 def test_pair_metrics():
-    rows = rows_for("quadrant", [("corretto", "corretto"), ("corretto", "errato"), ("corretto", "corretto")])
-    m = c.metriche_coppie(rows)["quadrant"]
-    lo, hi = m["ic95"]
-    check("metrica: coppie con entrambe le risposte corrette", m["coppie"] == 3 and m["coppie_corrette"] == 2
-          and abs(m["quota"] - 2 / 3) < 1e-12 and lo < 2 / 3 < hi and 0 <= lo and hi <= 1, m)
-    check("metrica: accuratezza per variante", m["accuratezza_variante"] == {"a": 1.0, "b": 2 / 3})
-    m10 = c.metriche_coppie(rows_for("coords", [("corretto", "corretto")] * 10))["coords"]
-    check("metrica: 10 su 10, limite inferiore esatto (1/40)^(1/10)", m10["ic95"][1] == 1.0
-          and abs(m10["ic95"][0] - (1 / 40) ** 0.1) < 1e-9, m10["ic95"])
-    incomplete = rows_for("intersections", [("corretto", "corretto")])[:1]
-    mi = c.metriche_coppie(incomplete)["intersections"]
-    check("metrica: coppia incompleta contata come sbagliata", mi["coppie_corrette"] == 0 and mi["incomplete"] == 1)
-    try:
-        c.metriche_coppie(rows + rows[:1])
-        check("metrica: variante ripetuta rifiutata", False)
-    except ValueError:
-        check("metrica: variante ripetuta rifiutata", True)
+    for insieme in ("sviluppo", "riservato"):
+        n = c.COPPIE_ATTESE[insieme]
+        key = fake_key(insieme)
+        attesi = c.attesi_da_chiave(key, insieme)
+        m = c.metriche_esecuzione(attesi, perfect(key), insieme)
+        check(f"{insieme}: risposte gold → {n}/{n} coppie per compito, esecuzione completa",
+              m["completa"] and all(t["coppie_corrette"] == n and t["coppie_attese"] == n and t["ic95"][1] == 1.0
+                                    for t in m["per_compito"].values()), {k: v["coppie_corrette"] for k, v in m["per_compito"].items()})
+
+    insieme, n = "sviluppo", 150
+    key = fake_key(insieme, seed=1)
+    attesi = c.attesi_da_chiave(key, insieme)
+    by_pair = {}
+    for r in key:
+        by_pair.setdefault((r["compito"], r["coppia"]), {})[r["variante"]] = r
+    q = sorted(k for k in by_pair if k[0] == "quadrant")
+    preds = {r["id"]: r["risposta"] for r in key}
+    # quadrant: 1 coppia con b errata, 1 con b non interpretabile, 1 con b mancante, 1 coppia intera mancante
+    preds[by_pair[q[0]]["b"]["id"]] = "first"
+    preds[by_pair[q[1]]["b"]["id"]] = "Not in the first quadrant"
+    del preds[by_pair[q[2]]["b"]["id"]]
+    del preds[by_pair[q[3]]["a"]["id"]]
+    del preds[by_pair[q[3]]["b"]["id"]]
+    m = c.metriche_esecuzione(attesi, [{"id": k, "testo": v} for k, v in preds.items()], insieme)
+    mq = m["per_compito"]["quadrant"]
+    check("coppia corretta solo con entrambe le varianti; denominatore fisso a 150",
+          mq["coppie_corrette"] == n - 4 and mq["coppie_attese"] == n and abs(mq["quota"] - (n - 4) / n) < 1e-12, mq)
+    check("errate, non interpretabili e mancanti separate",
+          mq["esiti"] == {"corretto": 2 * n - 5, "errato": 1, "non interpretabile": 1, "mancante": 3}, mq["esiti"])
+    check("una coppia intera mancante rende l'esecuzione incompleta e resta nel denominatore",
+          not m["completa"] and m["esecuzione"] == "incompleta" and m["mancanti"] == 3 and mq["coppie_incomplete"] == 2
+          and mq["coppie_senza_predizioni"] == 1 and m["predizioni"] == 6 * n - 3, (m["mancanti"], mq["coppie_incomplete"]))
+    check("accuratezza per variante sulle coppie attese",
+          mq["accuratezza_variante"] == {"a": (n - 1) / n, "b": (n - 4) / n}, mq["accuratezza_variante"])
+    only_pair_missing = {r["id"]: r["risposta"] for r in key}
+    for v in "ab":
+        del only_pair_missing[by_pair[q[5]][v]["id"]]
+    m2 = c.metriche_esecuzione(attesi, [{"id": k, "testo": v} for k, v in only_pair_missing.items()], insieme)
+    check("manca solo una coppia intera: incompleta, 149/150",
+          not m2["completa"] and m2["per_compito"]["quadrant"]["coppie_corrette"] == n - 1
+          and m2["per_compito"]["coords"]["coppie_corrette"] == n, m2["per_compito"]["quadrant"]["coppie_corrette"])
+    m0 = c.metriche_esecuzione(attesi, [], insieme)
+    check("nessuna predizione: 0/150 per compito, tutte mancanti",
+          m0["mancanti"] == 6 * n and all(t["coppie_corrette"] == 0 and t["coppie_senza_predizioni"] == n
+                                          for t in m0["per_compito"].values()))
+    check("risposta che cambia fra a e b",
+          c.metriche_esecuzione(attesi, perfect(key), insieme)["per_compito"]["coords"]["risposta_cambia"] == 1.0)
+
+    good = perfect(key)
+    check("ID duplicato rifiutato", raises(lambda: c.metriche_esecuzione(attesi, good + good[:1], insieme)) is not None)
+    check("ID inatteso rifiutato", raises(lambda: c.metriche_esecuzione(attesi, good + [{"id": "ZZZZZZ", "testo": "1"}],
+                                                                        insieme)) is not None)
+    check("campo della chiave nelle predizioni rifiutato",
+          raises(lambda: c.metriche_esecuzione(attesi, [{**good[0], "risposta": "x"}] + good[1:], insieme)) is not None)
+    check("testo non stringa rifiutato",
+          raises(lambda: c.metriche_esecuzione(attesi, [{"id": good[0]["id"], "testo": None}] + good[1:], insieme))
+          is not None)
+    check("chiave dello sviluppo con l'insieme riservato rifiutata (150 ≠ 300)",
+          raises(lambda: c.attesi_da_chiave(key, "riservato")) is not None)
+    check("chiave con ID ripetuto rifiutata", raises(lambda: c.attesi_da_chiave(key + key[:1], insieme)) is not None)
+    check("chiave con una coppia senza una variante rifiutata", raises(
+        lambda: c.attesi_da_chiave([r for r in key if r["id"] != by_pair[q[0]]["a"]["id"]], insieme)) is not None)
+    check("insieme ignoto rifiutato", raises(lambda: c.attesi_da_chiave(key, "addestramento")) is not None)
+    check("una riga per ID atteso, con compito ed esito",
+          len(m["per_id"]) == 6 * n and {x["esito"] for x in m["per_id"]} <= set(c.ESITI))
+    lo, hi = c._interval(10, 10)
+    check("intervallo esatto: 10 su 10, limite inferiore (1/40)^(1/10)", hi == 1.0 and abs(lo - (1 / 40) ** 0.1) < 1e-9,
+          (lo, hi))
 
 
 def test_neutral():
@@ -134,6 +319,10 @@ if __name__ == "__main__":
     test_quadrant()
     test_coords()
     test_intersections()
+    test_canonical()
+    test_final_answer()
+    test_negative_count()
+    test_excluded_alternatives()
     test_gold_and_extraction()
     test_pair_metrics()
     test_neutral()

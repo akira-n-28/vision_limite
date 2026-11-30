@@ -1,132 +1,255 @@
 """Correttore deterministico delle risposte aperte del pilota 1 e metrica primaria per coppie (docs/SCHEDA_PILOTA_1.md
 §7.4). Le regole sono fissate prima di vedere gli esiti dei modelli e collaudate in tests/test_pilota1_correttore.py.
 
-**Estrazione** (`estrai`): dal testo generato si prende il contenuto dell'ultimo \\boxed{...}, se c'è, altrimenti il testo
-dopo l'ultimo </think>. Poi si tengono la prima riga non vuota senza spazi esterni, virgolette, apici inversi e
-punteggiatura finale. I trattini Unicode usati come meno (U+2212 e simili) diventano '-'.
+**Risposta finale** (`finale`, `estrai`). Prima si isola la risposta finale, poi si cerca \\boxed{}:
+- se c'è </think>, la risposta finale è il testo dopo l'ultimo </think>; un \\boxed{} dentro il ragionamento non conta;
+- un <think> senza chiusura (anche dopo l'ultimo </think>) lascia la risposta mancante: «ragionamento non chiuso»;
+- nella risposta finale si prende il contenuto dell'ultimo \\boxed{...}, se c'è; un \\boxed{ senza chiusura lascia la
+  risposta mancante;
+- poi la prima riga non vuota, senza spazi esterni, virgolette, apici inversi e punteggiatura finale. I trattini Unicode
+  usati come meno (U+2212 e simili) diventano '-'; \\text{}, \\mathrm{}, \\textbf{}, \\mathbf{}, \\left, \\right e $
+  si tolgono lasciando il contenuto.
+
+**Menzioni ed esclusioni.** In ogni compito si cercano le menzioni di un valore (quadrante, coppia o coordinata
+etichettata, conteggio). Una menzione è *esclusa* se la precede una negazione (not, no, never, neither, nor, except,
+excluding, cannot, le forme in n't, rather than, instead of, other than) separata da lei solo da parole di raccordo
+(`RACCORDO`: articoli, preposizioni, «is», «quadrant», «or», «and», …) o da altre menzioni. Punteggiatura e ogni altra
+parola chiudono la portata della negazione. Poi:
+- un solo valore affermato: è la risposta (le alternative escluse non contano: «second quadrant, not the third» → 2);
+- due o più valori affermati diversi, o un valore insieme affermato ed escluso: «contraddittoria», cioè due risposte in
+  conflitto, che vale errato;
+- nessun valore affermato ma qualcuno escluso: «solo alternative escluse», non interpretabile («Not in the second
+  quadrant» da solo non identifica un quadrante);
+- nessuna menzione: «non riconosciuta», non interpretabile.
 
 **Per compito** (`valuta`):
-- **quadrant:** valgono first, second, third e fourth, gli ordinali 1st..4th e un numerale romano o una cifra accanto a
-  «quadrant» o come risposta intera (I, II, III, IV, 1-4). Due quadranti diversi nella stessa risposta danno errato
-  (contraddittoria).
-- **coords:** serve una coppia di interi con segno nell'ordine (x, y), cioè "(x, y)" con o senza parentesi e spazi,
-  oppure "x = .., y = ..". Due coppie diverse danno errato (contraddittoria); l'ordine inverso dà errato con motivo
-  «coordinate invertite». Decimali o un numero solo danno non determinato.
-- **intersections:** un intero in cifre o in parole (zero..five, none, once, twice, thrice, «no intersections»).
-  «two graphs/curves/functions/lines/parabolas» non conta come numero. Due numeri diversi danno errato
-  (contraddittoria). Conta solo il tratto disegnato, come nel gold.
+- **quadrant:** first..fourth, 1st..4th; un numerale romano o una cifra accanto a «quadrant» (I solo se dopo
+  «quadrant» e in fondo alla frase o prima di un segno, perché altrimenti è il pronome); ii, iii e iv anche altrove se la
+  risposta nomina «quadrant»; un numerale o una cifra come risposta intera.
+- **coords:** coppie di interi con segno fra parentesi, coordinate etichettate «x = .., y = ..» e, se mancano entrambe,
+  una coppia senza parentesi quando la risposta ha esattamente due interi. L'ordine è (x, y): l'inverso vale errato con
+  motivo «coordinate invertite». Valori diversi (per esempio «x=-4, y=-6 or (1, 2)») sono in conflitto. Un numero
+  decimale rende la risposta non interpretabile.
+- **intersections:** cifre o parole (zero..five, none, once, twice, thrice), «no intersections» e simili, «do not
+  intersect», «never intersect». «two/2 graphs, curves, functions, lines, parabolas» non è un conteggio; coppie fra
+  parentesi e coordinate etichettate (punti d'intersezione) non sono conteggi. Un intero negativo («-2») rende la
+  risposta non interpretabile, come un decimale. Conta solo il tratto disegnato, come nel gold.
 
-**Esiti:** corretto, errato, non determinato (formato non riconosciuto) ed errore tecnico (nessun testo generato). I
-non determinati contano come errori e si riportano a parte.
+**Esiti** (`ESITI`): corretto; errato, cioè risposta diversa dal gold o in conflitto; non interpretabile, cioè formato
+non riconosciuto, solo alternative escluse, decimali, conteggio negativo o risposta finale mancante; mancante, cioè
+nessuna predizione per quell'ID. Errati, non interpretabili e mancanti contano come errori e si riportano separati.
 
-`metriche_coppie` dà, per compito, la quota di coppie con entrambe le risposte corrette, con intervallo esatto di
-Clopper-Pearson bilaterale (limite_vl.estimate), più l'accuratezza per variante e la quota di coppie in cui la risposta
-cambia. `immagine_neutra` è l'immagine bianca della stessa dimensione per il controllo T2.
+**Metrica primaria** (`metriche_esecuzione`). Si parte dall'elenco degli ID opachi attesi per insieme e compito, letto
+dalla chiave (`attesi_da_chiave`): 150 coppie per compito sullo sviluppo, 300 sul riservato. Una coppia è corretta solo
+se entrambe le varianti sono corrette; il denominatore resta il numero di coppie attese anche se mancano predizioni.
+Un'esecuzione con predizioni mancanti, anche di una coppia intera, risulta «incompleta». ID duplicati o inattesi e campi
+diversi da `CAMPI_PREDIZIONE` fanno rifiutare le predizioni (ValueError). Per compito: coppie corrette con intervallo
+esatto di Clopper-Pearson bilaterale al 95% (limite_vl.estimate), accuratezza per variante, esiti, motivi e quota di
+coppie in cui la risposta riconosciuta cambia fra a e b.
+
+`immagine_neutra` è l'immagine bianca della stessa dimensione per il controllo T2.
 
 Solo libreria standard; Pillow serve solo a immagine_neutra.
 """
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from fractions import Fraction
 
 TASKS = ("quadrant", "coords", "intersections")
-ESITI = ("corretto", "errato", "non determinato", "errore tecnico")
+ESITI = ("corretto", "errato", "non interpretabile", "mancante")
+COPPIE_ATTESE = {"sviluppo": 150, "riservato": 300}  # coppie per compito nei pacchetti del job 31880
+CAMPI_PREDIZIONE = {"id", "testo", "eos", "token_generati"}  # obbligatori id e testo
 QUADRANTS = ("first", "second", "third", "fourth")
 MINUS = "−‒–—―﹣－"  # meno e trattini che un modello può usare come meno
+CONFLITTO = "contraddittoria"
+ALPHA = Fraction(1, 20)
+
 _Q_WORDS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "1st": 1, "2nd": 2, "3rd": 3, "4th": 4}
 _Q_NUMERALS = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "1": 1, "2": 2, "3": 3, "4": 4}
 _N_WORDS = {"zero": 0, "none": 0, "one": 1, "once": 1, "two": 2, "twice": 2, "three": 3, "thrice": 3, "four": 4,
             "five": 5}
 _INT = r"[+-]?\d+"
+
+_Q_ORDINAL = re.compile(r"\b(first|second|third|fourth|1st|2nd|3rd|4th)\b")
+_Q_AFTER = re.compile(r"\bquadrants?\s+(iv|iii|ii|[1-4])\b")
+_Q_AFTER_I = re.compile(r"\bquadrants?\s+(i)\s*(?=$|[^\w\s])")
+_Q_BEFORE = re.compile(r"\b(iv|iii|ii|[1-4])\s+quadrants?\b")
+_Q_ROMAN = re.compile(r"\b(iv|iii|ii)\b")
+_Q_ALONE = re.compile(r"^\W*(iv|iii|ii|i|[1-4])\W*$")
+
 _PAIR_PAREN = re.compile(rf"\(\s*({_INT})\s*[,;]\s*({_INT})\s*\)")
 _PAIR_BARE = re.compile(rf"(?<![\w.])({_INT})\s*[,;]\s*({_INT})(?![\w.])")
-_LABELED = {axis: re.compile(rf"\b{axis}\s*[=:]\s*({_INT})(?![\w.])") for axis in ("x", "y")}
-_PLURAL_SUBJECT = re.compile(r"\btwo\s+(graphs|curves|functions|lines|parabolas)\b")
-_NO_INTERSECTION = re.compile(r"\bno\s+(intersections?|intersection\s+points?|points?|times)\b")
-ALPHA = Fraction(1, 20)
+_LABELED = re.compile(rf"\b([xy])\s*[=:]\s*({_INT})(?![\w.])")
+_DECIMAL = re.compile(r"\d\.\d")
+
+_PLURAL_SUBJECT = re.compile(r"\b(?:two|2)\s+(?:graphs|curves|functions|lines|parabolas)\b")
+_ZERO_PHRASE = re.compile(
+    r"\bno\s+(?:common\s+points?|intersection\s+points?|points?\s+of\s+intersection|intersections?|points?|times)\b"
+    r"|\b(?:do|does|did)\s+not\s+(?:intersect|cross|meet)\b"
+    r"|\b(?:don|doesn|didn)['’]t\s+(?:intersect|cross|meet)\b"
+    r"|\bnever\s+(?:intersect|cross|meet)\b")
+_COUNT_DIGITS = re.compile(r"(?<![\w.])(-?)(\d+)(?![\w.])")
+_COUNT_WORDS = re.compile(r"\b(" + "|".join(_N_WORDS) + r")\b")
+
+_NEG_PHRASES = re.compile(r"\b(?:rather\s+than|instead\s+of|other\s+than)\b")
+_NEG_WORDS = {"not", "no", "never", "neither", "nor", "except", "excluding", "cannot"}
+RACCORDO = frozenset({
+    "the", "a", "an", "in", "on", "at", "of", "to", "is", "are", "was", "were", "be", "being", "it", "its", "it's",
+    "that", "this", "point", "located", "lies", "lie", "lying", "quadrant", "quadrants", "or", "and", "either",
+    "inside", "within", "also", "exactly", "just", "only", "equal", "equals", "times", "time", "intersection",
+    "intersections", "coordinate", "coordinates", "answer", "really", "actually", "even"})
+_TOKEN = re.compile(r"[a-z0-9]+(?:['’][a-z]+)?|[^\s*_`\"'“”‘’]")
+_LATEX_WRAP = re.compile(r"\\(?:text|textbf|mathrm|mathbf|operatorname)\s*\{([^{}]*)\}")
 
 
 def normalizza(text: str) -> str:
     return text.translate({ord(c): "-" for c in MINUS})
 
 
-def _boxed(text: str) -> str | None:
-    """Contenuto dell'ultimo \\boxed{...}, con le graffe annidate; None se non c'è o non si chiude."""
+def _boxed(text: str) -> tuple[str | None, bool]:
+    """(contenuto dell'ultimo \\boxed{...} con le graffe annidate, chiuso): (None, True) se non c'è, (None, False) se
+    l'ultimo non si chiude."""
     start = text.rfind("\\boxed{")
     if start < 0:
-        return None
+        return None, True
     i, depth = start + len("\\boxed{"), 1
     for j in range(i, len(text)):
         depth += {"{": 1, "}": -1}.get(text[j], 0)
         if depth == 0:
-            return text[i:j]
-    return None
+            return text[i:j], True
+    return None, False
+
+
+def _latex(text: str) -> str:
+    prev = None
+    while prev != text:
+        prev, text = text, _LATEX_WRAP.sub(r"\1", text)
+    text = re.sub(r"\\(?:left|right)(?![A-Za-z])", "", text)
+    return text.replace("$", "").replace("\\,", " ").replace("\\!", "").replace("\\ ", " ")
+
+
+def finale(text: str) -> tuple[str | None, str]:
+    """(risposta finale da valutare, motivo se manca): vedi il modulo."""
+    text = normalizza(text)
+    if "</think>" in text:
+        text = text.rsplit("</think>", 1)[1]
+    if "<think>" in text:
+        return None, "ragionamento non chiuso"
+    boxed, closed = _boxed(text)
+    if not closed:
+        return None, "\\boxed non chiuso"
+    if boxed is not None:
+        text = boxed
+    lines = [line.strip() for line in _latex(text).splitlines() if line.strip()]
+    if not lines:
+        return "", ""
+    answer = lines[0].strip().strip("`\"'“”‘’").strip()
+    return answer.rstrip(".!;:").strip(), ""
 
 
 def estrai(text: str) -> str:
-    """La risposta da valutare nel testo generato (vedi il modulo)."""
-    text = normalizza(text)
-    boxed = _boxed(text)
-    if boxed is not None:
-        text = boxed
-    elif "</think>" in text:
-        text = text.rsplit("</think>", 1)[1]
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines:
-        return ""
-    answer = lines[0].strip().strip("`\"'“”‘’").strip()
-    return answer.rstrip(".!;:").strip()
+    """La risposta da valutare nel testo generato ("" se la risposta finale manca)."""
+    answer, _ = finale(text)
+    return answer or ""
+
+
+def _menzioni(text: str, spans: list[tuple[int, int, object]]) -> list[tuple[object, bool]]:
+    """[(valore, escluso)] per le menzioni (inizio, fine, valore), in ordine di posizione. Esclusa = preceduta da una
+    negazione da cui la separano solo parole di RACCORDO o altre menzioni."""
+    out: list[tuple[object, bool]] = []
+    negating = False
+
+    def gap(segment: str) -> None:
+        nonlocal negating
+        for tok in _TOKEN.findall(_NEG_PHRASES.sub(" not ", segment)):
+            if tok in _NEG_WORDS or tok.endswith(("n't", "n’t")):
+                negating = True
+            elif tok not in RACCORDO:
+                negating = False
+
+    pos = 0
+    for start, end, value in sorted(spans, key=lambda s: s[0]):
+        gap(text[pos:start])
+        out.append((value, negating))
+        pos = end
+    gap(text[pos:])
+    return out
+
+
+def _decidi(mentions: list[tuple[object, bool]]) -> tuple[object | None, str]:
+    affirmed = {v for v, excluded in mentions if not excluded}
+    excluded = {v for v, ex in mentions if ex}
+    if len(affirmed) > 1 or affirmed & excluded:
+        return None, CONFLITTO
+    if affirmed:
+        return affirmed.pop(), ""
+    if excluded:
+        return None, "solo alternative escluse"
+    return None, "non riconosciuta"
+
+
+def _spans(rx: re.Pattern, text: str, value, taken: set[int], group: int = 1) -> list[tuple[int, int, object]]:
+    out = []
+    for m in rx.finditer(text):
+        if m.start(group) not in taken:
+            taken.add(m.start(group))
+            out.append((m.start(group), m.end(group), value(m)))
+    return out
 
 
 def _quadrant(answer: str) -> tuple[int | None, str]:
-    tokens = re.findall(r"[a-z0-9]+", answer.lower())
-    found = {_Q_WORDS[t] for t in tokens if t in _Q_WORDS}
-    for i, t in enumerate(tokens):
-        if t == "quadrant":
-            for j in (i - 1, i + 1):
-                if 0 <= j < len(tokens) and tokens[j] in _Q_NUMERALS:
-                    found.add(_Q_NUMERALS[tokens[j]])
-    if not found and len(tokens) == 1 and tokens[0] in _Q_NUMERALS:
-        found.add(_Q_NUMERALS[tokens[0]])
-    if len(found) > 1:
-        return None, "contraddittoria"
-    if not found:
-        return None, "non riconosciuta"
-    return found.pop(), ""
+    text, taken = answer.lower(), set()
+    spans = _spans(_Q_ORDINAL, text, lambda m: _Q_WORDS[m.group(1)], taken)
+    for rx in (_Q_AFTER, _Q_AFTER_I, _Q_BEFORE):
+        spans += _spans(rx, text, lambda m: _Q_NUMERALS[m.group(1)], taken)
+    if re.search(r"\bquadrants?\b", text):
+        spans += _spans(_Q_ROMAN, text, lambda m: _Q_NUMERALS[m.group(1)], taken)
+    if not spans:
+        spans = _spans(_Q_ALONE, text, lambda m: _Q_NUMERALS[m.group(1)], taken)
+    return _decidi(_menzioni(text, spans))
 
 
 def _coords(answer: str) -> tuple[tuple[int, int] | None, str]:
-    text = answer.lower()
-    labeled = {axis: rx.findall(text) for axis, rx in _LABELED.items()}
-    if all(len(v) == 1 for v in labeled.values()):
-        return (int(labeled["x"][0]), int(labeled["y"][0])), ""
-    if re.search(r"\d\.\d", text):
+    text, taken = answer.lower(), set()
+    if _DECIMAL.search(text):
         return None, "decimali"
-    pairs = {(int(a), int(b)) for a, b in _PAIR_PAREN.findall(text)}
-    if not pairs and len(re.findall(_INT, text)) == 2:
-        pairs = {(int(a), int(b)) for a, b in _PAIR_BARE.findall(text)}
-    if len(pairs) > 1:
-        return None, "contraddittoria"
-    if not pairs:
-        return None, "non riconosciuta"
-    return pairs.pop(), ""
+    spans = _spans(_PAIR_PAREN, text, lambda m: ("coppia", (int(m.group(1)), int(m.group(2)))), taken, 0)
+    spans += _spans(_LABELED, text, lambda m: (m.group(1), int(m.group(2))), taken, 0)
+    if not spans and len(re.findall(_INT, text)) == 2:
+        spans = _spans(_PAIR_BARE, text, lambda m: ("coppia", (int(m.group(1)), int(m.group(2)))), taken, 0)
+    mentions = _menzioni(text, spans)
+    labeled = {axis: {(v, ex) for (k, v), ex in mentions if k == axis} for axis in "xy"}
+    pairs = [(v, ex) for (k, v), ex in mentions if k == "coppia"]
+    xs = {v for v, ex in labeled["x"] if not ex}
+    ys = {v for v, ex in labeled["y"] if not ex}
+    if len(xs) > 1 or len(ys) > 1:
+        return None, CONFLITTO
+    if xs and ys:
+        pairs.append(((xs.pop(), ys.pop()), False))
+    elif any(ex for v, ex in labeled["x"] | labeled["y"]) and not pairs:
+        return None, "solo alternative escluse"
+    return _decidi(pairs)
 
 
 def _count(answer: str) -> tuple[int | None, str]:
-    text = _PLURAL_SUBJECT.sub(" ", answer.lower())
-    if re.search(r"\d\.\d", text):
+    text = answer.lower()
+    if _DECIMAL.search(text):
         return None, "decimali"
-    found = {int(x) for x in re.findall(r"(?<![\w.])\d+(?![\w.])", text)}
-    found |= {_N_WORDS[t] for t in re.findall(r"[a-z]+", text) if t in _N_WORDS}
-    if _NO_INTERSECTION.search(text):
-        found.add(0)
-    if len(found) > 1:
-        return None, "contraddittoria"
-    if not found:
-        return None, "non riconosciuta"
-    return found.pop(), ""
+    blocked = [m.span() for rx in (_PLURAL_SUBJECT, _PAIR_PAREN, _LABELED) for m in rx.finditer(text)]
+
+    def free(m: re.Match) -> bool:
+        return not any(a < m.end() and m.start() < b for a, b in blocked)
+
+    zero = [(m.start(), m.end(), 0) for m in _ZERO_PHRASE.finditer(text) if free(m)]
+    blocked += [(a, b) for a, b, _ in zero]
+    digits = [m for m in _COUNT_DIGITS.finditer(text) if free(m)]
+    if any(m.group(1) for m in digits):
+        return None, "conteggio negativo"
+    spans = zero + [(m.start(), m.end(), int(m.group(2))) for m in digits]
+    spans += [(m.start(), m.end(), _N_WORDS[m.group(1)]) for m in _COUNT_WORDS.finditer(text) if free(m)]
+    return _decidi(_menzioni(text, spans))
 
 
 PARSERS = {"quadrant": _quadrant, "coords": _coords, "intersections": _count}
@@ -141,17 +264,19 @@ def valore_atteso(task: str, gold: str):
 
 
 def valuta(task: str, generated: str | None, gold: str) -> dict:
-    """Esito di una risposta generata rispetto al gold del compito."""
+    """Esito di una risposta generata rispetto al gold del compito; generated=None vale predizione mancante."""
     if task not in TASKS:
         raise ValueError(f"compito {task!r}")
     expected = valore_atteso(task, gold)
     if generated is None:
-        return {"esito": "errore tecnico", "valore": None, "atteso": expected, "motivo": "nessun testo generato",
+        return {"esito": "mancante", "valore": None, "atteso": expected, "motivo": "nessuna predizione",
                 "estratta": None}
-    answer = estrai(generated)
+    answer, why = finale(generated)
+    if answer is None:
+        return {"esito": "non interpretabile", "valore": None, "atteso": expected, "motivo": why, "estratta": None}
     value, why = PARSERS[task](answer)
     if value is None:
-        outcome = "errato" if why == "contraddittoria" else "non determinato"
+        outcome = "errato" if why == CONFLITTO else "non interpretabile"
         return {"esito": outcome, "valore": None, "atteso": expected, "motivo": why, "estratta": answer}
     if value == expected:
         return {"esito": "corretto", "valore": value, "atteso": expected, "motivo": "", "estratta": answer}
@@ -169,36 +294,95 @@ def _interval(n: int, k: int, alpha: Fraction = ALPHA) -> tuple[float, float]:
     return max(0.0, lower), upper
 
 
-def metriche_coppie(rows: list[dict]) -> dict:
-    """rows: una per immagine, con coppia, compito, variante ("a" o "b") ed esito di valuta() (più "valore"). Per compito:
-    coppie, coppie con entrambe corrette, quota con intervallo al 95%, accuratezza per variante, non determinati,
-    contraddittorie, coordinate invertite e coppie in cui la risposta riconosciuta cambia fra a e b. Una coppia senza
-    entrambe le varianti conta come sbagliata ed è riportata come incompleta."""
-    by_pair: dict[tuple[str, str], dict[str, dict]] = defaultdict(dict)
-    for r in rows:
-        if r["variante"] in by_pair[(r["compito"], r["coppia"])]:
-            raise ValueError(f"variante ripetuta: {r['coppia']} {r['variante']}")
-        by_pair[(r["compito"], r["coppia"])][r["variante"]] = r
-    out = {}
-    for task in TASKS:
-        pairs = [v for (t, _), v in by_pair.items() if t == task]
-        if not pairs:
-            continue
-        n = len(pairs)
-        both = sum(all(v.get(x, {}).get("esito") == "corretto" for x in "ab") for v in pairs)
-        incomplete = sum(set(v) != {"a", "b"} for v in pairs)
-        items = [r for v in pairs for r in v.values()]
-        changed = sum(1 for v in pairs if set(v) == {"a", "b"} and v["a"].get("valore") is not None
-                      and v["b"].get("valore") is not None and v["a"]["valore"] != v["b"]["valore"])
-        lo, hi = _interval(n, both)
-        out[task] = {
-            "coppie": n, "coppie_corrette": both, "quota": both / n, "ic95": [lo, hi], "incomplete": incomplete,
-            "accuratezza_variante": {x: sum(v.get(x, {}).get("esito") == "corretto" for v in pairs) / n for x in "ab"},
-            "esiti": {e: sum(r["esito"] == e for r in items) for e in ESITI},
-            "contraddittorie": sum(r.get("motivo") == "contraddittoria" for r in items),
-            "coordinate_invertite": sum(r.get("motivo") == "coordinate invertite" for r in items),
-            "risposta_cambia": changed / n}
+def attesi_da_chiave(righe: list[dict], insieme: str) -> dict[str, dict]:
+    """ID opachi attesi di un insieme, dalla chiave del pacchetto di valutazione: id -> {coppia, compito, variante,
+    risposta}. Rifiuta (ValueError) ID ripetuti, compiti o varianti ignoti, gold illeggibili, coppie senza entrambe le
+    varianti o in due compiti e un numero di coppie per compito diverso da COPPIE_ATTESE[insieme]."""
+    if insieme not in COPPIE_ATTESE:
+        raise ValueError(f"insieme {insieme!r}, ammessi {sorted(COPPIE_ATTESE)}")
+    out: dict[str, dict] = {}
+    pairs: dict[str, dict[str, str]] = defaultdict(dict)
+    task_of: dict[str, str] = {}
+    for r in righe:
+        rid, task, pair, variant = r["id"], r["compito"], r["coppia"], r["variante"]
+        if rid in out:
+            raise ValueError(f"chiave: ID ripetuto {rid}")
+        if task not in TASKS or variant not in ("a", "b"):
+            raise ValueError(f"chiave: {rid} con compito {task!r} o variante {variant!r}")
+        if task_of.setdefault(pair, task) != task:
+            raise ValueError(f"chiave: la coppia {pair} è in due compiti")
+        if variant in pairs[pair]:
+            raise ValueError(f"chiave: variante {variant} ripetuta nella coppia {pair}")
+        valore_atteso(task, r["risposta"])
+        pairs[pair][variant] = rid
+        out[rid] = {"coppia": pair, "compito": task, "variante": variant, "risposta": r["risposta"]}
+    broken = sorted(p for p, v in pairs.items() if set(v) != {"a", "b"})
+    if broken:
+        raise ValueError(f"chiave: coppie senza entrambe le varianti: {broken[:5]}")
+    per_task = Counter(task_of.values())
+    want = COPPIE_ATTESE[insieme]
+    if any(per_task.get(t, 0) != want for t in TASKS) or set(per_task) - set(TASKS):
+        raise ValueError(f"chiave: coppie per compito {dict(per_task)}, attese {want} per {TASKS}")
     return out
+
+
+def controlla_predizioni(predizioni: list[dict], attesi: dict[str, dict]) -> dict[str, str]:
+    """id -> testo. Rifiuta (ValueError) campi diversi da CAMPI_PREDIZIONE, id o testo non stringa, ID duplicati e ID
+    inattesi; le predizioni mancanti non sono un errore qui."""
+    out: dict[str, str] = {}
+    dup, extra = set(), set()
+    for r in predizioni:
+        if not {"id", "testo"} <= set(r) or set(r) - CAMPI_PREDIZIONE:
+            raise ValueError(f"predizione con campi {sorted(r)}: servono id e testo, ammessi {sorted(CAMPI_PREDIZIONE)}")
+        if not isinstance(r["id"], str) or not isinstance(r["testo"], str):
+            raise ValueError(f"predizione {r.get('id')!r}: id e testo devono essere stringhe")
+        if r["id"] in out:
+            dup.add(r["id"])
+        if r["id"] not in attesi:
+            extra.add(r["id"])
+        out[r["id"]] = r["testo"]
+    if dup:
+        raise ValueError(f"ID duplicati nelle predizioni: {sorted(dup)[:10]} ({len(dup)})")
+    if extra:
+        raise ValueError(f"ID inattesi nelle predizioni: {sorted(extra)[:10]} ({len(extra)})")
+    return out
+
+
+def metriche_esecuzione(attesi: dict[str, dict], predizioni: list[dict], insieme: str) -> dict:
+    """Metrica per coppie di un'esecuzione su un insieme: vedi il modulo. `attesi` viene da attesi_da_chiave."""
+    want = COPPIE_ATTESE[insieme]
+    texts = controlla_predizioni(predizioni, attesi)
+    items: dict[str, dict] = {}
+    for rid, k in attesi.items():
+        r = valuta(k["compito"], texts.get(rid), k["risposta"])
+        items[rid] = {**k, "id": rid, "esito": r["esito"], "motivo": r["motivo"], "valore": r["valore"]}
+    by_pair: dict[str, dict[str, dict]] = defaultdict(dict)
+    for it in items.values():
+        by_pair[it["coppia"]][it["variante"]] = it
+    per_task = {}
+    for task in TASKS:
+        pairs = [v for v in by_pair.values() if v["a"]["compito"] == task]
+        if len(pairs) != want:
+            raise ValueError(f"{task}: {len(pairs)} coppie attese, servono {want}")
+        rows = [it for v in pairs for it in v.values()]
+        both = sum(v["a"]["esito"] == v["b"]["esito"] == "corretto" for v in pairs)
+        incomplete = [p for p, v in by_pair.items() if v["a"]["compito"] == task
+                      and "mancante" in (v["a"]["esito"], v["b"]["esito"])]
+        whole = sum(v["a"]["esito"] == v["b"]["esito"] == "mancante" for v in pairs)
+        changed = sum(v["a"]["valore"] is not None and v["b"]["valore"] is not None and v["a"]["valore"] != v["b"]["valore"]
+                      for v in pairs)
+        lo, hi = _interval(want, both)
+        per_task[task] = {
+            "coppie_attese": want, "coppie_corrette": both, "quota": both / want, "ic95": [lo, hi],
+            "accuratezza_variante": {x: sum(v[x]["esito"] == "corretto" for v in pairs) / want for x in "ab"},
+            "esiti": {e: sum(it["esito"] == e for it in rows) for e in ESITI},
+            "motivi": dict(Counter(it["motivo"] for it in rows if it["motivo"])),
+            "coppie_incomplete": len(incomplete), "coppie_senza_predizioni": whole,
+            "risposta_cambia": changed / want}
+    missing = sorted(rid for rid, it in items.items() if it["esito"] == "mancante")
+    return {"insieme": insieme, "id_attesi": len(attesi), "predizioni": len(texts), "mancanti": len(missing),
+            "id_mancanti": missing[:50], "completa": not missing, "esecuzione": "completa" if not missing else "incompleta",
+            "per_compito": per_task, "per_id": [items[rid] for rid in sorted(items)]}
 
 
 def immagine_neutra(width: int, height: int):

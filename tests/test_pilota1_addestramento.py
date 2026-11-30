@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""Test CPU del trainer comune del pilota 1 (scripts/pilota1_addestramento.py, limite_vl.pilota1_dati) senza Violetto,
+pesi né dati veri: insiemi finti in una cartella temporanea, decoder finto di tests/test_pilota1_minibatch.py, encoder
+finti nei due ordini delle patch, processore finto con la stessa interfaccia di LimiteVLProcessor.encode. Controlla:
+- filtro dell'addestramento prima di leggere le altre righe, prefissi e PNG verificati;
+- ordine per epoca col seme, lotti, scene consumate (positivi e negativi);
+- LayerNorm per patch senza parametri prima del 2x2: invarianza a scala e spostamento, nessun parametro in più,
+  "none" invariato;
+- passi di training con proiettore e righe visive addestrati, encoder e decoder identici bit per bit, ripresa dal
+  checkpoint con lo stesso risultato di un run senza interruzioni;
+- predizioni con soli immagine e domanda, file con ID opaco e testo, punteggio dopo l'inferenza con la chiave;
+- config con tutte e sole le chiavi previste.
+Importa torch: solo in un job (slurm/pilota1_percorso_cpu.sbatch) o sul portatile."""
+from __future__ import annotations
+
+import io
+import json
+import random
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import torch
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
+import pilota1_addestramento as trainer  # noqa: E402
+import pilota1_encoder_cpu as cpu_job  # noqa: E402
+import pilota1_punteggio as punteggio  # noqa: E402
+import test_pilota1_correttore as tcorr  # noqa: E402
+import test_pilota1_minibatch as tmb  # noqa: E402
+from limite_vl import modeling, pilota1_dati as dati, processing  # noqa: E402
+from limite_vl.processing import EOS_ID, IGNORE, IMAGE_PAD_ID, VISION_END_ID, VISION_START_ID, Example  # noqa: E402
+
+FAILS = []
+CPU = torch.device("cpu")
+PAIRS = 2  # coppie per compito negli insiemi finti
+GOLD = {"quadrant": ("first", "third"), "coords": ("(2, 3)", "(2, 5)"), "intersections": ("0", "2")}
+QUESTION = {"quadrant": "In which quadrant is point L?", "coords": "What are the coordinates of point L?",
+            "intersections": "How many times do the graphs of f and g intersect in the figure?"}
+
+
+def check(name, cond, detail=""):
+    print(("ok   " if cond else "FAIL ") + name + (f"  ({detail})" if detail != "" else ""))
+    if not cond:
+        FAILS.append(name)
+
+
+def raises(fn, exc=Exception) -> bool:
+    try:
+        fn()
+    except exc:
+        return True
+    return False
+
+
+# ---------------------------------------------------------------- insiemi finti
+
+def png(h: int, w: int, seed: int) -> bytes:
+    rng = np.random.RandomState(seed)
+    buf = io.BytesIO()
+    Image.fromarray(rng.randint(0, 256, (h, w, 3), dtype=np.uint8)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def tar_add(tar, name, data):
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    tar.addfile(info, io.BytesIO(data))
+
+
+def fake_sets(root: Path) -> Path:
+    """coppie.jsonl con addestramento, sviluppo e riservato; png/addestramento.tar; manifest.json col campo file. Le
+    righe di sviluppo e riservato hanno solo l'insieme e campi illeggibili: il filtro non deve leggerle."""
+    out = root / "insiemi"
+    (out / "png").mkdir(parents=True)
+    rows, k = [], 0
+    with tarfile.open(out / "png/addestramento.tar", "w") as tar:
+        for task in dati.TASKS:
+            for j in range(PAIRS):
+                pair = f"pilota1-addestramento-{task}-{j:04d}"
+                variants = []
+                for v, answer in zip("ab", GOLD[task]):
+                    h, w = ((64, 96), (96, 64))[k % 2]
+                    data = png(h, w, k)
+                    k += 1
+                    tar_add(tar, f"{pair}-{v}.png", data)
+                    variants.append({"variante": v, "scena": f"{pair}-{v}", "domanda": QUESTION[task], "risposta": answer,
+                                     "png": {"tar": "png/addestramento.tar", "membro": f"{pair}-{v}.png",
+                                             "sha256": dati.sha256_bytes(data), "dimensioni": [w, h]}})
+                rows.append({"coppia": pair, "insieme": "addestramento", "compito": task, "varianti": variants})
+    rows.insert(1, {"insieme": "sviluppo", "varianti": "illeggibile"})
+    rows.append({"insieme": "riservato"})
+    with open(out / "coppie.jsonl", "w") as fh:
+        fh.writelines(json.dumps(r) + "\n" for r in rows)
+    files = [{"file": n, "sha256": dati.sha256_bytes((out / n).read_bytes())} for n in trainer.FILE_INSIEMI]
+    (out / "manifest.json").write_text(json.dumps({"job_id": "prova", "file": files}))
+    return out
+
+
+class FakeTokenizer:
+    def decode(self, ids, skip_special_tokens=False):
+        return " ".join(map(str, ids))
+
+
+class FakeProcessor:
+    """Interfaccia di LimiteVLProcessor.encode: immagine prima della domanda, prefill senza label, risposta + EOS con
+    label; con add_generation_prompt il solo prompt col prefill."""
+
+    def __init__(self, order: str):
+        self.patch_order = order
+        self.tokenizer = FakeTokenizer()
+
+    @staticmethod
+    def text_ids(text: str) -> list[int]:
+        return [1000 + ord(ch) % 200 for ch in text]
+
+    def encode(self, messages, images, max_patches=None, add_generation_prompt=False, prefill=""):
+        p, g = processing.image_to_patches(images[0], max_patches, self.patch_order)
+        user = messages[0]["content"]
+        assert [x["type"] for x in user] == ["image", "text"]
+        prompt = [151644, VISION_START_ID] + [IMAGE_PAD_ID] * processing.image_tokens(g) + [VISION_END_ID]
+        prompt += self.text_ids(user[1]["text"]) + [151645, 151644]
+        pre = prefill if add_generation_prompt else messages[-1].get("prefill", "")
+        pre_ids = [151665, 151666] if pre == "<think></think>" else []
+        if add_generation_prompt:
+            ids, labels = prompt + pre_ids, [IGNORE] * (len(prompt) + len(pre_ids))
+        else:
+            answer = self.text_ids(messages[-1]["content"]) + [EOS_ID]
+            ids, labels = prompt + pre_ids + answer, [IGNORE] * (len(prompt) + len(pre_ids)) + answer
+        return Example(np.asarray(ids, np.int32), np.asarray(labels, np.int32), [p], [g])
+
+
+def stub_model(model_type: str, norm: str = "layernorm"):
+    torch.manual_seed(0)
+    config = modeling.VLConfig(decoder_path="-", vision_path="-", projector_hidden=32, projector_input_norm=norm,
+                               vision_precision="fp32")
+    return modeling.LimiteVLForConditionalGeneration(config, tmb.StubLM(), cpu_job.IdVision(model_type, "pixel"))
+
+
+def config(**over) -> dict:
+    cfg = {"formato": trainer.FORMATO_CONFIG, "encoder": "kanana-tiny", "seme": 0, "epoche": 2, "esempi_per_passo": 5,
+           "lr": 1e-3, "warmup_passi": 2, "schedule": "coseno", "betas": [0.9, 0.95], "eps": 1e-8, "weight_decay": 0.0,
+           "grad_clip": 1.0, "contratto": "f1-prefill-vuoto", "risoluzione": "nativa", "vision_precision": "fp32",
+           "projector_input_norm": "layernorm", "checkpoint_ogni_passi": 2, "max_nuovi_token": 8,
+           "generazione_batch": 4, "valuta_sviluppo_alla_fine": True}
+    cfg.update(over)
+    return cfg
+
+
+# ---------------------------------------------------------------- test
+
+def test_data(sets: Path):
+    scenes, counts = dati.scene_addestramento(sets / "coppie.jsonl", coppie_per_compito=PAIRS)
+    check("filtro: solo addestramento, altre righe contate senza leggerle",
+          len(scenes) == 6 * PAIRS and counts["righe_di_altri_insiemi"] == {"sviluppo": 1, "riservato": 1}
+          and all(s["scena"].startswith(dati.PREFISSO) for s in scenes), counts)
+    check("filtro: numero di coppie per compito diverso dall'atteso rifiutato",
+          raises(lambda: dati.scene_addestramento(sets / "coppie.jsonl"), ValueError))
+    bad = sets.parent / "coppie-bad.jsonl"
+    rows = dati.leggi_jsonl(sets / "coppie.jsonl")
+    rows[0] = {**rows[0], "coppia": "pilota1-sviluppo2-quadrant-0000"}
+    bad.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    check("filtro: riga «addestramento» con prefisso di un altro insieme rifiutata",
+          raises(lambda: dati.scene_addestramento(bad, coppie_per_compito=PAIRS), ValueError))
+    pngs = dati.carica_png(sets / "png/addestramento.tar", scenes)
+    check("PNG dal tar con gli sha256 registrati", set(pngs) == {s["scena"] for s in scenes})
+    altered = [dict(scenes[0], sha256="0" * 64)] + scenes[1:]
+    check("PNG con sha256 diverso rifiutato", raises(lambda: dati.carica_png(sets / "png/addestramento.tar", altered),
+                                                      ValueError))
+    check("file degli insiemi uguali al manifest", trainer.verifica_file_insiemi(sets)["file"].keys() == set(trainer.FILE_INSIEMI))
+    o1, o2 = dati.ordine(scenes, 0, 3), dati.ordine(scenes, 0, 3)
+    n = len(scenes)
+    check("ordine: deterministico, una permutazione per epoca, epoche diverse",
+          o1 == o2 and all(sorted(o1[i * n:(i + 1) * n]) == sorted(s["scena"] for s in scenes) for i in range(3))
+          and o1[:n] != o1[n:2 * n] and dati.ordine(scenes, 1, 1) != o1[:n])
+    b = dati.lotti(o1, 5)
+    check("lotti consecutivi, l'ultimo più corto", [len(x) for x in b] == [5] * 7 + [1] and sum(b, []) == o1)
+    good = dati.verifica_consumati(o1, scenes, 3)
+    foreign = dati.verifica_consumati(o1[:-1] + ["pilota1-sviluppo2-quadrant-0000-a"], scenes, 3)
+    short = dati.verifica_consumati(o1[:-1], scenes, 3)
+    check("scene consumate: positivo, scena estranea, scena mancante",
+          good["ok"] and not foreign["ok"] and foreign["fuori_addestramento"] and not short["ok"]
+          and good["prefissi"] == [dati.PREFISSO], (good["ok"], foreign["ok"], short["ok"]))
+    return scenes, pngs
+
+
+def test_layernorm():
+    torch.manual_seed(0)
+    feats = torch.randn(2, 16, 6) * 7 + 3
+    shapes = torch.tensor([[4, 4], [2, 4]])
+    for order in ("rows", "blocks"):
+        ln = modeling.PixelShuffleProjector(6, 8, 16, order=order, input_norm="layernorm")
+        none = modeling.PixelShuffleProjector(6, 8, 16, order=order)
+        check(f"LayerNorm {order}: nessun parametro in più", set(ln.state_dict()) == set(none.state_dict()))
+        scaled = feats * torch.linspace(0.5, 4, 16).view(1, 16, 1) + torch.linspace(-5, 5, 16).view(1, 16, 1)
+        a, b = ln.shuffle(feats, shapes), ln.shuffle(scaled, shapes)
+        check(f"LayerNorm {order}: per patch, invariante a scala e spostamento della patch",
+              torch.allclose(a, b, atol=1e-4), float((a - b).abs().max()))
+        per_patch = ln.normalize(feats[0, :16])
+        check(f"LayerNorm {order}: media 0 e varianza 1 per patch",
+              per_patch.mean(-1).abs().max() < 1e-5 and (per_patch.var(-1, unbiased=False) - 1).abs().max() < 1e-3)
+        check(f"senza norm {order}: shuffle invariato", torch.equal(none.shuffle(feats, shapes), modeling.PixelShuffleProjector(
+            6, 8, 16, order=order).shuffle(feats, shapes)) and not torch.allclose(none.shuffle(feats, shapes), a))
+    check("norm ignota rifiutata", raises(lambda: modeling.PixelShuffleProjector(6, 8, 16, input_norm="rms"), ValueError))
+    m = stub_model("kanana2_vision_encoder")
+    check("VLConfig.projector_input_norm arriva al proiettore", m.projector.input_norm == "layernorm"
+          and stub_model("siglip2_vision_model", "none").projector.input_norm == "none")
+
+
+def run_dir(tmp: Path, name: str) -> Path:
+    d = tmp / name
+    d.mkdir()
+    return d
+
+
+def test_training(scenes, pngs, tmp: Path):
+    for model_type, order in (("siglip2_vision_model", "rows"), ("kanana2_vision_encoder", "blocks")):
+        cfg = config()
+        proc = FakeProcessor(order)
+        full = run_dir(tmp, f"intero-{order}")
+        model = stub_model(model_type)
+        before = {k: v.clone() for k, v in model.adapter_state_dict().items()}
+        out = trainer.addestra(model, proc, scenes, pngs, cfg, full, CPU, log=lambda s: None)
+        total = -(-2 * len(scenes) // cfg["esempi_per_passo"])
+        steps = dati.leggi_jsonl(full / "passi.jsonl")
+        check(f"training {order}: completo, scene consumate verificate, congelati identici",
+              out["ok"] and out["completo"] and out["passi_totali"] == total and out["consumati"]["ok"]
+              and all(out["congelati_identici"].values()), {k: out[k] for k in ("ok", "passi_totali", "congelati_cambiati")})
+        check(f"training {order}: una riga per passo, loss e norma finite",
+              len(steps) == total and all(np.isfinite(s["loss"]) and np.isfinite(s["norma_gradiente"]) for s in steps))
+        after = model.adapter_state_dict()
+        check(f"training {order}: proiettore e righe visive aggiornati",
+              all(not torch.equal(before[k], after[k]) for k in before), sorted(before))
+        check(f"training {order}: checkpoint finale con adapter, ottimizzatore e passo",
+              trainer.ultimo_checkpoint(full).name == f"passo-{total:06d}"
+              and (trainer.ultimo_checkpoint(full) / modeling.ADAPTER_WEIGHTS).is_file()
+              and torch.load(trainer.ultimo_checkpoint(full) / "stato.pt", weights_only=True)["passo"] == total)
+        check(f"training {order}: senza --riprendi un run con checkpoint non riparte",
+              raises(lambda: trainer.addestra(stub_model(model_type), proc, scenes, pngs, cfg, full, CPU, log=lambda s: None),
+                     FileExistsError))
+        part = run_dir(tmp, f"ripreso-{order}")
+        first = trainer.addestra(stub_model(model_type), proc, scenes, pngs, cfg, part, CPU, log=lambda s: None, max_passi=3)
+        with open(part / "consumati.tsv", "a") as fh:  # righe dopo l'ultimo checkpoint, come dopo un'interruzione
+            fh.write("3\tpilota1-addestramento-quadrant-0000-a\n")
+        resumed_model = stub_model(model_type)
+        second = trainer.addestra(resumed_model, proc, scenes, pngs, cfg, part, CPU, log=lambda s: None, riprendi=True)
+        same = all(torch.equal(resumed_model.adapter_state_dict()[k], after[k]) for k in after)
+        check(f"ripresa {order}: dal passo 3, stesso adapter del run senza interruzioni, scene consumate verificate",
+              not first["completo"] and first["consumati"]["ok"] and second["passo_iniziale"] == 3 and second["ok"]
+              and same, (second["passo_iniziale"], same))
+        cons = (part / "consumati.tsv").read_text().splitlines()[1:]
+        check(f"ripresa {order}: consumati.tsv senza righe duplicate dopo l'interruzione",
+              len(cons) == 2 * len(scenes) and [x.split("\t")[1] for x in cons] == dati.ordine(scenes, 0, 2))
+    m = stub_model("kanana2_vision_encoder")
+    set_trainable = m.set_trainable
+
+    def wrong(phase):
+        set_trainable(phase)
+        m.language_model.model.mix.requires_grad_(True)
+
+    m.set_trainable = wrong
+    check("training: un decoder addestrabile ferma il run",
+          raises(lambda: trainer.addestra(m, FakeProcessor("blocks"), scenes, pngs, config(), run_dir(tmp, "neg"), CPU,
+                                          log=lambda s: None), RuntimeError))
+
+
+def test_predictions(pngs, tmp: Path):
+    rng = random.Random(0)
+    names = sorted(pngs)[:7]
+    rows = [{"id": f"ID{i:03d}", "immagine": f"immagini/ID{i:03d}.png", "domanda": QUESTION["quadrant"]}
+            for i in range(len(names))]
+    images = {r["immagine"]: pngs[n] for r, n in zip(rows, names)}
+    seen = []
+
+    def fake_generate(model, tokenizer, examples, max_new_tokens, batch_size, device):
+        seen.extend(examples)
+        return [{"text": rng.choice(["second", "<think></think>third"]), "eos": True, "new_tokens": 2} for _ in examples]
+
+    preds = trainer.predici(stub_model("kanana2_vision_encoder"), FakeProcessor("blocks"), rows, images, config(), CPU,
+                            generate=fake_generate)
+    check("predizioni: prompt senza label, chiuso dal prefill, con immagine e domanda",
+          len(seen) == len(rows) and all((e.labels == IGNORE).all() and list(e.input_ids[-2:]) == [151665, 151666]
+                                         and (e.input_ids == IMAGE_PAD_ID).sum() > 0 for e in seen))
+    check("predizioni: ID opaco, testo, eos e token generati, nell'ordine degli ingressi",
+          [p["id"] for p in preds] == [r["id"] for r in rows] and all(set(p) == {"id", "testo", "eos", "token_generati"}
+                                                                     for p in preds))
+    out = tmp / "predizioni.jsonl"
+    dati.scrivi_predizioni(out, preds)
+    check("predizioni: file nuovo, riletto uguale", dati.leggi_jsonl(out) == preds
+          and raises(lambda: dati.scrivi_predizioni(out, preds), FileExistsError))
+    check("predizioni: campo della chiave rifiutato", raises(
+        lambda: dati.scrivi_predizioni(tmp / "x.jsonl", [{**preds[0], "risposta": "second"}]), ValueError))
+    ing = tmp / "ingressi.jsonl"
+    ing.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    leak = tmp / "ingressi-con-risposta.jsonl"
+    leak.write_text("".join(json.dumps({**r, "risposta": "x"}) + "\n" for r in rows))
+    check("ingressi: soli id, immagine e domanda", dati.ingressi_valutazione(ing) == rows
+          and raises(lambda: dati.ingressi_valutazione(leak), ValueError))
+    check("immagini del pacchetto: membro mancante rifiutato", raises(
+        lambda: dati.immagini_tar(tmp / "vuoto.tar", {"immagini/X.png"}), Exception))
+
+
+def test_scoring(tmp: Path):
+    key = tcorr.fake_key("sviluppo", seed=3)
+    kp = tmp / "chiave.jsonl"
+    kp.write_text("".join(json.dumps(r) + "\n" for r in key))
+    pp = tmp / "pred-gold.jsonl"
+    dati.scrivi_predizioni(pp, [{"id": r["id"], "testo": r["risposta"]} for r in key])
+    res = punteggio.punteggio(kp, pp, "sviluppo")
+    check("punteggio dopo l'inferenza: risposte gold → 150/150 per compito, completa",
+          res["completa"] and all(m["coppie_corrette"] == 150 for m in res["per_compito"].values())
+          and res["file"]["chiave"]["sha256"])
+    pm = tmp / "pred-meno.jsonl"
+    dati.scrivi_predizioni(pm, [{"id": r["id"], "testo": r["risposta"]} for r in key
+                                if r["coppia"] != "prova-coords-0007"])
+    res = punteggio.punteggio(kp, pm, "sviluppo")
+    check("punteggio: coppia intera mancante → incompleta, 149/150 su coords",
+          not res["completa"] and res["per_compito"]["coords"]["coppie_corrette"] == 149
+          and res["per_compito"]["coords"]["coppie_senza_predizioni"] == 1)
+
+
+def test_config():
+    check("config completa accettata", trainer.valida_config(config()) == config())
+    check("config con chiave mancante, in più, tipo o valore sbagliato rifiutata",
+          all(raises(lambda c=c: trainer.valida_config(c), ValueError) for c in (
+              {k: v for k, v in config().items() if k != "seme"}, {**config(), "extra": 1}, config(lr="1e-3"),
+              config(encoder="qwen"), config(risoluzione="448"), config(projector_input_norm="rms"), config(epoche=True))))
+    f = trainer.lr_lambda(config(warmup_passi=2, schedule="coseno"), 10)
+    check("schedule: riscaldamento lineare poi coseno fino a 0", [round(f(i), 3) for i in (0, 1, 2)] == [0.5, 1.0, 1.0]
+          and f(10) < 1e-9)
+    g = trainer.lr_lambda(config(warmup_passi=0, schedule="costante"), 10)
+    check("schedule costante", all(g(i) == 1.0 for i in range(10)))
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        sets = fake_sets(tmp)
+        scenes, pngs = test_data(sets)
+        test_layernorm()
+        test_training(scenes, pngs, tmp)
+        test_predictions(pngs, tmp)
+        test_scoring(tmp)
+        test_config()
+    print("\nfalliti:", FAILS or "nessuno")
+    sys.exit(1 if FAILS else 0)

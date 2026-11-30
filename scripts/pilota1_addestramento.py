@@ -1,0 +1,437 @@
+#!/usr/bin/env python3
+"""Trainer comune ai tre encoder del pilota 1 (docs/SCHEDA_PILOTA_1.md §8): SigLIP2 so400m NaFlex, Kanana-2 medium e
+Kanana-2 tiny con lo stesso Violetto, sugli insiemi del job 31880. Riusa il percorso del passo tecnico del job 31878
+(scripts/pilota1_minibatch.py): LimiteVLProcessor con patch_order=model.patch_order, max_patches = patch esatte
+dell'immagine, PackedCollator con un esempio per riga, set_trainable("f1"), AdamW sui soli parametri addestrabili.
+
+**Scelte comuni del primo confronto** (la config le dichiara e il manifest le registra):
+- risoluzione nativa, ordine delle patch proprio di ogni encoder;
+- encoder congelato in FP32 (`vision_precision: "fp32"`), Violetto congelato in BF16;
+- proiettore 2x2 + MLP (4C -> 2560 -> 1280) nuovo per ogni run, col seme della config, più le righe addestrabili di
+  <|vision_start|> e <|vision_end|> inizializzate da Violetto;
+- `projector_input_norm: "layernorm"`: la stessa LayerNorm per patch, senza parametri appresi, prima del 2x2
+  (modeling.PixelShuffleProjector), scelta sperimentale comune ai tre encoder.
+
+**Dati.** Solo le scene di `insieme == "addestramento"` di coppie.jsonl, filtrate prima di costruire o mescolare i lotti
+(limite_vl.pilota1_dati), coi PNG di png/addestramento.tar verificati sugli sha256 registrati e i file sugli sha256 del
+manifest degli insiemi. Le scene effettivamente usate si scrivono in consumati.tsv e a fine run si verificano: tutte di
+addestramento, ciascuna una volta per epoca.
+
+**Valutazione.** `predici` dà al modello solo immagine e domanda di valutazione/<insieme>/ingressi.jsonl (o
+ingressi_neutri.jsonl per il controllo T2) e scrive predizioni con l'ID opaco e il testo generato. La chiave non si
+apre: il punteggio si calcola dopo, con scripts/pilota1_punteggio.py. Il riservato richiede --conferma-riservato.
+
+Sottocomandi:
+- `addestra --config C --insiemi D --out RUN [--riprendi]`: training con checkpoint ogni `checkpoint_ogni_passi` passi e
+  alla fine (adapter, ottimizzatore, schedule, passo), ripresa dall'ultimo checkpoint; a fine run, se la config lo
+  chiede, predizioni sullo sviluppo e sulle sue immagini neutre;
+- `predici --run RUN --insiemi D --insieme sviluppo|riservato [--neutre] --out FILE`.
+
+Ogni job scrive manifest-<job>.json ed esito-<job>.json nella cartella del run. Solo in un job GPU; le funzioni si
+provano su CPU con modelli finti in tests/test_pilota1_addestramento.py e sui dati veri in scripts/pilota1_percorso_cpu.py.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import platform
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts"))
+from limite_vl import pilota1_dati as dati  # noqa: E402
+from limite_vl import provenance  # noqa: E402
+from limite_vl.collator import PackedCollator  # noqa: E402
+from limite_vl.processing import IGNORE, IMAGE_PAD_ID  # noqa: E402
+
+FORMATO_CONFIG = "pilota1-addestramento/1"
+CONFIG = {  # chiave -> tipo; tutte obbligatorie, nessuna in più
+    "formato": str, "encoder": str, "seme": int, "epoche": int, "esempi_per_passo": int, "lr": float,
+    "warmup_passi": int, "schedule": str, "betas": list, "eps": float, "weight_decay": float, "grad_clip": float,
+    "contratto": str, "risoluzione": str, "vision_precision": str, "projector_input_norm": str,
+    "checkpoint_ogni_passi": int, "max_nuovi_token": int, "generazione_batch": int, "valuta_sviluppo_alla_fine": bool}
+ENCODER = ("siglip2", "kanana-medium", "kanana-tiny")
+SCHEDULE = ("costante", "coseno")
+FILE_INSIEMI = ("coppie.jsonl", "png/addestramento.tar")
+CHECKPOINT_DIR = "checkpoint"
+ULTIMO = "ULTIMO"
+
+
+# ---------------------------------------------------------------- config e dati
+
+def carica_config(path: Path) -> dict:
+    cfg = json.loads(Path(path).read_text(encoding="utf-8"))
+    return valida_config(cfg)
+
+
+def valida_config(cfg: dict) -> dict:
+    missing, extra = sorted(set(CONFIG) - set(cfg)), sorted(set(cfg) - set(CONFIG))
+    if missing or extra:
+        raise ValueError(f"config: mancano {missing}, in più {extra}")
+    for k, t in CONFIG.items():
+        ok = isinstance(cfg[k], (int, float)) and not isinstance(cfg[k], bool) if t is float else isinstance(cfg[k], t)
+        if t is int and isinstance(cfg[k], bool):
+            ok = False
+        if not ok:
+            raise ValueError(f"config: {k}={cfg[k]!r} non è {t.__name__}")
+    from limite_vl.modeling import PROJECTOR_NORMS
+
+    checks = {"formato": cfg["formato"] == FORMATO_CONFIG, "encoder": cfg["encoder"] in ENCODER,
+              "schedule": cfg["schedule"] in SCHEDULE, "contratto": cfg["contratto"] in dati.CONTRATTI,
+              "risoluzione": cfg["risoluzione"] == "nativa", "vision_precision": cfg["vision_precision"] in ("fp32", "tf32", "bf16"),
+              "projector_input_norm": cfg["projector_input_norm"] in PROJECTOR_NORMS,
+              "betas": len(cfg["betas"]) == 2, "epoche": cfg["epoche"] >= 1, "esempi_per_passo": cfg["esempi_per_passo"] >= 1,
+              "checkpoint_ogni_passi": cfg["checkpoint_ogni_passi"] >= 1, "lr": cfg["lr"] > 0}
+    bad = [k for k, ok in checks.items() if not ok]
+    if bad:
+        raise ValueError(f"config: valori non ammessi per {bad}")
+    return cfg
+
+
+def verifica_file_insiemi(insiemi: Path, nomi=FILE_INSIEMI) -> dict:
+    """sha256 dei file usati uguali a quelli del manifest degli insiemi (campo file)."""
+    manifest = json.loads((insiemi / "manifest.json").read_text(encoding="utf-8"))
+    recorded = {f["file"]: f["sha256"] for f in manifest["file"]}
+    out = {"manifest_sha256": provenance.sha256_file(insiemi / "manifest.json"), "job_insiemi": manifest.get("job_id"),
+           "file": {}}
+    for name in nomi:
+        digest = provenance.sha256_file(insiemi / name)
+        if recorded.get(name) != digest:
+            raise ValueError(f"{name}: sha256 {digest[:16]} diverso dal manifest degli insiemi")
+        out["file"][name] = digest
+    return out
+
+
+def lr_lambda(cfg: dict, total: int):
+    warm = cfg["warmup_passi"]
+
+    def f(step: int) -> float:
+        if warm and step < warm:
+            return (step + 1) / warm
+        if cfg["schedule"] == "costante":
+            return 1.0
+        progress = (step - warm) / max(1, total - warm)
+        return 0.5 * (1 + math.cos(math.pi * min(1.0, progress)))
+
+    return f
+
+
+def collate(examples: list) -> dict:
+    """Un esempio per riga, come il passo del job 31878."""
+    return PackedCollator(max(len(e) for e in examples))([[e] for e in examples])
+
+
+def impronta(module: torch.nn.Module) -> dict[str, str]:
+    """sha256 dei byte di ogni tensore (parametri e buffer), copiati su CPU uno alla volta: congelamento bit per bit."""
+    out = {}
+    for name, t in list(module.named_parameters()) + list(module.named_buffers()):
+        data = t.detach().to("cpu").contiguous()
+        out[name] = hashlib.sha256(data.view(torch.uint8).numpy().tobytes() if data.numel() else b"").hexdigest()
+    return out
+
+
+# ---------------------------------------------------------------- checkpoint
+
+def salva_checkpoint(run: Path, model, opt, sched, step: int) -> Path:
+    d = run / CHECKPOINT_DIR / f"passo-{step:06d}"
+    model.save_adapter(str(d))
+    torch.save({"passo": step, "ottimizzatore": opt.state_dict(), "schedule": sched.state_dict()}, d / "stato.pt")
+    tmp = run / CHECKPOINT_DIR / (ULTIMO + ".tmp")
+    tmp.write_text(d.name + "\n")
+    os.replace(tmp, run / CHECKPOINT_DIR / ULTIMO)
+    return d
+
+
+def ultimo_checkpoint(run: Path) -> Path | None:
+    p = run / CHECKPOINT_DIR / ULTIMO
+    return run / CHECKPOINT_DIR / p.read_text().strip() if p.is_file() else None
+
+
+def leggi_consumati(path: Path, fino_a: int) -> list[tuple[int, str]]:
+    """Righe (passo, scena) di consumati.tsv dei passi < fino_a; le altre (dopo l'ultimo checkpoint) si scartano."""
+    if not path.is_file():
+        return []
+    rows = [(int(a), b) for a, b in (x.split("\t") for x in path.read_text(encoding="utf-8").splitlines()[1:] if x)]
+    return [r for r in rows if r[0] < fino_a]
+
+
+# ---------------------------------------------------------------- addestramento
+
+def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: dict, run: Path, device,
+             log=print, riprendi: bool = False, max_passi: int | None = None) -> dict:
+    """Training sulle scene date (già filtrate all'addestramento). max_passi: si ferma prima (prove su CPU)."""
+    model.set_trainable("f1")
+    trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+    expected = {f"projector.{n}" for n, _ in model.projector.named_parameters()}
+    if model.vision_token_embeds is not None:
+        expected.add("vision_token_embeds")
+    if {n for n, _ in trainable} != expected:
+        raise RuntimeError(f"parametri addestrabili {sorted(n for n, _ in trainable)}, attesi {sorted(expected)}")
+    params = [p for _, p in trainable]
+    opt = torch.optim.AdamW(params, lr=cfg["lr"], betas=tuple(cfg["betas"]), eps=cfg["eps"],
+                            weight_decay=cfg["weight_decay"], fused=torch.device(device).type == "cuda")
+    batches = dati.lotti(dati.ordine(scenes, cfg["seme"], cfg["epoche"]), cfg["esempi_per_passo"])
+    total = len(batches)
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda(cfg, total))
+    by_name = {s["scena"]: s for s in scenes}
+    start = 0
+    last = ultimo_checkpoint(run)
+    if last is not None:
+        if not riprendi:
+            raise FileExistsError(f"{run} ha già un checkpoint: usare --riprendi")
+        model.load_adapter(str(last))
+        state = torch.load(last / "stato.pt", map_location=device, weights_only=True)
+        opt.load_state_dict(state["ottimizzatore"])
+        sched.load_state_dict(state["schedule"])
+        start = int(state["passo"])
+        log(f"ripresa da {last.name}, passo {start} di {total}")
+    consumed_path = run / "consumati.tsv"
+    kept = leggi_consumati(consumed_path, start)
+    if len(kept) != sum(len(b) for b in batches[:start]) or [s for _, s in kept] != [s for b in batches[:start] for s in b]:
+        raise RuntimeError("consumati.tsv non corrisponde ai lotti fino all'ultimo checkpoint")
+    with open(consumed_path, "w", encoding="utf-8") as fh:
+        fh.write("passo\tscena\n")
+        fh.writelines(f"{a}\t{b}\n" for a, b in kept)
+    frozen_modules = {"vision": model.vision, "language_model": model.language_model}
+    frozen_before = {k: impronta(m) for k, m in frozen_modules.items()}
+    model.train()
+    model.vision.eval()
+    end = total if max_passi is None else min(total, start + max_passi)
+    t_run = time.time()
+    with open(consumed_path, "a", encoding="utf-8") as cons, open(run / "passi.jsonl", "a", encoding="utf-8") as steps_log:
+        for step in range(start, end):
+            t0 = time.time()
+            names = batches[step]
+            examples = [dati.esempio(processor, pngs[n], by_name[n]["domanda"], by_name[n]["risposta"], cfg["contratto"])
+                        for n in names]
+            batch = {k: v.to(device) for k, v in collate(examples).items() if torch.is_tensor(v)}
+            if torch.device(device).type == "cuda":
+                torch.cuda.reset_peak_memory_stats(device)
+            loss = model(**batch).loss
+            if not torch.isfinite(loss.detach()):
+                raise FloatingPointError(f"passo {step}: loss non finita")
+            loss.backward()
+            norm = torch.nn.utils.clip_grad_norm_(params, cfg["grad_clip"])
+            if not torch.isfinite(norm):
+                raise FloatingPointError(f"passo {step}: gradiente non finito")
+            lr = opt.param_groups[0]["lr"]
+            opt.step()
+            sched.step()
+            opt.zero_grad(set_to_none=True)
+            cons.writelines(f"{step}\t{n}\n" for n in names)
+            cons.flush()
+            rec = {"passo": step, "esempi": len(names), "loss": float(loss.detach()), "lr": lr, "norma_gradiente": float(norm),
+                   "token_con_label": int((batch["labels"] != IGNORE).sum()),
+                   "token_immagine": int((batch["input_ids"] == IMAGE_PAD_ID).sum()),
+                   "secondi": round(time.time() - t0, 3)}
+            if torch.device(device).type == "cuda":
+                rec["memoria_picco_byte"] = torch.cuda.max_memory_allocated(device)
+            steps_log.write(json.dumps(rec) + "\n")
+            steps_log.flush()
+            if (step + 1) % cfg["checkpoint_ogni_passi"] == 0 or step + 1 == total:
+                salva_checkpoint(run, model, opt, sched, step + 1)
+            if step % 50 == 0 or step + 1 == end:
+                log(f"passo {step + 1}/{total}: loss {rec['loss']:.4f}, lr {lr:.3g}, norma {rec['norma_gradiente']:.3g}, "
+                    f"{rec['secondi']} s")
+    if end < total and end > start and end % cfg["checkpoint_ogni_passi"]:
+        salva_checkpoint(run, model, opt, sched, end)
+    model.eval()
+    frozen_after = {k: impronta(m) for k, m in frozen_modules.items()}
+    changed = {k: sorted(n for n in frozen_before[k] if frozen_before[k][n] != frozen_after[k][n])[:5] for k in frozen_modules}
+    consumed = [s for _, s in leggi_consumati(consumed_path, end)]
+    out = {"passi_totali": total, "passo_iniziale": start, "passo_finale": end, "completo": end == total,
+           "secondi": round(time.time() - t_run, 1),
+           "congelati_identici": {k: not v for k, v in changed.items()}, "congelati_cambiati": changed,
+           "tensori_congelati": {k: len(v) for k, v in frozen_before.items()},
+           "parametri_addestrabili": sum(p.numel() for p in params)}
+    if end == total:
+        out["consumati"] = dati.verifica_consumati(consumed, scenes, cfg["epoche"])
+    else:
+        expected_prefix = [s for b in batches[:end] for s in b]
+        out["consumati"] = {"consumate": len(consumed), "uguali_ai_lotti": consumed == expected_prefix,
+                            "fuori_addestramento": sorted(set(consumed) - set(by_name))[:10],
+                            "ok": consumed == expected_prefix and set(consumed) <= set(by_name)}
+    out["ok"] = out["consumati"]["ok"] and all(out["congelati_identici"].values())
+    return out
+
+
+# ---------------------------------------------------------------- predizioni
+
+def predici(model, processor, righe: list[dict], immagini: dict[str, bytes], cfg: dict, device, generate=None) -> list[dict]:
+    """Predizioni con soli immagine e domanda: [{id, testo, eos, token_generati}] nell'ordine delle righe."""
+    if generate is None:
+        from limite_vl.generation import generate_all as generate
+    model.eval()
+    examples = [dati.esempio(processor, immagini[r["immagine"]], r["domanda"], None, cfg["contratto"]) for r in righe]
+    results = generate(model, processor.tokenizer, examples, cfg["max_nuovi_token"], batch_size=cfg["generazione_batch"],
+                       device=device)
+    return [{"id": r["id"], "testo": res["text"], "eos": bool(res["eos"]), "token_generati": int(res["new_tokens"])}
+            for r, res in zip(righe, results)]
+
+
+def pacchetto(insiemi: Path, insieme: str, neutre: bool) -> tuple[list[dict], dict[str, bytes], dict]:
+    """Righe e immagini di valutazione/<insieme>/ (ingressi o ingressi neutri), con gli sha256 del manifest."""
+    sub = f"valutazione/{insieme}"
+    ingressi, tar = (f"{sub}/ingressi_neutri.jsonl", f"{sub}/neutre.tar") if neutre else (f"{sub}/ingressi.jsonl",
+                                                                                         f"{sub}/immagini.tar")
+    ident = verifica_file_insiemi(insiemi, (ingressi, tar))
+    rows = dati.ingressi_valutazione(insiemi / ingressi)
+    images = dati.immagini_tar(insiemi / tar, {r["immagine"] for r in rows})
+    return rows, images, ident
+
+
+# ---------------------------------------------------------------- modello reale (GPU)
+
+def modello_reale(cfg: dict, device, adapter: Path | None = None):
+    import pilota1_minibatch as mb  # snapshot e revisioni del job 31878
+    from limite_vl.modeling import LimiteVLForConditionalGeneration, VLConfig
+    from limite_vl.processing import LimiteVLProcessor
+
+    snap = mb.snapshots()[cfg["encoder"]]
+    config = VLConfig(decoder_path=str(mb.VIOLETTO), vision_path=str(snap), vision_precision=cfg["vision_precision"],
+                      projector_input_norm=cfg["projector_input_norm"])
+    torch.manual_seed(cfg["seme"])
+    model = LimiteVLForConditionalGeneration.from_pretrained(config, dtype=torch.bfloat16, device=str(device),
+                                                             adapter_dir=str(adapter) if adapter else None)
+    if model.patch_order != mb.EXPECTED_ORDER[cfg["encoder"]]:
+        raise RuntimeError(f"ordine delle patch {model.patch_order} per {cfg['encoder']}")
+    processor = LimiteVLProcessor.from_pretrained(str(mb.VIOLETTO), patch_order=model.patch_order)
+    info = {"snapshot_encoder": str(snap), "violetto": str(mb.VIOLETTO), "ordine_patch": model.patch_order,
+            "precisione": {"decoder": str(next(model.language_model.parameters()).dtype),
+                           "encoder_pesi": str(next(model.vision.parameters()).dtype),
+                           "encoder_calcolo": model.config.vision_precision,
+                           "proiettore": str(model.projector.fc1.weight.dtype),
+                           "norm_proiettore": model.projector.input_norm,
+                           "attenzione_decoder": model.language_model.config._attn_implementation},
+            "proiettore": {"ingresso": model.projector.fc1.in_features, "nascosto": model.projector.fc1.out_features,
+                           "uscita": model.projector.fc2.out_features,
+                           "parametri": sum(p.numel() for p in model.projector.parameters())},
+            "tf32_globale": {"matmul": torch.backends.cuda.matmul.allow_tf32, "cudnn": torch.backends.cudnn.allow_tf32}}
+    return model, processor, info
+
+
+def pesi(cfg: dict) -> list[dict]:
+    import pilota1_minibatch as mb
+    from limite_vl import kanana_code
+
+    snaps = mb.snapshots()
+    files = [("violetto", mb.VIOLETTO, None), (cfg["encoder"], snaps[cfg["encoder"]],
+                                               kanana_code.WEIGHTS_SHA256.get(mb.KANANA.get(cfg["encoder"], "")))]
+    out = []
+    for name, snap, pinned in files:
+        path = snap / "model.safetensors"
+        digest = provenance.sha256_file(path)
+        out.append({"modello": name, "sha256": digest, "blob": path.resolve().name, "fissato": pinned,
+                    "ok": digest == path.resolve().name and (pinned is None or digest == pinned)})
+    return out
+
+
+def identita(args, cfg: dict | None) -> dict:
+    import transformers
+
+    return {"job_id": os.environ.get("SLURM_JOB_ID"), "nodo": platform.node(), "codice": provenance.code_identity(ROOT),
+            "comando": sys.argv, "config": cfg,
+            "versioni": {"python": platform.python_version(), "torch": torch.__version__, "cuda": torch.version.cuda,
+                         "transformers": transformers.__version__},
+            "offline": {v: os.environ.get(v) for v in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("addestra")
+    a.add_argument("--config", type=Path, required=True)
+    a.add_argument("--insiemi", type=Path, required=True, help="data/pilota-1/insiemi-1")
+    a.add_argument("--out", type=Path, required=True, help="cartella del run (nuova, o esistente con --riprendi)")
+    a.add_argument("--riprendi", action="store_true")
+    p = sub.add_parser("predici")
+    p.add_argument("--run", type=Path, required=True)
+    p.add_argument("--checkpoint", help="nome della cartella in checkpoint/ (default: l'ultimo)")
+    p.add_argument("--insiemi", type=Path, required=True)
+    p.add_argument("--insieme", choices=("sviluppo", "riservato"), required=True)
+    p.add_argument("--neutre", action="store_true", help="controllo T2: immagini bianche della stessa dimensione")
+    p.add_argument("--conferma-riservato", action="store_true", help="una valutazione per run, annotata nel ledger")
+    p.add_argument("--out", type=Path, required=True, help="predizioni.jsonl (file nuovo)")
+    args = ap.parse_args()
+    if not os.environ.get("SLURM_JOB_ID"):
+        sys.exit("pilota1_addestramento.py va eseguito in un job SLURM")
+    if not torch.cuda.is_available():
+        sys.exit("CUDA non disponibile")
+    device = torch.device("cuda", 0)
+    job = os.environ["SLURM_JOB_ID"]
+    t0 = time.time()
+    if args.cmd == "addestra":
+        cfg = carica_config(args.config)
+        if args.out.exists() and not args.riprendi:
+            sys.exit(f"{args.out} esiste già: usare --riprendi o una cartella nuova")
+        args.out.mkdir(parents=True, exist_ok=True)
+        if args.riprendi and (args.out / "config.json").is_file():
+            if json.loads((args.out / "config.json").read_text()) != cfg:
+                sys.exit("config diversa da quella del run da riprendere")
+        else:
+            provenance.write_new_json(args.out / "config.json", cfg)
+        report = identita(args, cfg)
+        report["insiemi"] = verifica_file_insiemi(args.insiemi)
+        report["pesi"] = pesi(cfg)
+        scenes, counts = dati.scene_addestramento(args.insiemi / "coppie.jsonl")
+        report["dati"] = {**counts, "tar": "png/addestramento.tar"}
+        pngs = dati.carica_png(args.insiemi / "png/addestramento.tar", scenes)
+        model, processor, report["modello"] = modello_reale(cfg, device)
+        provenance.write_new_json(args.out / f"manifest-{job}.json", report)
+        esito: dict = {"job_id": job}
+        try:
+            if not all(w["ok"] for w in report["pesi"]):
+                raise RuntimeError(f"pesi non verificati: {report['pesi']}")
+            esito["addestramento"] = addestra(model, processor, scenes, pngs, cfg, args.out, device, riprendi=args.riprendi,
+                                              log=lambda s: print(s, flush=True))
+            if esito["addestramento"]["completo"] and cfg["valuta_sviluppo_alla_fine"]:
+                for neutre in (False, True):
+                    rows, images, ident = pacchetto(args.insiemi, "sviluppo", neutre)
+                    out = args.out / "predizioni" / f"sviluppo{'-neutre' if neutre else ''}-passo-{esito['addestramento']['passo_finale']:06d}.jsonl"
+                    out.parent.mkdir(exist_ok=True)
+                    dati.scrivi_predizioni(out, predici(model, processor, rows, images, cfg, device))
+                    esito.setdefault("predizioni", []).append({"file": str(out), "righe": len(rows), **ident["file"]})
+            esito["esito"] = "conforme" if esito["addestramento"]["ok"] else "non conforme"
+        except Exception as exc:
+            esito["errore"] = f"{type(exc).__name__}: {exc}"
+            esito["esito"] = "non conforme"
+            traceback.print_exc()
+    else:
+        cfg = valida_config(json.loads((args.run / "config.json").read_text()))
+        if args.insieme == "riservato" and not args.conferma_riservato:
+            sys.exit("il riservato si valuta una volta per run: serve --conferma-riservato")
+        ck = args.run / CHECKPOINT_DIR / args.checkpoint if args.checkpoint else ultimo_checkpoint(args.run)
+        if ck is None or not ck.is_dir():
+            sys.exit(f"checkpoint assente in {args.run}")
+        provenance.refuse_existing(args.out)
+        report = identita(args, cfg)
+        report["checkpoint"] = str(ck)
+        rows, images, report["pacchetto"] = pacchetto(args.insiemi, args.insieme, args.neutre)
+        model, processor, report["modello"] = modello_reale(cfg, device, adapter=ck)
+        provenance.write_new_json(args.out.with_suffix(f".manifest-{job}.json"), report)
+        esito = {"job_id": job}
+        try:
+            preds = predici(model, processor, rows, images, cfg, device)
+            dati.scrivi_predizioni(args.out, preds)
+            esito.update(esito="conforme", predizioni=str(args.out), righe=len(preds))
+        except Exception as exc:
+            esito.update(esito="non conforme", errore=f"{type(exc).__name__}: {exc}")
+            traceback.print_exc()
+    esito["durata_s"] = round(time.time() - t0, 1)
+    target = args.out / f"esito-{job}.json" if args.cmd == "addestra" else args.out.with_suffix(f".esito-{job}.json")
+    provenance.write_new_json(target, esito)
+    print(f"ESITO: {esito['esito']} ({esito['durata_s']} s) -> {target}", flush=True)
+    return 0 if esito["esito"] == "conforme" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

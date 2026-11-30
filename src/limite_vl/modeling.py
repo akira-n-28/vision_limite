@@ -42,6 +42,8 @@ ADAPTER_WEIGHTS = "vl_adapter.safetensors"
 ADAPTER_CONFIG = "vl_config.json"
 # Ordine delle patch in ingresso e in uscita per model_type: del config.json dello snapshot e del config dell'encoder.
 PATCH_ORDER = {"siglip2": "rows", "siglip2_vision_model": "rows", "kanana2_vision_encoder": "blocks"}
+PROJECTOR_NORMS = ("none", "layernorm")
+PROJECTOR_NORM_EPS = 1e-6
 
 
 def vision_model_type(path: str) -> str:
@@ -73,6 +75,10 @@ class VLConfig:
     # del 5-13% con la composizione del batch (job 29445); TF32 resta entro il 2% (0.7% dopo il
     # proiettore) a circa 4 volte il costo di bf16. "bf16" | "tf32" | "fp32".
     vision_precision: str = "tf32"
+    # Norm delle feature di ogni patch prima del 2x2. "none": la baseline storica. "layernorm": LayerNorm sui canali di
+    # ogni patch, senza parametri appresi (media 0, varianza 1, eps PROJECTOR_NORM_EPS), scelta sperimentale comune ai
+    # tre encoder del pilota 1 (scheda §8): Kanana-2 restituisce feature senza norm finale, SigLIP2 dopo post_layernorm.
+    projector_input_norm: str = "none"
 
 
 @dataclass
@@ -135,25 +141,39 @@ class PixelShuffleProjector(nn.Module):
     `order` è l'ordine delle patch nelle feature dell'encoder. "rows" (SigLIP2): riga per riga, raggruppate qui nei
     blocchi m x m. "blocks" (Kanana-2): già per blocchi, m·m patch consecutive per blocco, che qui si concatenano
     senza riordinarle. Raggruppare come "rows" feature già per blocchi mescola regioni lontane della figura e lascia
-    giuste tutte le forme dei tensori."""
+    giuste tutte le forme dei tensori.
 
-    def __init__(self, vision_dim: int, text_dim: int, hidden: int, merge: int = MERGE, order: str = "rows"):
+    `input_norm` (VLConfig.projector_input_norm): "layernorm" normalizza i canali di ogni patch (media 0, varianza 1)
+    prima del 2x2, senza parametri appresi e nella precisione delle feature; "none" lascia le feature come escono
+    dall'encoder. La norm è per patch, quindi non dipende dall'ordine delle patch né dal padding."""
+
+    def __init__(self, vision_dim: int, text_dim: int, hidden: int, merge: int = MERGE, order: str = "rows",
+                 input_norm: str = "none"):
         super().__init__()
         if order not in ("rows", "blocks"):
             raise ValueError(f"order={order!r}")
+        if input_norm not in PROJECTOR_NORMS:
+            raise ValueError(f"input_norm={input_norm!r}, ammessi {PROJECTOR_NORMS}")
         self.merge = merge
         self.order = order
+        self.input_norm = input_norm
         self.fc1 = nn.Linear(vision_dim * merge * merge, hidden)
         self.fc2 = nn.Linear(hidden, text_dim)
 
+    def normalize(self, x: Tensor) -> Tensor:
+        """Feature (..., C) di patch, con la norm d'ingresso scelta."""
+        if self.input_norm == "layernorm":
+            return F.layer_norm(x, (x.shape[-1],), eps=PROJECTOR_NORM_EPS)
+        return x
+
     def shuffle(self, features: Tensor, spatial_shapes: Tensor) -> Tensor:
         """(N, P, C) con padding -> (token totali, C·m·m): token riga per riga sulla griglia dei blocchi, immagini in
-        ordine; ogni token concatena le patch del suo blocco riga per riga."""
+        ordine; ogni token concatena le patch del suo blocco riga per riga, dopo la norm d'ingresso."""
         m, out = self.merge, []
         for i, (rows, cols) in enumerate(spatial_shapes.tolist()):
             if rows % m or cols % m:
                 raise ValueError(f"immagine {i}: griglia {rows}x{cols} non divisibile per {m}")
-            x = features[i, : rows * cols]
+            x = self.normalize(features[i, : rows * cols])
             if self.order == "rows":
                 x = x.view(rows // m, m, cols // m, m, -1).permute(0, 2, 1, 3, 4)
             out.append(x.reshape((rows // m) * (cols // m), -1))
@@ -176,7 +196,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
         self.vision = vision
         self.patch_order = PATCH_ORDER[vision.config.model_type]  # anche per processing.LimiteVLProcessor
         self.projector = PixelShuffleProjector(int(vision.config.hidden_size), int(language_model.config.hidden_size),
-                                               config.projector_hidden, order=self.patch_order)
+                                               config.projector_hidden, order=self.patch_order,
+                                               input_norm=config.projector_input_norm)
         embed = language_model.get_input_embeddings()
         if config.vision_token_rows:
             rows = embed.weight.detach()[[VISION_START_ID, VISION_END_ID]].float().clone()

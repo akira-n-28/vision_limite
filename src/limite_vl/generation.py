@@ -41,9 +41,9 @@ def left_pad(examples: list[Example], pad_id: int = EOS_ID) -> dict[str, torch.T
 
 @torch.no_grad()
 def generate_batch(model, tokenizer, examples: list[Example], max_new_tokens: int,
-                   sampling: dict | None = None, seed: int = 0) -> list[dict]:
+                   sampling: dict | None = None, seed: int = 0, device="cuda") -> list[dict]:
     """[{text, eos, new_tokens}] per ogni esempio; greedy, oppure campionata con sampling (temperature, top_p)."""
-    batch = {k: v.cuda(non_blocking=True) for k, v in left_pad(examples).items()}
+    batch = {k: v.to(device, non_blocking=True) for k, v in left_pad(examples).items()}
     kwargs = {"do_sample": False}
     if sampling:
         torch.manual_seed(seed)
@@ -62,13 +62,13 @@ def generate_batch(model, tokenizer, examples: list[Example], max_new_tokens: in
 
 
 def generate_all(model, tokenizer, examples: list[Example], max_new_tokens: int, batch_size: int = 16,
-                 sampling: dict | None = None, seed: int = 0) -> list[dict]:
+                 sampling: dict | None = None, seed: int = 0, device="cuda") -> list[dict]:
     """Tutti gli esempi, a batch di prompt di lunghezza simile; risultati nell'ordine originale."""
     order = sorted(range(len(examples)), key=lambda i: len(examples[i]))
     results: list[dict | None] = [None] * len(examples)
     for start in range(0, len(order), batch_size):
         idx = order[start:start + batch_size]
         for i, r in zip(idx, generate_batch(model, tokenizer, [examples[i] for i in idx], max_new_tokens,
-                                            sampling, seed + start)):
+                                            sampling, seed + start, device)):
             results[i] = r
     return results
