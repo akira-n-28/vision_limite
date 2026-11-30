@@ -183,6 +183,59 @@ def margine(model, example, prefix: list[int], device) -> dict:
     return {"top1": int(top.indices[0]), "top2": int(top.indices[1]), "margine": float(top.values[0] - top.values[1])}
 
 
+@torch.no_grad()
+def logit_forzati(model, exts: list, starts: list[int], device) -> list[torch.Tensor]:
+    """Logit (fp32, su CPU) delle posizioni start-1 .. fine-1 di ogni sequenza, cioè le previsioni dei token di
+    continuazione, in un solo forward con padding a sinistra, attention mask e posizioni da cumsum(mask) - 1 come in
+    generate()."""
+    b = {k: v.to(device) for k, v in left_pad(exts).items()}
+    mask = b["attention_mask"]
+    pos = (mask.cumsum(-1) - 1).clamp(min=0)
+    out = model(input_ids=b["input_ids"], attention_mask=mask, position_ids=pos, pixel_values=b.get("pixel_values"),
+                pixel_attention_mask=b.get("pixel_attention_mask"), spatial_shapes=b.get("spatial_shapes"), use_cache=False)
+    width = b["input_ids"].shape[1]
+    res = []
+    for i, (e, st) in enumerate(zip(exts, starts)):
+        pad = width - len(e)
+        h = out.hidden_states[i, pad + st - 1: pad + len(e)]
+        res.append(model.logits(h).float().cpu())
+    return res
+
+
+def diagnosi_logit(model, examples: list, single: list[dict], ids: list[str], device, copie: int = 4) -> dict:
+    """Teacher forcing sulla continuazione della generazione singola: logit di ogni esempio da solo contro il batch con
+    padding a sinistra (stesso forward della generazione) e, come controllo senza padding, contro `copie` copie dello
+    stesso esempio in un batch. Per ID: scarto massimo dei logit, posizioni con un argmax diverso e loro margine nella
+    singola. Scarti dell'ordine della numerica bf16 e argmax diversi solo dove il margine è più piccolo dello scarto
+    indicano una differenza numerica, non un errore del padding."""
+    exts, starts = [], []
+    for e, s_ in zip(examples, single):
+        ids_ = np.concatenate([e.input_ids, np.asarray(s_["token"], dtype=e.input_ids.dtype)])
+        exts.append(Example(ids_, np.full_like(ids_, IGNORE), e.patches, e.grids))
+        starts.append(len(e))
+    alone = [logit_forzati(model, [x], [st], device)[0] for x, st in zip(exts, starts)]
+    padded = logit_forzati(model, exts, starts, device)
+    rows = []
+    for i, a, b in zip(ids, alone, padded):
+        diff = (a - b).abs()
+        top = a.topk(2, dim=-1)
+        margin = top.values[:, 0] - top.values[:, 1]
+        flips = (a.argmax(-1) != b.argmax(-1)).nonzero().flatten().tolist()
+        rows.append({"id": i, "posizioni": int(a.shape[0]), "scarto_max": float(diff.max()),
+                     "scarto_medio": float(diff.mean()), "argmax_diversi": flips,
+                     "margini_agli_argmax_diversi": [round(float(margin[k]), 4) for k in flips],
+                     "margine_minimo": round(float(margin.min()), 4)})
+    worst = max(range(len(rows)), key=lambda k: rows[k]["scarto_max"])
+    dup = logit_forzati(model, [exts[worst]] * copie, [starts[worst]] * copie, device)
+    control = {"id": ids[worst], "copie": copie, "scarto_max_fra_copia_e_singola": max(float((d - alone[worst]).abs().max())
+                                                                                       for d in dup)}
+    return {"per_id": rows, "controllo_senza_padding": control,
+            "scarto_max_con_padding": max(r["scarto_max"] for r in rows),
+            "argmax_diversi_con_margine_maggiore_dello_scarto": [
+                (r["id"], k) for r in rows for k, m in zip(r["argmax_diversi"], r["margini_agli_argmax_diversi"])
+                if m > r["scarto_max"]]}
+
+
 def confronto_generazione(model, processor, righe: list[dict], immagini: dict, ids: list[str], cfg: dict, device) -> dict:
     by_id = {r["id"]: r for r in righe}
     examples = [dati.esempio(processor, immagini[by_id[i]["immagine"]], by_id[i]["domanda"], None, cfg["contratto"])
@@ -205,7 +258,8 @@ def confronto_generazione(model, processor, righe: list[dict], immagini: dict, i
         if not r["uguali"] and r["prima_divergenza"] is not None:
             r["diagnosi"] = margine(model, e, s["token"][: r["prima_divergenza"]], device)
     return {"id": ids, "max_nuovi_token": cfg["max_nuovi_token"], "secondi_singola": round(t_single, 2),
-            "secondi_batch": round(t_batch, 2), "per_id": rows, "divergenze": sum(not r["uguali"] for r in rows)}
+            "secondi_batch": round(t_batch, 2), "per_id": rows, "divergenze": sum(not r["uguali"] for r in rows),
+            "diagnosi_logit": diagnosi_logit(model, examples, single, ids, device)}
 
 
 # ---------------------------------------------------------------- per encoder
@@ -237,6 +291,7 @@ def collauda_encoder(name: str, carica, scenes, pngs, righe, immagini, gen_ids, 
         init = {k: v.detach().cpu().clone() for k, v in model.adapter_state_dict().items()}
         frozen = {"vision": model.vision, "language_model": model.language_model}
         imp0 = {k: trainer.impronta_sintetica(trainer.impronta(m)) for k, m in frozen.items()}
+        full0 = {k: trainer.impronta(m, completa=True) for k, m in frozen.items()}  # diagnosi: anche i non persistenti
 
         def stop(step):
             if step == interruzione:
@@ -261,6 +316,19 @@ def collauda_encoder(name: str, carica, scenes, pngs, righe, immagini, gen_ids, 
         res["ripresa"] = {k: second[k] for k in ("tentativo", "passo_iniziale", "passo_finale", "allineamento",
                                                  "congelati_identici", "impronta_congelati", "consumati", "passi_registrati",
                                                  "secondi", "secondi_passi")}
+        full_end = {k: trainer.impronta(m, completa=True) for k, m in
+                    {"vision": model.vision, "language_model": model.language_model}.items()}
+        nonpers = {f"{k}.{n}" for k, m in {"vision": model.vision, "language_model": model.language_model}.items()
+                   for n, _ in trainer.tensori_di_stato(m, completa=True)} - {
+            f"{k}.{n}" for k, m in {"vision": model.vision, "language_model": model.language_model}.items()
+            for n, _ in trainer.tensori_di_stato(m)}
+        changed_full = sorted(f"{k}.{n}" for k in full0 for n in set(full0[k]) | set(full_end[k])
+                              if full0[k].get(n) != full_end[k].get(n))
+        res["diagnosi_impronta_completa"] = {
+            "nota": "anche i buffer non persistenti, dopo il caricamento e alla fine della ripresa, entrambi in eval",
+            "tensori_cambiati": changed_full[:30], "numero_cambiati": len(changed_full),
+            "solo_buffer_non_persistenti": set(changed_full) <= nonpers, "buffer_non_persistenti": len(nonpers),
+            "congelati_cambiati_nella_ripresa": second["congelati_cambiati"]}
         res["controlli_run"] = controlli_run(run, batches, passi, interruzione)
         res["aggiornamento"] = aggiornamento(init, model.adapter_state_dict())
         imp = {k: {imp0[k], imp1[k], second["impronta_congelati"][k]["prima"], second["impronta_congelati"][k]["dopo"]}

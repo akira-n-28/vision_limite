@@ -131,10 +131,24 @@ def collate(examples: list) -> dict:
     return PackedCollator(max(len(e) for e in examples))([[e] for e in examples])
 
 
-def impronta(module: torch.nn.Module) -> dict[str, str]:
-    """sha256 dei byte di ogni tensore (parametri e buffer), copiati su CPU uno alla volta: congelamento bit per bit."""
+def tensori_di_stato(module: torch.nn.Module, completa: bool = False) -> list[tuple[str, torch.Tensor]]:
+    """Parametri e buffer persistenti (lo stato del modello, come in state_dict); con completa=True anche i buffer non
+    persistenti. Quelli di Violetto (`_inference_*`) sono costanti bf16 derivate dai pesi: train() li azzera ed eval()
+    li ricalcola sul dispositivo corrente, quindi dipendono dalla modalità e non sono pesi (collaudo GPU, job 31905)."""
+    out = list(module.named_parameters())
+    for prefix, sub in module.named_modules():
+        skip = set() if completa else set(getattr(sub, "_non_persistent_buffers_set", ()))
+        for name, buf in sub._buffers.items():
+            if buf is not None and name not in skip:
+                out.append((f"{prefix}.{name}" if prefix else name, buf))
+    return out
+
+
+def impronta(module: torch.nn.Module, completa: bool = False) -> dict[str, str]:
+    """sha256 dei byte di ogni tensore di stato (tensori_di_stato), copiati su CPU uno alla volta: congelamento bit per
+    bit dei pesi, indipendente dalla modalità train/eval. completa=True aggiunge i buffer non persistenti (diagnosi)."""
     out = {}
-    for name, t in list(module.named_parameters()) + list(module.named_buffers()):
+    for name, t in tensori_di_stato(module, completa):
         data = t.detach().to("cpu").contiguous().reshape(-1)  # anche i tensori scalari
         out[name] = hashlib.sha256(data.view(torch.uint8).numpy().tobytes() if data.numel() else b"").hexdigest()
     return out

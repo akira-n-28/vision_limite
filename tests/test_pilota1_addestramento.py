@@ -431,6 +431,31 @@ def test_fingerprint():
     check("impronta: tensori scalari e bf16, un solo elemento cambiato si vede",
           set(a) == {"scalare", "peso"} and a["scalare"] == b["scalare"] and a["peso"] != b["peso"])
 
+    class ConCostanti(torch.nn.Module):
+        """Come i moduli di Violetto: una costante derivata dai pesi, non persistente, azzerata da train() e
+        ricalcolata da eval()."""
+
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.randn(4, 3), requires_grad=False)
+            self.register_buffer("persistente", torch.arange(3.0))
+            self.register_buffer("_inference_w", None, persistent=False)
+
+        def train(self, mode=True):
+            super().train(mode)
+            self._inference_w = None if mode else (self.w * 1.000001).to(torch.bfloat16)
+            return self
+
+    outer = torch.nn.Sequential(ConCostanti())
+    outer.eval()
+    e1, f1 = trainer.impronta(outer), trainer.impronta(outer, completa=True)
+    outer.train()
+    t1, ft = trainer.impronta(outer), trainer.impronta(outer, completa=True)
+    outer.eval()
+    e2 = trainer.impronta(outer)
+    check("impronta: parametri e buffer persistenti, uguale in train ed eval; i non persistenti solo nella completa",
+          e1 == t1 == e2 and set(e1) == {"0.w", "0.persistente"} and "0._inference_w" in f1 and "0._inference_w" not in ft)
+
 
 def test_config():
     check("config completa accettata", trainer.valida_config(config()) == config())

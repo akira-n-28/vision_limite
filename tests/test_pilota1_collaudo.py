@@ -143,6 +143,10 @@ def test_generation(pngs):
     cmp = col.confronta_generazioni(list("ABCDE"), single, batch)
     check("generazione: con l'attention mask rispettata la singola è uguale al batch", all(c["uguali"] for c in cmp),
           [(c["id"], c["prima_divergenza"]) for c in cmp if not c["uguali"]])
+    dl = col.diagnosi_logit(model, exs, single, list("ABCDE"), CPU, copie=3)
+    check("diagnosi dei logit: con l'attention mask rispettata padding e copie non cambiano i logit",
+          dl["scarto_max_con_padding"] < 1e-4 and dl["controllo_senza_padding"]["scarto_max_fra_copia_e_singola"] < 1e-4
+          and all(not r["argmax_diversi"] for r in dl["per_id"]), (dl["scarto_max_con_padding"], dl["controllo_senza_padding"]))
     broken = modello_finto(cfg, use_mask=False).eval()
     s2 = [col.genera_ids(broken, proc.tokenizer, [e], 6, CPU)[0] for e in exs]
     b2 = col.genera_ids(broken, proc.tokenizer, exs, 6, CPU)
@@ -155,6 +159,10 @@ def test_generation(pngs):
         m = col.margine(broken, e, s["token"][:k], CPU)
         check("margine: il miglior token nel punto di divergenza è quello della generazione singola",
               k < len(s["token"]) and m["top1"] == s["token"][k] and m["margine"] >= 0, m)
+    db = col.diagnosi_logit(broken, exs, s2, list("ABCDE"), CPU, copie=3)
+    check("diagnosi dei logit: se il padding entra nel calcolo lo scarto si vede, senza padding no",
+          db["scarto_max_con_padding"] > 1e-3 and db["controllo_senza_padding"]["scarto_max_fra_copia_e_singola"] < 1e-4,
+          (db["scarto_max_con_padding"], db["controllo_senza_padding"]))
 
 
 def test_full(sets: Path, tmp: Path):
