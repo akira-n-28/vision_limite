@@ -1341,3 +1341,5 @@ time	job_id	job_name	status	note
 2026-11-30T00:20:19+01:00	31843	env_install.sbatch	submitted	setup_env
 2026-11-30T00:24:30+01:00	31843	lvl-env	ok	env /home/lebone/vision_limite/venvs/build-31843 da /home/lebone/vision_limite/env
 2026-11-30T00:28:24+01:00	31843	lvl-env	adopted	venvs/current -> build-31843 (account lebone, commit 47685bd; freeze uguale a build-29382 salvo la radice; Python 3.12.3 e import di torch, transformers e limite_vl verificati sul nodo nel job; attivato su incarico dell utente dopo la verifica)
+2026-11-30T00:43:45+01:00	31844	lvl-forward-smoke	submitted	collaudo minimo di inferenza: un forward di Violetto (b1f3d572) su 1 GPU con venvs/current -> build-31843, offline; commit a871ddc; 1 GPU 2 CPU 12G 0:15
+2026-11-30T00:44:48+01:00	31844	lvl-forward-smoke	ok	forward di Violetto su GPU con venvs/current: controlli superati -> /home/lebone/vision_limite/outputs/forward_smoke/forward-31844.json
