@@ -17,7 +17,9 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
   sono superate: lo ricorda il richiamo in testa al documento. La pipeline è un progetto, non una configurazione
   eseguibile, e non autorizza a lanciare job.
 - **Stato.** Il job CPU 31876 ha verificato gli ingressi dei tre encoder. Il job GPU 31878 ha eseguito un solo passo
-  tecnico per encoder, che non è un addestramento. I tre addestramenti comparativi non sono iniziati.
+  tecnico per encoder, che non è un addestramento. Il job CPU 31880 ha preparato gli insiemi (600 coppie di
+  addestramento, 150 di sviluppo e 300 riservate per compito, separate per geometria) e il correttore. I tre
+  addestramenti comparativi non sono iniziati.
 - **Si riusa:** il generatore sintetico v4 (`synth.py`), i verificatori geometrici (`synth_check.py`, `pilota1.py`), la
   preparazione dei batch (`processing.py`, `collator.py`), i checkpoint di Violetto (`b1f3d572`) e di SigLIP2
   (`cc24074f`) e la struttura del proiettore 2×2 + MLP. I pesi dei precedenti adapter F1/F2 restano fuori dal pilota.
@@ -279,8 +281,8 @@ Procedura per ogni job:
 
 La tesi non prevede RL: F4, F4-M e F3-M della pipeline v1.5 sono fuori. La sequenza storica della v1.5 era F0 dati,
 protocollo e piloti → F1 allineamento → F2 adattamento congiunto con ViT addestrabile → F3 specializzazione → F3-M →
-F4 RL verificabile → F4-M → valutazione finale. Gli insiemi del primo pilota sono in preparazione (job 31880); i suoi addestramenti richiedono
-l'ok di Davide e le decisioni elencate nella scheda.
+F4 RL verificabile → F4-M → valutazione finale. Gli insiemi del primo pilota sono pronti (job 31880); i suoi
+addestramenti richiedono l'ok di Davide e le decisioni elencate nella scheda.
 
 - Claude Code **non passa alla fase successiva da solo** e non avvia senza ok esplicito dell'utente: training,
   piloti GPU, generazioni teacher, audit con agenti, download, scansioni pesanti. Stesso per: adottare un

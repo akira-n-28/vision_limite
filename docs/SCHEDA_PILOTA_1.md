@@ -1,8 +1,8 @@
 # Scheda del primo pilota: tre encoder preaddestrati su coordinate e intersezioni visibili
 
 **Stato:** proposta del 2026-11-30, da approvare. Il job CPU 31876 ha verificato gli ingressi dei tre encoder. Il job GPU
-31878 ha completato un passo tecnico per encoder, che controlla il percorso e non è un addestramento. Il job CPU 31880, in corso il 2026-11-30, prepara
-gli insiemi del confronto (§7.1); l'esito va registrato. I tre addestramenti comparativi non sono iniziati.
+31878 ha completato un passo tecnico per encoder, che controlla il percorso e non è un addestramento. Il job CPU
+31880 ha preparato gli insiemi del confronto e il correttore (§7). I tre addestramenti comparativi non sono iniziati.
 
 **Che cosa misura il pilota.** La generalizzazione a geometrie nuove dello stesso generatore: stessi stili e famiglie di
 scene, istanze geometriche disgiunte fra gli insiemi. Prima di scegliere l'encoder per tutto Limite-VL servirà una
@@ -261,29 +261,42 @@ generatore, in PNG.
 
 ## 7. Misura dell'uso dell'immagine
 
-### 7.1 Insiemi
+### 7.1 Insiemi (job 31880)
 
-L'insieme di sviluppo esiste: job 31850, 10 coppie per compito con chiavi `pilota1-sviluppo-*`, istanze fuori dal corpus
-v4 e sha256 delle istanze nel manifest. Serve alle scelte, non alle stime. Restano da generare le coppie di training e
-l'insieme riservato.
-1. **Chiavi nuove** con un prefisso per insieme, stessa versione del generatore e stessi stili del training. Elenco delle
-   chiavi, specifiche e sha256 di PNG e QA si fissano in un manifest prima di ogni training del pilota.
-2. **Separazione per geometria.** Valgono le istanze per compito di `pilota1.instance`: per coord R e coordinate dei punti,
-   per le intersezioni la coppia non ordinata di formule. Una scena è esclusa se la sua istanza compare nel corpus v4,
-   nello sviluppo o in un altro insieme del pilota. Nel job 31850 erano già nel corpus l'11,0% delle scene di base
-   `quadrant`, il 12,3% di `coords` e il 34,2% di `intersections`: per le intersezioni servono più chiavi. Anche il dev di
-   candidato-3 va ricontrollato con questa regola.
-3. **Gruppi indipendenti per le stime.** Le unità sono le coppie e, negli insiemi di QA, una domanda per scena e compito.
-   Per `quadrant` e `coords` il punto si estrae col seme.
-4. **Scene nuove e stili riservati.** Il riservato ha due parti da riportare separate: scene nuove negli stili del
-   training e, se Davide lo approva, uno stile tenuto fuori dal training, per esempio DejaVu Serif con un training in
-   solo DejaVu Sans. Il generatore alterna già le due famiglie.
-5. **Risposte bilanciate:** i quattro quadranti in parti uguali; 0, 1 e 2 intersezioni in parti uguali; per `coords`
-   strati per R e per sottogruppo, numero sulla tacca oppure conteggio delle tacche, col secondo riportato a parte.
-6. **Numerosità proposte:** per compito 300 coppie riservate e 150 di sviluppo, con una semiampiezza al 95% di circa 5,7
-   punti; negli insiemi di QA 600 riservate e 300 di sviluppo, circa 4 punti a un'accuratezza del 50%.
-7. **Uso:** le scelte si fanno sullo sviluppo. Il riservato si valuta una volta per ogni configurazione da riportare, e
-   ogni valutazione si annota nel ledger.
+Gli insiemi del confronto sono in `data/pilota-1/insiemi-1/` (manifest `f3d9ab73…`; rapporto in
+`rapporti/pilota1-insiemi-31880/` sul Mac). Li ha generati `scripts/pilota1_insiemi.py` col generatore v4, solo per i tre
+compiti (`function/exists` escluso):
+
+| Insieme | Prefisso delle chiavi | Coppie per compito | Scene in tutto | Uso |
+| --- | --- | --- | --- | --- |
+| addestramento | `pilota1-addestramento-` | 600 | 3600 | i tre addestramenti |
+| sviluppo | `pilota1-sviluppo2-` | 150 | 900 | le scelte; ingressi con ID opachi in `valutazione/sviluppo/` |
+| riservato | `pilota1-riservato-` | 300 | 1800 | una valutazione per configurazione, annotata nel ledger; ID opachi in `valutazione/riservato/` |
+
+Le 30 coppie del job 31850 (`data/pilota-1/sviluppo-1`, chiavi `pilota1-sviluppo-*`) restano diagnostica già esaminata e
+non entrano nelle stime. Le due varianti di ogni coppia stanno nello stesso insieme.
+1. **Separazione per geometria.** Conta l'istanza di `pilota1.instance` di entrambe le varianti: per le coord R e
+   coordinate dei punti, per le intersezioni la coppia non ordinata di formule. Un solo insieme di istanze usate copre
+   tutti gli insiemi e i compiti. Sono escluse le istanze del corpus v4 (19.706), del dev di candidato-3 (1105, tutte
+   dentro il corpus) e delle 30 coppie del job 31850 (60). Sul manifest finale le 6300 istanze sono distinte e tutte le
+   intersezioni fra insiemi e con le esclusioni sono vuote. Lo script storico usava un prefisso fisso e ricreava `used` a
+   ogni esecuzione; un nuovo insieme va generato con `--escludi` degli insiemi precedenti.
+2. **Gruppi indipendenti per le stime.** Le unità sono le coppie, con una domanda per scena.
+3. **Scene nuove e stili riservati.** Ogni insieme ha le due famiglie DejaVu quasi a metà, quindi il riservato misura scene
+   nuove negli stili del training. Uno stile tenuto fuori dal training resta una scelta di Davide e richiederebbe un
+   altro riservato.
+4. **Risposte bilanciate.** Quadranti e transizioni delle intersezioni sono in parti uguali; per `coords` lo sono asse e
+   verso, con R a un terzo ciascuno. Le scene `coords` che richiedono di contare tacche senza numero sono 4 in
+   addestramento (2 coppie con R = 8 e x dispari) e 0 in sviluppo e riservato. Si riportano a parte.
+5. **Numerosità:** 600, 150 e 300 coppie per compito, come chiesto da Davide. Con 300 coppie riservate la semiampiezza al
+   95% è di circa 5,7 punti a un'accuratezza del 50%. Gli insiemi di QA singole proposti nella versione precedente (600
+   riservate e 300 di sviluppo per compito) non sono stati generati: il confronto usa le coppie.
+6. **Casi limite delle intersezioni.** Il gold è giusto sul disegno, ma ci sono incroci sotto 10° (minimo 2,9°) e quasi
+   contatti sotto 5 px. Hanno almeno una variante sotto 10° o 5 px 8 coppie riservate su 300, 5 di sviluppo su 150 e 30
+   di addestramento su 600. Tenerli, filtrarli o guardarli è una decisione da prendere prima dei training (§10).
+7. **Ingressi del modello:** solo immagine e domanda. I pacchetti di valutazione hanno ID opachi (`limite_vl.cieco`) e
+   immagini con gli stessi byte, senza metadati. La chiave sta in `data/pilota-1/insiemi-1-chiave/`, fuori dalla cartella
+   degli ingressi.
 
 ### 7.2 Coppie con la stessa domanda e risposte diverse
 
@@ -321,18 +334,27 @@ compito e per transizione. La soglia di riuscita si fissa con Davide prima dei r
 - **Prompt di training.** Il loader attuale mette fino a 5 domande della stessa scena in un prompt, e le risposte di
   `side_x`, `side_y` o `coords` sullo stesso punto determinano il quadrante (come `has_type` e `count_type` in S2 §2.14).
   Nel pilota c'è una domanda per esempio.
+- **T2 predisposto.** `valutazione/<insieme>/ingressi_neutri.jsonl` ha gli stessi ID e domande degli ingressi veri,
+  con un'immagine bianca della stessa dimensione (`neutre.tar`, 49 dimensioni). `pilota1_correttore.immagine_neutra` la
+  genera anche al volo.
 
 ### 7.4 Correttore delle risposte
 
-Va scritto per compito, versionato e collaudato con casi positivi e negativi prima di vedere gli esiti.
-- **Estrazione:** secondo il contratto di risposta (D3, ancora aperto), la risposta dopo l'eventuale prefill, prima riga,
-  senza punteggiatura finale. Il prompt di valutazione è una domanda alla volta.
-- **`quadrant`:** da `first` a `fourth`. Le equivalenze ammesse si fissano prima, per esempio `1st`, `I` o `quadrant I`.
-  Più quadranti nella risposta valgono errore, come le coordinate del punto al posto del quadrante.
-- **`coords`:** esattamente una coppia di interi con segno, con o senza parentesi e spazi, segno meno Unicode
-  normalizzato, ordine `(x, y)`. L'ordine inverso è un errore.
-- **`intersections`:** cifre da 0 a 2 o parole, con l'elenco fissato prima (`zero`, `one`, `two`, `once`, `twice`). Conta
-  solo il tratto disegnato.
+È implementato in `src/limite_vl/pilota1_correttore.py` e collaudato prima di vedere gli esiti in
+`tests/test_pilota1_correttore.py`, con 19 controlli su 62 casi. Sui dati del job 31880 legge il gold di tutte le 6300
+scene e giudica errata la risposta dell'altra variante in ogni coppia.
+- **Estrazione:** contenuto dell'ultimo `\boxed{}` oppure testo dopo l'ultimo `</think>`; poi prima riga, senza
+  punteggiatura finale. Il prompt di valutazione è una domanda alla volta; il contratto D3 resta aperto.
+- **`quadrant`:** da `first` a `fourth`, `1st`..`4th`, e un numerale romano o una cifra accanto a «quadrant» o come
+  risposta intera. Più quadranti nella risposta valgono errore (contraddittoria), le coordinate del punto al posto del
+  quadrante valgono non determinato.
+- **`coords`:** una sola coppia di interi con segno, con o senza parentesi e spazi, oppure `x = .., y = ..`, con il meno
+  Unicode normalizzato e l'ordine `(x, y)`. L'ordine inverso è un errore con motivo «coordinate invertite»; due coppie
+  diverse valgono errore; decimali o un numero solo valgono non determinato.
+- **`intersections`:** cifre o parole (`zero`..`five`, `none`, `once`, `twice`, `thrice`, «no intersections»); «two
+  graphs» e simili non contano come numero. Due numeri diversi valgono errore. Conta solo il tratto disegnato.
+- **Metrica primaria** (`metriche_coppie`): quota di coppie con entrambe le risposte corrette, per compito, con
+  intervallo esatto di Clopper-Pearson al 95%; più accuratezza per variante e quota di risposte che cambiano.
 - **Esiti:** `corretto`, `errato`, `non determinato` (formato non riconosciuto) ed errore tecnico. I non determinati
   contano come errori e si riportano a parte (pipeline §5.10.4).
 
@@ -396,8 +418,10 @@ Hardware, risoluzione, token visivi e batch vanno dichiarati.
 | Stessi ingressi per i tre encoder, tiny uguale a medium | verificato | job 31876, §4.1 |
 | Ordine delle patch fino al proiettore | verificato | job 31876, §5 |
 | Coppie dei tre compiti | implementate, generate per lo sviluppo | `pilota1.py`, job 31850 |
-| Coppie di training e insieme riservato con istanze disgiunte | da generare | §7.1 |
-| Correttore delle risposte per compito | da implementare e collaudare | §7.4 |
+| Insiemi di addestramento, sviluppo e riservato con istanze disgiunte | generati | job 31880, §7.1 |
+| Correttore delle risposte per compito e metrica per coppie | implementati e collaudati | §7.4 |
+| Controllo con immagine neutra (T2) | predisposto | §7.3 |
+| Leggibilità dei casi limite delle intersezioni | da decidere | §7.1.6 |
 | Pesi di Kanana-2 | scaricati col kit e verificati | 0,85 GB medium, 0,20 GB tiny; sha256 nel job 31877 e in `kanana_code.WEIGHTS_SHA256` |
 | Primo passo con i pesi reali, Violetto ed encoder congelati | conforme per i tre encoder | job 31878: loss finita, gradienti, congelamento bit per bit, aggiornamento |
 | Norm all'ingresso del proiettore, precisione dell'encoder | misurate, da decidere | §8 |
@@ -409,17 +433,20 @@ Hardware, risoluzione, token visivi e batch vanno dichiarati.
 | Termini di Violetto per i pesi | da verificare | scheda del modello nello snapshot `b1f3d572` |
 | Stato S2 dei tre tipi | da decidere | `ammesso` in candidato-3, non `gold_verificato` |
 
-## 10. Primo passo eseguito e prossimo intervento
+## 10. Stato e prossimo intervento
+
+Gli insiemi e il correttore sono pronti (job 31880, §§7.1-7.4).
 
 Il primo passo con i pesi reali (job 31878, `scripts/pilota1_minibatch.py`) è conforme per i tre encoder. Ha usato gli
 stessi due PNG di sviluppo, uno entro 1024 patch e uno oltre, con `patch_order=model.patch_order` e
 `max_patches=exact_patches(H, W)`, Violetto ed encoder congelati e il proiettore attuale. Rapporto in
 `rapporti/pilota1-minibatch-31878/` sul Mac. Prima dei tre addestramenti brevi servono:
 1. **Le decisioni di Davide:** norm del proiettore e precisione dell'encoder (§8), risoluzione (§4.4), contratto di
-   risposta (D3), numerosità e soglie di riuscita, corpus v4 o v5 e mix.
+   risposta (D3), soglie di riuscita, eventuale stile tenuto fuori dal training (§7.1.3), corpus v4 o v5 e mix per le
+   fasi successive. Le numerosità del pilota sono fissate e il pilota usa v4 (§7.1).
 2. **Un trainer del pilota** che costruisca `LimiteVLProcessor` con `patch_order=model.patch_order`, come
    `pilota1_minibatch.py`. Gli script esistenti di training e valutazione (`train_f1.py`, `train_f2.py`, `eval_f1_*.py`,
    `f1c_eval.py`) usano l'ordine di default e vanno usati solo con SigLIP2 finché non si adeguano.
-3. **Coppie di training, insieme riservato e correttore** (§§7.1, 7.4).
+3. **I casi limite delle intersezioni** (§7.1.6): tenerli, filtrarli con soglie in pixel o guardarne un campione.
 4. **Misure dei costi su più passi dopo il riscaldamento.** Nel job 31878 il primo encoder paga l'inizializzazione dei
    kernel di Violetto.
