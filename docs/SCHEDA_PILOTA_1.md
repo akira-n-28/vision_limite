@@ -354,13 +354,15 @@ transizione e per sottogruppi, cioè SigLIP2 fino a 1024 patch e oltre, famiglia
 
 Hardware, risoluzione, token visivi e batch vanno dichiarati.
 
-**Da decidere prima del minibatch:**
+**Da decidere prima dei tre addestramenti**, con le misure del primo passo (job 31878):
 1. **Norm all'ingresso del proiettore.** Kanana-2 restituisce le feature senza norm finale, perché secondo il suo codice la
-   applica il merger a valle; SigLIP2 le restituisce dopo `post_layernorm`. Proposta: una LayerNorm sulle feature di ogni
-   patch prima del 2×2, uguale nei tre run, che cambia anche il riferimento SigLIP2 implementato. In alternativa nessuna
-   norm, sapendo che la scala delle feature di Kanana non è controllata.
-2. **Precisione di Kanana.** I pesi sono in bf16, e per SigLIP2 bf16 si allontana molto da fp32 (job 29446). Il minibatch
-   misura la differenza fra bf16 e tf32 anche per i due Kanana.
+   applica il merger a valle; SigLIP2 le restituisce dopo `post_layernorm`. Col proiettore attuale l'RMS delle feature è
+   1,33 per SigLIP2, 4,8 per medium e 9,9 per tiny, con canali fino a 20 volte la mediana. I preattivati di fc1 superano
+   \|3\| nello 0,01%, nel 28% e nel 60% dei casi. Proposta: una LayerNorm sulle feature di ogni patch prima del 2×2, uguale
+   nei tre run, che cambia anche il riferimento SigLIP2 implementato.
+2. **Precisione dell'encoder.** In TF32 le feature di Kanana si scostano da fp32 dello 0,5-1,5% in media, con singole patch
+   fino a coseno 0,92 (SigLIP2: 1,2-1,3%, coseno minimo 0,987). In fp32 l'encoder costa 22-85 ms per immagine invece di
+   14-57: proposta fp32 per tutti e tre. Nella precisione del run il minibatch non cambia le feature.
 3. **Feature precalcolate.** Con l'encoder congelato le feature si possono calcolare una volta per immagine e riusare nei
    passi, a parità di risultato. Si decide in base al tempo misurato.
 
@@ -378,9 +380,10 @@ Hardware, risoluzione, token visivi e batch vanno dichiarati.
 | Coppie dei tre compiti | implementate, generate per lo sviluppo | `pilota1.py`, job 31850 |
 | Coppie di training e insieme riservato con istanze disgiunte | da generare | §7.1 |
 | Correttore delle risposte per compito | da implementare e collaudare | §7.4 |
-| Pesi di Kanana-2 | da scaricare col kit | 0,85 GB medium, 0,20 GB tiny |
-| Norm all'ingresso del proiettore, precisione di Kanana | da decidere e misurare | §8 |
-| Script di training e valutazione con l'ordine delle patch | da adeguare | §10 |
+| Pesi di Kanana-2 | scaricati col kit e verificati | 0,85 GB medium, 0,20 GB tiny; sha256 nel job 31877 e in `kanana_code.WEIGHTS_SHA256` |
+| Primo passo con i pesi reali, Violetto ed encoder congelati | conforme per i tre encoder | job 31878: loss finita, gradienti, congelamento bit per bit, aggiornamento |
+| Norm all'ingresso del proiettore, precisione dell'encoder | misurate, da decidere | §8 |
+| Script di training e valutazione con l'ordine delle patch | da adeguare; `pilota1_minibatch.py` lo passa già | §10 |
 | Assenza di scorciatoie testuali per i tre compiti | da misurare | T0 e T1 di §7.3 |
 | File di font, versioni delle librerie, testi di licenza | registrati | job 31850, §6 |
 | Condizioni di Kanana per i pesi pubblicati | riportate, da applicare alla scelta dei pesi | §2.2 |
@@ -388,15 +391,17 @@ Hardware, risoluzione, token visivi e batch vanno dichiarati.
 | Termini di Violetto per i pesi | da verificare | scheda del modello nello snapshot `b1f3d572` |
 | Stato S2 dei tre tipi | da decidere | `ammesso` in candidato-3, non `gold_verificato` |
 
-## 10. Prossimo passo: un minibatch per encoder
+## 10. Primo passo eseguito e prossimo intervento
 
-Il passo successivo gira su GPU, con i pesi. Per ciascun encoder si fanno un forward e un backward su un minibatch di scene
-di sviluppo, con Violetto congelato. Si controllano la loss finita, i gradienti solo su proiettore e righe visive, la
-memoria e il tempo per passo. Il percorso del modello è pronto: caricamento dei tre encoder, ordine delle patch, formato
-di Kanana e proiettore con la larghezza giusta sono provati su CPU. Prima servono:
-1. **I pesi di Kanana-2 col kit**, in un gruppo con `model.safetensors`: medium 0,85 GB e tiny 0,20 GB.
-2. **Uno script del minibatch** che costruisca `LimiteVLProcessor` con `patch_order=model.patch_order`. Gli script
-   esistenti di training e valutazione (`train_f1.py`, `train_f2.py`, `eval_f1_*.py`, `f1c_eval.py`) lo costruiscono con
-   l'ordine di default. Finché non si adeguano vanno usati solo con SigLIP2.
-3. **Le decisioni di Davide:** risoluzione (§4.4), norm del proiettore (§8), contratto di risposta (D3), numerosità e
-   soglie di riuscita, corpus v4 o v5 e mix.
+Il primo passo con i pesi reali (job 31878, `scripts/pilota1_minibatch.py`) è conforme per i tre encoder. Ha usato gli
+stessi due PNG di sviluppo, uno entro 1024 patch e uno oltre, con `patch_order=model.patch_order` e
+`max_patches=exact_patches(H, W)`, Violetto ed encoder congelati e il proiettore attuale. Rapporto in
+`rapporti/pilota1-minibatch-31878/` sul Mac. Prima dei tre addestramenti brevi servono:
+1. **Le decisioni di Davide:** norm del proiettore e precisione dell'encoder (§8), risoluzione (§4.4), contratto di
+   risposta (D3), numerosità e soglie di riuscita, corpus v4 o v5 e mix.
+2. **Un trainer del pilota** che costruisca `LimiteVLProcessor` con `patch_order=model.patch_order`, come
+   `pilota1_minibatch.py`. Gli script esistenti di training e valutazione (`train_f1.py`, `train_f2.py`, `eval_f1_*.py`,
+   `f1c_eval.py`) usano l'ordine di default e vanno usati solo con SigLIP2 finché non si adeguano.
+3. **Coppie di training, insieme riservato e correttore** (§§7.1, 7.4).
+4. **Misure dei costi su più passi dopo il riscaldamento.** Nel job 31878 il primo encoder paga l'inizializzazione dei
+   kernel di Violetto.
