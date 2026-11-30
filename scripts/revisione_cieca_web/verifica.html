@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Verifica del pacchetto</title>
+<link rel="stylesheet" href="stile.css">
+</head>
+<body>
+<h1>Verifica del pacchetto</h1>
+<p>Autotest nel tuo browser, sui dati veri: dati delle immagini, salvataggio, risposta vuota rifiutata, «incerto» e
+«illeggibile», prima risposta conservata e modifiche contate, conferma prima di lasciare modifiche non salvate,
+esportazione, importazione e ripresa, caricamento di ogni immagine alla sua dimensione naturale. Usa una memoria finta e
+non scarica file: il lavoro che fai in <code>index.html</code> non cambia.</p>
+<p id="riassunto">Verifica in corso…</p>
+<ol id="esiti"></ol>
+<div id="prova"><!-- SCHEDA --></div>
+<script src="dati/pacchetto.js"></script>
+<script src="logica.js"></script>
+<script src="app.js"></script>
+<script src="test.js"></script>
+<script>
+RevisioneTest.esegui({
+  documento: document,
+  immagini: true,
+  tasto: function (el, key) { el.dispatchEvent(new KeyboardEvent("keydown", {key: key, bubbles: true, cancelable: true})); },
+  fine: function (esiti) {
+    var lista = document.getElementById("esiti"), falliti = 0;
+    esiti.forEach(function (e) {
+      var li = document.createElement("li");
+      li.className = e.ok ? "si" : "no";
+      li.textContent = (e.ok ? "✓ " : "✗ ") + e.nome + (e.dettaglio ? " (" + e.dettaglio + ")" : "");
+      lista.appendChild(li);
+      if (!e.ok) falliti += 1;
+    });
+    var r = document.getElementById("riassunto");
+    r.textContent = falliti ? falliti + " controlli non superati su " + esiti.length + ": fermati e segnalali."
+                            : "Tutti i " + esiti.length + " controlli superati: puoi aprire index.html.";
+    r.className = falliti ? "no" : "si";
+    document.getElementById("prova").hidden = true;
+  }
+});
+</script>
+</body>
+</html>

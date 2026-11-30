@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Revisione cieca</title>
+<link rel="stylesheet" href="stile.css">
+</head>
+<body>
+<header>
+  <h1>Revisione cieca</h1>
+</header>
+<!-- SCHEDA INIZIO -->
+<main id="scheda">
+  <p id="avanzamento"></p>
+  <p class="identita">Immagine <strong id="id-immagine"></strong></p>
+  <div id="riquadro"><img id="figura" alt=""></div>
+  <p id="domanda"></p>
+  <div class="campi">
+    <label class="riga">Risposta
+      <input id="risposta" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+    </label>
+    <label><input id="incerto" type="checkbox"> incerto</label>
+    <label><input id="illeggibile" type="checkbox"> illeggibile</label>
+    <label class="riga">Nota (facoltativa)
+      <input id="nota" type="text" autocomplete="off" spellcheck="false">
+    </label>
+  </div>
+  <p class="comandi">
+    <button id="salva" type="button">Salva e vai avanti (Invio)</button>
+    <button id="precedente" type="button">← Precedente</button>
+    <button id="successiva" type="button">Successiva →</button>
+    <button id="prossima" type="button">Prossima senza risposta</button>
+  </p>
+  <p id="stato-voce"></p>
+  <p id="messaggio"></p>
+  <p id="fine" hidden>Tutte le immagini hanno una risposta salvata. Esporta i risultati qui sotto e consegna i file.</p>
+  <section class="file">
+    <h2>Risultati</h2>
+    <p>
+      <button id="esporta-json" type="button">Esporta risultati (JSON)</button>
+      <button id="esporta-tsv" type="button">Esporta tabella (TSV)</button>
+      <label class="importa">Riprendi da un file esportato <input id="importa" type="file" accept=".json,application/json"></label>
+    </p>
+    <p class="nota-piccola">Il lavoro si salva da solo in questo browser a ogni «Salva». Esporta ogni tanto e alla fine.</p>
+  </section>
+</main>
+<!-- SCHEDA FINE -->
+<script src="dati/pacchetto.js"></script>
+<script src="logica.js"></script>
+<script src="app.js"></script>
+<script>RevisioneApp.avvia({});</script>
+</body>
+</html>
