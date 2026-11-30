@@ -93,6 +93,8 @@ def statistiche_passi(steps: list[dict], esclusi: set[int]) -> dict:
     out = {"passi_usati": [r["passo"] for r in used], "passi_esclusi": sorted(esclusi),
            "secondi_esclusi": {r["passo"]: r["secondi"] for r in steps if r["passo"] in esclusi}}
     if sec:
+        if all("secondi_dati" in r for r in used):
+            out["secondi_dati_mediana"] = round(statistics.median(r["secondi_dati"] for r in used), 3)
         out.update(secondi_mediana=round(statistics.median(sec), 3), secondi_min=min(sec), secondi_max=max(sec),
                    esempi_al_secondo=round(sum(r["esempi"] for r in used) / sum(sec), 2),
                    token_al_secondo=round(sum(r["token_totali"] for r in used) / sum(sec), 1))
@@ -282,8 +284,8 @@ def collauda_encoder(name: str, carica, scenes, pngs, righe, immagini, gen_ids, 
         res["costi"]["passi_del_run_completo_stimati_s"] = (round(res["costi"]["secondi_mediana"] * len(batches), 1)
                                                             if "secondi_mediana" in res["costi"] else None)
         res["tempi"] = trainer.riepilogo_tempi(run)
-        res["passi"] = [{k: r[k] for k in ("passo", "tentativo", "loss", "lr", "norma_gradiente", "secondi", "esempi",
-                                           "token_totali") if k in r} | {"memoria_picco_gib": round(r.get(
+        res["passi"] = [{k: r[k] for k in ("passo", "tentativo", "loss", "lr", "norma_gradiente", "secondi", "secondi_dati",
+                                           "esempi", "token_totali") if k in r} | {"memoria_picco_gib": round(r.get(
                                                "memoria_picco_byte", 0) / 2**30, 2)} for r in steps]
         res["generazione"] = confronto_generazione(model, processor, righe, immagini, gen_ids, cfg, device)
         checks["generazione_singola_uguale_al_batch"] = res["generazione"]["divergenze"] == 0

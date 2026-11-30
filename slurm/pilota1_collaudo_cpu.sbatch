@@ -5,7 +5,8 @@
 #    job 31878, ordine delle patch, regola cieca, insiemi e coppie;
 # 2. scripts/pilota1_collaudo_gpu.py --finto: lo stesso collaudo del job GPU sui dati veri del job 31880, col tokenizer di
 #    Violetto e con decoder ed encoder finti su CPU, per provarne il percorso prima della GPU.
-# Solo CPU, nessun peso. Uscita in outputs/pilota1-collaudo/finto-<job>.
+# Solo CPU, nessun peso. Uscita in outputs/pilota1-collaudo/finto-<job>. Con l'argomento "solo-test" esegue soltanto
+# il punto 1 (regressioni su un commit nuovo, senza nuove uscite).
 #SBATCH --job-name=lvl-p1-collaudo-cpu
 #SBATCH --partition=mat
 #SBATCH --nodes=1
@@ -39,6 +40,10 @@ for t in tests/test_pilota1_correttore.py tests/test_pilota1_addestramento.py te
     exit 1
   fi
 done
+if [ "${1:-}" = "solo-test" ]; then
+  ledger_note ok "pilota 1, verifiche CPU: solo i test (correttore, trainer, collaudo, passo, ordine, regola cieca, insiemi, coppie) superati"
+  exit 0
+fi
 if srun "$RUN_PYTHON" -u -B scripts/pilota1_collaudo_gpu.py --insiemi "$DATA_ROOT/pilota-1/insiemi-1" --out "$out" --finto; then
   ledger_note ok "pilota 1, verifiche CPU prima del collaudo GPU: test superati, collaudo con modelli finti sui dati veri -> $out"
 else

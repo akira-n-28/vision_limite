@@ -391,6 +391,35 @@ def test_scoring(tmp: Path):
           and res["per_compito"]["coords"]["coppie_senza_predizioni"] == 1)
 
 
+def test_flagged(tmp: Path):
+    """Coppie segnalate per il punteggio: stessa regola della selezione per la revisione; solo l'insieme chiesto. Sul
+    cluster, se ci sono i dati, le coppie di sviluppo segnalate coincidono con quelle della selezione del job 31895."""
+    import pilota1_revisione_selezione as sel
+
+    def row(pair, insieme, angles_a, dist_a, angles_b=(40.0,), dist_b=None):
+        return {"coppia": pair, "insieme": insieme, "compito": "intersections",
+                "varianti": [{"indipendente": {"angoli_incrocio_gradi": list(angles_a), "distanza_minima_px": dist_a}},
+                             {"indipendente": {"angoli_incrocio_gradi": list(angles_b), "distanza_minima_px": dist_b}}]}
+    rows = [row("s1", "sviluppo", [9.9], None), row("s2", "sviluppo", [10.0], None), row("s3", "sviluppo", [], 4.9),
+            row("s4", "sviluppo", [], 5.0), row("s5", "sviluppo", [30.0], None, [], 3.0),
+            row("r1", "riservato", [2.0], None), {"insieme": "addestramento", "compito": "coords"}]
+    path = tmp / "coppie-segnalate.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    got = dati.coppie_segnalate(path, "sviluppo")
+    check("coppie segnalate: angolo < 10° o distanza < 5 px in una variante, solo l'insieme chiesto",
+          got == {"s1", "s3", "s5"} and dati.coppie_segnalate(path, "riservato") == {"r1"}, sorted(got))
+    check("coppie segnalate: stessa regola di pilota1_revisione_selezione",
+          all(dati.coppia_segnalata(r) == sel.segnalata(r, 10.0, 5.0) for r in rows[:6]))
+    real = ROOT / "data/pilota-1/insiemi-1/coppie.jsonl"
+    selection = ROOT / "outputs/pilota1-revisione/intersezioni-31895/selezione.json"
+    if real.is_file() and selection.is_file():
+        want = set(json.loads(selection.read_text())["segnalate"])
+        check("dati veri: le coppie di sviluppo segnalate sono le 5 della selezione del job 31895",
+              dati.coppie_segnalate(real, "sviluppo") == want and len(want) == dati.SEGNALATE_ATTESE["sviluppo"])
+    else:
+        print("salto il confronto coi dati veri: insiemi o selezione assenti")
+
+
 def test_fingerprint():
     m = torch.nn.Module()
     m.register_buffer("scalare", torch.tensor(1.5, dtype=torch.bfloat16))
@@ -426,6 +455,7 @@ if __name__ == "__main__":
         test_predictions(pngs, tmp)
         test_scoring(tmp)
         test_fingerprint()
+        test_flagged(tmp)
         test_config()
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

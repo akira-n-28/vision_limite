@@ -330,6 +330,17 @@ def test_pair_metrics():
     check("insieme ignoto rifiutato", raises(lambda: c.attesi_da_chiave(key, "addestramento")) is not None)
     check("una riga per ID atteso, con compito ed esito",
           len(m["per_id"]) == 6 * n and {x["esito"] for x in m["per_id"]} <= set(c.ESITI))
+    flagged = {r["coppia"] for r in key if r["compito"] == "intersections"}
+    flagged = set(sorted(flagged)[:5]) | {q[0][1]}
+    mg = c.metriche_esecuzione(attesi, [{"id": k, "testo": v} for k, v in preds.items()], insieme,
+                               sottogruppi={"segnalate": flagged})
+    sg = mg["sottogruppi"]["segnalate"]
+    check("sottogruppo: stessa metrica sulle coppie del gruppo, col suo denominatore, per compito",
+          sg["intersections"]["coppie"] == 5 and sg["intersections"]["coppie_corrette"] == 5
+          and sg["quadrant"]["coppie"] == 1 and sg["quadrant"]["coppie_corrette"] == 0
+          and mg["per_compito"] == m["per_compito"], sg)
+    check("sottogruppo con una coppia non attesa rifiutato", raises(lambda: c.metriche_esecuzione(
+        attesi, good, insieme, sottogruppi={"x": {"inesistente"}})) is not None)
     lo, hi = c._interval(10, 10)
     check("intervallo esatto: 10 su 10, limite inferiore (1/40)^(1/10)", hi == 1.0 and abs(lo - (1 / 40) ** 0.1) < 1e-9,
           (lo, hi))

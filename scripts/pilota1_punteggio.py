@@ -8,6 +8,9 @@ coppie di limite_vl.pilota1_correttore.metriche_esecuzione.
 - Predizioni duplicate, ID inattesi o campi diversi da id, testo, eos e token_generati fanno fallire il punteggio.
 - Le predizioni mancanti restano nel denominatore e rendono l'esecuzione «incompleta» (uscita 2).
 - Il riservato si apre solo con --conferma-riservato: una valutazione per run, annotata nel ledger.
+- Con --coppie (coppie.jsonl degli insiemi) la metrica si riporta anche sulle coppie segnalate per incroci stretti o
+  quasi contatti (pilota1_dati.coppie_segnalate, 5 sullo sviluppo e 8 sul riservato nel job 31880), col loro
+  denominatore; le coppie segnalate restano nel punteggio primario (decisione di Davide del 2026-12-01).
 
 Scrive --out (JSON nuovo) con metrica per compito, esiti per ID e sha256 di chiave e predizioni. Solo libreria standard;
 in un job CPU sul cluster.
@@ -27,9 +30,18 @@ from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 
 
-def punteggio(chiave: Path, predizioni: Path, insieme: str) -> dict:
+def punteggio(chiave: Path, predizioni: Path, insieme: str, coppie: Path | None = None) -> dict:
     attesi = corr.attesi_da_chiave(dati.leggi_jsonl(chiave), insieme)
-    result = corr.metriche_esecuzione(attesi, dati.leggi_jsonl(predizioni), insieme)
+    groups = None
+    if coppie is not None:
+        flagged = dati.coppie_segnalate(coppie, insieme)
+        groups = {"segnalate": flagged}
+    result = corr.metriche_esecuzione(attesi, dati.leggi_jsonl(predizioni), insieme, sottogruppi=groups)
+    if coppie is not None:
+        result["segnalate"] = {"coppie": sorted(flagged), "numero": len(flagged),
+                               "attese_dal_job_31880": dati.SEGNALATE_ATTESE.get(insieme),
+                               "regola": f"angolo < {dati.SOGLIA_GRADI}° o distanza < {dati.SOGLIA_PX} px in una variante",
+                               "coppie_jsonl_sha256": provenance.sha256_file(coppie)}
     result["file"] = {"chiave": {"percorso": str(chiave), "sha256": provenance.sha256_file(chiave)},
                       "predizioni": {"percorso": str(predizioni), "sha256": provenance.sha256_file(predizioni)}}
     return result
@@ -41,17 +53,21 @@ def main() -> int:
     ap.add_argument("--predizioni", type=Path, required=True)
     ap.add_argument("--insieme", choices=sorted(corr.COPPIE_ATTESE), required=True)
     ap.add_argument("--conferma-riservato", action="store_true")
+    ap.add_argument("--coppie", type=Path, help="coppie.jsonl degli insiemi: metrica anche sulle coppie segnalate")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     if args.insieme == "riservato" and not args.conferma_riservato:
         sys.exit("il riservato si apre una volta per run: serve --conferma-riservato")
     provenance.refuse_existing(args.out)
     result = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT),
-              **punteggio(args.chiave, args.predizioni, args.insieme)}
+              **punteggio(args.chiave, args.predizioni, args.insieme, args.coppie)}
     provenance.write_new_json(args.out, result)
     for task, m in result["per_compito"].items():
         print(f"{task}: {m['coppie_corrette']}/{m['coppie_attese']} coppie, IC95 [{m['ic95'][0]:.3f}, {m['ic95'][1]:.3f}], "
               f"esiti {m['esiti']}")
+    for name, per_task in result.get("sottogruppi", {}).items():
+        for task, m in per_task.items():
+            print(f"{name}, {task}: {m['coppie_corrette']}/{m['coppie']} coppie, IC95 [{m['ic95'][0]:.3f}, {m['ic95'][1]:.3f}]")
     print(f"ESECUZIONE: {result['esecuzione']} ({result['predizioni']} predizioni, {result['mancanti']} mancanti) -> {args.out}")
     return 0 if result["completa"] else 2
 

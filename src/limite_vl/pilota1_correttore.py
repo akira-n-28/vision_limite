@@ -49,7 +49,9 @@ se entrambe le varianti sono corrette; il denominatore resta il numero di coppie
 Un'esecuzione con predizioni mancanti, anche di una coppia intera, risulta «incompleta». ID duplicati o inattesi e campi
 diversi da `CAMPI_PREDIZIONE` fanno rifiutare le predizioni (ValueError). Per compito: coppie corrette con intervallo
 esatto di Clopper-Pearson bilaterale al 95% (limite_vl.estimate), accuratezza per variante, esiti, motivi e quota di
-coppie in cui la risposta riconosciuta cambia fra a e b.
+coppie in cui la risposta riconosciuta cambia fra a e b. Con `sottogruppi` (nome -> insieme di coppie attese, per
+esempio le coppie segnalate per incroci stretti o quasi contatti) la stessa metrica si riporta anche su ciascun gruppo,
+col suo denominatore; il punteggio primario resta su tutte le coppie.
 
 `immagine_neutra` è l'immagine bianca della stessa dimensione per il controllo T2.
 
@@ -365,8 +367,10 @@ def controlla_predizioni(predizioni: list[dict], attesi: dict[str, dict]) -> dic
     return out
 
 
-def metriche_esecuzione(attesi: dict[str, dict], predizioni: list[dict], insieme: str) -> dict:
-    """Metrica per coppie di un'esecuzione su un insieme: vedi il modulo. `attesi` viene da attesi_da_chiave."""
+def metriche_esecuzione(attesi: dict[str, dict], predizioni: list[dict], insieme: str,
+                        sottogruppi: dict[str, set[str]] | None = None) -> dict:
+    """Metrica per coppie di un'esecuzione su un insieme: vedi il modulo. `attesi` viene da attesi_da_chiave;
+    `sottogruppi`: nome -> coppie (tutte fra quelle attese), riportate anche a parte."""
     want = COPPIE_ATTESE[insieme]
     texts = controlla_predizioni(predizioni, attesi)
     items: dict[str, dict] = {}
@@ -396,10 +400,24 @@ def metriche_esecuzione(attesi: dict[str, dict], predizioni: list[dict], insieme
             "motivi": dict(Counter(it["motivo"] for it in rows if it["motivo"])),
             "coppie_incomplete": len(incomplete), "coppie_senza_predizioni": whole,
             "risposta_cambia": changed / want}
+    groups = {}
+    for name, members in (sottogruppi or {}).items():
+        unknown = sorted(set(members) - set(by_pair))
+        if unknown:
+            raise ValueError(f"sottogruppo {name}: coppie non attese {unknown[:5]}")
+        groups[name] = {}
+        for task in TASKS:
+            pairs = [by_pair[c] for c in sorted(members) if by_pair[c]["a"]["compito"] == task]
+            if not pairs:
+                continue
+            k = sum(v["a"]["esito"] == v["b"]["esito"] == "corretto" for v in pairs)
+            lo, hi = _interval(len(pairs), k)
+            groups[name][task] = {"coppie": len(pairs), "coppie_corrette": k, "quota": k / len(pairs), "ic95": [lo, hi],
+                                  "coppie_incomplete": sum("mancante" in (v["a"]["esito"], v["b"]["esito"]) for v in pairs)}
     missing = sorted(rid for rid, it in items.items() if it["esito"] == "mancante")
     return {"insieme": insieme, "id_attesi": len(attesi), "predizioni": len(texts), "mancanti": len(missing),
             "id_mancanti": missing[:50], "completa": not missing, "esecuzione": "completa" if not missing else "incompleta",
-            "per_compito": per_task, "per_id": [items[rid] for rid in sorted(items)]}
+            "per_compito": per_task, "sottogruppi": groups, "per_id": [items[rid] for rid in sorted(items)]}
 
 
 def immagine_neutra(width: int, height: int):

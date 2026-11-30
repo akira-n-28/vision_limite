@@ -288,6 +288,7 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
             examples = [dati.esempio(processor, pngs[n], by_name[n]["domanda"], by_name[n]["risposta"], cfg["contratto"])
                         for n in names]
             batch = {k: v.to(device) for k, v in collate(examples).items() if torch.is_tensor(v)}
+            data_seconds = time.time() - t0  # esempi, patch e collate sul processo principale
             if torch.device(device).type == "cuda":
                 torch.cuda.reset_peak_memory_stats(device)
             loss = model(**batch).loss
@@ -310,7 +311,8 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
                    "lr": lr, "norma_gradiente": float(norm), "norme_gradiente_tensori": tensor_norms,
                    "token_con_label": int((batch["labels"] != IGNORE).sum()),
                    "token_immagine": int((batch["input_ids"] == IMAGE_PAD_ID).sum()),
-                   "token_totali": int(batch["input_ids"].numel()), "secondi": round(time.time() - t0, 3)}
+                   "token_totali": int(batch["input_ids"].numel()), "secondi": round(time.time() - t0, 3),
+                   "secondi_dati": round(data_seconds, 3)}
             if torch.device(device).type == "cuda":
                 rec["memoria_picco_byte"] = torch.cuda.max_memory_allocated(device)
                 rec["memoria_riservata_picco_byte"] = torch.cuda.max_memory_reserved(device)

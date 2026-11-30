@@ -34,6 +34,8 @@ PREFISSO = "pilota1-addestramento-"
 COPPIE_PER_COMPITO = 600
 CAMPI_INGRESSI = ("id", "immagine", "domanda")
 CONTRATTI = {"f1-prefill-vuoto": "<think></think>"}  # contratto -> prefill senza label
+SOGLIA_GRADI, SOGLIA_PX = 10.0, 5.0  # coppie segnalate per incroci stretti o quasi contatti (job 31880)
+SEGNALATE_ATTESE = {"sviluppo": 5, "riservato": 8}  # dal rapporto del job 31880
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -122,6 +124,35 @@ def verifica_consumati(consumati: list[str], scenes: list[dict], epoche: int) ->
             "prefissi": sorted({x.rsplit("-", 3)[0] + "-" for x in counts}),
             "sha256_sequenza": sha256_bytes("\n".join(consumati).encode()),
             "ok": not foreign and not wrong and len(consumati) == epoche * len(allowed)}
+
+
+def coppia_segnalata(row: dict, soglia_gradi: float = SOGLIA_GRADI, soglia_px: float = SOGLIA_PX) -> bool:
+    """Coppia di intersections con almeno una variante con un angolo d'incrocio sotto soglia_gradi o, senza incroci,
+    con i tratti più vicini di soglia_px (controllo indipendente del job 31880; stessa regola della selezione per la
+    revisione, scripts/pilota1_revisione_selezione.py)."""
+    for v in row["varianti"]:
+        ind = v["indipendente"]
+        dist = ind.get("distanza_minima_px")
+        if any(a < soglia_gradi for a in ind.get("angoli_incrocio_gradi", [])) or (dist is not None and dist < soglia_px):
+            return True
+    return False
+
+
+def coppie_segnalate(coppie: Path, insieme: str, soglia_gradi: float = SOGLIA_GRADI,
+                     soglia_px: float = SOGLIA_PX) -> set[str]:
+    """Coppie segnalate di un insieme: si leggono solo le righe di quell'insieme e di intersections, dopo aver letto i
+    due campi (al punteggio, dopo l'inferenza)."""
+    out = set()
+    with open(coppie, encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if row["insieme"] != insieme or row["compito"] != "intersections":
+                continue
+            if coppia_segnalata(row, soglia_gradi, soglia_px):
+                out.add(row["coppia"])
+    return out
 
 
 def messaggi(domanda: str, risposta: str | None, contratto: str) -> list[dict]:

@@ -310,8 +310,18 @@ non entrano nelle stime. Le due varianti di ogni coppia stanno nello stesso insi
      ordine mescolato e la sola domanda; si risponde con un conteggio intero oppure «indeterminabile». Motivo della
      selezione, misure e risposte stanno solo nella chiave (`rapporti/revisione-intersezioni-01-chiave/` sul Mac).
    - Le 8 coppie segnalate del riservato restano intatte: lo script legge solo le righe di sviluppo di `intersections`.
-   - L'esito non decide da solo: serve a scegliere fra tenere, filtrare con soglie in pixel o guardare un campione più
-     ampio.
+   - **Esito della revisione** (consegna di Davide del 2026-11-30, `rapporti/esiti-revisione-intersezioni-01/` sul Mac,
+     esportazione sha256 `812ce8a9…`). Il confronto per ID con la chiave, ricontrollato sull'esportazione originale, dà
+     20/20 immagini e 10/10 coppie concordi alla prima risposta, con 0 indeterminabili e 0 modifiche:
+     | Gruppo | Immagini concordi | Coppie con entrambe concordi | Indeterminabili |
+     | --- | ---: | ---: | ---: |
+     | segnalate (angolo sotto 10° o distanza sotto 5 px) | 10/10 | 5/5 | 0 |
+     | controlli con le stesse transizioni | 10/10 | 5/5 | 0 |
+   - **Decisione di Davide del 2026-12-01.** Le coppie segnalate restano nel punteggio primario e gli split del job 31880
+     non cambiano. Il risultato sul gruppo delle segnalate si riporta anche a parte, col suo denominatore: 5 coppie di
+     sviluppo e 8 riservate, tutte di `intersections` (`pilota1_punteggio.py --coppie`, §7.4).
+   - **Limiti:** un solo lettore, sui PNG nativi, su un campione mirato dello sviluppo. La prestazione dei tre encoder
+     sulle figure difficili resta da misurare.
 7. **Ingressi del modello:** solo immagine e domanda. I pacchetti di valutazione hanno ID opachi (`limite_vl.cieco`) e
    immagini con gli stessi byte, senza metadati. La chiave sta in `data/pilota-1/insiemi-1-chiave/`, fuori dalla cartella
    degli ingressi.
@@ -373,15 +383,19 @@ risposte e la metrica; i test sono passati nel job 31895 (§10).
   «quadrant» e in fondo alla frase, perché altrimenti è il pronome) o come risposta intera.
 - **`coords`:** coppie di interi fra parentesi, `x = .., y = ..` e, se mancano, una coppia senza parentesi; meno Unicode
   normalizzato, ordine `(x, y)`, l'inverso è errore con motivo «coordinate invertite». `x=-4, y=-6 or (1, 2)` è in
-  conflitto. Un decimale rende la risposta non interpretabile.
+  conflitto. Una coordinata etichettata da sola deve concordare con la coppia affermata: `(-4, -6), but x = 1` è in
+  conflitto, `(-4, -6), so x = -4` vale (−4, −6) (commit `5ba92c8`). Un decimale rende la risposta non interpretabile.
 - **`intersections`:** cifre o parole, «no intersections», «do not intersect», «never intersect». «two graphs» e simili,
   coppie fra parentesi e coordinate etichettate non sono conteggi. Un intero negativo (`-2`) rende la risposta non
-  interpretabile. Conta solo il tratto disegnato.
+  interpretabile. Lo stesso vale per un conteggio non esatto: un qualificatore prima del numero (more, fewer, less o
+  greater than, at least, at most, up to, over, under, about, around, approximately, roughly, nearly, almost), oppure
+  «or more», «or fewer», «+» dopo. Così `more than 2 intersections` non riceve credito, mentre `exactly 2
+  intersections` vale 2 (commit `5ba92c8`). Conta solo il tratto disegnato.
 - **Esiti:** `corretto`; `errato`, cioè diverso dal gold o in conflitto; `non interpretabile`, cioè formato non
-  riconosciuto, solo esclusioni, decimali, conteggio negativo o risposta finale mancante; `mancante`, cioè nessuna
-  predizione per l'ID. Gli ultimi tre contano come errori e si riportano separati (pipeline §5.10.4).
-- **Collaudo:** 53 controlli, con le forme già accettate, tutte le risposte canoniche dei tre compiti (4 quadranti,
-  conteggi da 0 a 5, coppie con coordinate da −9 a 9) e le regressioni sopra.
+  riconosciuto, solo esclusioni, decimali, conteggio negativo o non esatto, risposta finale mancante; `mancante`, cioè
+  nessuna predizione per l'ID. Gli ultimi tre contano come errori e si riportano separati (pipeline §5.10.4).
+- **Collaudo:** 59 controlli, con le forme già accettate, tutte le risposte canoniche dei tre compiti (4 quadranti,
+  conteggi da 0 a 5, coppie con coordinate da −9 a 9), le regressioni del 2026-11-30 e quelle del 2026-12-01.
 - **Metrica primaria** (`metriche_esecuzione`): parte dall'elenco degli ID opachi attesi, letto dalla chiave del pacchetto
   (`attesi_da_chiave`), 150 coppie per compito sullo sviluppo e 300 sul riservato. Una coppia è corretta solo se lo sono
   entrambe le varianti, e il denominatore resta quello delle coppie attese. Un'esecuzione con predizioni mancanti, anche
@@ -390,6 +404,10 @@ risposte e la metrica; i test sono passati nel job 31895 (§10).
   esiti, motivi e quota di risposte che cambiano.
 - **Punteggio dopo l'inferenza:** `scripts/pilota1_punteggio.py` unisce le predizioni con l'ID opaco alla chiave; il
   riservato si apre solo con `--conferma-riservato`.
+- **Coppie segnalate:** con `--coppie` la stessa metrica si riporta anche sulle coppie di `intersections` segnalate per
+  un angolo sotto 10° o una distanza sotto 5 px in una variante (`pilota1_dati.coppie_segnalate`, stessa regola della
+  selezione del job 31895), col loro denominatore: 5 sullo sviluppo e 8 sul riservato. Restano nel punteggio primario
+  (§7.1.6).
 
 ## 8. Protocollo dei tre addestramenti brevi
 
@@ -474,7 +492,7 @@ percorso del job 31878: `LimiteVLProcessor` con `patch_order=model.patch_order`,
 | Insiemi di addestramento, sviluppo e riservato con istanze disgiunte | generati | job 31880, §7.1 |
 | Correttore delle risposte per compito e metrica per coppie | corretti e collaudati | §7.4; regressioni e metrica dagli ID attesi nel job 31895 |
 | Controllo con immagine neutra (T2) | predisposto | §7.3 |
-| Leggibilità dei casi limite delle intersezioni | revisione cieca predisposta, da eseguire | §7.1.6, pacchetto `809cc3e7` |
+| Leggibilità dei casi limite delle intersezioni | lette correttamente da un lettore sul campione mirato: 10/10 coppie, di cui 5/5 segnalate; le segnalate restano nel punteggio primario e si riportano a parte | §7.1.6, pacchetto `809cc3e7` |
 | Esempi di sviluppo o test con tacche senza numero da contare | nessuno | §7.1.4, manifest del job 31880 |
 | Pesi di Kanana-2 | scaricati col kit e verificati | 0,85 GB medium, 0,20 GB tiny; sha256 nel job 31877 e in `kanana_code.WEIGHTS_SHA256` |
 | Primo passo con i pesi reali, Violetto ed encoder congelati | conforme per i tre encoder | job 31878: loss finita, gradienti, congelamento bit per bit, aggiornamento |
