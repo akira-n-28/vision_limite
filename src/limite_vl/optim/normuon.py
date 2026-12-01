@@ -3,7 +3,12 @@
 Implementa l'Algoritmo 1 del report tecnico di Limite 1B - Violetto (Appendice A):
   1. momento di Nesterov in forma EMA:  B ← μB + (1−μ)G ;  G̃ ← (1−μ)G + μB
   2. ortogonalizzazione Polar Express a 5 iterazioni (bf16, accumulo fp32)
-  3. riduzione di varianza NorMuon (statistica per neurone lungo la dimensione più lunga)
+  3. riduzione di varianza NorMuon (righe 13-19): media di U⊙U lungo r, con r = colonne se m ≥ n, altrimenti righe
+     (riga 13). La statistica ha un valore per ogni indice della dimensione più lunga: uno per riga se m ≥ n, uno per
+     colonna se m < n. Per i pesi di nn.Linear ([uscite, ingressi]) con più ingressi che uscite, come fc1 [2560, 4608] e
+     fc2 [1280, 2560] del proiettore, è quindi una statistica per colonna (4.608 e 2.560 valori), cioè per canale
+     d'ingresso e non per neurone d'uscita. La «dimensione più lunga» del commento alla riga 13 è quella che indicizza
+     la statistica, non quella lungo cui si fa la media.
   4. cautious weight decay stretto, applicato come λ·η²:  W ← W − λη²(C⊙W) − ηΔ,  C = 1[Δ⊙W > 0]
 
 Coefficienti di Polar Express: modded-nanogpt (MIT, © 2024 Keller Jordan), commit
@@ -72,7 +77,9 @@ class NorMuon(torch.optim.Optimizer):
       beta2         β₂ della statistica di secondo ordine (0.9)
       weight_decay  λ (1.2), applicato come λ·η² e moltiplicato per `wd_mult`
       wd_mult       moltiplicatore per gruppo (1 per le matrici nascoste)
-      reduce        "auto" (dimensione più lunga), "cols" o "rows"; "cols" per W_v come nel report
+      reduce        dimensione lungo cui si fa la media della riga 14: "auto" = riga 13 (colonne se m ≥ n, altrimenti
+                    righe: un valore per indice della dimensione più lunga); "cols" = sempre colonne, una statistica
+                    per riga (W_v nel report); "rows" = sempre righe, una statistica per colonna
       split         None oppure lista di numeri di righe per ortogonalizzare a blocchi una matrice fusa
       shape_lr_mult False (report); True = moltiplicatore di modded-nanogpt
     """
