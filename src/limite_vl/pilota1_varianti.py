@@ -29,10 +29,20 @@ sopra il fondo del riquadro, all'altezza delle maiuscole, 0,729 em più su. I ma
 
 **Controlli** (per ogni immagine): layout uguale all'originale salvo gli oggetti modificati (stessa trasformazione,
 stessi riquadri di tacche, marcatori, lettere e assi); pixel diversi solo nella zona dell'intervento; per l'anello,
-nessun contatto con la fascia d'inchiostro della lettera del punto (bloccante), distanza dagli altri testi e marcatori
-e pixel già disegnati che l'anello ricopre (`pixel_coperti`): se l'anello raggiunge un altro oggetto o ricopre un pixel
-non bianco, l'immagine si segnala e l'analisi si ripete senza la sua coppia; per i numeri, la lettura indipendente
-delle coordinate dal disegno (`synth_check.axis_value`) uguale alla risposta attesa.
+lettera e marcatore del punto visibili (`esame_pixel_anello`, bloccante). I pixel di lettera e marcatore si ricavano
+ridisegnando la scena senza l'oggetto, quelli dell'anello dal confronto con l'originale. Fra le parti piene (pixel
+cambiati di almeno `SOGLIA_PIENO` su 255, metà dell'intensità) servono almeno `DISTANZA_MINIMA_PX` px, cioè almeno un
+pixel libero; fra le sfumature dell'antialiasing nessun pixel in comune. Si registrano anche la distanza dalla fascia d'inchiostro della lettera (`esame_anello`), quella dagli altri
+testi e marcatori e i pixel già disegnati che l'anello ricopre (`pixel_coperti`): se l'anello raggiunge un altro oggetto
+o ricopre un pixel non bianco, l'immagine si segnala e l'analisi si ripete senza la sua coppia. Per i numeri, la lettura
+indipendente delle coordinate dal disegno (`synth_check.axis_value`) uguale alla risposta attesa.
+
+*Emendamento del 2026-12-01, prima di ogni inferenza.* Il primo controllo bloccante della lettera usava la fascia
+d'inchiostro, un rettangolo che comprende anche gli spazi laterali del carattere. Il job 31925 ha fermato la
+preparazione su 3 immagini su 300: punti sul bordo destro, con la lettera spostata a sinistra, dove l'anello passava
+nell'angolo vuoto del rettangolo senza ricoprire alcun pixel. Il controllo passa ai pixel effettivi; lo stile
+dell'anello non cambia. Le parti piene si distinguono dalle sfumature perché quelle del marcatore e dell'anello, che ha
+raggio interno di 6,4 px, distano 1 px in ogni immagine anche con uno spazio bianco ben visibile.
 """
 from __future__ import annotations
 
@@ -51,6 +61,8 @@ MARGINE_PIXEL = 2  # tolleranza attorno alle zone modificate nel confronto dei p
 SPAZIO_EM = 0.3  # spazio libero richiesto attorno a un numero di tacca, in em del suo carattere
 ALTEZZA_EM = 1.164  # altezza del riquadro di testo di DejaVu (ascendente + discendente) in em
 DISCENDENTE_EM, MAIUSCOLE_EM = 0.236, 0.729  # discendente e altezza delle maiuscole (e delle cifre) di DejaVu, in em
+DISTANZA_MINIMA_PX = 2.0  # fra parti piene dell'anello e di lettera e marcatore: almeno un pixel libero in mezzo
+SOGLIA_PIENO = 128  # pixel «pieno»: cambiato di almeno metà dell'intensità
 
 
 def etichetta(domanda: str) -> str:
@@ -206,6 +218,55 @@ def pixel_coperti(png_orig: bytes, png_var: bytes) -> int:
     a = np.asarray(Image.open(io.BytesIO(png_orig)).convert("RGB"), dtype=np.int16)
     b = np.asarray(Image.open(io.BytesIO(png_var)).convert("RGB"), dtype=np.int16)
     return int(((a.min(axis=2) < 255) & (np.abs(a - b).max(axis=2) > 0)).sum())
+
+
+def _differenza(png_a: bytes, png_b: bytes):
+    """Differenza per pixel (massimo sui canali, 0-255) fra due PNG della stessa dimensione."""
+    import numpy as np
+    from PIL import Image
+
+    a = np.asarray(Image.open(io.BytesIO(png_a)).convert("RGB"), dtype=np.int16)
+    b = np.asarray(Image.open(io.BytesIO(png_b)).convert("RGB"), dtype=np.int16)
+    return np.abs(a - b).max(axis=2)
+
+
+def _nascondi(gid: str):
+    def draw(ax, spec):
+        for artist in list(ax.texts) + list(ax.lines):
+            if artist.get_gid() == gid:
+                artist.set_visible(False)
+    return draw
+
+
+def distanza_maschere(a, b) -> float | None:
+    """Distanza euclidea minima fra i centri dei pixel veri di due maschere (None se una è vuota)."""
+    import numpy as np
+
+    ya, xa = np.nonzero(a)
+    yb, xb = np.nonzero(b)
+    if not len(ya) or not len(yb):
+        return None
+    d2 = (ya[:, None] - yb[None, :]) ** 2 + (xa[:, None] - xb[None, :]) ** 2
+    return float(np.sqrt(d2.min()))
+
+
+def esame_pixel_anello(spec: dict, label: str, png_orig: bytes, png_anello: bytes) -> dict:
+    """Pixel dell'anello (differenza fra variante e originale) contro i pixel della lettera e del marcatore del punto
+    (differenza fra l'originale e la stessa scena senza l'oggetto): distanze fra parti piene e fra sfumature, e
+    visibilità secondo DISTANZA_MINIMA_PX e SOGLIA_PIENO."""
+    ring = _differenza(png_orig, png_anello)
+    out: dict = {"pixel_anello": int((ring > 0).sum())}
+    ok = True
+    for name, gid in (("lettera", f"label:{label}"), ("marcatore", f"point:{label}")):
+        obj = _differenza(png_orig, synth.png_bytes(synth.render(spec, post_draw=_nascondi(gid))))
+        full = distanza_maschere(ring >= SOGLIA_PIENO, obj >= SOGLIA_PIENO)
+        any_ = distanza_maschere(ring > 0, obj > 0)
+        out[f"pixel_{name}"] = int((obj > 0).sum())
+        out[f"distanza_{name}_px"] = full
+        out[f"distanza_{name}_sfumature_px"] = any_
+        ok = ok and full is not None and full >= DISTANZA_MINIMA_PX and any_ is not None and any_ >= 1
+    out["visibili"] = ok
+    return out
 
 
 def _marker(layout: dict, label: str) -> dict:

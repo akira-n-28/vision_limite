@@ -640,8 +640,10 @@ Le varianti stanno in una cartella separata; gli originali restano dove sono.
    Gli esiti devono coincidere con il punteggio del job 31915: 11/300 immagini e 1/150 coppie esatte.
 2. **Punto evidenziato:** un anello rosso (`#d62728`) vuoto attorno al solo punto nominato nella domanda, con raggio
    della linea di 7 px e spessore di 1,2 px, uguale in pixel per tutti gli esempi. Sta sopra il marcatore e sotto i
-   testi, senza toccare la fascia d'inchiostro della lettera del punto: questo controllo è bloccante. Se l'anello
-   raggiunge un altro testo o marcatore, o ricopre pixel già disegnati, l'immagine si segnala.
+   testi. Lettera e marcatore del punto devono restare visibili, ed è un controllo bloccante (emendamento sotto): fra le
+   parti piene dell'anello e dell'oggetto, cioè i pixel cambiati di almeno metà dell'intensità, almeno un pixel libero;
+   fra le sfumature dell'antialiasing nessun pixel in comune. Se l'anello raggiunge un altro testo o marcatore, o ricopre
+   pixel già disegnati, l'immagine si segnala.
 3. **Numeri ingranditi:** i numeri delle tacche di entrambi gli assi, segno meno compreso, con il carattere moltiplicato
    per un solo fattore. Restano invariati l'ancoraggio dei numeri, le tacche, la scala, i punti, le lettere e le
    dimensioni del PNG.
@@ -696,6 +698,20 @@ delle immagini esatte, su tutte le 150 coppie, esclude lo zero a favore della va
 - **Non aiuta nessuno dei due:** nessuno dei due interventi basta; restano aperte entrambe le spiegazioni e la
   traduzione dalla posizione al valore.
 
-I segni, le coppie ripetute e lo spostamento riprodotto servono a descrivere il meccanismo, non a decidere. Ne segue un
+I segni, le coppie ripetute e lo spostamento riprodotto servono a descrivere il meccanismo, non a decidere.
+
+**Emendamento prima dell'inferenza (2026-12-01, dopo il job CPU 31925, che non ha prodotto predizioni).**
+- **Cosa è successo:** il primo controllo bloccante dell'anello chiedeva che l'anello non toccasse la fascia
+  d'inchiostro della lettera. La fascia è un rettangolo che comprende anche gli spazi laterali del carattere. La
+  preparazione si è fermata su 3 immagini su 300 (YYF7U, HNNU9, RWXPU): punti sul bordo destro (x = 8 con R = 8), con
+  la lettera spostata a sinistra. Lì l'anello passa nell'angolo vuoto del rettangolo, a 6,5–7,4 px dal centro, senza
+  ricoprire alcun pixel. Ingrandite, le tre immagini mostrano spazio bianco fra anello e lettera.
+- **Cosa cambia:** il controllo usa i pixel effettivi, con la regola scritta al punto 2; lo stile dell'anello resta
+  uguale. La soglia di metà intensità serve perché le sfumature del marcatore e dell'anello distano 1 px in tutte le
+  80 immagini di prova, anche con lo spazio bianco visibile. Con quella soglia le distanze minime nelle 80 immagini
+  sono 2,2 px dal marcatore e 4,2 px dalla lettera.
+- **Esiti del job 31925 sul resto, che sono deterministici:** tutti gli altri controlli superati. La regola del
+  fattore dà 1,25: i conflitti bloccanti riguardano 127 immagini a 2, 46 a 1,75, 14 a 1,5 e 6 a 1,25. Fra immagini con
+  conflitti e con vicinanze ne restano segnalate 12, in 6 coppie. Nessuna immagine segnalata per l'anello. Ne segue un
 solo esperimento di training, proposto nel rapporto e da approvare con Davide. Nuovo training, riservato e push restano
 fuori da questa esecuzione.

@@ -158,7 +158,7 @@ def cmd_prepara(args) -> int:
     fattore, scelta = pv.scegli_fattore(esami)
     flagged = {"numeri": sorted(s["id"] for s, e in zip(scenes, esami[fattore]) if not e["pulito"] or e["con_vicinanza"]),
                "evidenziato": []}
-    checks: dict[str, list] = {k: [] for k in ("layout_evidenziato", "pixel_evidenziato", "anello_lettera",
+    checks: dict[str, list] = {k: [] for k in ("layout_evidenziato", "pixel_evidenziato", "anello_visibilita",
                                                "layout_numeri", "pixel_numeri", "lettura_originale", "lettura_numeri",
                                                "dimensioni")}
     per_id = []
@@ -172,9 +172,10 @@ def cmd_prepara(args) -> int:
             checks["layout_evidenziato"].append(s["id"])
         if ring and pv.pixel_fuori_zona(o_png, e_png, [ring[0]["bbox"]])["fuori"]:
             checks["pixel_evidenziato"].append(s["id"])
-        an = {**pv.esame_anello(e_lay, label), "pixel_coperti": pv.pixel_coperti(o_png, e_png)}
-        if not an["lettera_libera"]:
-            checks["anello_lettera"].append(s["id"])
+        an = {**pv.esame_anello(e_lay, label), "pixel_coperti": pv.pixel_coperti(o_png, e_png),
+              "pixel": pv.esame_pixel_anello(s["spec"], label, o_png, e_png)}
+        if not an["pixel"]["visibili"]:
+            checks["anello_visibilita"].append(s["id"])
         if not an["altri_liberi"] or an["pixel_coperti"]:
             flagged["evidenziato"].append(s["id"])
         if pv.confronta_layout(o_lay, n_lay, lambda g: g.startswith("tick_label:")):

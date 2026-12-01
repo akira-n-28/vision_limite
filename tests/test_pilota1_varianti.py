@@ -61,7 +61,10 @@ def test_disegno(cands):
         px = pv.pixel_fuori_zona(o_png, e_png, [ring[0]["bbox"]])
         check(f"{key}: pixel cambiati solo nell'anello", px["diversi"] > 0 and px["fuori"] == 0, px)
         an = pv.esame_anello(e_lay, label)
-        check(f"{key}: anello libero dalla lettera", an["lettera_libera"] and an["anello_presente"], an)
+        check(f"{key}: anello presente, distanze registrate", an["anello_presente"] and an["distanza_lettera_px"] > 0, an)
+        ep = pv.esame_pixel_anello(spec, label, o_png, e_png)
+        check(f"{key}: lettera e marcatore visibili ai pixel", ep["visibili"] and ep["pixel_lettera"] > 20
+              and ep["pixel_marcatore"] > 20 and ep["pixel_anello"] > 50, ep)
         check(f"{key}: senza etichetta o fattore, errore",
               _raises(lambda: pv.disegna(spec, "evidenziato")) and _raises(lambda: pv.disegna(spec, "numeri")))
         f = 1.5
@@ -82,6 +85,38 @@ def test_disegno(cands):
         check(f"{key}: lettura dal disegno = risposta, originale e numeri",
               pv.lettura(o_lay, label)[:2] == gold == pv.lettura(n_lay, label)[:2])
         check(f"{key}: stesse dimensioni del PNG", o_lay["size"] == e_lay["size"] == n_lay["size"])
+
+
+def test_pixel_anello():
+    import numpy as np
+
+    a = np.zeros((10, 10), dtype=bool)
+    b = np.zeros((10, 10), dtype=bool)
+    a[2, 2] = True
+    b[3, 3] = True
+    check("distanza fra maschere: pixel diagonali adiacenti", abs(pv.distanza_maschere(a, b) - 2 ** 0.5) < 1e-9)
+    b[:] = False
+    b[2, 4] = True
+    check("distanza fra maschere: un pixel libero in mezzo", pv.distanza_maschere(a, b) == 2.0)
+    check("distanza fra maschere vuote", pv.distanza_maschere(a, np.zeros((10, 10), dtype=bool)) is None)
+    check("soglia del pixel pieno: metà dell'intensità", pv.SOGLIA_PIENO == 128 and pv.DISTANZA_MINIMA_PX == 2.0)
+    # punto sul bordo destro (x = R): lettera a sinistra, il caso del job 31925
+    k = 0
+    while True:
+        key = f"test-varianti-bordo-{k:06d}"
+        k += 1
+        cand = next(pilota1.candidates("coords", key, 4), None)
+        if not cand:
+            continue
+        label = pv.etichetta(cand["q"])
+        p = next(p for p in cand["a"]["points"] if p["label"] == label)
+        if p["x"] >= cand["a"]["R"] - 0.5:
+            break
+    o_png, _ = pv.disegna(cand["a"], "originale")
+    e_png, e_lay = pv.disegna(cand["a"], "evidenziato", label=label)
+    ep = pv.esame_pixel_anello(cand["a"], label, o_png, e_png)
+    check(f"{key}: punto sul bordo, lettera a sinistra visibile ai pixel", ep["visibili"] and pv.pixel_coperti(o_png, e_png) == 0,
+          (ep, pv.esame_anello(e_lay, label)["distanza_lettera_px"]))
 
 
 def _raises(fn) -> bool:
@@ -296,6 +331,7 @@ if __name__ == "__main__":
     cands = coppie_coords(3)
     test_disegno(cands)
     test_conflitti()
+    test_pixel_anello()
     test_metriche()
     test_intervallo()
     with tempfile.TemporaryDirectory() as d:
