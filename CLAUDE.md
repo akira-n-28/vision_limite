@@ -25,8 +25,13 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
   LayerNorm per patch senza parametri prima del 2×2 (scheda §8). Davide ha letto correttamente le 10 coppie della
   revisione cieca: le coppie segnalate restano nel punteggio primario e si riportano a parte. I job CPU 31900-31906
   hanno verificato le correzioni del correttore e la ripresa con registri allineati. Il collaudo GPU breve dei tre
-  encoder (job 31905 e 31907) ha verificato il percorso tecnico e misurato memoria e tempi; la configurazione comune
-  proposta è nella scheda §8. I tre addestramenti comparativi non sono iniziati.
+  encoder (job 31905 e 31907) ha verificato il percorso tecnico e misurato memoria e tempi. Con la configurazione
+  comune e il protocollo registrati prima dei run (scheda §8, `bef56cb`) i tre addestramenti comparativi sono conclusi
+  (job 31912-31914) e valutati sullo sviluppo (job 31915, scheda §10).
+  - **SigLIP2:** media delle coppie 35,1%, contro 26,9% di Medium e 24,0% di Tiny. Batte Tiny oltre il margine di 5
+    punti; Medium è dominato.
+  - **Per compito:** l'immagine migliora intersezioni e quadranti, non le coordinate (0–1 coppie su 150 per tutti).
+  - Il riservato resta chiuso.
 - **Si riusa:** il generatore sintetico v4 (`synth.py`), i verificatori geometrici (`synth_check.py`, `pilota1.py`), la
   preparazione dei batch (`processing.py`, `collator.py`), i checkpoint di Violetto (`b1f3d572`) e di SigLIP2
   (`cc24074f`) e la struttura del proiettore 2×2 + MLP. I pesi dei precedenti adapter F1/F2 restano fuori dal pilota.

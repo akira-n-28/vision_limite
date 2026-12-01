@@ -1,11 +1,10 @@
 # Scheda del primo pilota: tre encoder preaddestrati su coordinate e intersezioni visibili
 
-**Stato:** proposta del 2026-11-30, da approvare; aggiornata il 2026-12-01. Il job CPU 31876 ha verificato gli ingressi
-dei tre encoder. Il job GPU 31878 ha completato un passo tecnico per encoder, che controlla il percorso e non è un
-addestramento. Il job CPU 31880 ha preparato gli insiemi del confronto e il correttore (§7). I job CPU 31895-31906 hanno
-verificato correttore, metrica, trainer comune e ripresa. Davide ha letto correttamente tutte le coppie della revisione
-cieca delle intersezioni (§7.1.6). Il collaudo GPU breve dei tre encoder (job 31905 e 31907) ha verificato il percorso
-tecnico e misurato memoria e tempi (§10). I tre addestramenti comparativi non sono iniziati.
+**Stato:** aggiornata il 2026-12-01. I tre addestramenti comparativi sono conclusi (job 31912-31914), con la prima
+tabella sullo sviluppo (job 31915, §10) secondo il protocollo registrato prima dei run (§8, commit `bef56cb`). Il
+riservato resta chiuso. Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
+(31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
+verifica di `predici` (31910, 31911).
 
 **Che cosa misura il pilota.** La generalizzazione a geometrie nuove dello stesso generatore: stessi stili e famiglie di
 scene, istanze geometriche disgiunte fra gli insiemi. Prima di scegliere l'encoder per tutto Limite-VL servirà una
@@ -560,7 +559,7 @@ lancio dei run):
 | Trainer comune con l'ordine delle patch, filtro dell'addestramento e predizioni cieche | percorso dei dati verificato su CPU (job 31895) e collaudato su GPU coi tre encoder (job 31907) | §8, §10 |
 | Ripresa da un'interruzione dopo un passo registrato | verificata su CPU (adapter uguale al run intero) e su GPU con AdamW fused (passo rifatto con la stessa loss) | §10 |
 | Generazione singola uguale al batch | 0/8 divergenze con SigLIP2 e medium, 2/8 con tiny, nei quasi-pareggi della numerica bf16 | §10 |
-| Assenza di scorciatoie testuali per i tre compiti | da misurare | T0 e T1 di §7.3 |
+| Assenza di scorciatoie testuali per i tre compiti | misurata: T0 e T1 hanno 0 coppie corrette per costruzione; per immagine T0 al livello della maggioranza (25,0%, 2,3%, 33,3%), T1 0% (risposte troncate) | §10.1, job 31910 e 31911 |
 | File di font, versioni delle librerie, testi di licenza | registrati | job 31850, §6 |
 | Condizioni di Kanana per i pesi pubblicati | riportate, da applicare alla scelta dei pesi | §2.2 |
 | Licenza del codice del progetto | da decidere | nessun file di licenza nel repository |
@@ -569,61 +568,45 @@ lancio dei run):
 
 ## 10. Stato e prossimo intervento
 
-Gli insiemi sono pronti (job 31880, §7.1); correttore, metrica e trainer comune sono verificati (§§7.4, 8). Davide ha
-letto correttamente tutte le coppie della revisione cieca delle intersezioni, e le coppie segnalate restano nel
-punteggio primario (§7.1.6).
+### 10.1 Prima tabella comparativa sullo sviluppo (2026-12-01)
 
-**Verifiche CPU:**
-- **Job 31895:** percorso dei dati del trainer sui dati veri, 30 controlli su 30; selezione della revisione.
-- **Job 31900 e 31906:** test e collaudo con modelli finti sui dati veri. Nel 31906, sul commit `7626628`, i controlli
-  sono: correttore 61, trainer 71, collaudo 16, passo 16, ordine 37, regola cieca 28, insiemi 12, coppie 47, tutti
-  superati; il collaudo finto è conforme per i tre encoder.
-- **Interruzione simulata su CPU,** dopo un passo già registrato e prima del checkpoint successivo: dopo la ripresa ogni
-  passo compare una volta, nell'ordine, con gli esempi e i tempi del tentativo che lo ha mantenuto, e l'adapter è uguale
-  al run senza interruzioni.
+Rapporto completo in `rapporti/pilota1-confronto-31915/` sul Mac; checkpoint su Lagrange in
+`outputs/pilota1-confronto-1/<encoder>/`.
+- **Job:** 31910 (test e T0), 31911 (T1 e verifica di `predici`), 31912 (SigLIP2), 31913 (Kanana-2 Medium), 31914
+  (Kanana-2 Tiny), 31915 (punteggi e tabella), tutti COMPLETED 0:0.
+- **Esecuzione:** configurazione identica nei tre run (§8), un tentativo ciascuno, scene consumate verificate, pesi
+  congelati identici.
+- **Verifica di `predici`** a batch 1 coi checkpoint del passo 8: ID, adapter e correttore conformi per i tre encoder.
+- **T0** (dal solo training), per immagine 25,0%, 2,3% e 33,3%; coppie 0.
+- **T1:** Violetto senza immagine ragiona e arriva a 32 token senza EOS in 41 domande distinte su 41, quindi 0% per
+  immagine e per coppia.
+- **T2:** con l'immagine bianca le due varianti ricevono lo stesso ingresso, quindi coppie 0 per costruzione;
+  l'informazione sta nell'accuratezza per immagine.
 
-**Collaudo GPU** (job 31907, H100 NVL, commit `7626628`; rapporto in `rapporti/pilota1-collaudo-31907/` sul Mac).
-- **Configurazione:** quella di §8 con 8 passi e checkpoint ogni 2, lr 1e-3 e coseno su 675 passi. Interruzione simulata
-  dopo il passo 4 e ripresa da un caricamento nuovo con AdamW fused.
-- **Criterio dei costi:** passi mantenuti, esclusi i primi di ciascun tentativo (0 e 4), uguale per i tre encoder.
+| Encoder | Quadranti: coppie (immagini reali / bianche) | Coordinate | Intersezioni | Media [IC95] | Training, s | Ore GPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SigLIP2 | 42/150 = 28,0% (46,3 / 24,7%) | 1/150 = 0,7% (3,7 / 0,7%) | 115/150 = 76,7% (87,7 / 32,3%) | 35,1% [31,8; 38,5] | 709,6 | 0,308 |
+| Kanana-2 Medium | 17/150 = 11,3% (32,3 / 25,0%) | 0/150 = 0,0% (4,0 / 1,0%) | 104/150 = 69,3% (84,0 / 7,0%) | 26,9% [24,0; 30,0] | 939,1 | 0,393 |
+| Kanana-2 Tiny | 16/150 = 10,7% (35,0 / 23,7%) | 1/150 = 0,7% (3,3 / 1,0%) | 91/150 = 60,7% (79,7 / 0,0%) | 24,0% [21,0; 27,3] | 424,8 | 0,215 |
 
-| | SigLIP2 so400m | Kanana-2 medium | Kanana-2 tiny |
-| --- | ---: | ---: | ---: |
-| Picco allocato per passo, massimo | 38,32 GiB | 38,26 GiB | 37,00 GiB |
-| Picco riservato, massimo | 67,62 GiB | 67,57 GiB | 66,29 GiB |
-| Tempo per passo, mediana (min–max) | 1,063 s (1,024–1,168) | 1,426 s (1,281–1,445) | 0,640 s (0,570–0,650) |
-| Esempi al secondo | 14,67 | 11,38 | 25,40 |
-| Tentativo interrotto: secondi dei passi 0-4, di cui il 4 scartato | 5,80 (1,00) | 7,02 (1,26) | 3,14 (0,57) |
-| Costo dei passi del run, 8 passi mantenuti | 9,05 s | 11,29 s | 5,11 s |
-| Controlli | 14/14 | 14/14 | 13/14 |
+- **Decisioni del protocollo**, sulla media, dal più costoso al meno costoso:
+  - SigLIP2 − Tiny: +11,1 punti [+7,0; +15,1], «giustificato»;
+  - Medium − SigLIP2: −8,2 [−12,4; −4,0], «non giustificato»;
+  - Medium − Tiny: +2,9 [−0,9; +6,6], «aperta».
+- **Coppie segnalate di intersezioni:** 4/5 (SigLIP2), 3/5, 3/5.
+- **Uscite con l'immagine reale:** 0 vuote, 0 troncate, 0 non interpretabili su 900 per encoder.
+- **L'immagine migliora davvero le risposte** sulle intersezioni (tutti gli encoder) e sui quadranti (nettamente per
+  SigLIP2, appena sopra il caso uniforme per Kanana), **non sulle coordinate**: 0–1 coppie su 150 e 3–4% per immagine per
+  tutti, con risposte che cambiano con l'immagine ma valori sbagliati.
+- **Encoder per il prossimo esperimento: SigLIP2.**
+  - Vantaggio oltre il margine su Tiny, con costo di training di circa 1,7 volte e la stessa memoria; Medium è dominato.
+  - Limiti: un seme, solo lo sviluppo, un generatore; la conferma su grafici indipendenti resta da fare.
 
-- **Controlli superati coi tre encoder:**
-  - loss e norme del gradiente finite e non nulle su ciascun tensore addestrabile;
-  - proiettore e righe di `<|vision_start|>` e `<|vision_end|>` aggiornati;
-  - parametri e buffer persistenti di encoder e Violetto identici bit per bit fra caricamenti, interruzione, ripresa e
-    fine;
-  - passi, esempi e scene consumate continui dopo la ripresa; il passo 4, rifatto dal checkpoint, ha la stessa loss.
-- **Primo collaudo (job 31905).** Il controllo dei pesi congelati era fallito per un difetto dell'impronta, che
-  includeva i buffer non persistenti `_inference_*` di Violetto. Nel 31907 l'impronta completa cambia in 45 tensori,
-  tutti di quel tipo.
-- **Generazione greedy** su 8 immagini di sviluppo fisse (prompt da 242 a 454 token, solo ID opachi): singola uguale al
-  batch con SigLIP2 e medium. Con tiny 2 divergenze, con margini fra i due logit migliori di 0,049 e 0,058.
-  - **Diagnosi.** In teacher forcing i logit da soli e nel batch con padding differiscono al massimo di 0,38–0,72; lo
-    stesso esempio ripetuto in un batch senza padding differisce di 0,40–0,53. Gli argmax cambiano solo dove il margine
-    è più piccolo dello scarto.
-  - **Conclusione.** Sono quasi-pareggi della numerica bf16 che dipende dalla composizione del batch, non un errore del
-    padding. Di qui la proposta di valutare con `generazione_batch: 1`.
+### 10.2 Da decidere con Davide
 
-**Il trainer è pronto per i tre run** per il percorso tecnico, con la configurazione proposta in §8. Prima servono:
-1. **Decisioni di Davide:**
-   - contratto D3, oggi `f1-prefill-vuoto` provvisorio;
-   - iperparametri comuni (proposta in §8);
-   - soglie di riuscita e confronto appaiato fra encoder;
-   - decodifica di valutazione (batch 1 proposto);
-   - sottogruppi da riportare oltre alle coppie segnalate;
-   - eventuale stile tenuto fuori.
-2. **Controlli senza informazione visiva da implementare:**
-   - T0, i prior delle risposte di addestramento: classe più frequente, caso uniforme, regola per lettera;
-   - T1, la sola domanda a Violetto congelato. T2 è già implementato.
-3. **Un launcher dei tre run** con la configurazione approvata.
-4. **Il riservato:** una valutazione per run, con `--conferma-riservato` e una riga nel ledger.
+1. **Coordinate.** Il fallimento comune è il primo punto per il prossimo esperimento: più dati o passi, adattamento del
+   decoder, verifica della lettura dei numeri delle tacche alla risoluzione nativa.
+2. **Contratto di risposta (D3):** usato il provvisorio `f1-prefill-vuoto`.
+3. **Riservato:** quando e per quale configurazione si apre, una volta per run.
+4. **Conferma su grafici prodotti indipendentemente,** prima di scegliere l'encoder per tutto Limite-VL (§1).
+5. **Sottogruppi non ancora analizzati:** SigLIP2 fino a 1024 patch e oltre, famiglia del font, curve entrambe nere.
