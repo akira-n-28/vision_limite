@@ -4,7 +4,8 @@
 tabella sullo sviluppo (job 31915, §10) secondo il protocollo registrato prima dei run (§8, commit `bef56cb`). Davide
 ha scelto SigLIP2 SO400M NaFlex come encoder di Limite-VL. L'esperimento di sola inferenza sulle coordinate (§10.3),
 registrato prima dell'inferenza, è concluso (job 31928-31931): aiuta solo l'anello attorno al punto nominato, di poco.
-Il riservato resta chiuso. Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
+Il primo run F1 del proiettore (§11) è preparato e verificato su CPU (job 31948) e aspetta il via libera di Davide. Il
+riservato resta chiuso. Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
 verifica di `predici` (31910, 31911).
 
@@ -614,7 +615,9 @@ Rapporto completo in `rapporti/pilota1-confronto-31915/` sul Mac; checkpoint su 
 
 1. **Coordinate.** Il fallimento comune è il primo punto per il prossimo esperimento: più dati o passi, adattamento del
    decoder, verifica della lettura dei numeri delle tacche alla risoluzione nativa. Dopo l'esperimento del §10.3 la
-   proposta è un solo run col decoder adattabile (§10.3, «Esito»), da approvare.
+   proposta era un solo run col decoder adattabile (§10.3, «Esito»). *Superata dalla decisione di Davide del
+   2026-12-01:* il passo successivo è il primo run F1 col solo proiettore e i delimitatori, con SigLIP2 e Violetto
+   congelati (§11).
 2. **Contratto di risposta (D3):** usato il provvisorio `f1-prefill-vuoto`.
 3. **Riservato:** quando e per quale configurazione si apre, una volta per run.
 4. **Conferma su grafici prodotti indipendentemente,** prima di scegliere l'encoder per tutto Limite-VL (§1).
@@ -746,4 +749,157 @@ Immagini su 300, coppie su 150.
 - **Proposta di training (una, da approvare con Davide):** il run 31912 col decoder Violetto addestrabile (fase `f2` di
   `modeling.set_trainable`, learning rate separato e basso), con tutto il resto uguale. Va ripetuta la diagnostica a tre
   condizioni sul nuovo checkpoint. Richiede codice nel trainer del pilota e la verifica dei termini di Violetto per i pesi
-  modificati.
+  modificati. *Superata il 2026-12-01: Davide ha deciso di tenere congelati SigLIP2 e i pesi originali di Violetto e di
+  addestrare proiettore e delimitatori su un mix F1 più ampio (§11). La proposta resta qui e nel rapporto 31930 come
+  storia.*
+
+## 11. Primo run F1: proiettore e delimitatori (preparato il 2026-12-01, da avviare)
+
+**Decisione di Davide del 2026-12-01.** SigLIP2 SO400M NaFlex e i pesi originali di Violetto restano congelati. Si
+addestrano il proiettore 2×2 + MLP, inizializzato da zero, e i due vettori dei delimitatori dell'immagine
+(`vision_token_embeds`, dalle righe di `<|vision_start|>` e `<|vision_end|>`), come nel run 31912, che resta il
+riferimento. La proposta di scongelare subito Violetto (§10.3) è superata.
+
+### 11.1 Dati disponibili sul nuovo account
+
+- **Manifest `synth-v4-candidato-3`:** `data/manifests/synth-v4-candidato-3`, `manifest.json` `95a4ac34…`, 60.900 record.
+  Verificati dal job 31948:
+  - record, gruppi e split;
+  - file derivati `keys/`;
+  - politica delle domande, con `function/exists` escluso.
+- **Shard v4:** 6 di train (60.000 record), uno di test e uno di coppie, 936 MB, tutti presenti e uguali agli sha256
+  del manifest.
+- **Record di train:** 54.337 ammessi, uno in quarantena, in 49.276 gruppi. I record di un gruppo hanno lo stesso
+  stato della scena e cambiano solo nel disegno: 4.984 dei 5.061 in più sono di funzioni, 77 di poligoni.
+  Una passata su scene distinte usa quindi **49.276 scene**, una per gruppo: meno delle circa 50.000 dell'obiettivo
+  perché il manifest non ne ha di più.
+- **Dev:** 2.870 record ammessi, quindi 2.608 scene.
+- **Test e coppie:** restano valutazione riservata.
+- **Termini degli asset (§6):** coprono tutto il mix, perché poligoni e forme escono dallo stesso renderer (matplotlib,
+  DejaVu, Pillow, numpy, nessuna immagine esterna). Restano aperti i punti già elencati: avviso DejaVu, licenza del
+  codice del progetto, termini di Violetto per i pesi.
+
+### 11.2 Mix: una domanda verificabile per scena (`limite_vl.f1_mix`)
+
+- **Candidati di ogni scena:** i compiti ammessi dal record, con almeno una domanda, tolto `function/exists`.
+- **Quote:**
+  - capacità con quote uguali, salvo le domande sì/no sulle etichette presenti, a mezza quota;
+  - compiti con quote uguali dentro la capacità;
+  - le scene, nell'ordine di sha256(«f1-proiettore-1/» + chiave), vanno al compito disponibile più in ritardo sulla
+    sua quota;
+  - la domanda dentro il compito si estrae dalla chiave.
+- **Effetto:** pair_lr e pair_ud, che hanno una domanda per ogni coppia di punti e sono i tipi più frequenti nei record
+  (116.200 e 115.640 domande ammesse), pesano come gli altri compiti della loro capacità.
+- **Prompt:** la domanda aperta del generatore, con risposta breve fondata sull'immagine e lo stesso formato del pilota
+  (contratto `f1-prefill-vuoto`). Formule, tabelle e pagine singole restano per un'estensione successiva.
+
+| Capacità | Compiti (domande di train = immagini distinte) | Train | Dev |
+| --- | --- | ---: | ---: |
+| Misure e coordinate | coord/coords 2.398 · polygon/side_len 2.414 · polygon/angle_val 2.413 | 7.225 (14,7%) | 381 |
+| Localizzazione | coord/quadrant 714 · side_x 713 · side_y 713 · polygon/highest 730 · lowest 730 · leftmost 730 · rightmost 729 · right_vertex 728 · m_side 730 | 6.517 (13,2%) | 340 |
+| Relazioni spaziali | coord/pair_lr 2.398 · pair_ud 2.398 · line_on 2.397 | 7.193 (14,6%) | 378 |
+| Conteggio | coord/count 1.387 · polygon/count 1.403 · shapes/count 2.496 · count_type 2.496 · function/intersections 1.101 | 8.883 (18,0%) | 471 |
+| Lettura dei grafici | function/opens 1.100 · slope 1.100 · intercept 1.101 · vertex_lr 1.100 · vertex_ud 1.099 | 5.500 (11,2%) | 302 |
+| Riconoscimento delle forme | polygon/shape_type 2.414 · shapes/label_type 3.507 · has_type 3.507 | 9.428 (19,1%) | 498 |
+| Etichette presenti (sì/no) | coord/exists 1.135 · polygon/exists 1.151 · shapes/exists 2.244 | 4.530 (9,2%) | 238 |
+
+- **Composizione:**
+  - per famiglia: coordinate 14.253, funzioni 6.601, poligoni 14.172, forme 14.250;
+  - per compito: dall'1,45% al 7,1% delle scene, con 31 compiti.
+- **Immagini:** 1.155 patch medie per immagine, cioè 289 token immagine, come le 288 del 31912.
+
+### 11.3 Verifiche (job 31945 e 31948, CPU, `slurm/f1_preparazione_cpu.sbatch`)
+
+- **Test:** i bloccanti (`test_f1_mix.py`, trainer e correttore del pilota) sono superati, e così i test del manifest e
+  della politica delle domande.
+- **Lettura vera degli shard col filtro del manifest** (`Manifest.admission`, tipo synth_qa), per ognuna delle 49.276 +
+  2.608 scene:
+  - byte di JSON e PNG uguali al manifest;
+  - pool delle domande uguale a quello registrato;
+  - compito ammesso;
+  - digest della domanda scelta uguale al record.
+- **Separazione:** zero gruppi in comune fra train, dev e test. Zero istanze e zero PNG in comune fra train o dev e lo
+  sviluppo o il riservato del pilota; dal riservato si leggono solo gli sha256 di istanza e PNG.
+- **Sviluppo v4, informativo:** 256 scene di sviluppo di coordinate (81) e funzioni (175) hanno la geometria di una
+  scena di train, perché il manifest separa per stato completo della scena. La chiave le segna e il punteggio riporta
+  anche il sottoinsieme a geometria nuova. Lo sviluppo del pilota resta la misura pulita su geometrie nuove.
+- **Percorso del trainer, 31 controlli su 31:**
+  - la selezione contro il manifest (record di train ammessi, un record per gruppo, compito ammesso, conteggi);
+  - tutti i 49.276 PNG con gli sha256;
+  - 155 esempi col processore reale, per griglia, token, label, prefill e domanda;
+  - 3.080 passi, ogni scena una volta;
+  - pacchetti con ID, domande e immagini uguali alle chiavi;
+  - training finto col trainer vero: valutazione al passo di valutazione, interruzione con un file incompleto e
+    ripresa che rifà solo quello, scene consumate uguali ai lotti.
+- **Un passo del modello reale su CPU:** addestrabili i soli proiettore e delimitatori, 15.079.680 parametri come nel
+  31912, con gradienti finiti e non nulli e valori cambiati; SigLIP2 e Violetto identici bit per bit.
+- **Riproducibilità:** il 31948 riproduce byte per byte selezione e PNG del 31945. Il 31945 è stato ripetuto solo per
+  aggiungere il segno della geometria alla chiave; le sue cartelle sono in `data/f1/prova-31945/`.
+
+### 11.4 Ricetta (`config/runs/f1-proiettore-1-siglip2.json`, formato `limite-vl-f1/1`)
+
+Si parte dalla config collaudata del 31912. Restano uguali:
+- encoder congelato FP32, Violetto congelato BF16, LayerNorm per patch senza parametri, risoluzione nativa;
+- batch effettivo 16 e seme 0;
+- AdamW con lr massimo 1e-3, betas (0,9; 0,95), eps 1e-8, weight decay 0, clip 1, schedule coseno;
+- contratto `f1-prefill-vuoto`, greedy a batch 1 con al più 32 token.
+
+Batch e lunghezze uguali danno la stessa memoria e lo stesso tempo per passo misurati nel 31912. Gli scostamenti:
+
+| Valore | 31912 | F1 | Motivo |
+| --- | ---: | ---: | --- |
+| Dati | 3.600 scene, 3 compiti | 49.276 scene, 31 compiti | il mix di §11.2 |
+| Epoche | 3 (675 passi) | 1 (3.080 passi, ultimo lotto di 12) | una prima passata su scene distinte, senza ripetizioni |
+| Warmup | 20 passi | 100 passi | la stessa frazione, circa il 3% dei passi |
+| Checkpoint | ogni 225 passi | ogni 500, più i passi di valutazione e la fine | 8 checkpoint per la ripresa e le valutazioni |
+| Valutazioni | sviluppo del pilota alla fine | ai passi 250, 500, 1.000, 2.000 e alla fine (3.080) | per vedere quando e su quali capacità impara |
+
+### 11.5 Valutazione nello stesso run
+
+Predizioni dopo i checkpoint di valutazione, con ID opachi; le chiavi si aprono solo nel job CPU di punteggio
+(`scripts/f1_punteggio.py`).
+
+| Pacchetto | Immagini | Quando | Misure |
+| --- | ---: | --- | --- |
+| f1-addestramento-campione | 186 (6 per compito, fisso) | sempre | accuratezza per compito e capacità sul training |
+| f1-sviluppo-campione | 620 (20 per compito, stessi ID del completo) | passi intermedi | accuratezza per compito e capacità |
+| f1-sviluppo | 2.608 | fine | per compito, capacità e famiglia, anche a geometria nuova |
+| pilota-sviluppo | 900 (450 coppie controfattuali) | sempre | immagini e coppie con entrambe le immagini corrette per compito; confronto appaiato col 31912 sugli stessi ID (Newcombe per compito, media MOVER) |
+| pilota-sviluppo-scambiate | 900, stessi ID e domande con l'immagine dell'altra variante | sempre | accuratezza con l'immagine scambiata, risposte che seguono l'immagine mostrata, differenza corretta − scambiata (Newcombe) |
+| pilota-sviluppo-neutre | 900 immagini bianche | fine | T2, come nel 31912 |
+
+Le domande di f1 sono giudicate da `limite_vl.f1_correttore`, che sui tre compiti del pilota usa i suoi parser ed è
+collaudato sui gold del generatore v4. Il riservato del pilota e il test e le coppie di v4 restano chiusi.
+
+### 11.6 Costo stimato
+
+Le stime partono dalle misure del 31912 sulla stessa H100 NVL.
+- **Training:** 1,05 s per passo da 16 esempi con circa 4.610 token immagine (qui 4.620). 3.080 passi danno circa
+  54 minuti.
+- **Valutazioni:** 0,172 s per predizione a batch 1 (900 in 154,8 s). Le predizioni sono 15.918:
+  - 4 valutazioni intermedie da 2.606;
+  - una finale da 5.494.
+  In tutto circa 46 minuti.
+- **Caricamenti:** modelli, 49.276 PNG (505 MB) e pacchetti, qualche minuto.
+- **Totale:** circa 1 ora e 45 minuti, cioè circa 1,75 ore GPU. Il launcher chiede 4 ore e riprende dall'ultimo
+  checkpoint se si rilancia.
+- **Memoria:** picco atteso intorno ai 40 GB, come nel 31912.
+- **Spazio:**
+  - dati 553 MB, di cui 505 MB per il tar dei PNG, e chiavi 2,4 MB;
+  - checkpoint 8 × 173 MB, circa 1,4 GB;
+  - predizioni di pochi MB.
+- **Ipotesi:** tempo per esempio come nel 31912, perché token e lunghezze sono simili (esempi di 243–461 token, media
+  343). Il nodo è lo stesso o equivalente; nessuna attesa in coda è inclusa.
+
+### 11.7 Avvio (dopo il via libera di Davide)
+
+Dal frontend di Lagrange, nella directory `/home/lebone/vision_limite`:
+
+```bash
+J=$(sbatch --parsable slurm/f1_run.sbatch) && sbatch --dependency=afterok:$J slurm/f1_valutazione_cpu.sbatch
+```
+
+- **Uscite:** il run scrive in `outputs/f1-proiettore-1/run` (checkpoint, predizioni, registri), il punteggio in
+  `outputs/f1-proiettore-1/valutazione-<job>`.
+- **Interruzione:** se il run si ferma, si rilancia `sbatch slurm/f1_run.sbatch`, che riprende e completa le
+  predizioni mancanti; poi si lancia il punteggio.

@@ -9,8 +9,12 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
   tabella sullo sviluppo (job 31915). I run di Kanana-2 restano come confronto.
 - **Esperimento di sola inferenza sulle coordinate (scheda §10.3, job 31928-31931), concluso.** L'anello attorno al
   punto nominato porta le coordinate esatte da 11 a 21 su 300 (+3,3 punti [+0,9; +5,7]). I numeri delle tacche
-  ingranditi di 1,25 non hanno effetto rilevabile. Il modello non traduce la posizione nei valori degli assi. Proposta
-  da approvare: un run col decoder adattabile. Rapporto in `rapporti/pilota1-coordinate-31930/` sul Mac.
+  ingranditi di 1,25 non hanno effetto rilevabile. Il modello non traduce la posizione nei valori degli assi. Rapporto in
+  `rapporti/pilota1-coordinate-31930/` sul Mac; la sua proposta di scongelare Violetto è superata (punto seguente).
+- **Decisione di Davide del 2026-12-01: primo run F1 del proiettore.** SigLIP2 SO400M NaFlex e i pesi originali di
+  Violetto restano congelati; si addestrano il proiettore 2×2 + MLP, nuovo, e i due vettori dei delimitatori
+  dell'immagine. Il riferimento è il run 31912. Ricetta, dati e comando nella scheda §11; il training GPU parte solo col
+  via libera di Davide.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
