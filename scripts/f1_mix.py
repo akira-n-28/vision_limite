@@ -18,7 +18,9 @@
    - Istanze (pilota1.instance_digest, coordinate e funzioni) e PNG di train e di dev disgiunti da quelli dello
      sviluppo e del riservato del pilota. Dal riservato si leggono solo gli sha256 dell'istanza e del PNG, non le
      domande né le risposte.
-   - Istanze di train contro quelle di dev, a titolo informativo.
+   - Istanze di train contro quelle di dev, a titolo informativo: il manifest separa i gruppi per stato completo della
+     scena (lettere e disegno compresi), non per geometria. La chiave dello sviluppo segna le scene con la geometria di
+     una scena di train (`istanza_in_train`), così il punteggio riporta anche il sottoinsieme a geometria nuova.
 5. **Uscite in F1**, cartella nuova:
    - `selezione.jsonl` e `png/addestramento.tar`;
    - pacchetti con ID opachi (limite_vl.cieco) in `valutazione/<pacchetto>/`: campione fisso di training
@@ -149,7 +151,7 @@ def pacchetto_cieco(nome: str, rows: list[dict], out: Path, keydir: Path) -> dic
         for k in key:
             r = by_scene[k["scena"]]
             fh.write(json.dumps({**k, "capacita": r["capacita"], "famiglia": r["famiglia"], "opzioni": r["opzioni"],
-                                 "gruppo": r["gruppo"]}, ensure_ascii=False) + "\n")
+                                 "gruppo": r["gruppo"], "istanza_in_train": r.get("_in_train")}, ensure_ascii=False) + "\n")
     provenance.write_new_json(kroot / "seme.json", {"pacchetto": nome, "seme": seed, "regola": "limite_vl.cieco.blind"})
     return {"immagini": len(key), "per_compito": dict(sorted(Counter(r["compito"] for r in rows).items()))}
 
@@ -260,7 +262,11 @@ def cmd_prepara(args, reader=None, man=None) -> int:
         for p in ("sviluppo", "riservato"):
             sep[f"istanze {s} ∩ pilota {p}"] = len(inst[s] & pil[p]["istanze"])
             sep[f"png {s} ∩ pilota {p}"] = len(pngs[s] & pil[p]["png"])
+    for r in dev_rows:
+        r["_in_train"] = (r["_istanza"] in inst["train"]) if r["_istanza"] else None
     sep_info = {"istanze train ∩ dev (informativo)": len(inst["train"] & inst["dev"]),
+                "scene dev con la geometria di una scena di train, per compito": dict(sorted(Counter(
+                    r["compito"] for r in dev_rows if r["_in_train"]).items())),
                 "istanze calcolate": {"train": len(inst["train"]), "dev": len(inst["dev"])},
                 "istanze del pilota": {p: len(v["istanze"]) for p, v in pil.items()}}
     checks["separazione"] = sep

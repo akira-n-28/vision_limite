@@ -349,6 +349,9 @@ def test_prepara(tmp: Path):
     camp_key = [json.loads(x) for x in (tmp / "f1key/f1-sviluppo-campione/chiave.jsonl").read_text().splitlines()]
     check("campione di sviluppo: sottoinsieme con gli stessi ID", {k["id"] for k in camp_key} <= {k["id"] for k in dev_key}
           and max(Counter(k["compito"] for k in camp_key).values()) == 1)
+    check("chiave dello sviluppo con istanza_in_train (vero, falso o nullo per famiglia senza istanza)",
+          all("istanza_in_train" in k for k in dev_key)
+          and {k["istanza_in_train"] for k in dev_key if k["famiglia"] in ("polygon", "shapes")} <= {None})
     ingressi = (tmp / "f1out/valutazione/f1-sviluppo/ingressi.jsonl").read_text()
     check("pacchetti senza risposte né scene negli ingressi", not any(k["scena"] in ingressi for k in dev_key))
     overlap["on"] = True
@@ -364,7 +367,10 @@ def test_punteggio():
         [("coord/side_x", "above", ["above", "below"]), ("coord/side_x", "below", ["above", "below"]),
          ("polygon/side_len", "10", ["10", "12"]), ("shapes/count", "3", [])])]
     preds = [{"id": "I0", "testo": "above"}, {"id": "I1", "testo": "above"}, {"id": "I2", "testo": "10"}, {"id": "I3", "testo": "3"}]
+    key[0]["istanza_in_train"] = True
     r = score.punteggio_f1(key, preds)
+    check("punteggio F1: sottoinsieme a geometria nuova senza le scene con la geometria di train",
+          r["geometria_nuova"]["escluse"] == 1 and r["geometria_nuova"]["per_compito"]["coord/side_x"]["n"] == 1)
     check("punteggio F1 per compito e capacità", r["per_compito"]["coord/side_x"]["corrette"] == 1
           and r["per_capacita"]["conteggio"]["quota"] == 1.0 and r["mancanti"] == 0, r["per_capacita"])
     pk = tcorr.fake_key("sviluppo", seed=5)

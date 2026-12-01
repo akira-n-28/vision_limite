@@ -47,7 +47,9 @@ def per_id_unici(preds: list[dict], want: set[str]) -> tuple[dict[str, str], dic
     return {p["id"]: p["testo"] for p in preds if p["id"] in want}, info
 
 
-def punteggio_f1(key: list[dict], preds: list[dict]) -> dict:
+def punteggio_f1(key: list[dict], preds: list[dict], sottoinsieme: bool = True) -> dict:
+    """Con sottoinsieme=True e la chiave dello sviluppo, anche le scene senza la geometria di una scena di train
+    (istanza_in_train diverso da vero: geometria nuova o famiglia senza istanza)."""
     texts, info = per_id_unici(preds, {k["id"] for k in key})
     by_task: dict[str, list[int]] = defaultdict(list)
     outcomes = defaultdict(int)
@@ -65,9 +67,13 @@ def punteggio_f1(key: list[dict], preds: list[dict]) -> dict:
     agg = lambda rows: {"corrette": sum(k for k, _ in rows), "n": sum(n for _, n in rows),  # noqa: E731
                         "quota": sum(k for k, _ in rows) / sum(n for _, n in rows),
                         "media_compiti": cf.media_quote(rows)["quota"]}
-    return {**info, "esiti": dict(outcomes), "per_compito": tasks, "per_capacita": {c: agg(v) for c, v in caps.items()},
-            "per_famiglia": {f: agg(v) for f, v in fams.items()},
-            "media_compiti": cf.media_quote([(v["corrette"], v["n"]) for v in tasks.values()])}
+    out = {**info, "esiti": dict(outcomes), "per_compito": tasks, "per_capacita": {c: agg(v) for c, v in caps.items()},
+           "per_famiglia": {f: agg(v) for f, v in fams.items()},
+           "media_compiti": cf.media_quote([(v["corrette"], v["n"]) for v in tasks.values()])}
+    if sottoinsieme and any(k.get("istanza_in_train") for k in key):
+        sub = [k for k in key if not k.get("istanza_in_train")]
+        out["geometria_nuova"] = {**punteggio_f1(sub, preds, sottoinsieme=False), "escluse": len(key) - len(sub)}
+    return out
 
 
 def punteggio_pilota(key_rows: list[dict], preds: list[dict]) -> dict:
@@ -182,10 +188,11 @@ def tabella(res: dict) -> str:
               "| ---: | --- | " + " | ".join("---:" for _ in caps) + " | ---: |"]
     for step, out in res["passi"].items():
         for n in ("f1-addestramento-campione", "f1-sviluppo-campione", "f1-sviluppo"):
-            if n in out:
-                pc_ = out[n]["per_capacita"]
-                lines.append(f"| {step} | {n} | " + " | ".join(pct(pc_[c]["quota"]) if c in pc_ else "–" for c in caps)
-                             + f" | {pct(out[n]['media_compiti']['quota'])} |")
+            for label, r in ((n, out.get(n)), (f"{n}, geometria nuova", (out.get(n) or {}).get("geometria_nuova"))):
+                if r:
+                    pc_ = r["per_capacita"]
+                    lines.append(f"| {step} | {label} | " + " | ".join(pct(pc_[c]["quota"]) if c in pc_ else "–" for c in caps)
+                                 + f" | {pct(r['media_compiti']['quota'])} |")
     lines += ["", "## Sviluppo del pilota: coppie con entrambe le immagini corrette (immagini corrette), confronto col 31912",
               "", "| Passo | quadrant | coords | intersections | F1 − 31912, media delle coppie [IC95] | corretta − scambiata (quadrant / coords / intersections) |",
               "| ---: | ---: | ---: | ---: | ---: | ---: |"]
