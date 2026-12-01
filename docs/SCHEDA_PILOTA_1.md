@@ -1,8 +1,9 @@
 # Scheda del primo pilota: tre encoder preaddestrati su coordinate e intersezioni visibili
 
 **Stato:** aggiornata il 2026-12-01. I tre addestramenti comparativi sono conclusi (job 31912-31914), con la prima
-tabella sullo sviluppo (job 31915, §10) secondo il protocollo registrato prima dei run (§8, commit `bef56cb`). Il
-riservato resta chiuso. Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
+tabella sullo sviluppo (job 31915, §10) secondo il protocollo registrato prima dei run (§8, commit `bef56cb`). Davide
+ha scelto SigLIP2 SO400M NaFlex come encoder di Limite-VL; l'esperimento di sola inferenza sulle coordinate (§10.3) è
+registrato prima dell'inferenza. Il riservato resta chiuso. Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
 verifica di `predici` (31910, 31911).
 
@@ -32,6 +33,12 @@ compresa la riga «F1 · Apprendimento visivo da zero» dell'indirizzo della tes
 testa alla pipeline sul branch `claude/pilota-1` (`e512796`) e va allineato quando si uniscono i branch. Tesi, codice e
 pesi sono destinati alla pubblicazione. La scelta dei tre candidati autorizza il confronto sperimentale, mentre i pesi da
 pubblicare si scelgono dopo (§2.2).
+
+**Decisione di Davide del 2026-12-01: SigLIP2 SO400M NaFlex** (`google/siglip2-so400m-patch16-naflex`, snapshot
+`cc24074f`) è l'encoder di Limite-VL, sulla base della tabella del §10.1. Kanana-2 Medium e Tiny escono dagli esperimenti
+successivi; i loro run 31913 e 31914 restano come confronto. Il §1 e il §10.2 (punto 4) chiedevano una conferma su grafici
+prodotti indipendentemente prima di scegliere l'encoder: resta da stabilire con Davide se mantenerla come verifica
+successiva. Il passo seguente è capire perché il modello sbaglia le coordinate (§10.3).
 
 ## 1. Perimetro
 
@@ -605,8 +612,90 @@ Rapporto completo in `rapporti/pilota1-confronto-31915/` sul Mac; checkpoint su 
 ### 10.2 Da decidere con Davide
 
 1. **Coordinate.** Il fallimento comune è il primo punto per il prossimo esperimento: più dati o passi, adattamento del
-   decoder, verifica della lettura dei numeri delle tacche alla risoluzione nativa.
+   decoder, verifica della lettura dei numeri delle tacche alla risoluzione nativa. L'esperimento di sola inferenza del
+   §10.3 ne prepara la scelta.
 2. **Contratto di risposta (D3):** usato il provvisorio `f1-prefill-vuoto`.
 3. **Riservato:** quando e per quale configurazione si apre, una volta per run.
 4. **Conferma su grafici prodotti indipendentemente,** prima di scegliere l'encoder per tutto Limite-VL (§1).
 5. **Sottogruppi non ancora analizzati:** SigLIP2 fino a 1024 patch e oltre, famiglia del font, curve entrambe nere.
+
+### 10.3 Coordinate: esperimento di sola inferenza (protocollo registrato prima dell'inferenza, 2026-12-01)
+
+**Domanda.** SigLIP2 (run 31912, checkpoint `passo-000675`) sbaglia le coordinate perché non localizza il punto nominato
+o perché non legge i numeri degli assi? Riferimento sullo sviluppo:
+- entrambi i segni giusti in 148/300 immagini, entrambi i valori esatti in 11/300, coppie esatte 1/150;
+- quando il punto si sposta di una tacca, stessa risposta in 94/150 coppie;
+- x giusta 61/300, y giusta 65/300; spostamento riprodotto esattamente in 5/150 coppie.
+
+Questi valori, ricalcolati dalle predizioni del run e dal punteggio del job 31915, li deve riprodurre il percorso
+dell'analisi.
+
+**Esempi.** Tutte le 150 coppie `coords` dello sviluppo del job 31880 (300 immagini), con i loro ID opachi. Le scene si
+ridisegnano dalla specifica di `coppie.jsonl` con lo stesso renderer (`synth.render`, nuovo argomento facoltativo
+`post_draw`); senza intervento il disegno è uguale byte per byte al PNG degli insiemi e del pacchetto, e lo si verifica.
+Le varianti stanno in una cartella separata; gli originali restano dove sono.
+
+**Condizioni** (`src/limite_vl/pilota1_varianti.py`):
+1. **Originale:** le predizioni del run 31912 sullo sviluppo, riusate dopo la verifica degli ID (300 ID coords, unici).
+   Gli esiti devono coincidere con il punteggio del job 31915: 11/300 immagini e 1/150 coppie esatte.
+2. **Punto evidenziato:** un anello rosso (`#d62728`) vuoto attorno al solo punto nominato nella domanda, con raggio
+   della linea di 7 px e spessore di 1,2 px, uguale in pixel per tutti gli esempi. Sta sopra il marcatore e sotto i
+   testi, senza toccare la fascia d'inchiostro della lettera del punto: questo controllo è bloccante. Se l'anello
+   raggiunge un altro testo o marcatore, o ricopre pixel già disegnati, l'immagine si segnala.
+3. **Numeri ingranditi:** i numeri delle tacche di entrambi gli assi, segno meno compreso, con il carattere moltiplicato
+   per un solo fattore. Restano invariati l'ancoraggio dei numeri, le tacche, la scala, i punti, le lettere e le
+   dimensioni del PNG.
+   - **Regola del fattore, fissata nel codice prima di guardare le immagini di sviluppo** (`scegli_fattore`): il più
+     grande fra 2, 1,75, 1,5 e 1,25 senza conflitti bloccanti nuovi in nessuna delle 300 immagini; se nessun candidato
+     è pulito, 1,25, con le immagini interessate segnalate.
+   - **Conflitti bloccanti:** due numeri dello stesso asse a meno di 0,3 em (uno spazio tipografico); un numero che tocca
+     un'altra scritta o un marcatore; un numero fuori dall'immagine. Le scritte si misurano sulla fascia d'inchiostro,
+     dalla linea di base all'altezza delle maiuscole.
+   - **Vicinanze:** una distanza entro 0,3 em da una lettera, un marcatore o un numero dell'altro asse si segnala, senza
+     bloccare.
+   - Su 60 scene di prova generate fuori dagli insiemi, a 1,25 restavano 2 scene con una lettera a contatto con un
+     numero, contro 5 a 1,5 e 19 a 2. Il fattore effettivo lo sceglie la regola sulle 300 immagini, nel job di
+     preparazione, e lo registra nel manifest.
+
+**Controlli della preparazione**, per ogni immagine (job CPU, `scripts/pilota1_coords_varianti.py prepara`):
+- ID, scena, coppia, domanda e risposta attesa uguali nelle tre condizioni e nella chiave, con lo sha256 di ogni
+  immagine;
+- layout invariato fuori dagli oggetti modificati e pixel cambiati solo nella zona dell'intervento;
+- coordinate rilette dal disegno (`synth_check.axis_value`) uguali alla risposta attesa, nell'originale e coi numeri
+  ingranditi;
+- pacchetti riletti dal disco.
+
+Un controllo bloccante fallito ferma l'esperimento prima dell'inferenza.
+
+**Inferenza** (job GPU, `predici --pacchetto`):
+- **Ingresso:** il modello riceve solo immagine e domanda, alla risoluzione nativa, con lo stesso prompt e lo stesso
+  prefill (`f1-prefill-vuoto`);
+- **generazione:** greedy, batch 1, al massimo 32 token nuovi;
+- **predizioni:** 600 nuove, 300 per variante.
+
+Per controllare il percorso, si rigenerano dal checkpoint anche le prime 20 immagini originali nell'ordine mescolato del
+pacchetto e si confrontano con le predizioni del run, prodotte dal modello in memoria a fine training.
+
+**Analisi** (job CPU, `analisi`, correttore `pilota1_correttore`), per condizione:
+- su 300 immagini: x giusta, y giusta, entrambi i segni giusti, entrambi i valori esatti;
+- su 150 coppie: coppie con entrambe le varianti esatte, coppie con la stessa risposta, coppie con lo spostamento del
+  punto riprodotto esattamente.
+
+Ogni variante si confronta con l'originale sugli stessi ID:
+- guadagni e peggioramenti;
+- differenza della quota di immagini esatte, con intervallo al 95% che tiene insieme le due immagini di ogni coppia
+  (differenze per coppia, t con 149 gradi di libertà), e test dei segni esatto sulle coppie;
+- differenza delle coppie esatte con l'intervallo di Newcombe;
+- sensibilità senza le coppie segnalate per quella variante.
+
+**Lettura dei risultati, fissata prima dell'inferenza.** Un intervento aiuta se l'intervallo al 95% della differenza
+delle immagini esatte, su tutte le 150 coppie, esclude lo zero a favore della variante.
+- **Aiuta solo l'anello:** il collo di bottiglia è trovare il punto nominato.
+- **Aiutano solo i numeri:** è la lettura dei numeri.
+- **Aiutano entrambi:** contano entrambi, e le dimensioni degli effetti dicono quale pesa di più.
+- **Non aiuta nessuno dei due:** nessuno dei due interventi basta; restano aperte entrambe le spiegazioni e la
+  traduzione dalla posizione al valore.
+
+I segni, le coppie ripetute e lo spostamento riprodotto servono a descrivere il meccanismo, non a decidere. Ne segue un
+solo esperimento di training, proposto nel rapporto e da approvare con Davide. Nuovo training, riservato e push restano
+fuori da questa esecuzione.

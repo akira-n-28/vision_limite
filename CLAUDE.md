@@ -3,8 +3,12 @@
 Progetto: aggiungere la visione a Limite 1B - Violetto su una H100 NVL del cluster Lagrange, per leggere immagini,
 documenti e formule, collegare più immagini e risolvere problemi di matematica e scienze.
 
-## Stato e decisioni attuali (da leggere per primo; aggiornato il 2026-11-30)
+## Stato e decisioni attuali (da leggere per primo; aggiornato il 2026-12-01)
 
+- **Decisione di Davide del 2026-12-01: SigLIP2 SO400M NaFlex è l'encoder di Limite-VL**, sulla base della prima
+  tabella sullo sviluppo (job 31915). I run di Kanana-2 restano come confronto. Il passo in corso è un esperimento di
+  sola inferenza sulle coordinate (scheda §10.3): punto nominato evidenziato e numeri delle tacche ingranditi, contro
+  l'originale, sullo stesso checkpoint. Nuovo training, riservato e push ne restano fuori.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
@@ -43,7 +47,8 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
   - 2026-10-12: progetto solo di ricerca;
   - 2026-10-30: pipeline v1.5, con confronto SigLIP2 / ViT di Qwen e fasi F0-F4 compreso l'RL;
   - 2026-11-28: indirizzo della tesi con encoder da zero (branch `claude/pilota-1`, `e512796`) e prima scheda (`9888c9e`);
-  - 2026-11-30: tre encoder preaddestrati, Qwen escluso, niente RL, pubblicazione di tesi, codice e pesi.
+  - 2026-11-30: tre encoder preaddestrati, Qwen escluso, niente RL, pubblicazione di tesi, codice e pesi;
+  - 2026-12-01: SigLIP2 SO400M NaFlex encoder di Limite-VL.
 
 **Perimetro della prima versione** (v1.5, decisione dell'utente del 2026-10-30; la tesi parte dal pilota sui sintetici
 propri della scheda).

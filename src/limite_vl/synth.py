@@ -719,9 +719,11 @@ def questions(spec: dict) -> list[dict]:
     return QAS[spec["family"]](spec, rng_for(spec["key"] + "/qa"), spec_version(spec))
 
 
-def render(spec: dict, layout: bool = False):
+def render(spec: dict, layout: bool = False, post_draw=None):
     """PIL.Image RGB di spec["width"] x spec["height"] (multipli di 32); con layout=True la coppia (immagine,
-    oggetti disegnati: vedi _layout). I pixel non dipendono da layout."""
+    oggetti disegnati: vedi _layout). I pixel non dipendono da layout. `post_draw(ax, spec)`, facoltativo, modifica la
+    scena dopo il disegno e prima di fissare l'aspetto (varianti diagnostiche, limite_vl.pilota1_varianti); senza,
+    il disegno è quello di sempre."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -735,6 +737,8 @@ def render(spec: dict, layout: bool = False):
         ax = fig.add_axes([0, 0, 1, 1])
         ax.set_axis_off()
         DRAW[spec["family"]](ax, spec)
+        if post_draw is not None:
+            post_draw(ax, spec)
         # limiti fissi e riquadro ridotto: con adjustable="datalim" matplotlib spostava i limiti e tagliava la scena
         ax.set_aspect("equal", adjustable="box", anchor="C")
         fig.canvas.draw()

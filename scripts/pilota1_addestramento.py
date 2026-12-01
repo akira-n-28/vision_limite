@@ -25,7 +25,10 @@ Sottocomandi:
 - `addestra --config C --insiemi D --out RUN [--riprendi]`: training con checkpoint ogni `checkpoint_ogni_passi` passi e
   alla fine (adapter, ottimizzatore, schedule, passo), ripresa dall'ultimo checkpoint; a fine run, se la config lo
   chiede, predizioni sullo sviluppo e sulle sue immagini neutre;
-- `predici --run RUN --insiemi D --insieme sviluppo|riservato [--neutre] --out FILE`.
+- `predici --run RUN --insiemi D --insieme sviluppo|riservato [--neutre] --out FILE`;
+- `predici --run RUN --pacchetto DIR --out FILE`: stesse regole su un pacchetto diagnostico (ingressi.jsonl e
+  immagini.tar in DIR), con gli sha256 registrati nel manifest.json della cartella madre, che deve essere conforme
+  (scripts/pilota1_coords_varianti.py prepara).
 
 Ogni job scrive manifest-<job>.json ed esito-<job>.json nella cartella del run. Solo in un job GPU; le funzioni si
 provano su CPU con modelli finti in tests/test_pilota1_addestramento.py e sui dati veri in scripts/pilota1_percorso_cpu.py.
@@ -415,6 +418,26 @@ def pacchetto(insiemi: Path, insieme: str, neutre: bool) -> tuple[list[dict], di
     return rows, images, ident
 
 
+def pacchetto_diagnostico(cartella: Path) -> tuple[list[dict], dict[str, bytes], dict]:
+    """Righe e immagini di un pacchetto diagnostico <madre>/<condizione>/, con gli sha256 di <madre>/manifest.json
+    (campo pacchetti) e il suo esito conforme."""
+    manifest_path = cartella.parent / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("esito") != "conforme":
+        raise ValueError(f"{manifest_path}: esito {manifest.get('esito')!r}")
+    recorded = manifest["pacchetti"][cartella.name]
+    out = {"manifest": str(manifest_path), "manifest_sha256": provenance.sha256_file(manifest_path),
+           "job_preparazione": manifest.get("job_id"), "condizione": cartella.name, "file": {}}
+    for name in ("ingressi.jsonl", "immagini.tar"):
+        digest = provenance.sha256_file(cartella / name)
+        if recorded.get(name) != digest:
+            raise ValueError(f"{cartella / name}: sha256 {digest[:16]} diverso dal manifest")
+        out["file"][f"{cartella.name}/{name}"] = digest
+    rows = dati.ingressi_valutazione(cartella / "ingressi.jsonl")
+    images = dati.immagini_tar(cartella / "immagini.tar", {r["immagine"] for r in rows})
+    return rows, images, out
+
+
 # ---------------------------------------------------------------- modello reale (GPU)
 
 def modello_reale(cfg: dict, device, adapter: Path | None = None):
@@ -482,8 +505,9 @@ def main() -> int:
     p = sub.add_parser("predici")
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--checkpoint", help="nome della cartella in checkpoint/ (default: l'ultimo)")
-    p.add_argument("--insiemi", type=Path, required=True)
-    p.add_argument("--insieme", choices=("sviluppo", "riservato"), required=True)
+    p.add_argument("--insiemi", type=Path)
+    p.add_argument("--insieme", choices=("sviluppo", "riservato"))
+    p.add_argument("--pacchetto", type=Path, help="pacchetto diagnostico al posto di --insiemi e --insieme")
     p.add_argument("--neutre", action="store_true", help="controllo T2: immagini bianche della stessa dimensione")
     p.add_argument("--conferma-riservato", action="store_true", help="una valutazione per run, annotata nel ledger")
     p.add_argument("--out", type=Path, required=True, help="predizioni.jsonl (file nuovo)")
@@ -540,6 +564,8 @@ def main() -> int:
             traceback.print_exc()
     else:
         cfg = valida_config(json.loads((args.run / "config.json").read_text()))
+        if bool(args.pacchetto) == bool(args.insiemi and args.insieme) or (args.pacchetto and args.neutre):
+            sys.exit("servono --insiemi e --insieme, oppure solo --pacchetto (senza --neutre)")
         if args.insieme == "riservato" and not args.conferma_riservato:
             sys.exit("il riservato si valuta una volta per run: serve --conferma-riservato")
         ck = args.run / CHECKPOINT_DIR / args.checkpoint if args.checkpoint else ultimo_checkpoint(args.run)
@@ -548,7 +574,10 @@ def main() -> int:
         provenance.refuse_existing(args.out)
         report = identita(args, cfg)
         report["checkpoint"] = str(ck)
-        rows, images, report["pacchetto"] = pacchetto(args.insiemi, args.insieme, args.neutre)
+        if args.pacchetto:
+            rows, images, report["pacchetto"] = pacchetto_diagnostico(args.pacchetto)
+        else:
+            rows, images, report["pacchetto"] = pacchetto(args.insiemi, args.insieme, args.neutre)
         if args.solo_id:
             wanted = [x for x in args.solo_id.read_text().split() if x]
             known = {r["id"] for r in rows}
