@@ -30,6 +30,16 @@ Sottocomandi:
   immagini.tar in DIR), con gli sha256 registrati nel manifest.json della cartella madre, che deve essere conforme
   (scripts/pilota1_coords_varianti.py prepara).
 
+**Formato F1** (`limite-vl-f1/1`, docs/SCHEDA_PILOTA_1.md §11): `addestra --config C --dati F1 --insiemi D --out RUN`.
+Le scene vengono dalla selezione del mix (limite_vl.f1_dati, scripts/f1_mix.py prepara) invece che dagli insiemi del
+pilota; ordine, lotti, parametri addestrabili, congelamento e registri sono gli stessi. In più:
+- checkpoint anche ai passi di `valuta_ai_passi`;
+- dopo quei checkpoint, predizioni sui pacchetti di `valutazioni_intermedie`; dopo il checkpoint finale, su quelli di
+  `valutazioni_finali`. I pacchetti F1 stanno nella cartella F1, quelli del pilota (`pilota-sviluppo`,
+  `pilota-sviluppo-neutre`) negli insiemi del job 31880. Le predizioni vanno in predizioni/<pacchetto>-passo-<passo>.jsonl;
+  un file già completo non si rifà, quindi una ripresa completa solo quelle mancanti. Le chiavi non si aprono: il
+  punteggio si calcola dopo, con scripts/f1_punteggio.py.
+
 Ogni job scrive manifest-<job>.json ed esito-<job>.json nella cartella del run. Solo in un job GPU; le funzioni si
 provano su CPU con modelli finti in tests/test_pilota1_addestramento.py e sui dati veri in scripts/pilota1_percorso_cpu.py.
 """
@@ -52,17 +62,22 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
+from limite_vl import f1_dati  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 from limite_vl.collator import PackedCollator  # noqa: E402
 from limite_vl.processing import IGNORE, IMAGE_PAD_ID  # noqa: E402
 
 FORMATO_CONFIG = "pilota1-addestramento/1"
+FORMATO_F1 = "limite-vl-f1/1"
 CONFIG = {  # chiave -> tipo; tutte obbligatorie, nessuna in più
     "formato": str, "encoder": str, "seme": int, "epoche": int, "esempi_per_passo": int, "lr": float,
     "warmup_passi": int, "schedule": str, "betas": list, "eps": float, "weight_decay": float, "grad_clip": float,
     "contratto": str, "risoluzione": str, "vision_precision": str, "projector_input_norm": str,
     "checkpoint_ogni_passi": int, "max_nuovi_token": int, "generazione_batch": int, "valuta_sviluppo_alla_fine": bool}
+CONFIG_F1 = {**{k: v for k, v in CONFIG.items() if k != "valuta_sviluppo_alla_fine"},
+             "valuta_ai_passi": list, "valutazioni_intermedie": list, "valutazioni_finali": list}
+SCHEMI = {FORMATO_CONFIG: CONFIG, FORMATO_F1: CONFIG_F1}
 ENCODER = ("siglip2", "kanana-medium", "kanana-tiny")
 SCHEDULE = ("costante", "coseno")
 FILE_INSIEMI = ("coppie.jsonl", "png/addestramento.tar")
@@ -78,10 +93,13 @@ def carica_config(path: Path) -> dict:
 
 
 def valida_config(cfg: dict) -> dict:
-    missing, extra = sorted(set(CONFIG) - set(cfg)), sorted(set(cfg) - set(CONFIG))
+    schema = SCHEMI.get(cfg.get("formato"))
+    if schema is None:
+        raise ValueError(f"config: formato {cfg.get('formato')!r}, atteso uno di {sorted(SCHEMI)}")
+    missing, extra = sorted(set(schema) - set(cfg)), sorted(set(cfg) - set(schema))
     if missing or extra:
         raise ValueError(f"config: mancano {missing}, in più {extra}")
-    for k, t in CONFIG.items():
+    for k, t in schema.items():
         ok = isinstance(cfg[k], (int, float)) and not isinstance(cfg[k], bool) if t is float else isinstance(cfg[k], t)
         if t is int and isinstance(cfg[k], bool):
             ok = False
@@ -89,12 +107,19 @@ def valida_config(cfg: dict) -> dict:
             raise ValueError(f"config: {k}={cfg[k]!r} non è {t.__name__}")
     from limite_vl.modeling import PROJECTOR_NORMS
 
-    checks = {"formato": cfg["formato"] == FORMATO_CONFIG, "encoder": cfg["encoder"] in ENCODER,
+    checks = {"formato": cfg["formato"] in SCHEMI, "encoder": cfg["encoder"] in ENCODER,
               "schedule": cfg["schedule"] in SCHEDULE, "contratto": cfg["contratto"] in dati.CONTRATTI,
               "risoluzione": cfg["risoluzione"] == "nativa", "vision_precision": cfg["vision_precision"] in ("fp32", "tf32", "bf16"),
               "projector_input_norm": cfg["projector_input_norm"] in PROJECTOR_NORMS,
               "betas": len(cfg["betas"]) == 2, "epoche": cfg["epoche"] >= 1, "esempi_per_passo": cfg["esempi_per_passo"] >= 1,
               "checkpoint_ogni_passi": cfg["checkpoint_ogni_passi"] >= 1, "lr": cfg["lr"] > 0}
+    if cfg["formato"] == FORMATO_F1:
+        steps = cfg["valuta_ai_passi"]
+        known = set(f1_dati.PACCHETTI_F1) | set(f1_dati.PACCHETTI_PILOTA)
+        checks["valuta_ai_passi"] = (all(isinstance(x, int) and not isinstance(x, bool) and x > 0 for x in steps)
+                                     and steps == sorted(set(steps)))
+        for k in ("valutazioni_intermedie", "valutazioni_finali"):
+            checks[k] = (all(x in known for x in cfg[k]) and len(set(cfg[k])) == len(cfg[k]))
     bad = [k for k, ok in checks.items() if not ok]
     if bad:
         raise ValueError(f"config: valori non ammessi per {bad}")
@@ -246,12 +271,15 @@ def leggi_consumati(path: Path, fino_a: int) -> list[tuple[int, str]]:
 
 def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: dict, run: Path, device,
              log=print, riprendi: bool = False, max_passi: int | None = None, dopo_passo=None,
-             tentativo_id: str | None = None) -> dict:
+             tentativo_id: str | None = None, valuta=None) -> dict:
     """Training sulle scene date (già filtrate all'addestramento). max_passi: si ferma prima (prove e collaudo).
     dopo_passo(passo): chiamato dopo aver scritto il passo nei registri e prima del suo eventuale checkpoint; se solleva
     un'eccezione (InterruzioneSimulata) il tentativo si interrompe lì. Ogni chiamata è un tentativo, registrato in
     tentativi.jsonl (inizio e, se arriva in fondo, fine); passi.jsonl e consumati.tsv si allineano all'ultimo
-    checkpoint valido prima di ripartire."""
+    checkpoint valido prima di ripartire.
+    valuta(passo): valutazione intermedia o finale (formato F1), chiamata dopo il checkpoint dei passi di
+    `valuta_ai_passi` e di quello finale; in una ripresa da uno di quei checkpoint, prima di ripartire. Deve saltare
+    i pacchetti già completi; dopo la chiamata il modello torna in addestramento con l'encoder in eval."""
     model.set_trainable("f1")
     trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
     expected = {f"projector.{n}" for n, _ in model.projector.named_parameters()}
@@ -293,9 +321,18 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     model.train()
     model.vision.eval()
     end = total if max_passi is None else min(total, start + max_passi)
+    eval_steps = set(cfg.get("valuta_ai_passi", ()))
+
+    def evaluate(step_done: int) -> None:
+        valuta(step_done)
+        model.train()
+        model.vision.eval()
+
     with open(tentativi_path, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"tentativo": attempt, "evento": "inizio", "ora": ora(), "id": tentativo_id,
                              "passo_iniziale": start, "passo_finale_previsto": end, "allineamento": aligned}) + "\n")
+    if valuta is not None and start and (start in eval_steps or start == total):
+        evaluate(start)  # ripresa da un checkpoint di valutazione: completa le predizioni mancanti
     t_run = time.time()
     step_seconds = 0.0
     with open(consumed_path, "a", encoding="utf-8") as cons, open(run / "passi.jsonl", "a", encoding="utf-8") as steps_log:
@@ -338,12 +375,14 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
             steps_log.flush()
             if dopo_passo is not None:
                 dopo_passo(step)
-            if (step + 1) % cfg["checkpoint_ogni_passi"] == 0 or step + 1 == total:
+            if (step + 1) % cfg["checkpoint_ogni_passi"] == 0 or step + 1 == total or step + 1 in eval_steps:
                 salva_checkpoint(run, model, opt, sched, step + 1)
+                if valuta is not None and (step + 1 in eval_steps or step + 1 == total):
+                    evaluate(step + 1)
             if step % 50 == 0 or step + 1 == end:
                 log(f"passo {step + 1}/{total}: loss {rec['loss']:.4f}, lr {lr:.3g}, norma {rec['norma_gradiente']:.3g}, "
                     f"{rec['secondi']} s")
-    if end < total and end > start and end % cfg["checkpoint_ogni_passi"]:
+    if end < total and end > start and end % cfg["checkpoint_ogni_passi"] and end not in eval_steps:
         salva_checkpoint(run, model, opt, sched, end)
     model.eval()
     frozen_after = {k: impronta(m) for k, m in frozen_modules.items()}
@@ -438,6 +477,54 @@ def pacchetto_diagnostico(cartella: Path) -> tuple[list[dict], dict[str, bytes],
     return rows, images, out
 
 
+PILOTA_VALUTAZIONE = ("valutazione/sviluppo/ingressi.jsonl", "valutazione/sviluppo/immagini.tar",
+                      "valutazione/sviluppo/ingressi_neutri.jsonl", "valutazione/sviluppo/neutre.tar")
+
+
+def pacchetto_valutazione(nome: str, dati_f1: Path, insiemi: Path) -> tuple[list[dict], dict[str, bytes], dict]:
+    """Righe, immagini e identità di un pacchetto di valutazione del formato F1 (f1_dati.PACCHETTI_*)."""
+    if nome in f1_dati.PACCHETTI_PILOTA:
+        return pacchetto(insiemi, "sviluppo", nome == "pilota-sviluppo-neutre")
+    if nome not in f1_dati.PACCHETTI_F1:
+        raise ValueError(f"pacchetto {nome!r}")
+    ingressi, tar = f1_dati.file_pacchetto(nome)
+    ident = f1_dati.verifica_file(dati_f1, (ingressi, tar))
+    rows = dati.ingressi_valutazione(dati_f1 / ingressi)
+    return rows, dati.immagini_tar(dati_f1 / tar, {r["immagine"] for r in rows}), ident
+
+
+def valutatore(model, processor, cfg: dict, run: Path, dati_f1: Path, insiemi: Path, total: int, device, esito: dict,
+               log=print, predici_fn=None):
+    """La funzione valuta(passo) di addestra per il formato F1: predizioni sui pacchetti del passo (intermedi o
+    finali), un file per pacchetto e passo, saltando quelli già completi; registro in valutazioni.jsonl."""
+    predici_fn = predici_fn or predici_misurato
+    cache: dict[str, tuple] = {}
+
+    def valuta(passo: int) -> None:
+        names = cfg["valutazioni_finali"] if passo == total else cfg["valutazioni_intermedie"]
+        (run / "predizioni").mkdir(exist_ok=True)
+        for nome in names:
+            if nome not in cache:
+                cache[nome] = pacchetto_valutazione(nome, dati_f1, insiemi)
+            rows, images, ident = cache[nome]
+            out = run / "predizioni" / f"{nome}-passo-{passo:06d}.jsonl"
+            if out.is_file() and len(dati.leggi_jsonl(out)) == len(rows):
+                rec = {"passo": passo, "pacchetto": nome, "file": str(out), "righe": len(rows), "gia_presenti": True}
+            else:
+                if out.exists():
+                    out.unlink()  # file incompleto di un tentativo interrotto: si rifà
+                preds, info = predici_fn(model, processor, rows, images, cfg, device)
+                dati.scrivi_predizioni(out, preds)
+                rec = {"passo": passo, "pacchetto": nome, "file": str(out), **info, "file_pacchetto": ident["file"]}
+            esito.setdefault("valutazioni", []).append(rec)
+            with open(run / "valutazioni.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({**rec, "ora": ora()}) + "\n")
+            log(f"valutazione passo {passo}: {nome}, {rec['righe']} righe" + (" (già presenti)" if rec.get("gia_presenti") else
+                                                                            f", {rec.get('secondi')} s"))
+
+    return valuta
+
+
 # ---------------------------------------------------------------- modello reale (GPU)
 
 def modello_reale(cfg: dict, device, adapter: Path | None = None):
@@ -500,6 +587,7 @@ def main() -> int:
     a = sub.add_parser("addestra")
     a.add_argument("--config", type=Path, required=True)
     a.add_argument("--insiemi", type=Path, required=True, help="data/pilota-1/insiemi-1")
+    a.add_argument("--dati", type=Path, help="formato F1: cartella di scripts/f1_mix.py prepara")
     a.add_argument("--out", type=Path, required=True, help="cartella del run (nuova, o esistente con --riprendi)")
     a.add_argument("--riprendi", action="store_true")
     p = sub.add_parser("predici")
@@ -532,20 +620,37 @@ def main() -> int:
         else:
             provenance.write_new_json(args.out / "config.json", cfg)
         report = identita(args, cfg)
-        report["insiemi"] = verifica_file_insiemi(args.insiemi)
+        f1 = cfg["formato"] == FORMATO_F1
+        if f1 != bool(args.dati):
+            sys.exit("--dati serve con il formato F1 e solo con quello")
         report["pesi"] = pesi(cfg)
-        scenes, counts = dati.scene_addestramento(args.insiemi / "coppie.jsonl")
-        report["dati"] = {**counts, "tar": "png/addestramento.tar"}
-        pngs = dati.carica_png(args.insiemi / "png/addestramento.tar", scenes)
+        if f1:
+            packs = sorted({p for p in cfg["valutazioni_intermedie"] + cfg["valutazioni_finali"] if p in f1_dati.PACCHETTI_F1})
+            names = ["selezione.jsonl", "png/addestramento.tar"] + [f for p in packs for f in f1_dati.file_pacchetto(p)]
+            report["dati_f1"] = f1_dati.verifica_file(args.dati, names)
+            report["insiemi"] = verifica_file_insiemi(args.insiemi, PILOTA_VALUTAZIONE)
+            scenes, counts = f1_dati.scene_selezione(args.dati / "selezione.jsonl")
+            report["dati"] = {**counts, "tar": "png/addestramento.tar"}
+            pngs = dati.carica_png(args.dati / "png/addestramento.tar", scenes)
+        else:
+            report["insiemi"] = verifica_file_insiemi(args.insiemi)
+            scenes, counts = dati.scene_addestramento(args.insiemi / "coppie.jsonl")
+            report["dati"] = {**counts, "tar": "png/addestramento.tar"}
+            pngs = dati.carica_png(args.insiemi / "png/addestramento.tar", scenes)
         model, processor, report["modello"] = modello_reale(cfg, device)
         provenance.write_new_json(args.out / f"manifest-{job}.json", report)
         esito: dict = {"job_id": job}
         try:
             if not all(w["ok"] for w in report["pesi"]):
                 raise RuntimeError(f"pesi non verificati: {report['pesi']}")
+            valuta = None
+            if f1:
+                total = len(dati.lotti(dati.ordine(scenes, cfg["seme"], cfg["epoche"]), cfg["esempi_per_passo"]))
+                valuta = valutatore(model, processor, cfg, args.out, args.dati, args.insiemi, total, device, esito,
+                                    log=lambda s: print(s, flush=True))
             esito["addestramento"] = addestra(model, processor, scenes, pngs, cfg, args.out, device, riprendi=args.riprendi,
-                                              log=lambda s: print(s, flush=True))
-            if esito["addestramento"]["completo"] and cfg["valuta_sviluppo_alla_fine"]:
+                                              log=lambda s: print(s, flush=True), valuta=valuta)
+            if esito["addestramento"]["completo"] and not f1 and cfg["valuta_sviluppo_alla_fine"]:
                 for neutre in (False, True):  # prima le immagini reali, poi quelle bianche (T2), sugli stessi ID
                     rows, images, ident = pacchetto(args.insiemi, "sviluppo", neutre)
                     out = args.out / "predizioni" / f"sviluppo{'-neutre' if neutre else ''}-passo-{esito['addestramento']['passo_finale']:06d}.jsonl"
