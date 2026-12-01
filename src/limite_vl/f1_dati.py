@@ -22,21 +22,34 @@ from . import provenance
 
 CAMPI_SELEZIONE = ("scena", "record_id", "gruppo", "famiglia", "compito", "capacita", "indice", "domanda", "risposta",
                    "opzioni", "membro", "sha256", "dimensioni")
-PACCHETTI_F1 = ("f1-addestramento-campione", "f1-sviluppo-campione", "f1-sviluppo", "pilota-sviluppo-scambiate")
+# Formato 2 (mix della continuazione, scripts/f1_continuazione.py): scene di origini diverse; coppia e variante per le
+# coppie controfattuali, null per il mix F1 ampio.
+CAMPI_SELEZIONE_2 = ("scena", "origine", "coppia", "variante", "famiglia", "compito", "capacita", "domanda", "risposta",
+                     "opzioni", "membro", "sha256", "dimensioni")
+ORIGINI_COPPIE = ("pilota1-31880", "lettere-1")
+ORIGINI = ORIGINI_COPPIE + ("f1-proiettore-1",)
+PACCHETTI_F1 = ("f1-addestramento-campione", "f1-sviluppo-campione", "f1-sviluppo", "pilota-sviluppo-scambiate",
+                "lettere-sviluppo")
 PACCHETTI_PILOTA = ("pilota-sviluppo", "pilota-sviluppo-neutre")  # dagli insiemi del job 31880
 
 
 def scene_selezione(path: Path) -> tuple[list[dict], dict]:
-    """(scene di training nell'ordine del file, conteggi). Errore per campi mancanti o in più, scene ripetute, compiti
-    esclusi o sconosciuti, membro del tar diverso da <scena>.png."""
+    """(scene di training nell'ordine del file, conteggi), nel formato 1 (CAMPI_SELEZIONE, primo run F1) o 2
+    (CAMPI_SELEZIONE_2, mix della continuazione), lo stesso per tutte le righe. Errore per campi mancanti o in più,
+    scene ripetute, compiti esclusi o sconosciuti, membro del tar diverso da <scena>.png, origine sconosciuta, coppia e
+    variante incoerenti con l'origine."""
     scenes, problems = [], []
     seen: set[str] = set()
+    fields = None
     with open(path, encoding="utf-8") as fh:
         for n, line in enumerate(fh, 1):
             if not line.strip():
                 continue
             row = json.loads(line)
-            if tuple(sorted(row)) != tuple(sorted(CAMPI_SELEZIONE)):
+            keys = tuple(sorted(row))
+            if fields is None and keys in (tuple(sorted(CAMPI_SELEZIONE)), tuple(sorted(CAMPI_SELEZIONE_2))):
+                fields = keys
+            if keys != fields:
                 problems.append(f"riga {n}: campi {sorted(row)}")
                 continue
             if row["scena"] in seen:
@@ -46,14 +59,45 @@ def scene_selezione(path: Path) -> tuple[list[dict], dict]:
                 problems.append(f"riga {n}: compito {row['compito']}")
             if row["membro"] != f"{row['scena']}.png" or row["capacita"] != f1_mix.CAPACITA_DI.get(row["compito"]):
                 problems.append(f"riga {n}: membro o capacità incoerenti")
+            if "origine" in row:
+                pair = row["origine"] in ORIGINI_COPPIE
+                if row["origine"] not in ORIGINI or pair != (row["coppia"] is not None) \
+                        or (row["variante"] in ("a", "b")) != pair:
+                    problems.append(f"riga {n}: origine {row['origine']!r} con coppia {row['coppia']!r} e variante "
+                                    f"{row['variante']!r}")
             scenes.append(row)
     if problems:
         raise ValueError(f"{path}: {len(problems)} problemi, per esempio {problems[:3]}")
     counts = {"scene": len(scenes), "per_compito": dict(sorted(Counter(s["compito"] for s in scenes).items())),
               "per_capacita": dict(sorted(Counter(s["capacita"] for s in scenes).items())),
               "per_famiglia": dict(sorted(Counter(s["famiglia"] for s in scenes).items())),
-              "immagini_distinte": len({s["sha256"] for s in scenes}), "gruppi": len({s["gruppo"] for s in scenes})}
+              "immagini_distinte": len({s["sha256"] for s in scenes})}
+    if fields == tuple(sorted(CAMPI_SELEZIONE)):
+        counts["gruppi"] = len({s["gruppo"] for s in scenes})
+    else:
+        counts["formato"] = 2
+        counts["per_origine"] = dict(sorted(Counter(s["origine"] for s in scenes).items()))
+        counts["coppie"] = dict(sorted(Counter(s["origine"] for s in scenes if s["variante"] == "a").items()))
     return scenes, counts
+
+
+def flusso_sha256(scenes: list[dict], seme: int, epoche: int) -> str:
+    """sha256 del flusso delle scene del trainer (pilota1_dati.ordine), una scena per riga."""
+    from . import pilota1_dati
+
+    return pilota1_dati.sha256_bytes("\n".join(pilota1_dati.ordine(scenes, seme, epoche)).encode())
+
+
+def verifica_ordine(cartella: Path, scenes: list[dict], cfg: dict) -> dict:
+    """Il flusso che il trainer costruisce (seme ed epoche della config) uguale a quello registrato dalla preparazione
+    nel campo `ordine` di manifest.json: stessi minibatch nello stesso ordine in ogni run che usa la cartella."""
+    manifest = json.loads((cartella / "manifest.json").read_text(encoding="utf-8"))
+    rec = manifest.get("ordine") or {}
+    got = flusso_sha256(scenes, cfg["seme"], cfg["epoche"])
+    want = {"seme": cfg["seme"], "epoche": cfg["epoche"], "esempi_per_passo": cfg["esempi_per_passo"]}
+    if any(rec.get(k) != v for k, v in want.items()) or rec.get("sha256_flusso") != got:
+        raise ValueError(f"{cartella}: ordine registrato {rec} diverso da quello della config ({want}, sha256 {got[:16]})")
+    return {**rec, "verificato": True}
 
 
 def verifica_file(cartella: Path, nomi) -> dict:

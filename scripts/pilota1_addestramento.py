@@ -40,6 +40,20 @@ pilota; ordine, lotti, parametri addestrabili, congelamento e registri sono gli 
   un file già completo non si rifà, quindi una ripresa completa solo quelle mancanti. Le chiavi non si aprono: il
   punteggio si calcola dopo, con scripts/f1_punteggio.py.
 
+**Formato F1/2** (`limite-vl-f1/2`, continuazione del primo run F1): come F1, più due blocchi.
+- `ottimizzatore`: {"tipo": "adamw"} (AdamW su tutti i tensori addestrabili, lo stesso codice e lo stesso checkpoint
+  dei formati precedenti, che restano in AdamW) oppure {"tipo": "normuon", "normuon": {...}}: NorMuon
+  (limite_vl.optim.normuon, Algoritmo 1 del report di Violetto) sui tensori elencati per nome, che devono essere
+  matrici addestrabili, e AdamW con lr, betas, eps e weight decay della config sugli altri. Ogni tensore addestrabile
+  compare esattamente una volta; una LambdaLR per ottimizzatore con la stessa funzione; clipping globale su tutti i
+  tensori prima dei due passi; checkpoint e ripresa con lo stato di entrambi.
+- `inizializzazione`: sha256 di vl_adapter.safetensors dei pesi iniziali, passati con `--parti-da`. Il run parte da
+  quei pesi con ottimizzatore e schedule nuovi; una ripresa (`--riprendi`) parte invece dall'ultimo checkpoint del run,
+  con gli stati salvati. La selezione è nel formato 2 (limite_vl.f1_dati) e il flusso dei lotti deve essere quello
+  registrato dalla preparazione (`ordine` nel manifest dei dati).
+Per ogni passo passi.jsonl registra anche, per tensore, il learning rate del suo gruppo, ||ΔW||_F, ||W||_F prima del
+passo e il loro rapporto, e il tempo di clipping e ottimizzatore.
+
 Ogni job scrive manifest-<job>.json ed esito-<job>.json nella cartella del run. Solo in un job GPU; le funzioni si
 provano su CPU con modelli finti in tests/test_pilota1_addestramento.py e sui dati veri in scripts/pilota1_percorso_cpu.py.
 """
@@ -70,6 +84,7 @@ from limite_vl.processing import IGNORE, IMAGE_PAD_ID  # noqa: E402
 
 FORMATO_CONFIG = "pilota1-addestramento/1"
 FORMATO_F1 = "limite-vl-f1/1"
+FORMATO_F1_2 = "limite-vl-f1/2"
 CONFIG = {  # chiave -> tipo; tutte obbligatorie, nessuna in più
     "formato": str, "encoder": str, "seme": int, "epoche": int, "esempi_per_passo": int, "lr": float,
     "warmup_passi": int, "schedule": str, "betas": list, "eps": float, "weight_decay": float, "grad_clip": float,
@@ -77,7 +92,15 @@ CONFIG = {  # chiave -> tipo; tutte obbligatorie, nessuna in più
     "checkpoint_ogni_passi": int, "max_nuovi_token": int, "generazione_batch": int, "valuta_sviluppo_alla_fine": bool}
 CONFIG_F1 = {**{k: v for k, v in CONFIG.items() if k != "valuta_sviluppo_alla_fine"},
              "valuta_ai_passi": list, "valutazioni_intermedie": list, "valutazioni_finali": list}
-SCHEMI = {FORMATO_CONFIG: CONFIG, FORMATO_F1: CONFIG_F1}
+# limite-vl-f1/2: come F1, più l'ottimizzatore e i pesi iniziali. lr, betas, eps e weight_decay restano quelli di
+# AdamW, che nel ramo NorMuon ottimizza i tensori non elencati in ottimizzatore.normuon.tensori.
+CONFIG_F1_2 = {**CONFIG_F1, "ottimizzatore": dict, "inizializzazione": dict}
+SCHEMI = {FORMATO_CONFIG: CONFIG, FORMATO_F1: CONFIG_F1, FORMATO_F1_2: CONFIG_F1_2}
+FORMATI_F1 = (FORMATO_F1, FORMATO_F1_2)
+OTTIMIZZATORI = ("adamw", "normuon")
+CAMPI_NORMUON = {"tensori": list, "lr": float, "momentum": float, "beta2": float, "weight_decay": float, "reduce": str,
+                 "shape_lr_mult": bool}
+CAMPI_INIZIALIZZAZIONE = {"adapter_sha256": str, "origine": str}
 ENCODER = ("siglip2", "kanana-medium", "kanana-tiny")
 SCHEDULE = ("costante", "coseno")
 FILE_INSIEMI = ("coppie.jsonl", "png/addestramento.tar")
@@ -113,17 +136,44 @@ def valida_config(cfg: dict) -> dict:
               "projector_input_norm": cfg["projector_input_norm"] in PROJECTOR_NORMS,
               "betas": len(cfg["betas"]) == 2, "epoche": cfg["epoche"] >= 1, "esempi_per_passo": cfg["esempi_per_passo"] >= 1,
               "checkpoint_ogni_passi": cfg["checkpoint_ogni_passi"] >= 1, "lr": cfg["lr"] > 0}
-    if cfg["formato"] == FORMATO_F1:
+    if cfg["formato"] in FORMATI_F1:
         steps = cfg["valuta_ai_passi"]
         known = set(f1_dati.PACCHETTI_F1) | set(f1_dati.PACCHETTI_PILOTA)
         checks["valuta_ai_passi"] = (all(isinstance(x, int) and not isinstance(x, bool) and x > 0 for x in steps)
                                      and steps == sorted(set(steps)))
         for k in ("valutazioni_intermedie", "valutazioni_finali"):
             checks[k] = (all(x in known for x in cfg[k]) and len(set(cfg[k])) == len(cfg[k]))
+    if cfg["formato"] == FORMATO_F1_2:
+        checks.update(_controlli_ottimizzatore(cfg["ottimizzatore"]))
+        ini = cfg["inizializzazione"]
+        checks["inizializzazione"] = (set(ini) == set(CAMPI_INIZIALIZZAZIONE)
+                                      and all(isinstance(ini[k], t) for k, t in CAMPI_INIZIALIZZAZIONE.items())
+                                      and len(ini["adapter_sha256"]) == 64
+                                      and set(ini["adapter_sha256"]) <= set("0123456789abcdef"))
     bad = [k for k, ok in checks.items() if not ok]
     if bad:
         raise ValueError(f"config: valori non ammessi per {bad}")
     return cfg
+
+
+def _controlli_ottimizzatore(spec: dict) -> dict[str, bool]:
+    """Blocco `ottimizzatore` di limite-vl-f1/2: {"tipo": "adamw"} oppure {"tipo": "normuon", "normuon": {...}} con
+    tutte e sole le chiavi di CAMPI_NORMUON."""
+    tipo = spec.get("tipo")
+    out = {"ottimizzatore.tipo": tipo in OTTIMIZZATORI,
+           "ottimizzatore.chiavi": set(spec) == ({"tipo"} if tipo == "adamw" else {"tipo", "normuon"})}
+    if tipo == "normuon" and isinstance(spec.get("normuon"), dict):
+        nm = spec["normuon"]
+        typed = set(nm) == set(CAMPI_NORMUON) and all(
+            (isinstance(nm[k], (int, float)) and not isinstance(nm[k], bool)) if t is float else isinstance(nm[k], t)
+            for k, t in CAMPI_NORMUON.items())
+        out["ottimizzatore.normuon"] = typed and (
+            nm["lr"] > 0 and 0 <= nm["momentum"] < 1 and 0 <= nm["beta2"] < 1 and nm["weight_decay"] >= 0
+            and nm["reduce"] in ("auto", "cols", "rows") and len(nm["tensori"]) > 0
+            and len(set(nm["tensori"])) == len(nm["tensori"]) and all(isinstance(x, str) for x in nm["tensori"]))
+    elif tipo == "normuon":
+        out["ottimizzatore.normuon"] = False
+    return out
 
 
 def verifica_file_insiemi(insiemi: Path, nomi=FILE_INSIEMI) -> dict:
@@ -152,6 +202,119 @@ def lr_lambda(cfg: dict, total: int):
         return 0.5 * (1 + math.cos(math.pi * min(1.0, progress)))
 
     return f
+
+
+class OttimizzatoreComposto:
+    """Più ottimizzatori torch avanzati insieme a ogni passo (ramo NorMuon: NorMuon sulle matrici, AdamW sul resto).
+    state_dict e load_state_dict per nome: una ripresa recupera lo stato di tutti."""
+
+    def __init__(self, ottimizzatori: dict[str, torch.optim.Optimizer]):
+        self.ottimizzatori = dict(ottimizzatori)
+
+    @property
+    def param_groups(self) -> list[dict]:
+        return [g for o in self.ottimizzatori.values() for g in o.param_groups]
+
+    def step(self) -> None:
+        for o in self.ottimizzatori.values():
+            o.step()
+
+    def zero_grad(self, set_to_none: bool = True) -> None:
+        for o in self.ottimizzatori.values():
+            o.zero_grad(set_to_none=set_to_none)
+
+    def state_dict(self) -> dict:
+        return {"composto": {k: o.state_dict() for k, o in self.ottimizzatori.items()}}
+
+    def load_state_dict(self, state: dict) -> None:
+        parts = state.get("composto") if isinstance(state, dict) else None
+        if not isinstance(parts, dict) or set(parts) != set(self.ottimizzatori):
+            raise ValueError(f"stato dell'ottimizzatore con parti {sorted(parts or [])}, attese {sorted(self.ottimizzatori)}")
+        for k, o in self.ottimizzatori.items():
+            o.load_state_dict(parts[k])
+
+
+class ScheduleComposto:
+    """Una LambdaLR per ottimizzatore, con la stessa funzione: stessa forma della schedule per tutti i gruppi."""
+
+    def __init__(self, schedule: dict[str, torch.optim.lr_scheduler.LambdaLR]):
+        self.schedule = dict(schedule)
+
+    def step(self) -> None:
+        for s in self.schedule.values():
+            s.step()
+
+    def state_dict(self) -> dict:
+        return {"composto": {k: s.state_dict() for k, s in self.schedule.items()}}
+
+    def load_state_dict(self, state: dict) -> None:
+        parts = state.get("composto") if isinstance(state, dict) else None
+        if not isinstance(parts, dict) or set(parts) != set(self.schedule):
+            raise ValueError(f"stato della schedule con parti {sorted(parts or [])}, attese {sorted(self.schedule)}")
+        for k, s in self.schedule.items():
+            s.load_state_dict(parts[k])
+
+
+def gruppi_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Parameter]]) -> dict[str, str]:
+    """nome del tensore -> ottimizzatore ("adamw" o "normuon"). Senza blocco `ottimizzatore` (formati precedenti) tutto
+    in AdamW. Ogni tensore addestrabile compare esattamente una volta; i tensori di NorMuon devono essere matrici
+    addestrabili e presenti per nome."""
+    spec = cfg.get("ottimizzatore", {"tipo": "adamw"})
+    names = [n for n, _ in trainable]
+    if len(set(names)) != len(names):
+        raise RuntimeError(f"tensori addestrabili con nomi ripetuti: {names}")
+    if spec["tipo"] == "adamw":
+        return {n: "adamw" for n in names}
+    muon = spec["normuon"]["tensori"]
+    shapes = {n: tuple(p.shape) for n, p in trainable}
+    unknown = sorted(set(muon) - set(names))
+    not_2d = sorted(n for n in muon if n in shapes and len(shapes[n]) != 2)
+    if unknown or not_2d or len(set(muon)) != len(muon):
+        raise RuntimeError(f"tensori di NorMuon non validi: sconosciuti {unknown}, non 2D {not_2d}, elenco {muon}")
+    out = {n: ("normuon" if n in set(muon) else "adamw") for n in names}
+    if sorted(out) != sorted(names) or sum(v == "normuon" for v in out.values()) != len(muon):
+        raise RuntimeError("assegnazione dei tensori agli ottimizzatori incoerente")
+    return out
+
+
+def costruisci_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Parameter]], total: int, device):
+    """(ottimizzatore, schedule, assegnazione). Solo AdamW: torch.optim.AdamW e LambdaLR come nei run precedenti, con lo
+    stesso formato del checkpoint. Con NorMuon: NorMuon sulle matrici elencate, AdamW (stessi lr, betas, eps, weight
+    decay e fused del ramo AdamW) sugli altri tensori, una LambdaLR per ottimizzatore con la stessa funzione."""
+    groups = gruppi_ottimizzatore(cfg, trainable)
+    fused = torch.device(device).type == "cuda"
+    adam_kw = dict(lr=cfg["lr"], betas=tuple(cfg["betas"]), eps=cfg["eps"], weight_decay=cfg["weight_decay"], fused=fused)
+    lam = lr_lambda(cfg, total)
+    if all(v == "adamw" for v in groups.values()):
+        opt = torch.optim.AdamW([p for _, p in trainable], **adam_kw)
+        return opt, torch.optim.lr_scheduler.LambdaLR(opt, lam), groups
+    from limite_vl.optim.normuon import NorMuon
+
+    nm = cfg["ottimizzatore"]["normuon"]
+    by_name = dict(trainable)
+    muon = NorMuon([by_name[n] for n in nm["tensori"]], lr=nm["lr"], momentum=nm["momentum"], beta2=nm["beta2"],
+                   weight_decay=nm["weight_decay"], reduce=nm["reduce"], shape_lr_mult=nm["shape_lr_mult"])
+    adam = torch.optim.AdamW([p for n, p in trainable if groups[n] == "adamw"], **adam_kw)
+    opt = OttimizzatoreComposto({"normuon": muon, "adamw": adam})
+    sched = ScheduleComposto({k: torch.optim.lr_scheduler.LambdaLR(o, lam) for k, o in opt.ottimizzatori.items()})
+    return opt, sched, groups
+
+
+def lr_per_tensore(opt, trainable: list[tuple[str, torch.nn.Parameter]]) -> dict[str, float]:
+    """Learning rate del gruppo che contiene ciascun tensore, al passo corrente (dopo la schedule)."""
+    by_id = {id(p): g["lr"] for g in opt.param_groups for p in g["params"]}
+    return {n: float(by_id[id(p)]) for n, p in trainable}
+
+
+def descrivi_gruppi(opt, trainable: list[tuple[str, torch.nn.Parameter]], groups: dict[str, str]) -> list[dict]:
+    """Gruppi effettivi: ottimizzatore, nome, forma, numero di elementi e iperparametri del gruppo di ogni tensore."""
+    by_id = {}
+    for g in opt.param_groups:
+        hyper = {k: (list(v) if isinstance(v, tuple) else v) for k, v in g.items() if k != "params"}
+        for p in g["params"]:
+            by_id[id(p)] = hyper
+    return [{"tensore": n, "ottimizzatore": groups[n], "forma": list(p.shape), "elementi": p.numel(),
+             "dtype": str(p.dtype), "iperparametri": by_id[id(p)]} for n, p in trainable]
 
 
 def collate(examples: list) -> dict:
@@ -288,11 +451,9 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     if {n for n, _ in trainable} != expected:
         raise RuntimeError(f"parametri addestrabili {sorted(n for n, _ in trainable)}, attesi {sorted(expected)}")
     params = [p for _, p in trainable]
-    opt = torch.optim.AdamW(params, lr=cfg["lr"], betas=tuple(cfg["betas"]), eps=cfg["eps"],
-                            weight_decay=cfg["weight_decay"], fused=torch.device(device).type == "cuda")
     batches = dati.lotti(dati.ordine(scenes, cfg["seme"], cfg["epoche"]), cfg["esempi_per_passo"])
     total = len(batches)
-    sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda(cfg, total))
+    opt, sched, groups = costruisci_ottimizzatore(cfg, trainable, total, device)
     by_name = {s["scena"]: s for s in scenes}
     start = 0
     last = ultimo_checkpoint(run)
@@ -328,9 +489,13 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
         model.train()
         model.vision.eval()
 
+    adapter_start = impronta_sintetica({n: hashlib.sha256(p.detach().to("cpu").contiguous().reshape(-1).view(torch.uint8)
+                                                          .numpy().tobytes()).hexdigest() for n, p in trainable})
+    gruppi = descrivi_gruppi(opt, trainable, groups)
     with open(tentativi_path, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"tentativo": attempt, "evento": "inizio", "ora": ora(), "id": tentativo_id,
-                             "passo_iniziale": start, "passo_finale_previsto": end, "allineamento": aligned}) + "\n")
+                             "passo_iniziale": start, "passo_finale_previsto": end, "allineamento": aligned,
+                             "impronta_addestrabili_iniziale": adapter_start, "gruppi": gruppi}) + "\n")
     if valuta is not None and start and (start in eval_steps or start == total):
         evaluate(start)  # ripresa da un checkpoint di valutazione: completa le predizioni mancanti
     t_run = time.time()
@@ -350,11 +515,24 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
                 raise FloatingPointError(f"passo {step}: loss non finita")
             loss.backward()
             tensor_norms = {n: float(p.grad.norm()) if p.grad is not None else None for n, p in trainable}
+            if torch.device(device).type == "cuda":
+                torch.cuda.synchronize(device)
+            t_opt = time.time()
             norm = torch.nn.utils.clip_grad_norm_(params, cfg["grad_clip"])
             if not torch.isfinite(norm):
                 raise FloatingPointError(f"passo {step}: gradiente non finito")
-            lr = opt.param_groups[0]["lr"]
+            lrs = lr_per_tensore(opt, trainable)
+            lr = next(lrs[n] for n, _ in trainable if groups[n] == "adamw") if "adamw" in groups.values() else None
+            before = [p.detach().clone() for _, p in trainable]
             opt.step()
+            if torch.device(device).type == "cuda":
+                torch.cuda.synchronize(device)
+            opt_seconds = time.time() - t_opt
+            with torch.no_grad():
+                upd_w = torch.stack([torch.linalg.vector_norm((p.detach() - b).float()) for (_, p), b in zip(trainable, before)]
+                                    + [torch.linalg.vector_norm(b.float()) for b in before]).tolist()
+            del before
+            k = len(trainable)
             sched.step()
             opt.zero_grad(set_to_none=True)
             cons.writelines(f"{step}\t{n}\n" for n in names)
@@ -362,7 +540,12 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
             if torch.device(device).type == "cuda":
                 torch.cuda.synchronize(device)
             rec = {"passo": step, "tentativo": attempt, "ora": ora(), "esempi": len(names), "loss": float(loss.detach()),
-                   "lr": lr, "norma_gradiente": float(norm), "norme_gradiente_tensori": tensor_norms,
+                   "lr": lr, "lr_tensori": lrs, "norma_gradiente": float(norm), "norme_gradiente_tensori": tensor_norms,
+                   "norma_aggiornamento_tensori": {n: upd_w[i] for i, (n, _) in enumerate(trainable)},
+                   "norma_pesi_prima_tensori": {n: upd_w[k + i] for i, (n, _) in enumerate(trainable)},
+                   "aggiornamento_relativo_tensori": {n: (upd_w[i] / upd_w[k + i] if upd_w[k + i] else None)
+                                                      for i, (n, _) in enumerate(trainable)},
+                   "secondi_ottimizzatore": round(opt_seconds, 4),
                    "token_con_label": int((batch["labels"] != IGNORE).sum()),
                    "token_immagine": int((batch["input_ids"] == IMAGE_PAD_ID).sum()),
                    "token_totali": int(batch["input_ids"].numel()), "secondi": round(time.time() - t0, 3),
@@ -380,7 +563,9 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
                 if valuta is not None and (step + 1 in eval_steps or step + 1 == total):
                     evaluate(step + 1)
             if step % 50 == 0 or step + 1 == end:
-                log(f"passo {step + 1}/{total}: loss {rec['loss']:.4f}, lr {lr:.3g}, norma {rec['norma_gradiente']:.3g}, "
+                lr_txt = ", ".join(f"{o} {max(v for n, v in lrs.items() if groups[n] == o):.3g}"
+                                   for o in sorted(set(groups.values())))
+                log(f"passo {step + 1}/{total}: loss {rec['loss']:.4f}, lr {lr_txt}, norma {rec['norma_gradiente']:.3g}, "
                     f"{rec['secondi']} s")
     if end < total and end > start and end % cfg["checkpoint_ogni_passi"] and end not in eval_steps:
         salva_checkpoint(run, model, opt, sched, end)
@@ -395,13 +580,16 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
            "tensori_congelati": {k: len(v) for k, v in frozen_before.items()},
            "impronta_congelati": {k: {"prima": impronta_sintetica(frozen_before[k]), "dopo": impronta_sintetica(frozen_after[k])}
                                   for k in frozen_modules},
-           "parametri_addestrabili": sum(p.numel() for p in params)}
+           "parametri_addestrabili": sum(p.numel() for p in params),
+           "impronta_addestrabili_iniziale": adapter_start, "gruppi": gruppi,
+           "sha256_flusso_completo": dati.sha256_bytes("\n".join(s for b in batches for s in b).encode())}
     if end == total:
         out["consumati"] = dati.verifica_consumati(consumed, scenes, cfg["epoche"])
     else:
         expected_prefix = [s for b in batches[:end] for s in b]
         out["consumati"] = {"consumate": len(consumed), "uguali_ai_lotti": consumed == expected_prefix,
                             "fuori_addestramento": sorted(set(consumed) - set(by_name))[:10],
+                            "sha256_sequenza": dati.sha256_bytes("\n".join(consumed).encode()),
                             "ok": consumed == expected_prefix and set(consumed) <= set(by_name)}
     steps = dati.leggi_jsonl(run / "passi.jsonl")
     out["passi_registrati"] = {"passi": len(steps), "in_ordine_una_volta": [r["passo"] for r in steps] == list(range(end)),
@@ -571,6 +759,37 @@ def pesi(cfg: dict) -> list[dict]:
     return out
 
 
+def impronta_file_adapter(path: Path) -> str:
+    """impronta_sintetica dei tensori di vl_adapter.safetensors, calcolata come impronta_addestrabili_iniziale di
+    addestra (sha256 dei byte di ogni tensore, per nome): all'avvio di un run nuovo le due devono coincidere."""
+    from safetensors.torch import load_file
+
+    return impronta_sintetica({k: hashlib.sha256(v.contiguous().reshape(-1).view(torch.uint8).numpy().tobytes()).hexdigest()
+                               for k, v in load_file(str(path)).items()})
+
+
+def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int | None = None) -> dict:
+    """Pesi iniziali di limite-vl-f1/2: sha256 di vl_adapter.safetensors uguale a inizializzazione.adapter_sha256,
+    vl_config.json con norm del proiettore, precisione dell'encoder e larghezza nascosta (default: quella di VLConfig,
+    2560) compatibili con la config."""
+    from limite_vl.modeling import ADAPTER_CONFIG, ADAPTER_WEIGHTS, VLConfig
+
+    if projector_hidden is None:
+        projector_hidden = VLConfig.projector_hidden
+
+    path = cartella / ADAPTER_WEIGHTS
+    digest = provenance.sha256_file(path)
+    if digest != cfg["inizializzazione"]["adapter_sha256"]:
+        raise ValueError(f"{path}: sha256 {digest[:16]} diverso da inizializzazione.adapter_sha256")
+    vl = json.loads((cartella / ADAPTER_CONFIG).read_text(encoding="utf-8"))
+    want = {"projector_input_norm": cfg["projector_input_norm"], "vision_precision": cfg["vision_precision"],
+            "projector_hidden": projector_hidden}
+    if any(vl.get(k) != v for k, v in want.items()):
+        raise ValueError(f"{cartella / ADAPTER_CONFIG}: {({k: vl.get(k) for k in want})} invece di {want}")
+    return {"cartella": str(cartella), "adapter_sha256": digest, "origine": cfg["inizializzazione"]["origine"],
+            "vl_config": vl, "impronta_tensori": impronta_file_adapter(path)}
+
+
 def identita(args, cfg: dict | None) -> dict:
     import transformers
 
@@ -590,6 +809,8 @@ def main() -> int:
     a.add_argument("--dati", type=Path, help="formato F1: cartella di scripts/f1_mix.py prepara")
     a.add_argument("--out", type=Path, required=True, help="cartella del run (nuova, o esistente con --riprendi)")
     a.add_argument("--riprendi", action="store_true")
+    a.add_argument("--parti-da", type=Path, help="limite-vl-f1/2: checkpoint con i pesi iniziali (vl_adapter.safetensors "
+                                                 "con lo sha256 di inizializzazione.adapter_sha256); stati nuovi")
     p = sub.add_parser("predici")
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--checkpoint", help="nome della cartella in checkpoint/ (default: l'ultimo)")
@@ -620,10 +841,14 @@ def main() -> int:
         else:
             provenance.write_new_json(args.out / "config.json", cfg)
         report = identita(args, cfg)
-        f1 = cfg["formato"] == FORMATO_F1
+        f1 = cfg["formato"] in FORMATI_F1
         if f1 != bool(args.dati):
             sys.exit("--dati serve con il formato F1 e solo con quello")
+        if ("inizializzazione" in cfg) != bool(args.parti_da):
+            sys.exit("--parti-da serve con inizializzazione nella config (limite-vl-f1/2) e solo con quella")
         report["pesi"] = pesi(cfg)
+        if args.parti_da:
+            report["inizializzazione"] = verifica_inizializzazione(cfg, args.parti_da)
         if f1:
             packs = sorted({p for p in cfg["valutazioni_intermedie"] + cfg["valutazioni_finali"] if p in f1_dati.PACCHETTI_F1})
             names = ["selezione.jsonl", "png/addestramento.tar"] + [f for p in packs for f in f1_dati.file_pacchetto(p)]
@@ -631,13 +856,15 @@ def main() -> int:
             report["insiemi"] = verifica_file_insiemi(args.insiemi, PILOTA_VALUTAZIONE)
             scenes, counts = f1_dati.scene_selezione(args.dati / "selezione.jsonl")
             report["dati"] = {**counts, "tar": "png/addestramento.tar"}
+            if cfg["formato"] == FORMATO_F1_2:
+                report["ordine"] = f1_dati.verifica_ordine(args.dati, scenes, cfg)
             pngs = dati.carica_png(args.dati / "png/addestramento.tar", scenes)
         else:
             report["insiemi"] = verifica_file_insiemi(args.insiemi)
             scenes, counts = dati.scene_addestramento(args.insiemi / "coppie.jsonl")
             report["dati"] = {**counts, "tar": "png/addestramento.tar"}
             pngs = dati.carica_png(args.insiemi / "png/addestramento.tar", scenes)
-        model, processor, report["modello"] = modello_reale(cfg, device)
+        model, processor, report["modello"] = modello_reale(cfg, device, adapter=args.parti_da)
         provenance.write_new_json(args.out / f"manifest-{job}.json", report)
         esito: dict = {"job_id": job}
         try:
@@ -650,6 +877,10 @@ def main() -> int:
                                     log=lambda s: print(s, flush=True))
             esito["addestramento"] = addestra(model, processor, scenes, pngs, cfg, args.out, device, riprendi=args.riprendi,
                                               log=lambda s: print(s, flush=True), valuta=valuta)
+            if args.parti_da and esito["addestramento"]["passo_iniziale"] == 0:
+                same = esito["addestramento"]["impronta_addestrabili_iniziale"] == report["inizializzazione"]["impronta_tensori"]
+                esito["addestramento"]["inizializzazione_verificata"] = same
+                esito["addestramento"]["ok"] = esito["addestramento"]["ok"] and same
             if esito["addestramento"]["completo"] and not f1 and cfg["valuta_sviluppo_alla_fine"]:
                 for neutre in (False, True):  # prima le immagini reali, poi quelle bianche (T2), sugli stessi ID
                     rows, images, ident = pacchetto(args.insiemi, "sviluppo", neutre)
