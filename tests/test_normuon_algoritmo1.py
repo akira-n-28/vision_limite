@@ -10,9 +10,11 @@ Controlli:
    componente di rango 2) e diversi a ogni passo, su forme con lo stesso orientamento di fc1 e fc2 ridotte di 16 volte
    ([160, 288], [80, 160]), su una matrice alta e una quadrata (gli altri rami delle righe 6-9 e 13), con W_v ("cols") e
    col weight decay cauto (lambda = 1,2 e una colonna di gradiente nulla). Per ogni passo:
-   - a ingressi uguali, stadio per stadio: momento, G~, Polar Express contro l'emulazione bf16 e contro float64, asse,
-     secondo momento, direzione, ||Delta|| = ||U||, aggiornamento dei pesi; il primo stadio oltre la tolleranza dice dove
-     nasce uno scarto;
+   - a ingressi uguali, stadio per stadio: momento, G~, Polar Express iterazione per iterazione contro l'emulazione bf16
+     (codice del modulo, ingresso identico) e per intero contro float64, asse, secondo momento, direzione,
+     ||Delta|| = ||U||, aggiornamento dei pesi; il primo stadio oltre la tolleranza dice dove nasce uno scarto. Il
+     confronto per intero con l'emulazione bf16 è descrittivo (soglia originale superata e diagnosticata, vedi
+     normuon_riferimento.TOLLERANZE), con la dispersione fra due emulazioni valide accanto;
    - in traiettoria libera: un riferimento in float64 con il proprio stato, dagli stessi pesi e gradienti.
 3. **Asse sulle forme reali** [2560, 4608] e [1280, 2560], con un'ortogonalizzazione sostitutiva economica (l'asse non
    dipende da Polar Express): statistica per colonna, 4.608 e 2.560 valori.
@@ -116,8 +118,21 @@ def scenario(nome: str, forma, lam: float, regola: str, colonna_nulla: bool, sem
     out = {"nome": nome, "forma": list(forma), "lambda": lam, "regola": regola, "colonna_nulla": colonna_nulla,
            "passi": passi, "primo_scarto_a_ingressi_uguali": rif.primo_scarto(esiti),
            "massimi": {k: max(r[k] for r in passi) for k in (
-               "momento_B", "nesterov_G_tilde", "ortogonalizzazione_contro_bf16_emulata", "ortogonalizzazione_contro_fp64",
+               "momento_B", "nesterov_G_tilde", "prodotti_errore_max", "ortogonalizzazione_contro_fp64",
                "secondo_momento_nu", "direzione_delta", "norma_delta_contro_norma_U")},
+           "descrittivi": {
+               "ortogonalizzazione_contro_bf16_emulata_max": max(r["ortogonalizzazione_contro_bf16_emulata"] for r in passi),
+               "passi_oltre_la_soglia_originale_bf16_emulata": sum(
+                   r["ortogonalizzazione_contro_bf16_emulata"] > rif.TOLLERANZE["bf16_emulata"] for r in passi),
+               "dispersione_fra_emulazioni_fp32_fp64_max": max(r["dispersione_fra_emulazioni_fp32_fp64"] for r in passi),
+               "per_iterazione_max_contro_accumulo_fp32": max(r["per_iterazione_max_contro_accumulo_fp32"] for r in passi),
+               "per_iterazione_max_contro_accumulo_fp64": max(r["per_iterazione_max_contro_accumulo_fp64"] for r in passi),
+               "per_iterazione_identiche_fp32": sum(r["per_iterazione_identiche_fp32"] for r in passi),
+               "elementi_diversi_nelle_operazioni_elementari": sum(
+                   v["elementi_diversi"] for r in passi for v in r["ortogonalizzazione_per_operazione"]["operazioni"].values()
+                   if v["tipo"] == "elemento"),
+               "emulazione_contro_fp64_max": max(r["emulazione_contro_fp64"] for r in passi),
+               "coseno_U_fp64_min": min(r["coseno_U_fp64"] for r in passi)},
            "massimi_traiettoria": {k: max(r["traiettoria"][k] for r in passi) for k in passi[0]["traiettoria"]}}
     ok_stadi = all(all(e.values()) for e in esiti)
     ok_tr = all(all(r["esiti_traiettoria"].values()) for r in passi)
@@ -126,6 +141,13 @@ def scenario(nome: str, forma, lam: float, regola: str, colonna_nulla: bool, sem
           + ", ".join(f"{k} {v:.1e}" for k, v in out["massimi"].items()))
     check(f"{nome}: traiettoria libera entro tolleranza", ok_tr,
           ", ".join(f"{k} {v:.1e}" for k, v in out["massimi_traiettoria"].items()))
+    d = out["descrittivi"]
+    print(f"info {nome}: finale contro emulazione bf16 {d['ortogonalizzazione_contro_bf16_emulata_max']:.1e} "
+          f"({d['passi_oltre_la_soglia_originale_bf16_emulata']} passi oltre la soglia originale "
+          f"{rif.TOLLERANZE['bf16_emulata']}), dispersione fra due emulazioni {d['dispersione_fra_emulazioni_fp32_fp64_max']:.1e}, "
+          f"emulazione contro fp64 {d['emulazione_contro_fp64_max']:.1e}, coseno U/fp64 minimo {d['coseno_U_fp64_min']:.5f}; "
+          f"per iterazione contro accumulo fp32 {d['per_iterazione_max_contro_accumulo_fp32']:.1e} "
+          f"(identiche {d['per_iterazione_identiche_fp32']}/{5 * PASSI}), contro fp64 {d['per_iterazione_max_contro_accumulo_fp64']:.1e}")
     if colonna_nulla:
         check(f"{nome}: weight decay cauto stretto, la colonna con Delta = 0 non decade",
               torch.equal(p.detach()[:, 0], W0[:, 0]) and lam > 0)
@@ -183,6 +205,29 @@ def sensibilita() -> dict:
     out["quattro_iterazioni_invece_di_cinque"] = rif.errore_relativo(x, U)
     for k in ("asse_sbagliato", "senza_riscalamento_rho", "nesterov_mu_scambiato"):
         check(f"sensibilità: {k} → scarto {out[k]:.2e}, oltre 100 volte la tolleranza fp32", out[k] > 100 * rif.TOLLERANZE["fp32"])
+
+    class ModuloFinto:
+        """Stessa interfaccia del modulo (POLAR_EXPRESS_COEFFS letto a ogni chiamata), con una variante dell'algoritmo."""
+
+        def __init__(self, coeff, dtype):
+            self.POLAR_EXPRESS_COEFFS, self.dtype = tuple(coeff), dtype
+
+        def polar_express(self, g):
+            x = g.to(self.dtype)
+            x = x / (1.02 * x.norm() + 1e-6)
+            for a, b, c in self.POLAR_EXPRESS_COEFFS:
+                A = x @ x.mT if x.shape[0] <= x.shape[1] else x.mT @ x
+                x = a * x + ((b * A + c * (A @ A)) @ x if x.shape[0] <= x.shape[1] else x @ (b * A + c * (A @ A)))
+            return x.float()
+
+    alterati = [list(c) for c in rif.COEFFICIENTI]
+    alterati[1][0] *= 1.001
+    for nome, finto in (("iterazioni in fp32 invece che in bf16", ModuloFinto(rif.COEFFICIENTI, torch.float32)),
+                        ("a_2 alterato dello 0,1%", ModuloFinto([tuple(c) for c in alterati], torch.bfloat16))):
+        r = rif.confronto_per_operazione(finto, Gt.float())
+        out[f"per_operazione: {nome}"] = {"ok": r["ok"], "replica_uguale": r["replica_uguale_al_modulo"]}
+        check(f"sensibilità del confronto per operazione: {nome} → non superato (replica uguale al modulo "
+              f"{sum(r['replica_uguale_al_modulo'])}/{len(r['replica_uguale_al_modulo'])})", not r["ok"])
     print(f"info sensibilità: quattro iterazioni invece di cinque → scarto {out['quattro_iterazioni_invece_di_cinque']:.2e} "
           f"(tolleranza bf16 contro fp64 {rif.TOLLERANZE['bf16_contro_fp64']})")
     return out

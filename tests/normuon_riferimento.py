@@ -47,7 +47,25 @@ TOLLERANZE = {
     # Polar Express dell'implementazione contro l'emulazione bf16 con gli stessi arrotondamenti: differiscono solo per
     # l'ordine di accumulo dei prodotti, che sposta di 1 ulp bf16 (2^-7 relativo) una piccola frazione di elementi e si
     # propaga nelle 5 iterazioni.
+    # SUPERATA alla prima esecuzione (Mac, 2026-12-01: massimo 1,5e-2) e diagnosticata: a ingresso identico ogni
+    # operazione coincide bit per bit salvo rari scarti di 1 ulp nei prodotti, che le 5 iterazioni bf16 amplificano fino
+    # a 1e-2; due emulazioni legittime che differiscono solo per l'accumulo (float32 o float64) distano fino a 1,07e-2,
+    # e l'errore contro float64 è lo stesso per implementazione ed emulazione. La soglia stava sotto la dispersione fra
+    # due calcoli bf16 validi: il confronto finale con l'emulazione resta come misura descrittiva, non come controllo.
     "bf16_emulata": 1e-2,
+    # Introdotta dopo quella diagnosi: ogni iterazione del modulo contro la stessa iterazione emulata (accumulo float64)
+    # dalla sua uscita precedente. SUPERATA una volta (matrice alta, passo 3: 1,3e-3) e diagnosticata: l'emulazione con
+    # accumulo float32, cioè la semantica del report, ha in quel punto la stessa distanza dall'emulazione float64, e le
+    # iterazioni del modulo coincidono spesso bit per bit con quella float32 (massimo 8,6e-4). Dentro un'iterazione la
+    # cancellazione fra aX, bAX e cA^2X (coefficienti fino a 22) amplifica anche le differenze d'ordine dell'accumulo
+    # fp32: il confronto per iterazione resta descrittivo.
+    "bf16_per_iterazione": 1e-3,
+    # Controllo strutturale adottato dopo le due diagnosi, con criteri da principi primi: ogni operazione di
+    # un'iterazione, a ingressi identici, contro la stessa operazione emulata. Multipli, somme e divisione: identici bit
+    # per bit (stessa aritmetica fp32 poi bf16); norma: entro 1 ulp bf16 (cambia solo l'ordine della riduzione); prodotti
+    # di matrici: entro questa soglia in Frobenius (solo ordine di accumulo; un accumulo in bf16 su migliaia di termini
+    # darebbe 1e-2 o più). La replica dell'iterazione è legata al modulo dall'uguaglianza esatta delle iterate.
+    "bf16_prodotto": 1e-3,
     # Polar Express dell'implementazione (bf16) contro la stessa ricorsione in float64: arrotondamento unitario bf16
     # 2^-8 = 3,9e-3 per operazione, propagato in 5 iterazioni e amplificato sulle direzioni con valori singolari piccoli.
     "bf16_contro_fp64": 5e-2,
@@ -100,14 +118,135 @@ def _bf16(t: torch.Tensor) -> torch.Tensor:
     return t.to(torch.bfloat16).to(torch.float64)
 
 
-def polar_express_bf16_emulata(G_tilde: torch.Tensor) -> torch.Tensor:
+def _prodotto(accumulo: torch.dtype):
+    return lambda p, q: _bf16((p.to(accumulo) @ q.to(accumulo)).double())
+
+
+def _iterazione_emulata(x: torch.Tensor, coeff: tuple[float, float, float], accumulo: torch.dtype) -> torch.Tensor:
+    """Una iterazione delle righe 6-9 su x (float64 con valori bf16): ogni prodotto accumulato nel tipo `accumulo` e
+    arrotondato a bf16, ogni multiplo e ogni somma arrotondati a bf16, nell'ordine dell'espressione."""
+    a, b, c = coeff
+    mm = _prodotto(accumulo)
+    m, n = x.shape
+    if m > n:
+        A = mm(x.mT, x)
+        P = _bf16(_bf16(b * A) + _bf16(c * mm(A, A)))
+        return _bf16(_bf16(a * x) + mm(x, P))
+    A = mm(x, x.mT)
+    P = _bf16(_bf16(b * A) + _bf16(c * mm(A, A)))
+    return _bf16(_bf16(a * x) + mm(P, x))
+
+
+def polar_express_bf16_emulata(G_tilde: torch.Tensor, accumulo: torch.dtype = torch.float64) -> torch.Tensor:
     """Righe 3-12 con un arrotondamento a bf16 dopo ogni operazione dell'espressione (prodotti, multipli, somme, norma,
-    divisione), e ogni prodotto calcolato in float64 prima di arrotondarlo: "bf16, fp32 accumulation" a meno
-    dell'ordine di accumulo."""
+    divisione), e ogni prodotto accumulato in `accumulo` prima di arrotondarlo: "bf16, fp32 accumulation" a meno
+    dell'ordine di accumulo. Due accumuli diversi danno due calcoli bf16 ugualmente validi."""
     x = _bf16(G_tilde.double())                                    # riga 3
     norma = _bf16(torch.linalg.vector_norm(x))
     x = _bf16(x / _bf16(_bf16(1.02 * norma) + 1e-6))               # riga 4
-    return _iterazioni(x, _bf16)
+    for coeff in COEFFICIENTI:
+        x = _iterazione_emulata(x, coeff, accumulo)
+    return x
+
+
+def iterate_del_modulo(modulo, G_tilde: torch.Tensor) -> list[torch.Tensor]:
+    """X_0, ..., X_5 calcolati dal codice di `modulo.polar_express`, troncando per un momento la lista dei coefficienti
+    del modulo ai primi k (la funzione la legge a ogni chiamata)."""
+    originali, pe = modulo.POLAR_EXPRESS_COEFFS, modulo.polar_express
+    try:
+        out = []
+        for k in range(len(originali) + 1):
+            modulo.POLAR_EXPRESS_COEFFS = tuple(originali[:k])
+            out.append(pe(G_tilde).double())
+    finally:
+        modulo.POLAR_EXPRESS_COEFFS = originali
+    return out
+
+
+def confronto_per_iterazione(modulo, G_tilde: torch.Tensor) -> dict:
+    """Descrittivo. Ogni iterazione del modulo contro la stessa iterazione emulata dalla sua uscita precedente (ingresso
+    identico), con accumulo float32 (la semantica del report) e float64: errori relativi in Frobenius e iterazioni
+    identiche bit per bit."""
+    xs = iterate_del_modulo(modulo, G_tilde)
+    righe = []
+    for k in range(1, len(xs)):
+        e32 = _iterazione_emulata(xs[k - 1], COEFFICIENTI[k - 1], torch.float32)
+        e64 = _iterazione_emulata(xs[k - 1], COEFFICIENTI[k - 1], torch.float64)
+        righe.append({"iterazione": k, "contro_accumulo_fp32": errore_relativo(xs[k], e32),
+                      "contro_accumulo_fp64": errore_relativo(xs[k], e64), "identica_fp32": bool(torch.equal(xs[k], e32))})
+    return {"iterazioni": righe, "max_contro_accumulo_fp32": max(r["contro_accumulo_fp32"] for r in righe),
+            "max_contro_accumulo_fp64": max(r["contro_accumulo_fp64"] for r in righe),
+            "identiche_fp32": sum(r["identica_fp32"] for r in righe), "iterazioni_totali": len(righe)}
+
+
+def _ulp_max(x: torch.Tensor, e: torch.Tensor) -> float:
+    """Scarto massimo in ulp bf16 (2^-7 del valore atteso) fra due tensori di valori bf16."""
+    x, e = x.double(), e.double()
+    return float(((x - e).abs() / (e.abs() * 2.0 ** -7)).masked_fill(e == 0, 0.0).max()) if x.numel() else 0.0
+
+
+def _el(f, *xs):
+    """Operazione elemento per elemento come la fa torch su tensori bf16: operandi e scalari in fp32, risultato
+    arrotondato a bf16 (restituito in float64)."""
+    return _bf16(f(*[x.to(torch.float32) for x in xs]).double())
+
+
+def _mm(p: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
+    """Prodotto con accumulo ampio (float64, niente TF32 sulla GPU), risultato arrotondato a bf16."""
+    return _bf16(p.double() @ q.double())
+
+
+def confronto_per_operazione(modulo, G_tilde: torch.Tensor) -> dict:
+    """Controllo strutturale di Polar Express del modulo. Le iterate X_0..X_5 vengono dal codice del modulo
+    (iterate_del_modulo). Una replica in bf16 delle righe 3-12 esegue ogni iterazione dall'iterata precedente del modulo
+    e deve dare la stessa iterata bit per bit (così la replica è il codice del modulo); poi ogni operazione della replica
+    si confronta con la stessa operazione emulata sui suoi stessi ingressi."""
+    xs = iterate_del_modulo(modulo, G_tilde)
+    ops: dict[str, list[dict]] = {}
+
+    def registra(nome, x, e, tipo):
+        ops.setdefault(nome, []).append({"tipo": tipo, "errore": errore_relativo(x, e) if float(e.double().norm()) else 0.0,
+                                         "elementi_diversi": int((x.double() != e.double()).sum()),
+                                         "ulp_max": _ulp_max(x, e)})
+
+    g = G_tilde.to(torch.bfloat16)
+    norma = g.norm()
+    den = 1.02 * norma + 1e-6
+    x0 = g / den
+    registra("norma", norma, _bf16(torch.linalg.vector_norm(g.double())), "norma")
+    registra("1,02 norma + 1e-6", den, _el(lambda t: t + 1e-6, _el(lambda t: t * 1.02, norma)), "elemento")
+    registra("X / denominatore", x0, _el(lambda a, b: a / b, g, den), "elemento")
+    replica_uguale = [bool(torch.equal(x0.double(), xs[0]))]
+    for k, (a, b, c) in enumerate(COEFFICIENTI, 1):
+        x = xs[k - 1].to(torch.bfloat16)
+        alta = x.shape[0] > x.shape[1]
+        A = x.mT @ x if alta else x @ x.mT
+        AA = A @ A
+        bA, cAA = b * A, c * AA
+        P = bA + cAA
+        PX = x @ P if alta else P @ x
+        aX = a * x
+        X = aX + PX
+        registra("A = X^T X o X X^T", A, _mm(x.mT, x) if alta else _mm(x, x.mT), "prodotto")
+        registra("A @ A", AA, _mm(A, A), "prodotto")
+        registra("b * A", bA, _el(lambda t: t * b, A), "elemento")
+        registra("c * (A @ A)", cAA, _el(lambda t: t * c, AA), "elemento")
+        registra("bA + cA^2", P, _el(lambda s, t: s + t, bA, cAA), "elemento")
+        registra("X P o P X", PX, _mm(x, P) if alta else _mm(P, x), "prodotto")
+        registra("a * X", aX, _el(lambda t: t * a, x), "elemento")
+        registra("aX + PX", X, _el(lambda s, t: s + t, aX, PX), "elemento")
+        replica_uguale.append(bool(torch.equal(X.double(), xs[k])))
+    sintesi = {}
+    for nome, righe in ops.items():
+        sintesi[nome] = {"tipo": righe[0]["tipo"], "errore_max": max(r["errore"] for r in righe),
+                         "elementi_diversi": sum(r["elementi_diversi"] for r in righe),
+                         "ulp_max": max(r["ulp_max"] for r in righe)}
+    t = TOLLERANZE["bf16_prodotto"]
+    ok = {nome: (s["elementi_diversi"] == 0 if s["tipo"] == "elemento" else s["ulp_max"] <= 1.0 if s["tipo"] == "norma"
+                 else s["errore_max"] <= t) for nome, s in sintesi.items()}
+    return {"replica_uguale_al_modulo": replica_uguale, "operazioni": sintesi, "esiti": ok,
+            "ok": all(replica_uguale) and all(ok.values()),
+            "uguale_alla_fine_di_polar_express": bool(torch.equal(xs[-1], modulo.polar_express(G_tilde).double()))}
 
 
 # ---------------------------------------------------------------- righe 13-19
@@ -193,7 +332,11 @@ def confronto_passo(c: dict, G: torch.Tensor, B_prec: torch.Tensor, B_dopo: torc
     B_rif, Gt_rif = nesterov(B_prec, G, mu)
     U = c["U"]
     emul = polar_express_bf16_emulata(c["G_tilde"])
+    emul32 = polar_express_bf16_emulata(c["G_tilde"], torch.float32)
     esatto = polar_express_64(c["G_tilde"])
+    import limite_vl.optim.normuon as modulo  # solo per rieseguire il codice del modulo iterazione per iterazione
+    per_op = confronto_per_operazione(modulo, c["G_tilde"])
+    per_iter = confronto_per_iterazione(modulo, c["G_tilde"])
     red = riduzione_varianza(U, c["nu_prima"], c["beta2"], regola)
     upd_rif = aggiornamento(W_prec, c["delta"], eta, lam)
     upd = W_dopo.double() - W_prec.double()
@@ -204,7 +347,17 @@ def confronto_passo(c: dict, G: torch.Tensor, B_prec: torch.Tensor, B_dopo: torc
         "momento_B": errore_relativo(B_dopo, B_rif),
         "nesterov_G_tilde": errore_relativo(c["G_tilde"], Gt_rif),
         "ortogonalizzazione_contro_bf16_emulata": errore_relativo(U, emul),
+        "dispersione_fra_emulazioni_fp32_fp64": errore_relativo(emul32, emul),
+        "ortogonalizzazione_per_operazione_ok": per_op["ok"],
+        "ortogonalizzazione_per_operazione": per_op,
+        "prodotti_errore_max": max(v["errore_max"] for v in per_op["operazioni"].values() if v["tipo"] == "prodotto"),
+        "iterate_uguali_alla_funzione": per_op["uguale_alla_fine_di_polar_express"],
+        "per_iterazione_max_contro_accumulo_fp32": per_iter["max_contro_accumulo_fp32"],
+        "per_iterazione_max_contro_accumulo_fp64": per_iter["max_contro_accumulo_fp64"],
+        "per_iterazione_identiche_fp32": per_iter["identiche_fp32"],
         "ortogonalizzazione_contro_fp64": errore_relativo(U, esatto),
+        "emulazione_contro_fp64": errore_relativo(emul, esatto),
+        "coseno_U_fp64": float((U.double() * esatto).sum() / (torch.linalg.vector_norm(U.double()) * torch.linalg.vector_norm(esatto))),
         "asse_riferimento": red["asse"],
         "asse_implementazione": "colonne" if c["r"] == 1 else "righe",
         "lunghezza_nu": int(c["nu_dopo"].numel()),
@@ -219,12 +372,14 @@ def confronto_passo(c: dict, G: torch.Tensor, B_prec: torch.Tensor, B_dopo: torc
 
 
 def esito_passo(r: dict) -> dict[str, bool]:
-    """Ogni stadio del confronto a ingressi uguali contro la sua tolleranza."""
+    """Ogni stadio del confronto a ingressi uguali contro la sua tolleranza. I confronti con l'emulazione bf16 per
+    intero e per iterazione (soglie bf16_emulata e bf16_per_iterazione, superate e diagnosticate: vedi TOLLERANZE) sono
+    descrittivi; per Polar Express conta il confronto per operazione."""
     t = TOLLERANZE
     return {
         "momento_B": r["momento_B"] <= t["fp32"],
         "nesterov_G_tilde": r["nesterov_G_tilde"] <= t["fp32"],
-        "ortogonalizzazione_contro_bf16_emulata": r["ortogonalizzazione_contro_bf16_emulata"] <= t["bf16_emulata"],
+        "ortogonalizzazione_per_operazione": r["ortogonalizzazione_per_operazione_ok"] and r["iterate_uguali_alla_funzione"],
         "ortogonalizzazione_contro_fp64": r["ortogonalizzazione_contro_fp64"] <= t["bf16_contro_fp64"],
         "asse": r["asse_riferimento"] == r["asse_implementazione"],
         "secondo_momento_nu": r["secondo_momento_nu"] <= t["fp32"],
@@ -234,7 +389,7 @@ def esito_passo(r: dict) -> dict[str, bool]:
     }
 
 
-ORDINE_STADI = ("momento_B", "nesterov_G_tilde", "ortogonalizzazione_contro_bf16_emulata", "ortogonalizzazione_contro_fp64",
+ORDINE_STADI = ("momento_B", "nesterov_G_tilde", "ortogonalizzazione_per_operazione", "ortogonalizzazione_contro_fp64",
                 "asse", "secondo_momento_nu", "direzione_delta", "norma_delta_contro_norma_U", "aggiornamento")
 
 
