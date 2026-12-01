@@ -1,13 +1,16 @@
 # Scheda del primo pilota: tre encoder preaddestrati su coordinate e intersezioni visibili
 
-**Stato:** aggiornata il 2026-12-01. I tre addestramenti comparativi sono conclusi (job 31912-31914), con la prima
+**Stato:** aggiornata il 2026-12-02. I tre addestramenti comparativi sono conclusi (job 31912-31914), con la prima
 tabella sullo sviluppo (job 31915, §10) secondo il protocollo registrato prima dei run (§8, commit `bef56cb`). Davide
 ha scelto SigLIP2 SO400M NaFlex come encoder di Limite-VL. L'esperimento di sola inferenza sulle coordinate (§10.3),
 registrato prima dell'inferenza, è concluso (job 31928-31931): aiuta solo l'anello attorno al punto nominato, di poco.
 Il primo run F1 del proiettore (§11) è concluso (job 31949, punteggio 31950): sullo sviluppo v4 impara conteggi,
 forme, grafici e numeri scritti, ma non lega le lettere alle posizioni, e sullo sviluppo del pilota resta sotto il 31912
-(§11.8). Il
-riservato resta chiuso. Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
+(§11.8). La
+continuazione F1 (§12) è preparata: NorMuon nel trainer, verificato contro l'Algoritmo 1 del report di Violetto; coppie
+con le lettere scambiate e mix da 8.000 esposizioni (job 31978); collaudo H100 dei due rami (job 31979), non conforme
+per un solo controllo della ripresa di NorMuon, diagnosticato come non determinismo del backward. I due run da 500
+passi attendono il via libera di Davide. Il riservato resta chiuso. Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
 verifica di `predici` (31910, 31911).
 
@@ -944,3 +947,281 @@ Avviato col via libera di Davide.
     intersections 1.101 contro 5.400) e scene di un'altra distribuzione;
   - il limite comune è il legame fra lettera e posizione, coerente con l'esperimento del §10.3.
   Il prossimo passo è da decidere con Davide.
+
+## 12. Continuazione F1: AdamW contro NorMuon sul proiettore (preparata il 2026-12-02, run da avviare)
+
+**Decisione di Davide del 2026-12-01.** Si continua dai pesi del passo 3080 del run 31949 con dati più mirati e si
+confrontano AdamW e NorMuon. SigLIP2 e Violetto restano congelati; si addestrano il proiettore 2×2 + MLP e i due
+delimitatori. In questa sessione: NorMuon nel trainer F1, verifica contro il report di Violetto, un solo collaudo H100
+dei due rami; i due run da 500 passi partono solo col via libera di Davide. Il riservato resta chiuso.
+
+### 12.1 NorMuon contro l'Algoritmo 1 del report
+
+Riferimento: Algoritmo 1, Appendice A, pagina 28 di arXiv 2611.21646 (PDF sha256 `03e24b82…`, letto il 2026-12-01).
+`src/limite_vl/optim/normuon.py` segue le righe 1-21: Nesterov in forma EMA (1-2), Polar Express a 5 iterazioni in
+bf16 coi rami delle righe 6-9 (3-12), statistiche in fp32 (13-19), weight decay cauto stretto applicato come λη² (20-21),
+nessun moltiplicatore di lr legato alla forma. I coefficienti coincidono cifra per cifra con quelli di modded-nanogpt
+@ `4ea6b937` (safety factor 2·10⁻², cushion 2, come dichiara il report).
+
+**Asse.** La riga 13 fa la media di U⊙U lungo le colonne se m ≥ n, altrimenti lungo le righe: la statistica ha un valore
+per ogni indice della dimensione più lunga. Per `fc1 = [2560, 4608]` e `fc2 = [1280, 2560]` è quindi una statistica per
+colonna, di 4.608 e 2.560 valori (per canale d'ingresso, non per neurone d'uscita). Il modulo lo fa (`reduce="auto"`);
+il commento ambiguo sulla «dimensione più lunga» è stato riscritto (`62709ac`), senza cambiare il codice.
+
+**Riferimento indipendente** (`tests/normuon_riferimento.py`, solo codice di test; tolleranze registrate in `62709ac`
+prima di eseguire): 6 passi consecutivi, gradienti fissi con scale per riga e colonna fra 0,1 e 10, rango 2 aggiunto,
+diversi a ogni passo; forme di fc1 e fc2 ridotte di 16 volte, una alta, una quadrata, W_v, weight decay cauto con una
+colonna nulla; confronto stadio per stadio a ingressi uguali e in traiettoria libera.
+
+Esecuzione di riferimento nel job CPU 31978 (lagrange0, torch 2.11.0+cu129, x86-64; `normuon-algoritmo1.json` nel
+rapporto); il Mac (arm64) dà valori dello stesso ordine. Errori relativi in Frobenius, massimi su 6 passi:
+
+| Scenario | Stadi in fp32 (momento, G~, ν, Δ, ‖Δ‖ = ‖U‖) | Prodotti di Polar Express, per operazione | Polar Express contro float64 | Traiettoria libera: ν / Δ / ‖ΔW‖ |
+| --- | ---: | ---: | ---: | --- |
+| fc1 ridotta [160, 288] | 1,3·10⁻⁷ | 1,1·10⁻⁴ | 2,8·10⁻² | 7,7·10⁻³ / 2,4·10⁻² / 7,1·10⁻⁴ |
+| fc2 ridotta [80, 160] | 1,3·10⁻⁷ | 1,5·10⁻⁴ | 3,2·10⁻² | 1,0·10⁻² / 2,7·10⁻² / 3,3·10⁻³ |
+| alta [288, 160] | 1,3·10⁻⁷ | 5,0·10⁻⁴ | 2,8·10⁻² | 6,0·10⁻³ / 2,4·10⁻² / 1,5·10⁻³ |
+| quadrata [96, 96] | 1,5·10⁻⁷ | 5,9·10⁻⁶ | 3,1·10⁻² | 1,5·10⁻² / 2,7·10⁻² / 2,5·10⁻³ |
+| W_v, regola cols [80, 160] | 1,3·10⁻⁷ | 1,3·10⁻⁴ | 3,7·10⁻² | 1,2·10⁻² / 3,5·10⁻² / 1,9·10⁻³ |
+| weight decay cauto, colonna nulla | 1,3·10⁻⁷ | 8,9·10⁻⁵ | 3,0·10⁻² | 8,7·10⁻³ / 2,6·10⁻² / 2,7·10⁻³ |
+| tolleranza | 10⁻⁵ | 10⁻³ | 5·10⁻² | 10⁻¹ / 10⁻¹ / 5·10⁻² |
+
+- **Dove iniziano gli scarti.** A ingressi uguali nessuno stadio supera la tolleranza: momento, G~, secondo momento,
+  direzione e norma stanno a 10⁻⁷, le operazioni elementari di Polar Express coincidono bit per bit (0 elementi diversi)
+  e la replica coincide col modulo a ogni iterazione. In traiettoria libera lo scarto nasce nell'ortogonalizzazione bf16
+  (2,8-3,7·10⁻² contro float64, coseno ≥ 0,9993) e si propaga a ν e Δ; il buffer di momentum resta a 4,7·10⁻⁸ perché
+  non dipende da U, e la norma dell'aggiornamento resta entro 3,3·10⁻³ perché ‖Δ‖_F = ‖U‖_F.
+- **Asse sulle forme reali:** ν di 4.608 valori per fc1 e 2.560 per fc2, uguale alla media per colonna (7·10⁻⁸).
+- **Weight decay cauto:** stretto; la colonna con Δ = 0 non decade.
+- **Sensibilità:** l'asse sbagliato (5,1·10⁻¹), la direzione senza ρ/ρ' (56) e il Nesterov con μ e 1 − μ scambiati (9,2)
+  sarebbero visti; il controllo per operazione rifiuta un Polar Express in fp32 e uno con un coefficiente alterato dello
+  0,1%. Quattro iterazioni invece di cinque darebbero 4,1·10⁻¹ contro float64.
+- **Coefficienti:** la mappa composta porta i valori singolari di [10⁻³, 1] (dopo il fattore 1/1,02) in [0,847; 1,141]; un
+  valore di 10⁻⁴ arriva a 0,097.
+
+**Due soglie superate e diagnosticate** (skill systematic-debugging, `63d851e`; il modulo non è cambiato):
+- la soglia registrata di 10⁻² fra Polar Express del modulo e l'emulazione bf16 per intero è stata superata (fino a
+  1,5·10⁻²). A ingressi identici ogni operazione coincide bit per bit, salvo rari scarti di 1 ulp nei prodotti di
+  matrici (ordine di accumulo); le 5 iterazioni bf16 li amplificano. Due emulazioni valide, con accumulo float32 o
+  float64, distano fino a 2,0·10⁻² negli scenari del test (sul Mac e su Lagrange), e l'errore contro float64 è lo stesso
+  per modulo ed emulazione;
+- la soglia introdotta dopo (per iterazione, 10⁻³ contro l'emulazione con accumulo float64) è stata superata una volta
+  (1,3·10⁻³) per la stessa causa: con l'accumulo float32 del report le iterazioni del modulo coincidono spesso bit per
+  bit, e dentro un'iterazione la cancellazione fra aX, bAX e cA²X amplifica l'ordine di accumulo.
+- Controllo adottato, con criteri da principi primi: una replica dell'iterazione legata al modulo dall'uguaglianza
+  esatta delle iterate, poi ogni operazione a ingressi identici (multipli e somme identici bit per bit, norma entro 1
+  ulp, prodotti entro 10⁻³ in Frobenius). I confronti con l'emulazione per intero e per iterazione restano descrittivi.
+
+**Precisione e rango (dal collaudo finto).** Su un gradiente di rango effettivo basso Polar Express in bf16 differisce da
+float64 anche se l'implementazione coincide esattamente con l'emulazione dell'algoritmo: l'arrotondamento crea valori
+singolari sopra la soglia di progetto ℓ = 10⁻³, che la mappa porta verso 1. Nel collaudo sulle matrici vere il confronto
+con float64 è quindi una misura dell'algoritmo, riportata con gli spettri, non un controllo dell'implementazione.
+
+### 12.2 NorMuon nel trainer F1 (formato `limite-vl-f1/2`, `550b9e5`)
+
+- **Gruppi per nome**, ciascun tensore esattamente una volta:
+
+| Ramo | Tensore | Forma | Ottimizzatore |
+| --- | --- | --- | --- |
+| A | projector.fc1.weight, projector.fc1.bias, projector.fc2.weight, projector.fc2.bias, vision_token_embeds | [2560, 4608], [2560], [1280, 2560], [1280], [2, 1280] | AdamW |
+| B | projector.fc1.weight, projector.fc2.weight | [2560, 4608], [1280, 2560] | NorMuon (μ 0,95, β₂ 0,9, weight decay 0, `reduce` auto, senza moltiplicatore di forma) |
+| B | projector.fc1.bias, projector.fc2.bias, vision_token_embeds | [2560], [1280], [2, 1280] | AdamW (stessi lr, betas, eps, weight decay e fused del ramo A) |
+
+- **Schedule e clipping:** una LambdaLR per ottimizzatore con la stessa funzione; clipping globale a 1 su tutti e cinque
+  i tensori prima dei passi.
+- **Default:** i formati `pilota1-addestramento/1` e `limite-vl-f1/1` restano in AdamW, con lo stesso codice e lo stesso
+  checkpoint. Nel vecchio `scripts/train_f2.py` l'adapter finiva sempre in AdamW anche con NorMuon (`extra_adamw`).
+- **Inizializzazione e ripresa distinte:** `--parti-da` carica i pesi del checkpoint indicato (sha256 nella config) con
+  ottimizzatore e schedule nuovi; `--riprendi` riparte dall'ultimo checkpoint del run con gli stati salvati di tutti gli
+  ottimizzatori. All'avvio di un run nuovo l'impronta dei tensori addestrabili deve coincidere con quella del file.
+- **Registri:** per passo e tensore, lr del gruppo, ||ΔW||_F, ||W||_F e rapporto, tempo di clipping e ottimizzatore.
+- **Test CPU** (`tests/test_f1_ottimizzatore.py`): ripresa bit per bit con gli stati di NorMuon e AdamW, inizializzazione
+  con passo 1 dopo il primo aggiornamento, statistica per colonna, bias e delimitatori con lo stesso lr a ogni passo.
+
+### 12.3 Coppie con le lettere scambiate e mix (decisione di Davide del 2026-12-01; job 31978)
+
+Generate e verificate dal job CPU 31978 (`scripts/f1_continuazione.py prepara`, commit `3afa98e`, esito conforme;
+rapporto in `rapporti/f1-continuazione-preparazione-31978/` sul Mac). Dati in `data/f1/continuazione-1` (manifest sha256
+`dd5e56c7…`), chiavi in `data/f1/continuazione-1-chiave`.
+
+- **Coppie con le lettere scambiate** (`limite_vl.lettere`): stessa geometria, assi, stile e testo della domanda; le
+  lettere di due punti scambiate, scelti in modo che la risposta cambi; gold ricalcolati dalle coordinate e
+  dall'assegnazione delle lettere, uguali a quelli del generatore e alla lettura dai centri in pixel dei marcatori; ogni
+  lettera più vicina al proprio marcatore che a ogni altro; checker sul layout per entrambe le varianti; contratto (solo
+  due lettere scambiate, stessa istanza); gold letto dal correttore F1 e risposta dell'altra variante giudicata errata.
+  690 coppie su 690 superano tutti i controlli.
+
+| Insieme | quadrant | pair_lr | pair_ud | Chiavi provate | Prefisso |
+| --- | ---: | ---: | ---: | --- | --- |
+| sviluppo | 30 | 30 | 30 | 97 / 32 / 36 | `lettere1-sviluppo-` |
+| addestramento | 200 | 200 | 200 | 518 / 234 / 240 | `lettere1-addestramento-` |
+
+- **Bilanciamento:** in addestramento le 12 transizioni di quadrant hanno 16 o 17 coppie (risposte della variante a
+  51/51/50/48, della b 50 per quadrante); pair_lr e pair_ud hanno 100 coppie per risposta della variante a. Nello
+  sviluppo le 30 coppie di quadrant non si dividono in parti uguali fra 12 transizioni: 2 o 3 per transizione, risposte
+  della variante a 9/9/6/6 (first, second, third, fourth) e della b 7/7/8/8; pair_lr e pair_ud 15 per risposta.
+- **Regole senza immagine sullo sviluppo delle lettere** (informative): la risposta più frequente per lettera chiesta
+  non risolve nessuna coppia (0/30 per compito), perché in ogni coppia la stessa domanda ha le due risposte. La regola
+  per variante (a o b), che usa un'informazione che il modello non ha, resta al livello del caso: 15/30 coppie per
+  pair_lr e pair_ud, 3/30 per quadrant (caso 1/12).
+- **Separazione per geometria** (`pilota1.instance_digest`, uguale nelle due varianti): un solo insieme di istanze
+  usate; intersezioni vuote fra addestramento e sviluppo delle lettere e di entrambi col corpus v4 (19.706 istanze), col
+  dev di candidato-3 (1.105), con le 30 coppie del job 31850 (60) e con tutti gli insiemi del job 31880 (3.600 + 900 +
+  1.800 istanze, del riservato solo gli sha256). Scarti in generazione: istanze escluse o già usate, e 21 candidate con
+  testi sovrapposti dopo lo scambio (checker).
+- **Mix dei due rami** (un solo manifest, stesso ordine):
+
+| Origine | Coppie | Immagini = esposizioni |
+| --- | ---: | ---: |
+| coppie di addestramento del job 31880 (quadrant, coords, intersections) | 1.800 | 3.600 |
+| coppie nuove con le lettere scambiate | 600 | 1.200 |
+| selezione F1 ampia (31 compiti, in proporzione alla selezione del 31948, resti maggiori) | – | 3.200 |
+| **Totale** | 2.400 | **8.000** = 500 passi × 16, una epoca, ogni immagine una volta |
+
+  - Per compito: coord/quadrant 1.646 (1.200 + 400 + 46), coord/coords 1.356 (1.200 + 156), function/intersections
+    1.272 (1.200 + 72), coord/pair_lr e pair_ud 556 ciascuno (400 + 156); gli altri 26 compiti solo dal mix ampio, da
+    46 a 228 esempi.
+  - Lotti: in media 9,6 esempi mirati su 16 per passo (da 4 a 15); 1.155 patch medie per immagine (da 784 a 1.600).
+  - Ordine: seme 0, una epoca, flusso sha256 `11b111ca…`, registrato nel manifest e verificato dal trainer all'avvio.
+  - Nessun PNG del mix nello sviluppo o nel riservato del pilota, nello sviluppo delle lettere o nello sviluppo v4.
+- **Pacchetti:** `lettere-sviluppo` (180 immagini, ID opachi, varianti separate); copie byte per byte dei pacchetti F1
+  (`f1-addestramento-campione`, `f1-sviluppo`, `f1-sviluppo-campione`, `pilota-sviluppo-scambiate`) e delle loro chiavi.
+- **Immagini scambiate ricavate su CPU** (`f1_continuazione_punteggio.py verifica-scambiate`): sul run 31949, che le ha
+  generate, le predizioni ricavate dall'altra variante della coppia coincidono con quelle generate in 900 testi su 900 a
+  ciascuno dei passi 250, 500, 1.000, 2.000 e 3.080, con punteggi uguali. I due run non generano quel pacchetto.
+- **Collaudo finto** sui dati veri (modelli finti su CPU): conforme.
+
+### 12.4 Collaudo H100 (job 31979)
+
+Un solo job GPU (`slurm/f1_continuazione_collaudo.sbatch`, commit `3afa98e`, H100 NVL, 4 min 58 s di job e 287 s di script), dopo la
+preparazione (afterok). Rapporto in `rapporti/f1-continuazione-collaudo-31979/` sul Mac. **Esito: non conforme per un
+solo controllo** (sotto, ripresa del ramo NorMuon); tutti gli altri controlli superati. Il job non ha avviato i run da
+500 passi.
+
+- **Disegno** (`scripts/f1_continuazione_collaudo.py`, fissato prima del job): per ramo 40 passi sui primi lotti del mix,
+  con la schedule dei run da 500 (riscaldamento 25, coseno), checkpoint al passo 20; due riprese dal checkpoint del
+  run continuo copiato in due cartelle, coi pesi riportati a quelli iniziali; tolleranze dichiarate: loss del passo 20
+  entro 10⁻³, primo aggiornamento di ogni tensore entro 5·10⁻²; NorMuon col learning rate della regola dichiarata
+  (η_B, sotto); il ramo B confrontato a ogni passo col riferimento indipendente sulle matrici vere.
+- **Stessi pesi e stessi lotti:** impronta dei tensori addestrabili all'avvio `af251b9b…` in entrambi i rami, uguale a
+  quella del file del passo 3080 (sha256 `fd836cd2…`); stessa sequenza di scene; SigLIP2 e Violetto con la stessa
+  impronta in tutti e sei i run (due continui, quattro riprese). Le predizioni del passo 3080 su 60 immagini dello
+  sviluppo del pilota ripetono quelle del 31949 in 60 testi su 60.
+- **Gruppi effettivi** sulla GPU: quelli del §12.2, 15.079.680 parametri addestrabili in FP32; AdamW fused con lr
+  massimo 10⁻³, betas (0,9; 0,95), eps 10⁻⁸, weight decay 0; NorMuon con μ 0,95, β₂ 0,9, weight decay 0, `reduce`
+  auto.
+- **Learning rate effettivo e aggiornamenti** (lr ai passi 0, 24 e 39; ‖ΔW‖_F/‖W‖_F, mediana dei passi 25-39 e passo 39):
+
+| Tensore | ‖W₀‖_F | A: lr 0 / 24 / 39 | A: ‖ΔW‖/‖W‖ mediana / passo 39 | B: lr 0 / 24 / 39 | B: ‖ΔW‖/‖W‖ mediana / passo 39 |
+| --- | ---: | --- | --- | --- | --- |
+| projector.fc1.weight [2560, 4608] | 114,25 | 4·10⁻⁵ / 10⁻³ / 9,98·10⁻⁴ | 6,20·10⁻³ / 6,55·10⁻³ | 4,8·10⁻⁴ / 0,012 / 0,01197 | 4,31·10⁻³ / 4,38·10⁻³ |
+| projector.fc2.weight [1280, 2560] | 60,55 | uguale | 5,89·10⁻³ / 6,68·10⁻³ | uguale a fc1 | 5,89·10⁻³ / 5,87·10⁻³ |
+| projector.fc1.bias [2560] | 1,74 | uguale | 5,48·10⁻³ / 6,00·10⁻³ | come A | 6,42·10⁻³ / 6,95·10⁻³ |
+| projector.fc2.bias [1280] | 1,04 | uguale | 6,04·10⁻³ / 6,58·10⁻³ | come A | 7,42·10⁻³ / 8,57·10⁻³ |
+| vision_token_embeds [2, 1280] | 59,46 | uguale | 1,77·10⁻⁴ / 2,39·10⁻⁴ | come A | 2,15·10⁻⁴ / 2,52·10⁻⁴ |
+
+  La loss del passo 0 è la stessa nei due rami (0,5409); sugli stessi lotti la differenza B − A vale in media −0,015
+  nei 40 passi (da −0,112 a +0,034): un dato descrittivo su dati di training, non un criterio.
+- **Ripresa.** In entrambi i rami e in entrambe le riprese: pesi caricati uguali al checkpoint, stato degli
+  ottimizzatori al primo passo uguale a quello salvato (anche il buffer B e ν di NorMuon), learning rate e scene del
+  passo 20 uguali, loss del passo 20 identica bit per bit (scarto 0). Primo aggiornamento dopo la ripresa:
+
+| Tensore | A: ripresa − continuo | A: fondo fra due riprese | B: ripresa − continuo | B: fondo fra due riprese |
+| --- | ---: | ---: | ---: | ---: |
+| projector.fc1.weight | 4,46·10⁻³ | 4,66·10⁻³ | 3,51·10⁻² | 3,46·10⁻² |
+| projector.fc2.weight | 4,84·10⁻³ | 5,18·10⁻³ | **6,42·10⁻²** | 6,42·10⁻² |
+| bias e delimitatori (massimo) | 5,54·10⁻³ | 6,39·10⁻³ | 5,05·10⁻³ | 4,70·10⁻³ |
+
+  `fc2.weight` del ramo NorMuon supera la tolleranza dichiarata di 5·10⁻² (6,42·10⁻² e 6,48·10⁻² per le due riprese):
+  il controllo è registrato come fallito, senza cambiare la tolleranza a posteriori. Diagnosi: due riprese dallo stesso
+  identico stato distano quanto la ripresa dal run continuo, per ogni tensore; la loss del passo è identica e le norme
+  dei gradienti differiscono fra 4·10⁻⁵ e 8·10⁻⁴, quindi lo scarto nasce dal non determinismo del backward bf16, non
+  dalla ripresa. AdamW lo porta allo 0,3-0,6% dell'aggiornamento; Polar Express lo amplifica al 3,5% (fc1) e al 6,4%
+  (fc2) perché i gradienti hanno rango effettivo basso (sotto). Per un controllo futuro della ripresa con NorMuon il
+  criterio adatto è il confronto col fondo fra due riprese, oltre ai controlli esatti sugli stati.
+- **NorMuon contro il riferimento sulle matrici vere** (40 passi, gradienti veri): controlli superati; stadi in fp32
+  entro 1,3·10⁻⁷ (momento, G~, ν, Δ, ‖Δ‖ = ‖U‖), prodotti per operazione entro 3,0·10⁻⁴, operazioni elementari identiche
+  bit per bit, statistica per colonna (4.608 e 2.560 valori). Descrittivi: Polar Express contro float64 fino a 6,5·10⁻²
+  (fc1; 37 passi su 40 entro 5·10⁻²) e 9,4·10⁻² (fc2; nessuno), con lo stesso valore per l'emulazione bf16
+  dell'algoritmo; coseno minimo 0,998 e 0,996.
+- **Spettri** (valori singolari di G~ normalizzati al massimo, passi 0, 20 e 39): rango effettivo 9,5-24 per fc1 (su
+  2.560) e 11,6-14,2 per fc2 (su 1.280); sotto 10⁻³ del massimo 784-1.630 valori di fc1 e 380-626 di fc2. Polar Express
+  ne porta sopra 0,5 da 1.071 a 1.853 (fc1) e da 679 a 966 (fc2), in float64 come in bf16: l'aggiornamento di NorMuon
+  si distribuisce su molte direzioni deboli del gradiente. È una proprietà dell'algoritmo su questi gradienti, che
+  spiega sia la distanza da float64 sia la sensibilità al non determinismo.
+- **Riduzioni bf16:** nel job `allow_bf16_reduced_precision_reduction` = True (default di torch), `allow_tf32` = False,
+  `float32_matmul_precision` = highest. Sui sei G~ salvati Polar Express dà gli stessi valori bit per bit con le
+  riduzioni a precisione ridotta permesse o vietate; tempi per chiamata 1,87 / 2,04 ms (fc1) e 0,49 / 0,47 ms (fc2).
+- **Costo e memoria.** AdamW: 1,169 s per passo (mediana dei passi 5-39), ottimizzatore 1,3 ms. Nel run continuo di
+  NorMuon il tempo (1,548 s, ottimizzatore 321 ms) comprende il confronto col riferimento, che gira dentro
+  `opt.step()`: non è il costo di NorMuon. Misure senza confronto: i passi delle riprese di NorMuon durano 1,066 e
+  1,074 s (AdamW 1,050 e 1,123 s; primo passo dopo il caricamento) e Polar Express costa 2,4 ms per passo sulle due
+  matrici, circa lo 0,2% del passo. Il costo per passo dei due rami si misurerà nei run da 500 passi, senza confronto.
+  Picco di memoria allocata 39,8 GiB (A) e 40,6 GiB (B, col confronto).
+- **Base delle lettere:** predizioni del passo 3080 sulle 180 immagini di `lettere-sviluppo` (greedy a batch 1, 24,7 s)
+  in `predizioni/lettere-sviluppo-passo-003080.jsonl`, per il confronto coi due checkpoint finali; non ancora punteggiate.
+- **Learning rate di NorMuon proposto: 0,014.** Regola dichiarata: η_B = media geometrica di (mediana di ‖ΔW‖/‖W‖ di A
+  ai passi 25-39) × ‖W₀‖_F / √min(m, n) = 0,0140 (fc1) e 0,0100 (fc2) → 0,012. Con 0,012 NorMuon dà 4,31·10⁻³ su fc1
+  (A: 6,20·10⁻³) e 5,89·10⁻³ su fc2 (A: 5,89·10⁻³): gli η che eguagliano A sono 0,0173 e 0,0120, media geometrica 0,0144
+  → **0,014**. Con 0,014 l'aggiornamento relativo atteso è l'81% di AdamW su fc1 e il 117% su fc2. Il valore 0,0027
+  del report (SFT del decoder) darebbe aggiornamenti 6,4 volte (fc1) e 4,4 volte (fc2) più piccoli di quelli di AdamW.
+
+### 12.5 Configurazioni e criterio di scelta (registrato prima dei run)
+
+**Disegno** (skill experimental-design). Due rami, un run ciascuno, appaiati per costruzione: stessi pesi iniziali,
+stessi 8.000 esempi nello stesso ordine (flusso `11b111ca…`), stesso seme, stessa schedule, stesso budget e stesse
+valutazioni; cambia solo l'ottimizzatore delle due matrici. Le unità di misura sono le coppie e le scene di sviluppo,
+valutate da entrambi i modelli (confronti appaiati). L'unità a cui si applica il trattamento è il run: con un solo seme
+per ramo gli intervalli riguardano questi due modelli rispetto al campione di sviluppo, non la variabilità fra run, che
+per NorMuon il collaudo mostra non trascurabile. L'ordine dei due job è estratto con un seme documentato
+(`random.Random("f1-continuazione-1/ordine-dei-run")` → 0,85: prima NorMuon, poi AdamW); il costo si misura sui passi
+di ciascun run dopo i primi 5.
+
+**Configurazioni** (`config/runs/f1-continuazione-1-adamw.json` e `-normuon.json`, formato `limite-vl-f1/2`), identiche
+salvo il blocco `ottimizzatore`:
+- dati `data/f1/continuazione-1` (§12.3): 500 passi a batch 16, una epoca, seme 0, ordine verificato all'avvio;
+- pesi iniziali: passo 3080 del run 31949, `vl_adapter.safetensors` sha256 `fd836cd2…6ab9` (job 31977), con
+  ottimizzatore e schedule nuovi;
+- AdamW (tutti i tensori in A; bias e delimitatori in B): lr massimo 10⁻³, betas (0,9; 0,95), eps 10⁻⁸, weight decay 0;
+  NorMuon (fc1 e fc2 in B): lr 0,014, μ 0,95, β₂ 0,9, weight decay 0, `reduce` auto, senza moltiplicatore di forma;
+- schedule: riscaldamento lineare di 25 passi (5%, ottimizzatori nuovi su pesi già addestrati) e coseno fino a 0 al
+  passo 500, la stessa per tutti i gruppi; clipping globale 1; checkpoint ogni 100 passi;
+- valutazioni: al passo 250 `f1-sviluppo-campione` (620), `pilota-sviluppo` (900), `lettere-sviluppo` (180); al passo
+  500 `f1-addestramento-campione` (186), `f1-sviluppo` (2.608), `pilota-sviluppo`, `lettere-sviluppo`; greedy a batch 1,
+  al più 32 token; le immagini scambiate si ricavano su CPU (§12.3), le neutre non si generano.
+- **Costo stimato per run:** 500 passi a circa 1,1 s (9-10 min), 1.700 predizioni al passo 250 e 3.874 al passo 500 a
+  0,17 s (16 min), caricamenti (3-4 min): circa 30 min, 1 ora GPU per i due rami; i launcher chiedono 1 h 30.
+
+**Criterio di scelta** (`CRITERIO` in `scripts/f1_continuazione_punteggio.py`, registrato nel commit `c7bae6c` prima
+dei run):
+1. **Validità:** run conformi (congelati identici, scene una volta, pesi iniziali verificati) e valutazioni complete;
+   altrimenti nessuna decisione.
+2. **Primario:** media sui tre compiti del pilota (quadrant, coords, intersections) della quota di coppie con entrambe le
+   immagini corrette sullo sviluppo del pilota (150 coppie per compito) al passo 500; differenza NorMuon − AdamW con
+   l'IC95 MOVER dalle differenze appaiate di Newcombe per compito.
+3. **Tenuta:** media dei 31 compiti v4 sullo sviluppo F1 completo (2.608 scene) al passo 500; limite inferiore dell'IC95
+   di NorMuon − AdamW sopra −3 punti.
+4. **Costo:** mediana dei secondi per passo dopo i primi 5, NorMuon al più 1,10 volte AdamW.
+5. **Regola:** NorMuon se il primario vale almeno +5 punti con IC95 sopra 0 e tenuta e costo passano; AdamW se il
+   primario vale al più −5 punti con IC95 sotto 0, o se NorMuon non passa tenuta o costo; altrimenti nessun vincitore
+   chiaro e si resta su AdamW, la configurazione del primo run F1. Il margine di 5 punti è quello del confronto degli
+   encoder (§8).
+6. **Descrittivi**, senza peso nella regola: compiti uno per uno; 90 coppie delle lettere (passo 3080 contro i due
+   checkpoint finali e B contro A, coppie con entrambe le risposte corrette, intervalli esatti); differenza corretta −
+   scambiata; passo 250; ciascun ramo contro il passo 3080.
+
+**Avvio (dopo il via libera di Davide).** Dal frontend di Lagrange, nella directory `/home/lebone/vision_limite`:
+
+```bash
+N=$(sbatch --parsable slurm/f1_continuazione_run.sbatch normuon) && A=$(sbatch --parsable --dependency=afterany:$N slurm/f1_continuazione_run.sbatch adamw) && sbatch --dependency=afterok:$N:$A slurm/f1_continuazione_valutazione_cpu.sbatch outputs/f1-continuazione-1/collaudo-31979
+```
+
+- **Uscite:** `outputs/f1-continuazione-1/normuon` e `adamw` (checkpoint, predizioni, registri), punteggio e decisione in
+  `outputs/f1-continuazione-1/valutazione-<job>/punteggi.json`.
+- **Interruzione:** si rilancia lo stesso `sbatch slurm/f1_continuazione_run.sbatch <ramo>`, che riprende dall'ultimo
+  checkpoint con gli stati salvati e completa le predizioni mancanti; poi il punteggio.
+
+**Limiti noti.** Un solo seme per ramo. Il controllo della ripresa del ramo NorMuon è fallito per il non determinismo
+amplificato (§12.4); la ripresa ripristina gli stati in modo esatto. Lo sviluppo delle lettere ha 30 coppie per compito
+(intervalli larghi, circa ±17 punti) e risposte di quadrant non del tutto bilanciate (9/9/6/6). Nel collaudo il costo
+per passo di NorMuon è stato misurato senza confronto solo su due passi e su Polar Express a parte.

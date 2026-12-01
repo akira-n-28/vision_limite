@@ -3,7 +3,7 @@
 Progetto: aggiungere la visione a Limite 1B - Violetto su una H100 NVL del cluster Lagrange, per leggere immagini,
 documenti e formule, collegare più immagini e risolvere problemi di matematica e scienze.
 
-## Stato e decisioni attuali (da leggere per primo; aggiornato il 2026-12-01)
+## Stato e decisioni attuali (da leggere per primo; aggiornato il 2026-12-02)
 
 - **Decisione di Davide del 2026-12-01: SigLIP2 SO400M NaFlex è l'encoder di Limite-VL**, sulla base della prima
   tabella sullo sviluppo (job 31915). I run di Kanana-2 restano come confronto.
@@ -17,7 +17,14 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
 - **Primo run F1 concluso** (job 31949, punteggio 31950; scheda §11.8; `rapporti/f1-run-31949/`). Sullo sviluppo v4 la
   media dei compiti arriva al 62,3%, con conteggi, forme, grafici e numeri scritti appresi. Lettere e posizioni non si
   legano (etichette, relazioni fra punti, lato degli assi, quadranti al livello del caso; coordinate 1/126). Sullo
-  sviluppo del pilota le coppie restano 30,2 punti sotto il 31912 [−33,9; −26,1]. Prossimo passo da decidere con Davide.
+  sviluppo del pilota le coppie restano 30,2 punti sotto il 31912 [−33,9; −26,1].
+- **Continuazione F1, preparata il 2026-12-02** (scheda §12; decisione di Davide del 2026-12-01). Si confrontano AdamW e
+  NorMuon sulle due matrici del proiettore, dai pesi del passo 3080 del 31949, sul mix da 8.000 esposizioni del job
+  31978: 3.600 immagini delle coppie di training del 31880, 1.200 di 600 coppie nuove con le lettere scambiate, 3.200 del
+  mix F1. NorMuon nel trainer (formato `limite-vl-f1/2`) è verificato contro l'Algoritmo 1 del report di Violetto. Il
+  collaudo H100 (job 31979) ha un solo controllo fallito, la ripresa di NorMuon, per il non determinismo del backward
+  amplificato da Polar Express. Learning rate di NorMuon proposto: 0,014. Config, criterio registrato e comandi dei due
+  run da 500 passi sono nella scheda §12.5; i run partono solo col via libera di Davide.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
@@ -795,6 +802,16 @@ decoder, ViT, collegamenti e righe visive da F2. NorMuon (`src/limite_vl/optim/`
 di Polar Express da modded-nanogpt @ 4ea6b937, MIT; test in `tests/test_normuon.py`) resta un'alternativa. Nel
 confronto degli encoder stesso ottimizzatore e stessa procedura per tutti i candidati. Le regole sui nomi dei
 parametri in `groups.py` sono ipotesi da verificare con `f0_checks.py` (sezione `7_param_groups`).
+- **Trainer F1** (`scripts/pilota1_addestramento.py`, formato `limite-vl-f1/2`, scheda §12.2): NorMuon sui tensori
+  elencati per nome (le due matrici del proiettore), AdamW sul resto; ogni tensore una volta; i formati precedenti
+  restano in AdamW. `--parti-da` parte da un checkpoint con ottimizzatore e schedule nuovi, `--riprendi` recupera gli
+  stati di tutti gli ottimizzatori.
+- **Verifica** (`tests/test_normuon_algoritmo1.py`, riferimento indipendente in `tests/normuon_riferimento.py`): stadi in
+  fp32 a 10⁻⁷, Polar Express controllato operazione per operazione. La riga 13 dà una statistica per colonna sulle
+  matrici larghe: 4.608 valori per fc1 [2560, 4608] e 2.560 per fc2 [1280, 2560].
+- **Sui gradienti veri del proiettore** il rango effettivo è basso: Polar Express in bf16 dista da float64 fino al 9%
+  (stesso valore per l'emulazione dell'algoritmo) e amplifica il non determinismo del backward (3,5-6,4%
+  dell'aggiornamento fra due riprese identiche; job 31979).
 
 ## Struttura del repository
 
