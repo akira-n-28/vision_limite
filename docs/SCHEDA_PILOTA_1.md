@@ -2,8 +2,9 @@
 
 **Stato:** aggiornata il 2026-12-01. I tre addestramenti comparativi sono conclusi (job 31912-31914), con la prima
 tabella sullo sviluppo (job 31915, §10) secondo il protocollo registrato prima dei run (§8, commit `bef56cb`). Davide
-ha scelto SigLIP2 SO400M NaFlex come encoder di Limite-VL; l'esperimento di sola inferenza sulle coordinate (§10.3) è
-registrato prima dell'inferenza. Il riservato resta chiuso. Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
+ha scelto SigLIP2 SO400M NaFlex come encoder di Limite-VL. L'esperimento di sola inferenza sulle coordinate (§10.3),
+registrato prima dell'inferenza, è concluso (job 31928-31931): aiuta solo l'anello attorno al punto nominato, di poco.
+Il riservato resta chiuso. Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
 verifica di `predici` (31910, 31911).
 
@@ -612,8 +613,8 @@ Rapporto completo in `rapporti/pilota1-confronto-31915/` sul Mac; checkpoint su 
 ### 10.2 Da decidere con Davide
 
 1. **Coordinate.** Il fallimento comune è il primo punto per il prossimo esperimento: più dati o passi, adattamento del
-   decoder, verifica della lettura dei numeri delle tacche alla risoluzione nativa. L'esperimento di sola inferenza del
-   §10.3 ne prepara la scelta.
+   decoder, verifica della lettura dei numeri delle tacche alla risoluzione nativa. Dopo l'esperimento del §10.3 la
+   proposta è un solo run col decoder adattabile (§10.3, «Esito»), da approvare.
 2. **Contratto di risposta (D3):** usato il provvisorio `f1-prefill-vuoto`.
 3. **Riservato:** quando e per quale configurazione si apre, una volta per run.
 4. **Conferma su grafici prodotti indipendentemente,** prima di scegliere l'encoder per tutto Limite-VL (§1).
@@ -715,3 +716,34 @@ I segni, le coppie ripetute e lo spostamento riprodotto servono a descrivere il 
   conflitti e con vicinanze ne restano segnalate 12, in 6 coppie. Nessuna immagine segnalata per l'anello. Ne segue un
 solo esperimento di training, proposto nel rapporto e da approvare con Davide. Nuovo training, riservato e push restano
 fuori da questa esecuzione.
+
+**Esito (2026-12-01, job 31928 preparazione, 31929 inferenza GPU, 31930 analisi, 31931 descrittive; rapporto in
+`rapporti/pilota1-coordinate-31930/` sul Mac).**
+- **Preparazione:** conforme dopo l'emendamento, con fattore dei numeri 1,25. Le 12 immagini segnalate per i numeri sono
+  in 6 coppie; nessuna immagine è segnalata per l'anello.
+- **Percorso:** l'originale riproduce il job 31915 su tutti i 300 ID, e i 20 testi rigenerati dal checkpoint sono
+  identici a quelli del run.
+
+| Condizione | x | y | Segni | Esatte | Coppie esatte | Stessa risposta | Spostamento giusto |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Originale | 61 | 65 | 148 | 11 | 1 | 94 | 5 |
+| Punto evidenziato | 70 | 75 | 182 | 21 | 3 | 96 | 4 |
+| Numeri ×1,25 | 58 | 67 | 141 | 15 | 2 | 93 | 6 |
+
+Immagini su 300, coppie su 150.
+- **Punto evidenziato − originale:** immagini esatte +3,3 punti [+0,9; +5,7], 11 guadagni e 1 peggioramento, p dei
+  segni 0,012; coppie esatte +1,3 [−1,2; +4,8].
+- **Numeri − originale:** +1,3 [−0,7; +3,4]. Senza le 6 coppie segnalate, +1,4 [−0,8; +3,6].
+- **Lettura secondo la regola registrata:** aiuta solo l'anello, quindi trovare il punto nominato è un collo di
+  bottiglia. È però piccolo: con l'anello restano sbagliate 279 immagini su 300 e la quota di coppie con la stessa
+  risposta non cambia.
+- **Descrittive decise dopo i risultati:**
+  - le risposte si concentrano su valori frequenti e pari;
+  - con R = 6 le esatte sono 0 su 100 nell'originale e con l'anello;
+  - le risposte uguali alle coordinate di un altro punto della scena sono al livello del caso.
+- **Conclusione:** manca la traduzione dalla posizione del punto ai numeri degli assi. Le cifre ingrandite del 25% non
+  aiutano, quindi la leggibilità non sembra il limite; l'associazione fra posizione e numero resta aperta.
+- **Proposta di training (una, da approvare con Davide):** il run 31912 col decoder Violetto addestrabile (fase `f2` di
+  `modeling.set_trainable`, learning rate separato e basso), con tutto il resto uguale. Va ripetuta la diagnostica a tre
+  condizioni sul nuovo checkpoint. Richiede codice nel trainer del pilota e la verifica dei termini di Violetto per i pesi
+  modificati.

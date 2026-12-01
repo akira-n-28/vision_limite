@@ -6,9 +6,11 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
 ## Stato e decisioni attuali (da leggere per primo; aggiornato il 2026-12-01)
 
 - **Decisione di Davide del 2026-12-01: SigLIP2 SO400M NaFlex è l'encoder di Limite-VL**, sulla base della prima
-  tabella sullo sviluppo (job 31915). I run di Kanana-2 restano come confronto. Il passo in corso è un esperimento di
-  sola inferenza sulle coordinate (scheda §10.3): punto nominato evidenziato e numeri delle tacche ingranditi, contro
-  l'originale, sullo stesso checkpoint. Nuovo training, riservato e push ne restano fuori.
+  tabella sullo sviluppo (job 31915). I run di Kanana-2 restano come confronto.
+- **Esperimento di sola inferenza sulle coordinate (scheda §10.3, job 31928-31931), concluso.** L'anello attorno al
+  punto nominato porta le coordinate esatte da 11 a 21 su 300 (+3,3 punti [+0,9; +5,7]). I numeri delle tacche
+  ingranditi di 1,25 non hanno effetto rilevabile. Il modello non traduce la posizione nei valori degli assi. Proposta
+  da approvare: un run col decoder adattabile. Rapporto in `rapporti/pilota1-coordinate-31930/` sul Mac.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
