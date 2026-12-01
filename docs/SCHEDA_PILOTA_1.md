@@ -4,7 +4,9 @@
 tabella sullo sviluppo (job 31915, §10) secondo il protocollo registrato prima dei run (§8, commit `bef56cb`). Davide
 ha scelto SigLIP2 SO400M NaFlex come encoder di Limite-VL. L'esperimento di sola inferenza sulle coordinate (§10.3),
 registrato prima dell'inferenza, è concluso (job 31928-31931): aiuta solo l'anello attorno al punto nominato, di poco.
-Il primo run F1 del proiettore (§11) è preparato e verificato su CPU (job 31948) e aspetta il via libera di Davide. Il
+Il primo run F1 del proiettore (§11) è concluso (job 31949, punteggio 31950): sullo sviluppo v4 impara conteggi,
+forme, grafici e numeri scritti, ma non lega le lettere alle posizioni, e sullo sviluppo del pilota resta sotto il 31912
+(§11.8). Il
 riservato resta chiuso. Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
 verifica di `predici` (31910, 31911).
@@ -903,3 +905,42 @@ J=$(sbatch --parsable slurm/f1_run.sbatch) && sbatch --dependency=afterok:$J slu
   `outputs/f1-proiettore-1/valutazione-<job>`.
 - **Interruzione:** se il run si ferma, si rilancia `sbatch slurm/f1_run.sbatch`, che riprende e completa le
   predizioni mancanti; poi si lancia il punteggio.
+
+### 11.8 Esito del run (2026-12-01, job 31949 GPU e 31950 CPU, COMPLETED 0:0)
+
+Avviato col via libera di Davide.
+- **Esecuzione:** 1 h 40 min (1,67 ore GPU), un solo tentativo. Training 3.080 passi a 1,06 s per passo, con picco di
+  memoria 43,9 GB; valutazioni 15.918 predizioni in 44 minuti.
+- **Controlli del trainer:** scene consumate 49.276, ciascuna una volta; addestrabili 15.079.680 parametri; SigLIP2 e
+  Violetto identici bit per bit.
+- **Loss media:** 1,75 nei primi 100 passi, poi 0,74, 0,54, 0,39 e 0,31 negli ultimi 1.080.
+- **Dati leggeri:** rapporto in `rapporti/f1-run-31949/` sul Mac; checkpoint su Lagrange in
+  `outputs/f1-proiettore-1/run/checkpoint/`.
+
+| Passo | Sviluppo v4, media dei compiti (campione; completo alla fine) | A geometria nuova | Pilota: coppie quadrant / coords / intersections | F1 − 31912, coppie [IC95] |
+| ---: | ---: | ---: | ---: | ---: |
+| 250 | 35,2% | 34,9% | 0,7 / 0,0 / 2,0% | −34,2 [−37,6; −30,5] |
+| 500 | 36,5% | 33,4% | 0,0 / 0,0 / 1,3% | −34,7 [−38,1; −30,9] |
+| 1.000 | 50,6% | 51,0% | 0,0 / 0,0 / 7,3% | −32,7 [−36,3; −28,7] |
+| 2.000 | 57,1% | 58,5% | 1,3 / 0,0 / 6,0% | −32,7 [−36,2; −28,7] |
+| 3.080 | 62,3% | 62,0% | 4,0 / 0,0 / 10,7% | −30,2 [−33,9; −26,1] |
+
+- **Sviluppo v4 alla fine, per capacità:**
+  - conteggio 87,9%, riconoscimento delle forme 86,9%, lettura dei grafici 75,8%;
+  - relazioni spaziali 65,3%, misure e coordinate 57,2%;
+  - etichette presenti 48,3%, localizzazione 38,8%.
+- **Cosa impara:** conteggi e forme (shapes/count 131/131, has_type 185/185, shape_type 123/128), numeri scritti nella
+  figura (angle_val 126/127, side_len 91/128), grafici (opens 61/61).
+- **Cosa non impara**, al livello del caso o sotto:
+  - legare una lettera a una posizione: domande «c'è un punto/una forma chiamata X?» 115/238; pair_lr 65/126, pair_ud
+    61/126; side_x 21/37, side_y 20/37; quadrant 12/37; vertici estremi e m_side 3–23 su 38–39;
+  - coordinate: 1/126.
+- **Sviluppo del pilota alla fine, contro il 31912:**
+  - immagini corrette: quadranti 30,0% (31912: 46,3%), coordinate 0,7% (3,7%), intersezioni 43,0% (87,7%);
+  - risposte sbilanciate: «fourth» in 178 domande di quadrante su 300, «0» in 156 di intersezioni;
+  - differenza corretta − scambiata: +4,3 punti sui quadranti, +10,3 sulle intersezioni, quindi l'immagine conta poco.
+- **Lettura, non una decisione:**
+  - nel mix i tre compiti del pilota hanno molte meno esposizioni che nel 31912 (quadrant 714 contro 3.600,
+    intersections 1.101 contro 5.400) e scene di un'altra distribuzione;
+  - il limite comune è il legame fra lettera e posizione, coerente con l'esperimento del §10.3.
+  Il prossimo passo è da decidere con Davide.

@@ -13,8 +13,11 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
   `rapporti/pilota1-coordinate-31930/` sul Mac; la sua proposta di scongelare Violetto è superata (punto seguente).
 - **Decisione di Davide del 2026-12-01: primo run F1 del proiettore.** SigLIP2 SO400M NaFlex e i pesi originali di
   Violetto restano congelati; si addestrano il proiettore 2×2 + MLP, nuovo, e i due vettori dei delimitatori
-  dell'immagine. Il riferimento è il run 31912. Ricetta, dati e comando nella scheda §11; il training GPU parte solo col
-  via libera di Davide.
+  dell'immagine. Il riferimento è il run 31912. Ricetta, dati e comando nella scheda §11.
+- **Primo run F1 concluso** (job 31949, punteggio 31950; scheda §11.8; `rapporti/f1-run-31949/`). Sullo sviluppo v4 la
+  media dei compiti arriva al 62,3%, con conteggi, forme, grafici e numeri scritti appresi. Lettere e posizioni non si
+  legano (etichette, relazioni fra punti, lato degli assi, quadranti al livello del caso; coordinate 1/126). Sullo
+  sviluppo del pilota le coppie restano 30,2 punti sotto il 31912 [−33,9; −26,1]. Prossimo passo da decidere con Davide.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
