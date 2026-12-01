@@ -33,6 +33,10 @@ Sottocomandi (CPU, in un job):
   - differenza delle coppie esatte con l'intervallo di Newcombe;
   - sensibilità senza le coppie segnalate per quella variante.
   Scrive `analisi.json` e `TABELLA.md`.
+- `descrivi --insiemi D --chiave K --esiti COND=FILE ... --out DIR` (analisi descrittiva decisa dopo i risultati, non
+  registrata prima): per condizione e per R, risposte uguali alle coordinate di un altro punto della scena, con una
+  linea di base a permutazione fra immagini con lo stesso R; R della specifica contro la regola R = (5, 6, 8)[j % 3].
+  Scrive `descrittive.json` e `DESCRITTIVE.md`.
 """
 from __future__ import annotations
 
@@ -449,6 +453,71 @@ def tabella(res: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def altri_punti(scene: dict, valore) -> bool:
+    return valore is not None and any((p["x"], p["y"]) == tuple(valore) for p in scene["punti"] if p["label"] != scene["punto"])
+
+
+def cmd_descrivi(args) -> int:
+    import random
+
+    scenes = leggi_scene(args.insiemi, args.chiave, getattr(args, "attese", (300, 150)))
+    info = {s["id"]: {"R": s["spec"]["R"], "punto": pv.etichetta(s["domanda"]), "coppia": s["coppia"],
+                      "punti": [{"label": p["label"], "x": p["x"], "y": p["y"]} for p in s["spec"]["points"]]}
+            for s in scenes}
+    regola = sum(v["R"] == pilota1_radii()[int(v["coppia"].rsplit("-", 1)[1]) % 3] for v in info.values())
+    res = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT),
+           "nota": "analisi descrittiva decisa dopo i risultati dell'analisi registrata",
+           "R_regola_j_mod_3": {"coincide": regola, "immagini": len(info)},
+           "punti_per_scena": dict(sorted(Counter(len(v["punti"]) for v in info.values()).items())), "condizioni": {}}
+    rng = random.Random(0)
+    by_r = {}
+    for i, v in info.items():
+        by_r.setdefault(v["R"], []).append(i)
+    for spec in args.esiti:
+        name, path = spec.split("=", 1)
+        rows = {r["id"]: r for r in dati.leggi_jsonl(Path(path))}
+        out = {"file": path, "sha256": provenance.sha256_file(path), "per_R": {}}
+        for R, ids in sorted(by_r.items()):
+            hit = sum(altri_punti(info[i], rows[i]["valore"]) for i in ids)
+            perm = []
+            for _ in range(args.permutazioni):
+                sh = ids[:]
+                rng.shuffle(sh)
+                perm.append(sum(altri_punti(info[j], rows[i]["valore"]) for i, j in zip(ids, sh)))
+            out["per_R"][str(R)] = {"immagini": len(ids), "esatte": sum(rows[i]["esatta"] for i in ids),
+                                    "segni": sum(rows[i]["segni"] for i in ids), "altro_punto": hit,
+                                    "altro_punto_permutazioni_media": sum(perm) / len(perm),
+                                    "altro_punto_permutazioni_p": (1 + sum(x >= hit for x in perm)) / (1 + len(perm))}
+        tot = {k: sum(v[k] for v in out["per_R"].values()) for k in ("immagini", "esatte", "segni", "altro_punto")}
+        tot["altro_punto_permutazioni_media"] = sum(v["altro_punto_permutazioni_media"] for v in out["per_R"].values())
+        out["totale"] = tot
+        res["condizioni"][name] = out
+    provenance.refuse_existing(args.out)
+    args.out.mkdir(parents=True)
+    provenance.write_new_json(args.out / "descrittive.json", res)
+    lines = ["# Coordinate: analisi descrittiva per R (decisa dopo i risultati)", "",
+             f"R della specifica uguale alla regola (5, 6, 8)[j % 3] in {regola}/{len(info)} immagini; punti per scena "
+             f"{res['punti_per_scena']}.", "",
+             "| Condizione | R | Immagini | Esatte | Segni giusti | Coordinate di un altro punto | Attese per caso (permutazioni) | p |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for name, c in res["condizioni"].items():
+        for R, v in c["per_R"].items():
+            lines.append(f"| {name} | {R} | {v['immagini']} | {v['esatte']} | {v['segni']} | {v['altro_punto']} | "
+                         f"{v['altro_punto_permutazioni_media']:.1f} | {v['altro_punto_permutazioni_p']:.3f} |")
+        t = c["totale"]
+        lines.append(f"| {name} | tutti | {t['immagini']} | {t['esatte']} | {t['segni']} | {t['altro_punto']} | "
+                     f"{t['altro_punto_permutazioni_media']:.1f} | |")
+    (args.out / "DESCRITTIVE.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines), flush=True)
+    return 0
+
+
+def pilota1_radii() -> tuple[int, ...]:
+    from limite_vl import pilota1
+
+    return pilota1.COORD_RADII
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -462,13 +531,19 @@ def main() -> int:
     b.add_argument("--predizioni", action="append", required=True, help="COND=FILE")
     b.add_argument("--riferimento", type=Path, help="punteggio dell'originale già calcolato (per_id)")
     b.add_argument("--controllo", type=Path, help="predizioni rigenerate su alcune immagini originali (predici --pacchetto)")
+    c = sub.add_parser("descrivi")
+    c.add_argument("--insiemi", type=Path, required=True)
+    c.add_argument("--chiave", type=Path, required=True)
+    c.add_argument("--esiti", action="append", required=True, help="COND=esiti-<cond>.jsonl dell'analisi")
+    c.add_argument("--permutazioni", type=int, default=2000)
+    c.add_argument("--out", type=Path, required=True)
     b.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     if not os.environ.get("SLURM_JOB_ID"):
         sys.exit("pilota1_coords_varianti.py va eseguito in un job SLURM")
     if "riservato" in str(args.chiave):
         sys.exit("solo sviluppo: il riservato resta chiuso")
-    return {"prepara": cmd_prepara, "analisi": cmd_analisi}[args.cmd](args)
+    return {"prepara": cmd_prepara, "analisi": cmd_analisi, "descrivi": cmd_descrivi}[args.cmd](args)
 
 
 if __name__ == "__main__":

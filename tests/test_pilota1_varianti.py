@@ -314,6 +314,14 @@ def test_completo(cands, d: Path):
     check("analisi: guadagni e differenza dei numeri", res["confronti"]["numeri"]["esatta_guadagni"] == 3
           and abs(ie["differenza"] - 0.75) < 1e-12, ie)
     check("analisi: tabella con le tre condizioni", all(f"| {c} |" in (d / "analisi/TABELLA.md").read_text() for c in pv.CONDIZIONI))
+    dargs = argparse.Namespace(insiemi=ins, chiave=kdir / "chiave.jsonl", attese=(4, 2), permutazioni=50,
+                               esiti=[f"{c}={d / 'analisi' / f'esiti-{c}.jsonl'}" for c in pv.CONDIZIONI], out=d / "descrittive")
+    rc = cv.cmd_descrivi(dargs)
+    dres = json.loads((d / "descrittive/descrittive.json").read_text())
+    tot = {c: v["totale"] for c, v in dres["condizioni"].items()}
+    check("descrivi: totali per condizione coerenti con l'analisi", rc == 0 and tot["numeri"]["esatte"] == 4
+          and tot["originale"]["esatte"] == 1 and all(v["immagini"] == 4 for v in tot.values()), tot)
+    check("descrivi: le risposte esatte non contano come altro punto", tot["numeri"]["altro_punto"] == 0, tot["numeri"])
     ref.write_text(json.dumps({"per_id": [{"id": i, "compito": "coords", "esito": "corretto", "valore": None} for i in gold]}))
     aargs.out = d / "analisi2"
     check("analisi: riferimento diverso -> esito 1", cv.cmd_analisi(aargs) == 1)
