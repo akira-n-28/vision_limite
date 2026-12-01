@@ -486,7 +486,8 @@ percorso del job 31878: `LimiteVLProcessor` con `patch_order=model.patch_order`,
 - **Decodifica di valutazione.** In bf16 la risposta greedy può dipendere dalla composizione del batch nei
   quasi-pareggi (§10). Proposta: `generazione_batch: 1` per le valutazioni ufficiali.
 
-**Configurazione comune proposta per i tre run** (2026-12-01, da approvare; misure del job 31907 in §10):
+**Configurazione comune dei tre run** (proposta il 2026-12-01 dopo il collaudo del job 31907, approvata da Davide lo
+stesso giorno; file `config/runs/pilota1-confronto-1-<encoder>.json`, identici salvo l'encoder):
 
 ```json
 {"formato": "pilota1-addestramento/1", "encoder": "<siglip2|kanana-medium|kanana-tiny>", "seme": 0,
@@ -501,6 +502,40 @@ percorso del job 31878: `LimiteVLProcessor` con `patch_order=model.patch_order`,
 - **Memoria a 16 esempi:** circa 38–40 GiB di picco allocato e 68 GiB riservati su 93.
 - **Durata stimata dei passi:** 7, 12 e 16 minuti per tiny, SigLIP2 e medium.
 - **Feature dell'encoder:** ricalcolate a ogni passo, senza precalcolo.
+
+**Protocollo di valutazione, registrato prima dei risultati** (decisione di Davide del 2026-12-01, commit che precede il
+lancio dei run):
+1. **Confronto.** SigLIP2 SO400M NaFlex, Kanana-2 Medium e Kanana-2 Tiny. Ogni run parte dai pesi preaddestrati
+   dell'encoder e di Violetto e da un proiettore nuovo, con gli split del job 31880, lo stesso ordine degli esempi
+   (seme 0) e la configurazione comune qui sopra. La configurazione non cambia dopo il primo risultato. I run vanno in
+   sequenza sull'unica GPU (`slurm/pilota1_run.sbatch <encoder>`); un run interrotto riprende dall'ultimo checkpoint
+   valido.
+2. **Valutazione.** Checkpoint finale (passo 675). Tutte le 900 immagini di sviluppo, prima con l'immagine reale e poi con
+   l'immagine bianca della stessa dimensione (T2), sugli stessi ID opachi; greedy a batch 1, al più 32 token nuovi. Il
+   punteggio si calcola dopo l'inferenza con la chiave dello sviluppo (`pilota1_punteggio.py --coppie`). Il riservato
+   resta chiuso.
+3. **Metrica primaria per compito:** percentuale delle 150 coppie di sviluppo con entrambe le risposte corrette.
+   **Metrica complessiva:** media semplice dei tre compiti. I tre compiti si riportano sempre separati.
+4. **Differenze appaiate sulle stesse coppie, con intervallo al 95%** (`limite_vl.pilota1_confronto`): per compito
+   l'intervallo score di Newcombe per dati appaiati (metodo 10) e il McNemar esatto; sulla media dei tre compiti
+   l'intervallo MOVER costruito da quelli dei compiti.
+5. **Margine pratico e decisione.** 5 punti percentuali sulla media giustificano un encoder più costoso. Il costo è
+   misurato nel run: secondi dei passi di training, con memoria, valutazione e ore GPU riportate accanto. Il confronto
+   va dal più costoso al meno costoso:
+   - intervallo della differenza media tutto sopra 5 punti: il vantaggio giustifica l'encoder più costoso;
+   - tutto sotto 5 punti: non lo giustifica;
+   - se attraversa i 5 punti, la scelta resta aperta.
+6. **Controlli senza informazione visiva:**
+   - T0, prior delle risposte dal solo training: maggioranza per compito e per domanda, più l'atteso uniforme;
+   - T1, sola domanda a Violetto congelato, una inferenza per domanda distinta, greedy a batch 1, stesso prefill;
+   - T2, immagine bianca per run.
+   Per immagine e per coppia; un predittore che dipende solo dalla domanda ha accuratezza di coppia 0 per costruzione.
+   L'effetto dell'immagine per compito si legge da reale − T2, con intervallo appaiato, e dal confronto con T0 e T1.
+7. **Da riportare inoltre:**
+   - uscite vuote, troncate (senza EOS entro 32 token) e non interpretabili;
+   - il risultato sulle 5 coppie di intersezioni segnalate, col loro denominatore;
+   - tempi di training e valutazione, memoria di picco, ore GPU.
+   La tabella si produce con `scripts/pilota1_tabella.py` (`slurm/pilota1_valutazione_cpu.sbatch`).
 
 ## 9. Proprietà verificate e da collaudare
 

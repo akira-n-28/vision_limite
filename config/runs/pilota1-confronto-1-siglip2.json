@@ -1,0 +1,25 @@
+{
+ "formato": "pilota1-addestramento/1",
+ "encoder": "siglip2",
+ "seme": 0,
+ "epoche": 3,
+ "esempi_per_passo": 16,
+ "lr": 0.001,
+ "warmup_passi": 20,
+ "schedule": "coseno",
+ "betas": [
+  0.9,
+  0.95
+ ],
+ "eps": 1e-08,
+ "weight_decay": 0.0,
+ "grad_clip": 1.0,
+ "contratto": "f1-prefill-vuoto",
+ "risoluzione": "nativa",
+ "vision_precision": "fp32",
+ "projector_input_norm": "layernorm",
+ "checkpoint_ogni_passi": 225,
+ "max_nuovi_token": 32,
+ "generazione_batch": 1,
+ "valuta_sviluppo_alla_fine": true
+}

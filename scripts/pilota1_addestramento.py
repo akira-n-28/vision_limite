@@ -386,6 +386,24 @@ def predici(model, processor, righe: list[dict], immagini: dict[str, bytes], cfg
             for r, res in zip(righe, results)]
 
 
+def predici_misurato(model, processor, righe: list[dict], immagini: dict[str, bytes], cfg: dict, device) -> tuple[list[dict], dict]:
+    """predici con tempo, memoria di picco della GPU e conteggi di EOS e token generati."""
+    if torch.device(device).type == "cuda":
+        torch.cuda.synchronize(device)
+        torch.cuda.reset_peak_memory_stats(device)
+    t0 = time.time()
+    preds = predici(model, processor, righe, immagini, cfg, device)
+    if torch.device(device).type == "cuda":
+        torch.cuda.synchronize(device)
+    info = {"righe": len(preds), "secondi": round(time.time() - t0, 1), "generazione_batch": cfg["generazione_batch"],
+            "max_nuovi_token": cfg["max_nuovi_token"], "senza_eos": sum(not p["eos"] for p in preds),
+            "token_generati_totali": sum(p["token_generati"] for p in preds)}
+    if torch.device(device).type == "cuda":
+        info["memoria_picco_byte"] = torch.cuda.max_memory_allocated(device)
+        info["memoria_riservata_picco_byte"] = torch.cuda.max_memory_reserved(device)
+    return preds, info
+
+
 def pacchetto(insiemi: Path, insieme: str, neutre: bool) -> tuple[list[dict], dict[str, bytes], dict]:
     """Righe e immagini di valutazione/<insieme>/ (ingressi o ingressi neutri), con gli sha256 del manifest."""
     sub = f"valutazione/{insieme}"
@@ -469,6 +487,8 @@ def main() -> int:
     p.add_argument("--neutre", action="store_true", help="controllo T2: immagini bianche della stessa dimensione")
     p.add_argument("--conferma-riservato", action="store_true", help="una valutazione per run, annotata nel ledger")
     p.add_argument("--out", type=Path, required=True, help="predizioni.jsonl (file nuovo)")
+    p.add_argument("--solo-id", type=Path, help="file con gli ID da valutare (verifica su poche immagini)")
+    p.add_argument("--generazione-batch", type=int, help="sostituisce generazione_batch della config del run")
     args = ap.parse_args()
     if not os.environ.get("SLURM_JOB_ID"):
         sys.exit("pilota1_addestramento.py va eseguito in un job SLURM")
@@ -502,12 +522,17 @@ def main() -> int:
             esito["addestramento"] = addestra(model, processor, scenes, pngs, cfg, args.out, device, riprendi=args.riprendi,
                                               log=lambda s: print(s, flush=True))
             if esito["addestramento"]["completo"] and cfg["valuta_sviluppo_alla_fine"]:
-                for neutre in (False, True):
+                for neutre in (False, True):  # prima le immagini reali, poi quelle bianche (T2), sugli stessi ID
                     rows, images, ident = pacchetto(args.insiemi, "sviluppo", neutre)
                     out = args.out / "predizioni" / f"sviluppo{'-neutre' if neutre else ''}-passo-{esito['addestramento']['passo_finale']:06d}.jsonl"
                     out.parent.mkdir(exist_ok=True)
-                    dati.scrivi_predizioni(out, predici(model, processor, rows, images, cfg, device))
-                    esito.setdefault("predizioni", []).append({"file": str(out), "righe": len(rows), **ident["file"]})
+                    if out.is_file() and len(dati.leggi_jsonl(out)) == len(rows):  # ripresa: già scritte da un job precedente
+                        esito.setdefault("predizioni", []).append({"file": str(out), "righe": len(rows), "gia_presenti": True,
+                                                                   **ident["file"]})
+                        continue
+                    preds, info = predici_misurato(model, processor, rows, images, cfg, device)
+                    dati.scrivi_predizioni(out, preds)
+                    esito.setdefault("predizioni", []).append({"file": str(out), **info, **ident["file"]})
             esito["esito"] = "conforme" if esito["addestramento"]["ok"] else "non conforme"
         except Exception as exc:
             esito["errore"] = f"{type(exc).__name__}: {exc}"
@@ -524,13 +549,23 @@ def main() -> int:
         report = identita(args, cfg)
         report["checkpoint"] = str(ck)
         rows, images, report["pacchetto"] = pacchetto(args.insiemi, args.insieme, args.neutre)
+        if args.solo_id:
+            wanted = [x for x in args.solo_id.read_text().split() if x]
+            known = {r["id"] for r in rows}
+            if set(wanted) - known:
+                sys.exit(f"ID non presenti negli ingressi: {sorted(set(wanted) - known)[:5]}")
+            rows = [r for r in rows if r["id"] in set(wanted)]
+            report["solo_id"] = {"file": str(args.solo_id), "id": len(rows)}
+        if args.generazione_batch:
+            cfg = {**cfg, "generazione_batch": args.generazione_batch}
+            report["generazione_batch"] = args.generazione_batch
         model, processor, report["modello"] = modello_reale(cfg, device, adapter=ck)
         provenance.write_new_json(args.out.with_suffix(f".manifest-{job}.json"), report)
         esito = {"job_id": job}
         try:
-            preds = predici(model, processor, rows, images, cfg, device)
+            preds, info = predici_misurato(model, processor, rows, images, cfg, device)
             dati.scrivi_predizioni(args.out, preds)
-            esito.update(esito="conforme", predizioni=str(args.out), righe=len(preds))
+            esito.update(esito="conforme", predizioni=str(args.out), **info)
         except Exception as exc:
             esito.update(esito="non conforme", errore=f"{type(exc).__name__}: {exc}")
             traceback.print_exc()

@@ -193,6 +193,32 @@ def test_full(sets: Path, tmp: Path):
         check(f"collaudo {name}: il passo rifatto ha la stessa loss su CPU", lr.get("differenza_assoluta") == 0.0, lr)
 
 
+def test_t1_path():
+    """T1 (scripts/pilota1_controlli.py genera_testo): sola domanda, nessuna immagine, prefill del contratto, greedy a batch
+    1, testo fino a EOS escluso."""
+    import pilota1_controlli as ctl
+    from limite_vl.processing import IGNORE, Example
+
+    seen = []
+
+    class TextProcessor:
+        tokenizer = tadd.FakeTokenizer()
+
+        def encode(self, messages, images, add_generation_prompt=False, prefill=""):
+            seen.append((messages, list(images), add_generation_prompt, prefill))
+            ids = [151644] + [1000 + ord(ch) % 200 for ch in messages[0]["content"][0]["text"]] + [151645, 151644]
+            ids += [151665, 151666] if prefill == "<think></think>" else []
+            return Example(np.asarray(ids, np.int32), np.full(len(ids), IGNORE, np.int32), [], [])
+
+    lm = StubLMGen().eval()
+    out = ctl.genera_testo(lm, TextProcessor(), "In which quadrant is point L?", "f1-prefill-vuoto", 5, CPU)
+    msg, images, gen, prefill = seen[0]
+    check("T1: sola domanda (nessuna immagine), prompt di generazione col prefill del contratto",
+          images == [] and gen and prefill == "<think></think>" and [c["type"] for c in msg[0]["content"]] == ["text"])
+    check("T1: testo, arresto e token generati al più 5", isinstance(out["testo"], str) and isinstance(out["eos"], bool)
+          and 0 <= out["token_generati"] <= 5 and out["token_prompt"] > 0, out)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
@@ -202,5 +228,6 @@ if __name__ == "__main__":
         test_pure()
         test_generation(pngs)
         test_full(sets, tmp)
+    test_t1_path()
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

@@ -15,3 +15,9 @@ Config di collaudo presenti, nessuna è una ricetta:
 - `f0-c7-reader-synth.json`: le quattro sorgenti dei sintetici v4 (train, dev, test, coppie) con `synth-v4-candidato-3`
   identificato dal suo sha256, per la verifica del reader col filtro delle domande (`scripts/manifest_check.py --config`,
   `slurm/synth_qa_policy.sbatch verifica`; S2 §2.14).
+
+Ricette approvate:
+- `pilota1-confronto-1-siglip2.json`, `pilota1-confronto-1-kanana-medium.json`, `pilota1-confronto-1-kanana-tiny.json`:
+  i tre addestramenti comparativi del pilota 1 (`scripts/pilota1_addestramento.py`, formato `pilota1-addestramento/1`),
+  identici salvo l'encoder. Configurazione proposta nella scheda §8 dopo il collaudo GPU (job 31907) e approvata da
+  Davide il 2026-12-01 col protocollo di valutazione (scheda §8); lanciati da `slurm/pilota1_run.sbatch <encoder>`.

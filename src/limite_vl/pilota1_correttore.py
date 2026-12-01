@@ -396,6 +396,8 @@ def metriche_esecuzione(attesi: dict[str, dict], predizioni: list[dict], insieme
         per_task[task] = {
             "coppie_attese": want, "coppie_corrette": both, "quota": both / want, "ic95": [lo, hi],
             "accuratezza_variante": {x: sum(v[x]["esito"] == "corretto" for v in pairs) / want for x in "ab"},
+            "immagini_corrette": sum(it["esito"] == "corretto" for it in rows),
+            "accuratezza_immagini": sum(it["esito"] == "corretto" for it in rows) / (2 * want),
             "esiti": {e: sum(it["esito"] == e for it in rows) for e in ESITI},
             "motivi": dict(Counter(it["motivo"] for it in rows if it["motivo"])),
             "coppie_incomplete": len(incomplete), "coppie_senza_predizioni": whole,
@@ -412,7 +414,9 @@ def metriche_esecuzione(attesi: dict[str, dict], predizioni: list[dict], insieme
                 continue
             k = sum(v["a"]["esito"] == v["b"]["esito"] == "corretto" for v in pairs)
             lo, hi = _interval(len(pairs), k)
+            images = sum(v[x]["esito"] == "corretto" for v in pairs for x in "ab")
             groups[name][task] = {"coppie": len(pairs), "coppie_corrette": k, "quota": k / len(pairs), "ic95": [lo, hi],
+                                  "immagini_corrette": images, "accuratezza_immagini": images / (2 * len(pairs)),
                                   "coppie_incomplete": sum("mancante" in (v["a"]["esito"], v["b"]["esito"]) for v in pairs)}
     missing = sorted(rid for rid, it in items.items() if it["esito"] == "mancante")
     return {"insieme": insieme, "id_attesi": len(attesi), "predizioni": len(texts), "mancanti": len(missing),

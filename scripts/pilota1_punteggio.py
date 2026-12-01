@@ -8,6 +8,8 @@ coppie di limite_vl.pilota1_correttore.metriche_esecuzione.
 - Predizioni duplicate, ID inattesi o campi diversi da id, testo, eos e token_generati fanno fallire il punteggio.
 - Le predizioni mancanti restano nel denominatore e rendono l'esecuzione «incompleta» (uscita 2).
 - Il riservato si apre solo con --conferma-riservato: una valutazione per run, annotata nel ledger.
+- Per compito riporta anche le uscite vuote (testo vuoto), senza risposta finale (estrazione vuota o ragionamento non
+  chiuso), troncate (senza EOS entro il limite di token, se la predizione lo registra) e non interpretabili.
 - Con --coppie (coppie.jsonl degli insiemi) la metrica si riporta anche sulle coppie segnalate per incroci stretti o
   quasi contatti (pilota1_dati.coppie_segnalate, 5 sullo sviluppo e 8 sul riservato nel job 31880), col loro
   denominatore; le coppie segnalate restano nel punteggio primario (decisione di Davide del 2026-12-01).
@@ -30,13 +32,30 @@ from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 
 
+def qualita_uscite(result: dict, preds: list[dict]) -> dict:
+    """Per compito: uscite vuote, senza risposta finale, troncate (eos falso) e non interpretabili."""
+    by_id = {p["id"]: p for p in preds}
+    out = {}
+    for task in corr.TASKS:
+        items = [it for it in result["per_id"] if it["compito"] == task and it["id"] in by_id]
+        texts = {it["id"]: by_id[it["id"]]["testo"] for it in items}
+        out[task] = {"predizioni": len(items), "vuote": sum(1 for t in texts.values() if not t.strip()),
+                     "senza_risposta_finale": sum(1 for t in texts.values() if not corr.estrai(t)),
+                     "troncate": sum(1 for it in items if by_id[it["id"]].get("eos") is False),
+                     "eos_registrato": sum(1 for it in items if "eos" in by_id[it["id"]]),
+                     "non_interpretabili": sum(1 for it in items if it["esito"] == "non interpretabile")}
+    return out
+
+
 def punteggio(chiave: Path, predizioni: Path, insieme: str, coppie: Path | None = None) -> dict:
     attesi = corr.attesi_da_chiave(dati.leggi_jsonl(chiave), insieme)
     groups = None
     if coppie is not None:
         flagged = dati.coppie_segnalate(coppie, insieme)
         groups = {"segnalate": flagged}
-    result = corr.metriche_esecuzione(attesi, dati.leggi_jsonl(predizioni), insieme, sottogruppi=groups)
+    preds = dati.leggi_jsonl(predizioni)
+    result = corr.metriche_esecuzione(attesi, preds, insieme, sottogruppi=groups)
+    result["qualita_uscite"] = qualita_uscite(result, preds)
     if coppie is not None:
         result["segnalate"] = {"coppie": sorted(flagged), "numero": len(flagged),
                                "attese_dal_job_31880": dati.SEGNALATE_ATTESE.get(insieme),
