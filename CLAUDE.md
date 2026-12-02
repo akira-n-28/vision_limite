@@ -18,13 +18,17 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
   media dei compiti arriva al 62,3%, con conteggi, forme, grafici e numeri scritti appresi. Lettere e posizioni non si
   legano (etichette, relazioni fra punti, lato degli assi, quadranti al livello del caso; coordinate 1/126). Sullo
   sviluppo del pilota le coppie restano 30,2 punti sotto il 31912 [−33,9; −26,1].
-- **Continuazione F1, preparata il 2026-12-02** (scheda §12; decisione di Davide del 2026-12-01). Si confrontano AdamW e
-  NorMuon sulle due matrici del proiettore, dai pesi del passo 3080 del 31949, sul mix da 8.000 esposizioni del job
-  31978: 3.600 immagini delle coppie di training del 31880, 1.200 di 600 coppie nuove con le lettere scambiate, 3.200 del
-  mix F1. NorMuon nel trainer (formato `limite-vl-f1/2`) è verificato contro l'Algoritmo 1 del report di Violetto. Il
-  collaudo H100 (job 31979) ha un solo controllo fallito, la ripresa di NorMuon, per il non determinismo del backward
-  amplificato da Polar Express. Learning rate di NorMuon proposto: 0,014. Config, criterio registrato e comandi dei due
-  run da 500 passi sono nella scheda §12.5; i run partono solo col via libera di Davide.
+- **Continuazione F1, conclusa il 2026-12-02** (scheda §12; decisione di Davide del 2026-12-01). AdamW contro NorMuon
+  sulle due matrici del proiettore, dai pesi del passo 3080 del 31949, sul mix da 8.000 esposizioni del job 31978:
+  3.600 immagini delle coppie del 31880, 1.200 di 600 coppie con le lettere scambiate, 3.200 del mix F1. NorMuon
+  (formato `limite-vl-f1/2`) è verificato contro l'Algoritmo 1 del report di Violetto; collaudo H100 nel job 31979.
+  - **Esito dei due run da 500 passi** (job 31980-31981, punteggio corretto 31983): si resta su AdamW. NorMuon dà +1,6
+    punti di coppie del pilota [−1,1; +4,3], sotto il margine di 5. Il criterio registrato cade sul costo (rapporto
+    1,20), che però dipende dalla GPU assegnata e non dall'ottimizzatore (+4 ms per passo).
+  - **Rispetto al passo 3080:** entrambi migliorano il pilota di 18-19 punti (intersections +36-39, quadrant +17-19,
+    coords fermo) senza perdere lo sviluppo v4 (64,4% e 63,5%).
+  - **Lettere:** nessuno dei due impara le coppie con le lettere scambiate (0-1 coppie su 30 per compito).
+  - Prossimo passo da decidere con Davide.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run

@@ -7,10 +7,11 @@ registrato prima dell'inferenza, è concluso (job 31928-31931): aiuta solo l'ane
 Il primo run F1 del proiettore (§11) è concluso (job 31949, punteggio 31950): sullo sviluppo v4 impara conteggi,
 forme, grafici e numeri scritti, ma non lega le lettere alle posizioni, e sullo sviluppo del pilota resta sotto il 31912
 (§11.8). La
-continuazione F1 (§12) è preparata: NorMuon nel trainer, verificato contro l'Algoritmo 1 del report di Violetto; coppie
-con le lettere scambiate e mix da 8.000 esposizioni (job 31978); collaudo H100 dei due rami (job 31979), non conforme
-per un solo controllo della ripresa di NorMuon, diagnosticato come non determinismo del backward. I due run da 500
-passi attendono il via libera di Davide. Il riservato resta chiuso. Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
+continuazione F1 (§12) è conclusa: NorMuon nel trainer, verificato contro l'Algoritmo 1 del report di Violetto, coppie con
+le lettere scambiate e mix da 8.000 esposizioni (job 31978), collaudo H100 (job 31979), due run da 500 passi (job
+31980-31981) e punteggio corretto (job 31983). Si resta su AdamW: NorMuon guadagna +1,6 punti di coppie [−1,1; +4,3],
+sotto il margine; entrambi migliorano il pilota di 18-19 punti sul passo 3080 senza perdere lo sviluppo v4, e nessuno
+impara le lettere (§12.7). Il riservato resta chiuso. Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
 verifica di `predici` (31910, 31911).
 
@@ -948,7 +949,7 @@ Avviato col via libera di Davide.
   - il limite comune è il legame fra lettera e posizione, coerente con l'esperimento del §10.3.
   Il prossimo passo è da decidere con Davide.
 
-## 12. Continuazione F1: AdamW contro NorMuon sul proiettore (preparata il 2026-12-02, run da avviare)
+## 12. Continuazione F1: AdamW contro NorMuon sul proiettore (2026-12-02, conclusa: si resta su AdamW)
 
 **Decisione di Davide del 2026-12-01.** Si continua dai pesi del passo 3080 del run 31949 con dati più mirati e si
 confrontano AdamW e NorMuon. SigLIP2 e Violetto restano congelati; si addestrano il proiettore 2×2 + MLP e i due
@@ -1243,4 +1244,70 @@ criterio di scelta (§12.5: primario, tenuta, costo, regola) non cambia.
 - **Validità del confronto:** anche config uguali salvo l'ottimizzatore e la stessa sequenza di scene nei due rami.
 - **Costo:** mediana dei secondi per passo senza i primi 5 passi di ciascun tentativo; per un run senza interruzioni
   coincide con il criterio registrato.
-- **Verifica:** VERIFICA_PUNTEGGIO
+- **Verifica** (Mac e job CPU 31982, COMPLETED 0:0, commit `5172d1c`; rapporto in
+  `rapporti/f1-continuazione-run-31980-31981/`):
+  - test superati: completezza esatta, con un ID mancante, duplicato o inatteso; tentativo interrotto prima di quello
+    completo, che la selezione precedente avrebbe scelto; ordine numerico dei job; registri incoerenti; costo per
+    tentativo;
+  - punteggio di punta a punta su due run finti da 500 passi: valido; non valido con un ID mancante in `f1-sviluppo`, un
+    ID duplicato nelle lettere o config diverse oltre l'ottimizzatore; valido con un tentativo interrotto prima di
+    quello completo;
+  - sui dati veri (`verifica-completezza`): del run 31949 è scelto il tentativo completato (`esito-31949.json`, passi
+    0-3080, registri coerenti) e 27 serie di predizioni su 27 hanno esattamente gli ID della chiave (tutti i pacchetti
+    dei passi 250, 500, 1.000, 2.000 e 3.080, le scambiate ricavate e la base delle lettere del collaudo 31979).
+- **Uso:** il punteggio finale dei due run (job 31983, §12.7) gira con questo codice; i due run hanno girato col
+  commit `d7c3e25`, con lo stesso codice di training, config e launcher.
+
+### 12.7 Esito dei due run (2026-12-02; job 31980 NorMuon, 31981 AdamW, punteggio 31983)
+
+Avviati col via libera di Davide, NorMuon per primo (ordine estratto, §12.5), dal passo 3080 con ottimizzatore e
+schedule nuovi, `--no-requeue`, commit `d7c3e25`; punteggio col codice corretto (`5172d1c`, §12.6). Rapporto in
+`rapporti/f1-continuazione-run-31980-31981/` sul Mac (predizioni dei passi 250 e 500, registri, esiti, punteggio).
+- **Esecuzione:** NorMuon 25 min 30 s, AdamW 24 min 1 s, COMPLETED 0:0, un solo tentativo ciascuno. Entrambi conformi:
+  500 passi, ogni scena una volta (sequenza `11b111ca…` uguale nei due rami), pesi iniziali verificati (impronta
+  `af251b9b…`, uguale al file del passo 3080), SigLIP2 e Violetto identici. Predizioni complete ai passi 250 (620 + 900
+  + 180) e 500 (186 + 2.608 + 900 + 180), conservate in sola lettura su Lagrange.
+- **Validità del confronto** (job 31983): tentativi completati, ID completi in tutti i pacchetti, config uguali salvo
+  l'ottimizzatore, stessa sequenza, stesso passo finale.
+
+| Misura | NorMuon 250 | NorMuon 500 | AdamW 250 | AdamW 500 | Passo 3080 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| quadrant, coppie corrette (150) | 18,7% | 22,7% | 10,7% | 21,3% | 4,0% |
+| coords | 0,7% | 0,7% | 0,0% | 0,0% | 0,0% |
+| intersections | 46,0% | 49,3% | 37,3% | 46,7% | 10,7% |
+| sviluppo v4, media dei 31 compiti | 62,7% (campione) | 64,4% | 57,7% (campione) | 63,5% | 62,3% |
+| lettere, coppie corrette su 90 | 4 | 2 | 3 | 1 | 2 |
+
+- **Confronti al passo 500, NorMuon − AdamW (appaiati):**
+  - primario: +1,6 punti [−1,1; +4,3]; quadrant +1,3 [−3,7; +6,4], coords +0,7 [−1,9; +3,7], intersections +2,7
+    [−3,1; +8,4];
+  - tenuta: +0,9 punti [−0,8; +2,7];
+  - lettere: 2 contro 1 coppie su 90;
+  - costo: mediana di 1,283 s per passo (NorMuon) contro 1,067 s (AdamW), rapporto 1,20.
+- **Decisione secondo il criterio registrato: AdamW**, perché NorMuon non supera il costo. Anche con il costo superato
+  il primario resterebbe sotto il margine di 5 punti, con l'IC95 che comprende 0: la regola darebbe comunque «nessun
+  vincitore chiaro: si resta su AdamW».
+- **Il divario di costo non viene da NorMuon:**
+  - lo spiegano forward e backward (1,225 contro 1,014 s, più lenti in ogni passo), non i dati (0,052-0,053 s) né il
+    passo dell'ottimizzatore (5,0 contro 0,9 ms, +4 ms);
+  - i due job hanno girato su due GPU diverse del nodo: bus `C1:00.0` per NorMuon, `21:00.0` per AdamW;
+  - sulla `C1` era girato anche il collaudo, dove AdamW faceva 1,169 s per passo, contro 1,065-1,067 s sulle schede
+    `01` (run 31949) e `21`;
+  - sulla `C1` i passi di NorMuon rallentano lungo il run (mediane da 1,20 a 1,32 s per blocco di 50), quelli di AdamW
+    sulla `21` restano fra 1,05 e 1,08 s.
+  Il criterio confronta il costo fra due job senza fissare la GPU: è un suo limite, che non cambia la decisione.
+- **Rispetto al passo 3080:**
+  - coppie del pilota +19,3 punti [+15,6; +23,1] con NorMuon e +17,8 [+13,9; +21,6] con AdamW;
+  - per compito: intersections +38,7 e +36,0, quadrant +18,7 e +17,3, coords +0,7 e 0,0;
+  - sviluppo v4: +2,1 [+0,2; +3,9] e +1,1 [−0,9; +3,2], quindi nessuna perdita delle capacità del primo run;
+  - lettere: 0,0 [−7,5; +7,5] e −1,1 [−8,5; +6,0].
+- **Uso dell'immagine:** conta su intersections e quadrant, non sulle coordinate.
+  - Differenza fra immagine corretta e scambiata: intersections +55,7 (NorMuon) e +52,3 (AdamW), quadrant +27,0 e +28,7,
+    coordinate +1,0 e −0,7 punti.
+  - Immagini corrette sulle coordinate: 2,0% e 2,3%.
+- **Lettere:** le coppie con le lettere scambiate restano al livello del caso.
+  - Coppie risolte: 0-1 su 30 per compito.
+  - Immagini corrette: 50-52% su pair_lr e pair_ud, 23-32% su quadrant, come al passo 3080 (47-50% e 20%).
+  - Con 1.200 immagini mirate su 8.000 nessuno dei due ottimizzatori impara il legame fra lettera e posizione.
+- **Contesto:** la media delle coppie del pilota (24,2% NorMuon, 22,7% AdamW) resta sotto il 35,1% del run 31912.
+  Il passo successivo è da decidere con Davide.
