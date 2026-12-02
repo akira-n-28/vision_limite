@@ -1497,3 +1497,37 @@ dai due run. Il riservato resta chiuso.
   uguale a quello del manifest dei dati, pesi iniziali verificati al passo 0 in entrambi i run, calibrazione conforme
   con lo stesso lr della config NorMuon.
 - **Limite:** un solo seme per ramo.
+
+### 14.4 Preparazione e calibrazione (job 31988 CPU, 31989 GPU)
+
+- **Preparazione** (job 31988, commit `68065bc`, conforme; `rapporti/f1-zero-preparazione-31988/`):
+  - **mix:** 57.676 esempi e 3.605 passi, l'ultimo da 12, con 54.076 immagini distinte; le 3.600 dell'elenco si vedono
+    due volte. Per origine: mix F1 49.276 (85,4%), pilota 3.600, lettere 1.200, elenco sulle lettere 366, elenco sul
+    mix ampio 3.234;
+  - **elenco sulle lettere:** 183 coppie su 600 intere e idonee (60 quadrant, 66 pair_lr, 57 pair_ud); le altre 417 non
+    sono idonee;
+  - **elenco sul mix ampio:** 3.234 scene accettate su 7.665 esaminate in ordine di seme; le 4.431 scartate non sono
+    idonee;
+  - **sulle specifiche** sono idonee 5.937 scene coord su 14.253: 2.934/3.578 con 2 punti, 1.872/3.547 con 3, 833/3.557
+    con 4, 298/3.571 con 5;
+  - **verifica sulle scene reali:** tutte le 3.600 immagini dell'elenco coincidono byte per byte col disegno della
+    specifica; ordine dei marcatori, legame e ordine dei testi sono giusti dappertutto; la distanza minima è 1,998 unità;
+  - **numero di punti nell'elenco di training:** 1.661 con 2, 1.144 con 3, 580 con 4, 215 con 5. La prima lettera del
+    gold va da 149 a 203 casi per ciascuna delle 20 lettere;
+  - **sviluppo dell'elenco:** 214 immagini, cioè 32 coppie delle lettere intere (64 immagini; 58 coppie non idonee) e
+    150 scene dello sviluppo v4 (su 459 esaminate: 263 non idonee, 46 con l'istanza di una scena di training). Per
+    numero di punti: 76 con 2, 89 con 3, 34 con 4, 15 con 5;
+  - **separazione** completa: 0 in ogni intersezione. Ordine `af9469b0…`, riletto uguale.
+- **Pesi iniziali** (`outputs/f1-zero-1/iniziale`, in sola lettura): sha256 `80712d02…`, impronta dei tensori `8874f075…`,
+  uguale a quella del modello. Norme di Frobenius: fc1 29,20, fc2 20,65, delimitatori 59,43; i delimitatori sono le righe
+  di Violetto.
+- **Calibrazione** (job 31989, H100 bus `01`, conforme; `rapporti/f1-zero-calibrazione-31989/`):
+  - **mediane di ‖ΔW‖/‖W‖** ai passi 100-149: AdamW 0,0163 su fc1 e 0,0149 su fc2; NorMuon a 0,014 0,0181 e 0,0190;
+  - **learning rate:** fattore 0,839 (in banda), quindi **η = 0,012** per NorMuon, senza conferma;
+  - **costo** a blocchi alternati: 1,060 s per passo AdamW e 1,064 NorMuon, rapporto 1,004; ottimizzatore 1,1 e 4,7 ms;
+    picco di memoria 40,1 GiB;
+  - **controlli:** pesi iniziali uguali al file, encoder e Violetto identici e stessa sequenza in tutti i segmenti;
+  - **loss dopo 150 passi:** 11,32 → 1,12 con AdamW, 11,32 → 1,22 con NorMuon a 0,014.
+- **Config:** `config/runs/f1-zero-1-adamw.json` e `-normuon.json`, che differiscono solo nell'ottimizzatore.
+- **Ordine dei run**, estratto con sha256 di `f1-zero-1/ordine-dei-run`: prima AdamW, poi NorMuon (`afterany`); il
+  punteggio CPU parte con `afterok` da entrambi.

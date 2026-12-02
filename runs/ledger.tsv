@@ -1412,3 +1412,5 @@ time	job_id	job_name	status	note
 2026-12-02T10:22:12+01:00	31987	lvl-f1d-tabella	ok	F1, diagnosi delle lettere: tabella train/sviluppo -> /home/lebone/vision_limite/outputs/f1-diagnosi-lettere-1/tabella-31987/TABELLA.md
 2026-12-02T11:06:43+01:00	31988	lvl-f1z-prep	submitted	F1 da zero (commit 68065bc): test, mix di 57.676 esempi con l'elenco verificato sulle scene reali, sviluppo dell'elenco, pesi iniziali unici, calibrazione finta; 4 CPU 32G 1:30
 2026-12-02T11:22:54+01:00	31988	lvl-f1z-prep	ok	F1 da zero, preparazione: test, mix -> /home/lebone/vision_limite/data/f1/zero-1, pesi iniziali -> /home/lebone/vision_limite/outputs/f1-zero-1/iniziale (iniziale.json), calibrazione finta conforme
+2026-12-02T11:24:54+01:00	31989	lvl-f1z-calib	submitted	F1 da zero (commit 29d08e8): calibrazione del lr di NorMuon sui primi lotti di training dalla copia unica dei pesi casuali e costo a blocchi alternati sulla stessa GPU; 1 GPU 4 CPU 64G 1:00
+2026-12-02T11:35:43+01:00	31989	lvl-f1z-calib	ok	F1 da zero: calibrazione conforme, lr di NorMuon e costo a blocchi -> /home/lebone/vision_limite/outputs/f1-zero-1/calibrazione-31989/calibrazione.json
