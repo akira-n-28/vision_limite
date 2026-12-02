@@ -1225,3 +1225,22 @@ N=$(sbatch --parsable slurm/f1_continuazione_run.sbatch normuon) && A=$(sbatch -
 amplificato (§12.4); la ripresa ripristina gli stati in modo esatto. Lo sviluppo delle lettere ha 30 coppie per compito
 (intervalli larghi, circa ±17 punti) e risposte di quadrant non del tutto bilanciate (9/9/6/6). Nel collaudo il costo
 per passo di NorMuon è stato misurato senza confronto solo su due passi e su Polar Express a parte.
+
+### 12.6 Correzione del punteggio prima del confronto (2026-12-02, mentre girano i run)
+
+Su indicazione di Davide, `scripts/f1_continuazione_punteggio.py` è stato corretto prima del punteggio dei due run. Il
+criterio di scelta (§12.5: primario, tenuta, costo, regola) non cambia.
+- **Tentativo completato.** Prima si leggeva il primo `esito-<job>.json` in ordine alfabetico, cioè l'eventuale tentativo
+  interrotto. Ora, in ordine numerico di job, si sceglie l'esito conforme con l'addestramento completo fino al passo
+  500, coerente con `tentativi.jsonl` (fine al passo finale) e `passi.jsonl` (passi 0-499 una volta ciascuno); gli altri
+  tentativi si riportano.
+- **Completezza degli ID.** Prima per `f1-sviluppo` bastava che il file esistesse, e una predizione mancante contava come
+  errore; per le lettere si controllava solo che gli ID attesi fossero inclusi, quindi duplicati e ID inattesi
+  passavano; le scambiate ricavate saltavano in silenzio gli ID senza l'altra variante. Ora ogni pacchetto, dei due run
+  ai passi 250 e 500 e della base del passo 3080, deve avere esattamente gli ID della sua chiave. Un pacchetto
+  incompleto non si punteggia: al passo 500 dei due run rende il confronto non valido, nella base lascia non calcolati
+  i confronti col 3080.
+- **Validità del confronto:** anche config uguali salvo l'ottimizzatore e la stessa sequenza di scene nei due rami.
+- **Costo:** mediana dei secondi per passo senza i primi 5 passi di ciascun tentativo; per un run senza interruzioni
+  coincide con il criterio registrato.
+- **Verifica:** VERIFICA_PUNTEGGIO
