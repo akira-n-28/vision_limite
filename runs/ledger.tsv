@@ -1410,3 +1410,5 @@ time	job_id	job_name	status	note
 2026-12-02T10:20:38+01:00	31985	lvl-f1d-prep	ok	F1, diagnosi delle lettere: 90 coppie di training scelte, viste dal 31981, pacchetto cieco -> /home/lebone/vision_limite/data/f1/diagnosi-lettere-1
 2026-12-02T10:22:10+01:00	31986	lvl-f1d-gpu	ok	F1, diagnosi delle lettere: 180 predizioni del checkpoint AdamW 31981 passo 500 sulle coppie di training -> /home/lebone/vision_limite/outputs/f1-diagnosi-lettere-1/predizioni-addestramento-90-adamw-passo-000500.jsonl
 2026-12-02T10:22:12+01:00	31987	lvl-f1d-tabella	ok	F1, diagnosi delle lettere: tabella train/sviluppo -> /home/lebone/vision_limite/outputs/f1-diagnosi-lettere-1/tabella-31987/TABELLA.md
+2026-12-02T11:06:43+01:00	31988	lvl-f1z-prep	submitted	F1 da zero (commit 68065bc): test, mix di 57.676 esempi con l'elenco verificato sulle scene reali, sviluppo dell'elenco, pesi iniziali unici, calibrazione finta; 4 CPU 32G 1:30
+2026-12-02T11:22:54+01:00	31988	lvl-f1z-prep	ok	F1 da zero, preparazione: test, mix -> /home/lebone/vision_limite/data/f1/zero-1, pesi iniziali -> /home/lebone/vision_limite/outputs/f1-zero-1/iniziale (iniziale.json), calibrazione finta conforme

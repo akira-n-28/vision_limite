@@ -42,7 +42,7 @@
   "tipo": "adamw"
  },
  "inizializzazione": {
-  "adapter_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-  "origine": "da registrare dopo il job di inizializzazione"
+  "adapter_sha256": "80712d0267999fd83820cb26a4029cb035954ce2cec28d63bda85a296fc96e80",
+  "origine": "outputs/f1-zero-1/iniziale, job 31988: proiettore e delimitatori casuali (seme 0), copia unica in sola lettura"
  }
 }
