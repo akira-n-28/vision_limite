@@ -34,6 +34,9 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
   - **Piano F1 da zero, AdamW contro NorMuon** (scheda §13.2, proposta): ricetta comune da 57.676 esempi (3.605 passi)
     con una domanda nuova, l'elenco delle etichette da sinistra a destra; calibrazione del lr di NorMuon sui primi lotti;
     i training partono dopo la scelta della ricetta da parte di Davide.
+  - **Confronto F1 da zero avviato** (via libera di Davide del 2026-12-02; scheda §14): preparazione 31988 (57.676
+    esempi, elenco verificato sulle scene reali, pesi iniziali `80712d02…`), calibrazione 31989 (lr di NorMuon 0,012,
+    costo 1,004 sulla stessa H100); training AdamW 31991, poi NorMuon 31992 (afterany), punteggio CPU 31993 (afterok).
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
