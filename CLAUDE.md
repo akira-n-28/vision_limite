@@ -28,7 +28,12 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
   - **Rispetto al passo 3080:** entrambi migliorano il pilota di 18-19 punti (intersections +36-39, quadrant +17-19,
     coords fermo) senza perdere lo sviluppo v4 (64,4% e 63,5%).
   - **Lettere:** nessuno dei due impara le coppie con le lettere scambiate (0-1 coppie su 30 per compito).
-  - Prossimo passo da decidere con Davide.
+  - **Diagnosi delle lettere** (job 31985-31987, scheda §13.1): il checkpoint AdamW del 31981 fallisce anche su 90
+    coppie di training viste (1, 1 e 0 coppie su 30; `right` con gold `left` 29/30 su pair_lr); scambiare le lettere
+    cambia la risposta in 1-3 coppie su 30. Le domande sulla presenza di un'etichetta restano al caso.
+  - **Piano F1 da zero, AdamW contro NorMuon** (scheda §13.2, proposta): ricetta comune da 57.676 esempi (3.605 passi)
+    con una domanda nuova, l'elenco delle etichette da sinistra a destra; calibrazione del lr di NorMuon sui primi lotti;
+    i training partono dopo la scelta della ricetta da parte di Davide.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run

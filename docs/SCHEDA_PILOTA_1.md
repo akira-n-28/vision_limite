@@ -1311,3 +1311,116 @@ schedule nuovi, `--no-requeue`, commit `d7c3e25`; punteggio col codice corretto 
   - Con 1.200 immagini mirate su 8.000 nessuno dei due ottimizzatori impara il legame fra lettera e posizione.
 - **Contesto:** la media delle coppie del pilota (24,2% NorMuon, 22,7% AdamW) resta sotto il 35,1% del run 31912.
   Il passo successivo è da decidere con Davide.
+
+## 13. Diagnosi delle lettere e piano F1 da zero (2026-12-02)
+
+**Decisione di Davide.** AdamW resta l'ottimizzatore della continuazione dal passo 3080. Si vuole comunque confrontare
+AdamW e NorMuon con il proiettore che parte da pesi casuali; prima di fissarne i dati si capisce perché il checkpoint
+AdamW del 31981 risolve 1 coppia di lettere su 90 sullo sviluppo, con 60 `right` e nessun `left` su pair_lr.
+
+### 13.1 Diagnosi sulle coppie viste (job 31985 CPU, 31986 GPU, 31987 CPU; commit `24942bf`)
+
+- **Selezione** (`scripts/f1_diagnosi_lettere.py prepara`, prima di ogni predizione): 90 coppie intere fra le 600 di
+  training con le lettere scambiate, con seme fisso; 30 pair_lr e 30 pair_ud con metà delle risposte della variante a
+  per lato, 30 quadrant con le stesse 12 transizioni dello sviluppo (2 o 3 per transizione, dal manifest dei dati).
+  Tutte le 180 immagini risultano consumate una volta dal 31981 (`consumati.tsv`, passi 0-494).
+- **Inferenza:** `scripts/pilota1_addestramento.py predici` col checkpoint `passo-000500` del 31981 sulle sole 180
+  immagini, con la config del run (contratto `f1-prefill-vuoto`, risoluzione nativa, greedy a batch 1, al più 32
+  token), in un pacchetto con ID opachi; 23 s, nessuna risposta senza EOS. Per lo sviluppo si riusano le predizioni
+  salvate dal run al passo 500. Le chiavi entrano solo nel job della tabella; il riservato resta chiuso.
+
+| Compito | Insieme | Immagini corrette | Coppie corrette | Risposta che cambia con lo scambio | Risposte | Non interpretabili |
+| --- | --- | ---: | ---: | ---: | --- | ---: |
+| pair_lr | training (viste) | 31/60 | 1/30 | 1/30 | right 59, left 1 | 0 |
+| pair_lr | sviluppo | 30/60 | 0/30 | 0/30 | right 60 | 0 |
+| pair_ud | training (viste) | 30/60 | 1/30 | 2/30 | above 42, below 18 | 0 |
+| pair_ud | sviluppo | 27/60 | 0/30 | 3/30 | above 31, below 29 | 0 |
+| quadrant | training (viste) | 20/60 | 0/30 | 3/30 | third 19, fourth 19, second 17, first 5 | 0 |
+| quadrant | sviluppo | 19/60 | 1/30 | 1/30 | fourth 31, third 14, second 14, first 1 | 0 |
+
+- **pair_lr:** `right` con gold `left` in 29 coppie viste su 30 e in 30 di sviluppo su 30; `left` con gold `right` mai.
+  AdamW risponde `right` anche sulle coppie orizzontali che ha visto.
+- **pair_ud:** nessun collasso, ma la risposta non dipende dal gold (sulle coppie viste above 21 e below 9 con entrambi
+  i gold).
+- **quadrant:** vicino al caso (15/60), nessuna coppia vista risolta.
+- **Contesto sullo sviluppo:** NorMuon al passo 500 (right 49, left 11) e il passo 3080 (right 44, left 16), 0-1 coppie
+  per compito.
+- **Esito: il modello fallisce anche sul training**, con la distinzione per compito sopra. Scambiare le lettere cambia
+  la risposta in 1-3 coppie viste su 30: le lettere non entrano nella risposta. Le domande «c'è un punto (o una figura) con l'etichetta X?»
+  dello sviluppo v4 restano al caso dopo la continuazione (AdamW 33/59, 29/61, 57/118), come nel 31949: il modello non
+  riconosce quali lettere ci sono, e senza riconoscerle non può legarle alle posizioni. Con risposte bilanciate e
+  nessuna informazione la scelta greedy cade sul token di poco più probabile, da cui il `right` costante (lettura dei
+  dati; i margini dei logit non sono misurati). Il controllo non dice quale componente perda le lettere.
+- **Cambiamento più semplice alla supervisione:** una domanda nuova sulle immagini esistenti, «List the labels of the
+  points from left to right.», con risposta la sequenza delle lettere ordinate per ascissa.
+  - Si usano solo scene con tutte le ascisse distanti almeno 2; il gold viene dalle coordinate ed è controllato sui
+    centri in pixel dei marcatori, come `lettere.da_pixel`; il correttore chiede la sequenza esatta.
+  - Ogni immagine supervisiona tutte le lettere e il loro ordine, invece di un bit; nelle coppie con le lettere scambiate
+    le due sequenze differiscono proprio per lo scambio.
+- **Per localizzare il guasto** (facoltativo, prima o dopo): una sonda lineare dell'identità della lettera sulle feature
+  congelate di SigLIP2 attorno alle etichette direbbe se l'encoder la trasporta.
+
+### 13.2 Piano del confronto F1 da zero, AdamW contro NorMuon (proposta, non avviata)
+
+**Ricetta dati, una sola per i due rami** (una epoca, seme 0, batch 16, ordine registrato nel manifest dei dati):
+
+| Componente | Origine | Esempi | Quota |
+| --- | --- | ---: | ---: |
+| Mix F1 ampio, 31 compiti, una domanda per scena | selezione del job 31948 (`data/f1/proiettore-1`) | 49.276 | 85,4% |
+| Coppie del pilota: quadrant, coords, intersections | job 31880 (1.800 coppie) | 3.600 | 6,2% |
+| Coppie con le lettere scambiate, domande originali | job 31978 (600 coppie) | 1.200 | 2,1% |
+| Elenco delle etichette da sinistra a destra (nuovo) | stesse immagini: le 1.200 delle coppie con le lettere e 2.400 scene coord del mix ampio | 3.600 | 6,2% |
+| **Totale** | | **57.676** | 3.605 passi (l'ultimo da 12) |
+
+- Tutte le immagini esistono già: le 3.600 dell'elenco si vedono due volte nell'epoca, con la domanda originale e con
+  l'elenco (14.253 scene coord nel mix ampio, fra cui scegliere le 2.400 che rispettano la distanza delle ascisse). Il
+  solo elemento nuovo è la domanda dell'elenco, con generatore, controllo e
+  correttore da scrivere e collaudare su CPU. Se Davide preferisce non introdurre supervisione nuova nel confronto degli
+  ottimizzatori, si toglie quella riga (54.076 esempi, 3.380 passi), ma con questa diagnosi le lettere resterebbero
+  probabilmente al caso in entrambi i rami.
+- **Pesi iniziali comuni:** un job CPU costruisce il modello come `modello_reale` (seme 0) e salva l'adapter:
+  proiettore con l'inizializzazione di `nn.Linear`, delimitatori dalle righe di `<|vision_start|>` e `<|vision_end|>` di
+  Violetto, come nel 31949. Lo sha256 di `vl_adapter.safetensors` va in `inizializzazione` delle due config
+  (`limite-vl-f1/2`, `--parti-da`); il trainer verifica all'avvio che l'impronta dei tensori addestrabili sia quella
+  del file. SigLIP2 e Violetto restano preaddestrati e congelati.
+- **Impostazioni comuni:** riscaldamento di 100 passi e coseno fino a 0 alla fine, come nel 31949; AdamW con lr
+  massimo 10⁻³, betas (0,9; 0,95), eps 10⁻⁸, weight decay 0, clipping globale 1. Ramo A: AdamW su tutti i cinque
+  tensori. Ramo B: NorMuon su `fc1.weight` e `fc2.weight` (μ 0,95, β₂ 0,9, weight decay 0), AdamW su bias e delimitatori.
+  Checkpoint ogni 500 passi.
+- **Learning rate di NorMuon, solo sui minibatch iniziali di training:** il valore 0,014 non si trasferisce, perché è
+  stato calibrato su pesi già addestrati: ‖W‖_F di fc1 è 114,3 al passo 3080 (misurato nel 31979) contro circa 29
+  attesi dall'inizializzazione di `nn.Linear` (√(2560/3)); fc2 60,6 contro circa 21 (√(1280/3)). Un job GPU di
+  calibrazione, dalla stessa copia dei pesi casuali e sugli stessi primi lotti della schedula vera:
+  1. AdamW per 150 passi;
+  2. NorMuon per 150 passi a η₀ = 0,014;
+  3. η* = η₀ × media geometrica su fc1 e fc2 del rapporto fra le mediane di ‖ΔW‖/‖W‖ di AdamW e di NorMuon ai passi
+     100-149, cioè subito dopo il riscaldamento: la stessa regola che nel 31979 ha portato 0,012 a 0,014;
+  4. se il fattore η*/η₀ esce da [0,5; 2], altri 150 passi di NorMuon a η* confermano che il rapporto torna vicino a 1.
+
+  Le misure usano solo lotti di training; il rapporto ‖ΔW‖/‖W‖ si registra poi in tutti i passi dei due run, come
+  controllo descrittivo della deriva.
+- **Costo sulla stessa GPU fisica:** SLURM non permette di scegliere la scheda, quindi il costo per passo si misura nello
+  stesso job della calibrazione, alternando blocchi di 25 passi dei due rami dallo stesso stato (tre blocchi per
+  ramo). I due run registrano il bus della GPU; i tempi fra job diversi restano descrittivi.
+- **Valutazioni:** al passo 500 la lettura intermedia, descrittiva e senza arresto: `f1-sviluppo-campione` (620),
+  `pilota-sviluppo` (900), `lettere-sviluppo` (180) e un pacchetto nuovo dell'elenco sullo sviluppo (le 180 immagini
+  delle coppie di sviluppo delle lettere). Le stesse al passo 2.000. Alla fine `f1-addestramento-campione`, `f1-sviluppo`
+  (2.608), `pilota-sviluppo`, `lettere-sviluppo` ed elenco. Le scambiate si ricavano su CPU.
+- **Scelta a fine F1:** criterio da registrare prima dei run, sul modello del §12.5: primario sulla media delle coppie del
+  pilota con margine di 5 punti, tenuta sullo sviluppo v4 sopra −3 punti, costo misurato sulla stessa GPU al più 1,10
+  volte; lettere ed elenco descrittivi.
+- **Costo stimato** dalle misure su Lagrange (1,065 s per passo sulla scheda `01` nel 31949, 1,067 sulla `21` nel
+  31981, fino al 20% in più sulla `C1`; 0,12-0,17 s per predizione):
+  - calibrazione e costo: circa 25 minuti (450-600 passi più i caricamenti);
+  - ciascun run: training 3.605 × 1,07 s ≈ 64 min (fino a circa 77 sulla scheda lenta); valutazioni circa 5 min ai
+    passi 500 e 2.000 (1.900 predizioni) e 9,5 min alla fine (4.054 predizioni); caricamenti circa 2 min; in tutto
+    circa 85 min (fino a 100);
+  - in tutto 3,3-3,8 ore GPU, più la preparazione CPU dei dati (circa 20 minuti).
+- **Da scrivere prima dei run:**
+  - domanda dell'elenco con controllo, correttore e test;
+  - preparazione del mix sullo schema di `scripts/f1_continuazione.py`;
+  - job dei pesi iniziali;
+  - job di calibrazione e costo, adattando `scripts/f1_continuazione_collaudo.py`;
+  - punteggio, riusando `scripts/f1_continuazione_punteggio.py`.
+
+  I training completi partono dopo che Davide avrà scelto la ricetta.
