@@ -1417,3 +1417,6 @@ time	job_id	job_name	status	note
 2026-12-02T11:37:24+01:00	31991	lvl-f1z-run	submitted	F1 da zero, ramo adamw (commit eca0a72): 3.605 passi a batch 16 dalla copia unica dei pesi casuali, predizioni ai passi 500, 2000 e alla fine; 1 GPU 4 CPU 64G 3:00, no-requeue
 2026-12-02T11:37:24+01:00	31992	lvl-f1z-run	submitted	F1 da zero, ramo normuon (lr 0,012, commit eca0a72): come adamw, dopo 31991 (afterany); 1 GPU 4 CPU 64G 3:00, no-requeue
 2026-12-02T11:37:24+01:00	31993	lvl-f1z-punteggio	submitted	F1 da zero: punteggio CPU con la regola registrata e il costo della calibrazione 31989; dopo 31991 e 31992 (afterok); 2 CPU 8G 0:30
+2026-12-02T13:02:39+01:00	31991	lvl-f1z-run	ok	F1 da zero, ramo adamw: 3.605 passi e predizioni ai passi 500, 2.000 e alla fine -> /home/lebone/vision_limite/outputs/f1-zero-1/adamw
+2026-12-02T14:28:18+01:00	31992	lvl-f1z-run	ok	F1 da zero, ramo normuon: 3.605 passi e predizioni ai passi 500, 2.000 e alla fine -> /home/lebone/vision_limite/outputs/f1-zero-1/normuon
+2026-12-02T14:28:22+01:00	31993	lvl-f1z-punteggio	ok	F1 da zero: punteggio dei due rami valido e regola di scelta applicata -> /home/lebone/vision_limite/outputs/f1-zero-1/punteggio-31993/TABELLA.md

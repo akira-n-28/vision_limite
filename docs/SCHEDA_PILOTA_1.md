@@ -1531,3 +1531,53 @@ dai due run. Il riservato resta chiuso.
 - **Config:** `config/runs/f1-zero-1-adamw.json` e `-normuon.json`, che differiscono solo nell'ottimizzatore.
 - **Ordine dei run**, estratto con sha256 di `f1-zero-1/ordine-dei-run`: prima AdamW, poi NorMuon (`afterany`); il
   punteggio CPU parte con `afterok` da entrambi.
+
+### 14.5 Esito dei due run (job 31991 AdamW, 31992 NorMuon, punteggio 31993)
+
+- **Run:** entrambi `COMPLETED 0:0` al primo tentativo, sulla stessa H100 (bus `01`). AdamW ha impiegato 1 h 25 min
+  (11:37–13:02), NorMuon 1 h 26 min (13:02–14:28). I tempi per passo nei run sono 1,064 e 1,067 s, con picco di memoria
+  40,9 e 40,8 GiB.
+- **Validità:** tutti i controlli del §14.3 sono superati. In particolare la config differisce solo nell'ottimizzatore,
+  la sequenza delle scene è la stessa, il passo finale 3.605 coincide coi dati e i pesi iniziali sono verificati al
+  passo 0 in entrambi i run. Predizioni, checkpoint e registri sono su Lagrange in `outputs/f1-zero-1/`; la copia
+  leggera è in `rapporti/f1-zero-run-31991-31992/`.
+
+| Fine F1 (passo 3.605) | NorMuon | AdamW | NorMuon − AdamW [IC95] |
+| --- | ---: | ---: | ---: |
+| Coppie quadrant (150) | 24,0% | 15,3% | +8,7 [+1,5; +15,9] |
+| Coppie coords (150) | 0,0% | 0,0% | 0,0 |
+| Coppie intersections (150) | 83,3% | 44,0% | +39,3 [+30,2; +47,4] |
+| **Primario, media delle coppie del pilota** | 35,8% | 19,8% | **+16,0 [+12,1; +19,7]** |
+| **Tenuta, sviluppo v4 (31 compiti)** | 78,7% | 70,3% | **+8,4 [+6,5; +10,4]** |
+| Elenco, sequenze esatte (214) | 186 | 188 | −0,9 [−4,6; +2,7] |
+| Elenco, lettere trovate / insiemi esatti | 99,2% / 208 | 98,7% / 205 | |
+| Coppie con le lettere scambiate (90) | 3 | 2 | |
+| Costo (calibrazione, stessa GPU) | 1,004 × AdamW | | |
+
+- **Decisione secondo il criterio registrato: NorMuon.** Il primario supera il margine di 5 punti con l'IC95 sopra 0, la
+  tenuta passa (limite inferiore +6,5 punti) e il costo anche (1,004).
+- **Lettura intermedia** (descrittiva):
+  - **passo 500:** il primario è 0/1,3/19,3% per NorMuon contro 0/0/1,3% per AdamW (quadrant/coords/intersections);
+    sviluppo v4 sul campione 54,8% contro 42,6%; elenco 81 contro 12 sequenze esatte;
+  - **passo 2.000:** intersections 74,0% contro 22,7%, sviluppo v4 sul campione 74,8% contro 62,4%, elenco 163 contro
+    149.
+- **Rispetto al run 31949** (solo mix ampio, AdamW, passo 3080, contesto): sviluppo v4 62,3%, intersections 10,7%,
+  quadrant 4,0%. Anche il ramo AdamW con la nuova ricetta è più alto (70,3%, 44,0%, 15,3%), ma il confronto mescola
+  ricetta e durata.
+- **Compiti v4 con la differenza maggiore** (NorMuon − AdamW, in punti di accuratezza sulle scene):
+  - a favore di NorMuon: polygon/highest +77 (38/39 contro 8/39), right_vertex +29, lowest +26, function/vertex_ud +25,
+    intersections +21, polygon/rightmost +21;
+  - a favore di AdamW: coord/side_y −8, coord/exists −3, coord/coords −3, polygon/m_side −3.
+- **Elenco e lettere:**
+  - **l'elenco si impara in entrambi i rami:** 87–88% di sequenze esatte e 99% delle lettere trovate. Sulle coppie delle
+    lettere idonee, 26–27 coppie su 32 hanno entrambe le sequenze esatte;
+  - **le risposte dipendono dal numero di punti:** con 2 punti sono esatte 71–74 su 76, con 5 punti 6–7 su 15;
+  - **le domande sulle lettere non migliorano:** le coppie con le lettere scambiate restano 0–2 su 30 per compito.
+    AdamW non risponde più sempre `right` (30 `left`, 30 `right`), ma la risposta non segue lo scambio. Anche «c'è un
+    punto con l'etichetta X?» resta al caso (coord/exists 28/59 e 26/59);
+  - **lettura:** riconoscere le lettere e il loro ordine (elenco) non basta a rispondere sulle relazioni fra punti
+    nominati. Il controllo non dice se il limite sia nel proiettore o nel decoder congelato.
+- **Limiti:**
+  - un solo seme per ramo; il learning rate di NorMuon è calibrato sui primi 150 passi;
+  - a fine run le norme di fc2 divergono (84,3 contro 64,9; fc1 123,1 contro 121,4);
+  - lo sviluppo dell'elenco pende verso le scene con pochi punti.
