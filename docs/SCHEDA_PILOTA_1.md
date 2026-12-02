@@ -1581,3 +1581,166 @@ dai due run. Il riservato resta chiuso.
   - un solo seme per ramo; il learning rate di NorMuon è calibrato sui primi 150 passi;
   - a fine run le norme di fc2 divergono (84,3 contro 64,9; fc1 123,1 contro 121,4);
   - lo sviluppo dell'elenco pende verso le scene con pochi punti.
+
+## 15. Confronto F1 fra livelli di SigLIP2: ultimo, penultimo e terzultimo blocco (via libera di Davide del 2026-12-02)
+
+**Decisione.** Davide chiede di scegliere quale uscita di SigLIP2 SO400M NaFlex alimenta il proiettore principale di
+Violetto. Encoder e Violetto restano congelati e ogni run parte da un proiettore nuovo; la continuazione dal passo 3080 è
+un esperimento concluso. Davide autorizza i collaudi necessari, i training GPU e il punteggio CPU, da inviare con
+dipendenze SLURM dopo il collaudo. Il riservato resta chiuso.
+
+**Rami (Davide, 2026-12-02, prima di ogni invio).** Il confronto era stato preparato fra ultimo e penultimo blocco. Davide
+ha poi spostato B sul terzultimo e infine ha chiesto tre rami: A sul blocco 26, B sul 25 e C sul 24. A è il riferimento
+della regola. Nessun job era partito.
+
+**Fase successiva**, già decisa e da implementare dopo la lettura dei tre rami: blocchi 8, 16 e 24 fusi all'ingresso
+oppure reiniettati dopo i primi tre blocchi del decoder, con tre rami 4608 → 1280 → 1280. Posizione 2D aggiuntiva e value
+embeddings visivi sono rinviati.
+
+### 15.1 Rami e codice
+
+| Ramo | Nome | `vision_feature_block` | Uscita di SigLIP2 (indici da zero) | Ingresso del proiettore |
+| --- | --- | ---: | --- | --- |
+| A | `ultimo` | 26 | blocco 26, il `last_hidden_state` attuale | `post_layernorm(hidden_states[27])` |
+| B | `penultimo` | 25 | blocco 25 | `post_layernorm(hidden_states[26])` |
+| C | `terzultimo` | 24 | blocco 24 (anche il più profondo della fase successiva) | `post_layernorm(hidden_states[25])` |
+
+- **In comune:** la stessa `post_layernorm` congelata, applicata una volta; LayerNorm per patch senza parametri, 2×2, MLP
+  4608 → 2560 → 1280; encoder in FP32, Violetto in BF16.
+- **Implementazione** (`VLConfig.vision_feature_block` in `modeling.py`):
+  - durante la chiamata a SigLIP2, `encoder.layers` contiene solo i blocchi 0..k, poi torna intero;
+  - l'encoder esegue i blocchi in ordine e applica la `post_layernorm`: B non calcola il blocco 26, C non calcola il 25
+    e il 26;
+  - i pesi dell'encoder e l'impronta dei congelati restano gli stessi nei tre rami;
+  - con `None` o con l'ultimo indice il percorso è quello storico.
+- **Configurazione e ricarica:**
+  - il formato `limite-vl-f1/3` del trainer aggiunge `vision_feature_block` (solo SigLIP2, da 0 a 26);
+  - il modello si costruisce col blocco della config in training, in ripresa e in `predici`;
+  - i checkpoint scrivono il blocco in `vl_config.json` e `load_adapter` rifiuta un checkpoint di un altro blocco (un
+    adapter senza il campo vale come ultimo blocco);
+  - i pesi iniziali comuni, col blocco nullo, si caricano con `--parti-da` senza quel controllo, dopo sha256 e
+    `vl_config`.
+- **Test CPU** (`tests/test_f1_livello.py`), con un Siglip2VisionModel piccolo vero:
+  - percorso uguale bit per bit a `modeling.py` del commit `dbd1571` con `None` e con l'ultimo indice;
+  - con k < ultimo, ingresso del proiettore uguale a `post_layernorm(hidden_states[k + 1])`, blocchi successivi non
+    eseguiti ed encoder di nuovo intero, anche dopo un forward interrotto;
+  - token immagine, ricarica, formato F1/3, delimitatori, regola, test esatto e punteggio di punta a punta;
+  - collaudo finto: inizializzazione e collaudo interi su CPU con un encoder piccolo di 27 blocchi (26, 25 e 24 come
+    nei run), un decoder finto con generazione e i dati finti: conformi.
+
+### 15.2 Variabile isolata: dati, ricetta e pesi iniziali
+
+- **Dati:** il mix del §14.2 (`data/f1/zero-1`), 57.676 esposizioni nello stesso ordine (seme 0, una epoca, batch 16,
+  3.605 passi). Il trainer verifica il flusso registrato.
+- **Ricetta:** quella del run 31992 (§14.2 e §14.4). NorMuon con lr 0,012 su `fc1.weight` e `fc2.weight`, AdamW con lr
+  10⁻³ su bias e delimitatori, riscaldamento di 100 passi e coseno, clipping 1, checkpoint ogni 500 passi, predizioni ai
+  passi 500 e 2.000 e alla fine.
+- **Config:** `config/runs/f1-livello-1-ultimo.json`, `-penultimo.json` e `-terzultimo.json` differiscono solo in
+  `vision_feature_block` (26, 25 e 24). Rispetto alla config del 31992 cambiano formato, pesi iniziali e blocco.
+- **Pesi iniziali** (`scripts/f1_livello.py inizializza`, una copia in sola lettura in `outputs/f1-livello-1/iniziale`):
+  - **proiettore:** lo stesso percorso del job 31988 (modello del trainer su CPU, seme 0, config del 31988). È atteso
+    uguale al proiettore iniziale del 31992; il confronto è informativo;
+  - **delimitatori estratti a caso:** N(0, σ²) in float32 da un generatore CPU dedicato col seme 1, con σ la radice della
+    media dei quadrati delle due righe originali di Violetto. Hanno quindi la scala dei delimitatori del 31992 e direzioni
+    casuali;
+  - **correzione:** nel job 31988 i delimitatori erano le righe di Violetto, benché la config li dicesse casuali (record
+    del 31988). Il nuovo record verifica sui tensori sia i delimitatori estratti sia quelli del file del 31988;
+  - **record:** seme, σ (anche in esadecimale float32), RMS della tabella degli embedding, coseni con le righe di
+    Violetto, sha256 e impronta dei tensori. Lo sha256 va nelle tre config.
+- **Ordine dei run**, registrato prima: i rami in ordine crescente di sha256(`f1-livello-1/ordine-dei-run/<ramo>`), cioè
+  **C, poi A, poi B**. Ogni run parte dopo il precedente (`afterany`); il punteggio CPU parte con `afterok` dai tre.
+
+### 15.3 Collaudo GPU (`scripts/f1_livello.py collaudo`, prima dei run)
+
+Su tre lotti reali del mix (passi 0, 1.802 e 3.604), in training e in valutazione, con uguaglianza esatta in ogni
+confronto:
+1. config uguali salvo il blocco; pesi iniziali e mix registrati (sha256 del manifest, dei file e del flusso, 57.676
+   esposizioni, 3.605 passi);
+2. A uguale bit per bit a `modeling.py` del commit `dbd1571` a parità di pesi: ingressi dell'encoder, feature, embedding
+   del decoder, stati finali e loss; stessa generazione su 8 immagini dello sviluppo del pilota;
+3. B esegue i blocchi 0..25 e C i blocchi 0..24 in ogni gruppo, nessun altro. L'ingresso del proiettore di B è uguale
+   a `post_layernorm(hidden_states[26])` dell'encoder intero e quello di C a `post_layernorm(hidden_states[25])`, e
+   ciascuno all'uscita catturata del proprio blocco dopo la stessa norm. A legge `post_layernorm(hidden_states[27])`.
+   Le feature dei tre rami sono diverse fra loro;
+4. token immagine: stessi gruppi e stessi ingressi dell'encoder (pixel, maschera, griglie) nei tre rami, feature pari ai
+   token `<|image_pad|>` di ogni riga, embedding del decoder diversi da quelli di A solo nelle posizioni immagine,
+   delimitatori dei pesi iniziali;
+5. adapter dei tre rami uguali fra loro e al file, delimitatori diversi dalle righe di Violetto; encoder e Violetto
+   identici nei tre rami e nel riferimento;
+6. ricarica: i checkpoint registrano il blocco e i caricamenti con un blocco diverso falliscono; i checkpoint di B e C
+   ricaricati con la loro config danno le stesse feature;
+7. tre passi del trainer per ramo, nell'ordine dei run: esito ok, congelati invariati, impronta iniziale uguale a quella
+   del file, checkpoint col blocco giusto, loss finite;
+8. costo sulla stessa GPU, descrittivo: forward e backward dei tre rami sui lotti del collaudo, tre blocchi alternati di
+   10 passi nell'ordine dei run, mediana dei secondi per passo senza i primi 2 di ogni blocco, rapporto con A e memoria
+   del passo.
+
+Un controllo fallito ferma l'invio dei run.
+
+### 15.4 Criterio di scelta (registrato prima dei run; `scripts/f1_livello_punteggio.py`, `CRITERIO`)
+
+- **Riferimento:** A, il blocco 26. B e C si confrontano ciascuno con A sulle stesse coppie.
+- **Stimando primario**, per X = B e X = C: Δ_X è la media sui tre compiti del pilota (quadrant, coords,
+  intersections) della quota di coppie di sviluppo con entrambe le risposte corrette, X − A, a fine F1 (passo 3.605).
+  L'unità è la coppia: 150 per compito, insiemi disgiunti, esito binario appaiato fra i rami.
+- **Intervallo al 95%:**
+  - per compito, la differenza appaiata di Newcombe (1998, metodo 10): intervalli di Wilson combinati con la correlazione
+    φ dei due esiti, definita anche senza successi, come atteso per coords;
+  - per la media, MOVER (Zou e Donner 2008), perché i compiti sono indipendenti;
+  - è lo stesso metodo dei §12 e §14.
+- **Tenuta**, per X = B e X = C: media dei 31 compiti v4 sullo sviluppo F1 completo (2.608 scene). Il limite inferiore
+  dell'IC95 di X − A deve stare sopra −3 punti.
+- **Candidato:** un ramo con Δ_X ≥ +3 punti, IC95 sopra 0 e tenuta superata.
+- **Regola:**
+  - **nessun candidato:** A resta il riferimento operativo. Per ogni ramo si riporta l'esito: «A migliore» se l'IC95 di
+    Δ_X sta sotto 0, «non supera la tenuta», «inconcludente» negli altri casi (anche un vantaggio con IC95 sopra 0 ma
+    sotto 3 punti);
+  - **un candidato:** si sceglie quello;
+  - **due candidati:** si sceglie quello con Δ_X maggiore, calcolato in forma esatta dalle coppie discordanti; a parità,
+    quello con la tenuta maggiore, poi B. Se l'IC95 di C − B comprende 0, la scelta si dichiara «per stima puntuale».
+- **Molteplicità:**
+  - i confronti con A sono due, ciascuno al 95%. La probabilità di lasciare A quando nessun livello è migliore è quindi
+    nominalmente al più 5% (Bonferroni su due limiti unilaterali al 2,5%), contro il 2,5% di un confronto solo;
+  - il margine di 3 punti riduce ancora quel rischio;
+  - come sensibilità si riportano gli intervalli simultanei di Bonferroni (97,5% ciascuno, z = 2,2414).
+- **Perché 3 punti e non 5:**
+  - il costo è quasi lo stesso (B e C saltano 1 e 2 blocchi dell'encoder su 27), quindi il margine non deve compensare
+    un costo come nei §12 e §14;
+  - resta una soglia minima per due motivi. Con un solo seme per ramo l'intervallo non include la variabilità fra semi né
+    il non determinismo della GPU. Inoltre il riferimento operativo per la fase dei blocchi 8, 16 e 24 cambia solo per un
+    guadagno non trascurabile;
+  - con la discordanza del 31993 la semiampiezza dell'IC95 era circa 3,8 punti. La differenza minima rilevabile è quindi
+    dell'ordine di 4 punti per confronto: la soglia di 3 punti pesa solo se le serie discordano poco.
+- **Sensibilità, senza peso nella regola:** per B − A, C − A e C − B, il test esatto di randomizzazione stratificato per
+  compito e McNemar esatto per compito. Sotto H0 ogni coppia discordante favorisce l'uno o l'altro ramo con probabilità
+  1/2; il p bilaterale della media è condizionato alle coppie discordanti.
+- **Nel rapporto:**
+  - le differenze appaiate B − A (25 contro 26) e C − A (24 contro 26), con IC95, intervallo simultaneo e compiti uno
+    per uno;
+  - il confronto diretto C − B (24 contro 25), per compito, con IC95 e tenuta, descrittivo;
+  - coppie con le lettere scambiate, elenco (sequenze esatte, lettere trovate), letture ai passi 500 e 2.000;
+  - il costo misurato: secondi per passo e memoria dei tre rami sulla stessa GPU (collaudo), e per ogni run secondi per
+    passo, durata, picco di memoria e GPU, senza criterio di costo;
+  - A rispetto al 31992, da cui differisce nei delimitatori e nel non determinismo della GPU.
+- **Validità** (senza, nessuna decisione):
+  - tentativi completati e ID completi nei pacchetti prescritti, per i tre run;
+  - config uguali salvo `vision_feature_block` (26, 25 e 24) e lo stesso blocco nel `vl_config.json` del checkpoint
+    finale;
+  - stessa sequenza di scene e passo finale uguale ai dati;
+  - pesi iniziali verificati al passo 0 in tutti i run, con lo stesso sha256;
+  - collaudo conforme sulle stesse config e sugli stessi pesi iniziali, e stesso commit del collaudo nei tre run.
+- **Solo sviluppo:** la decisione usa solo lo sviluppo; il riservato resta chiuso.
+- **Limiti del disegno:**
+  - un solo seme per ramo: l'inferenza riguarda questi tre modelli. Le 150 coppie per compito non sono repliche
+    dell'addestramento, quindi l'intervallo non dice quanto il risultato si ripeterebbe con un altro seme;
+  - il learning rate di NorMuon è stato calibrato sull'ultimo livello (§14.4) e si applica anche a B e C: se favorisce un
+    ramo, favorisce A;
+  - l'ordine dei run è fissato prima; le GPU assegnate possono differire, quindi i tempi dei run restano descrittivi e il
+    costo si confronta sulla misura del collaudo.
+
+### 15.5 Invio e durata
+
+- **Job:** preparazione CPU (test e pesi iniziali), collaudo GPU (al più 1 h), i tre run GPU in sequenza (circa 1 h 25 min
+  ciascuno sulla H100 del 31992, limite di 3 h) e il punteggio CPU.
+- **Dipendenze**, inviate solo dopo il collaudo conforme e sullo stesso commit: C, poi A con `afterany` da C, poi B con
+  `afterany` da A; il punteggio con `afterok` dai tre. Durante i run il cluster non si aggiorna.

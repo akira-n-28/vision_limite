@@ -21,3 +21,7 @@ Ricette approvate:
   i tre addestramenti comparativi del pilota 1 (`scripts/pilota1_addestramento.py`, formato `pilota1-addestramento/1`),
   identici salvo l'encoder. Configurazione proposta nella scheda §8 dopo il collaudo GPU (job 31907) e approvata da
   Davide il 2026-12-01 col protocollo di valutazione (scheda §8); lanciati da `slurm/pilota1_run.sbatch <encoder>`.
+- `f1-livello-1-ultimo.json`, `f1-livello-1-penultimo.json`, `f1-livello-1-terzultimo.json`: il confronto F1 fra livelli
+  di SigLIP2 (scheda §15, formato `limite-vl-f1/3`), identici salvo `vision_feature_block` (26, 25 e 24), con la ricetta
+  del run 31992 e i pesi iniziali comuni di `outputs/f1-livello-1/iniziale` (sha256 registrato dopo il job di
+  inizializzazione). Approvati da Davide il 2026-12-02; lanciati da `slurm/f1_livello_run.sbatch <ramo>`.

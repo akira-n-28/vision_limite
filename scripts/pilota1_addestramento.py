@@ -54,6 +54,12 @@ pilota; ordine, lotti, parametri addestrabili, congelamento e registri sono gli 
 Per ogni passo passi.jsonl registra anche, per tensore, il learning rate del suo gruppo, ||ΔW||_F, ||W||_F prima del
 passo e il loro rapporto, e il tempo di clipping e ottimizzatore.
 
+**Formato F1/3** (`limite-vl-f1/3`, confronto fra livelli di SigLIP2, scheda §15): come F1/2, più `vision_feature_block`,
+l'indice da zero del blocco di SigLIP2 la cui uscita, dopo la post_layernorm congelata, alimenta il proiettore
+(VLConfig.vision_feature_block; 26 = ultimo blocco di SO400M, il percorso storico). Il modello si costruisce con quel
+blocco in training, ripresa e `predici`; i checkpoint lo registrano in vl_config.json e load_adapter rifiuta un
+checkpoint di un altro blocco. I pesi iniziali di `--parti-da`, comuni ai rami, hanno il blocco nullo o uguale.
+
 Ogni job scrive manifest-<job>.json ed esito-<job>.json nella cartella del run. Solo in un job GPU; le funzioni si
 provano su CPU con modelli finti in tests/test_pilota1_addestramento.py e sui dati veri in scripts/pilota1_percorso_cpu.py.
 """
@@ -85,6 +91,7 @@ from limite_vl.processing import IGNORE, IMAGE_PAD_ID  # noqa: E402
 FORMATO_CONFIG = "pilota1-addestramento/1"
 FORMATO_F1 = "limite-vl-f1/1"
 FORMATO_F1_2 = "limite-vl-f1/2"
+FORMATO_F1_3 = "limite-vl-f1/3"
 CONFIG = {  # chiave -> tipo; tutte obbligatorie, nessuna in più
     "formato": str, "encoder": str, "seme": int, "epoche": int, "esempi_per_passo": int, "lr": float,
     "warmup_passi": int, "schedule": str, "betas": list, "eps": float, "weight_decay": float, "grad_clip": float,
@@ -95,8 +102,13 @@ CONFIG_F1 = {**{k: v for k, v in CONFIG.items() if k != "valuta_sviluppo_alla_fi
 # limite-vl-f1/2: come F1, più l'ottimizzatore e i pesi iniziali. lr, betas, eps e weight_decay restano quelli di
 # AdamW, che nel ramo NorMuon ottimizza i tensori non elencati in ottimizzatore.normuon.tensori.
 CONFIG_F1_2 = {**CONFIG_F1, "ottimizzatore": dict, "inizializzazione": dict}
-SCHEMI = {FORMATO_CONFIG: CONFIG, FORMATO_F1: CONFIG_F1, FORMATO_F1_2: CONFIG_F1_2}
-FORMATI_F1 = (FORMATO_F1, FORMATO_F1_2)
+# limite-vl-f1/3: come F1/2, più il blocco di SigLIP2 che alimenta il proiettore (scheda §15).
+CONFIG_F1_3 = {**CONFIG_F1_2, "vision_feature_block": int}
+SCHEMI = {FORMATO_CONFIG: CONFIG, FORMATO_F1: CONFIG_F1, FORMATO_F1_2: CONFIG_F1_2, FORMATO_F1_3: CONFIG_F1_3}
+FORMATI_F1 = (FORMATO_F1, FORMATO_F1_2, FORMATO_F1_3)
+FORMATI_INIZIALIZZAZIONE = (FORMATO_F1_2, FORMATO_F1_3)  # ottimizzatore, pesi iniziali e ordine registrato
+# Blocchi dell'encoder per vision_feature_block (num_hidden_layers dello snapshot, ricontrollato sul modello costruito).
+BLOCCHI_ENCODER = {"siglip2": 27}
 OTTIMIZZATORI = ("adamw", "normuon")
 CAMPI_NORMUON = {"tensori": list, "lr": float, "momentum": float, "beta2": float, "weight_decay": float, "reduce": str,
                  "shape_lr_mult": bool}
@@ -143,13 +155,16 @@ def valida_config(cfg: dict) -> dict:
                                      and steps == sorted(set(steps)))
         for k in ("valutazioni_intermedie", "valutazioni_finali"):
             checks[k] = (all(x in known for x in cfg[k]) and len(set(cfg[k])) == len(cfg[k]))
-    if cfg["formato"] == FORMATO_F1_2:
+    if cfg["formato"] in FORMATI_INIZIALIZZAZIONE:
         checks.update(_controlli_ottimizzatore(cfg["ottimizzatore"]))
         ini = cfg["inizializzazione"]
         checks["inizializzazione"] = (set(ini) == set(CAMPI_INIZIALIZZAZIONE)
                                       and all(isinstance(ini[k], t) for k, t in CAMPI_INIZIALIZZAZIONE.items())
                                       and len(ini["adapter_sha256"]) == 64
                                       and set(ini["adapter_sha256"]) <= set("0123456789abcdef"))
+    if cfg["formato"] == FORMATO_F1_3:
+        checks["vision_feature_block"] = (cfg["encoder"] in BLOCCHI_ENCODER
+                                          and 0 <= cfg["vision_feature_block"] < BLOCCHI_ENCODER[cfg["encoder"]])
     bad = [k for k, ok in checks.items() if not ok]
     if bad:
         raise ValueError(f"config: valori non ammessi per {bad}")
@@ -715,19 +730,26 @@ def valutatore(model, processor, cfg: dict, run: Path, dati_f1: Path, insiemi: P
 
 # ---------------------------------------------------------------- modello reale (GPU)
 
-def modello_reale(cfg: dict, device, adapter: Path | None = None):
+def modello_reale(cfg: dict, device, adapter: Path | None = None, controlla_blocco: bool = True):
+    """Modello della config (encoder, precisione, norm del proiettore e, nel formato F1/3, blocco di SigLIP2) con
+    l'adapter dato. controlla_blocco=False solo per i pesi iniziali comuni ai rami (--parti-da), verificati da
+    verifica_inizializzazione; checkpoint di ripresa e di `predici` devono avere il blocco della config."""
     import pilota1_minibatch as mb  # snapshot e revisioni del job 31878
     from limite_vl.modeling import LimiteVLForConditionalGeneration, VLConfig
     from limite_vl.processing import LimiteVLProcessor
 
     snap = mb.snapshots()[cfg["encoder"]]
     config = VLConfig(decoder_path=str(mb.VIOLETTO), vision_path=str(snap), vision_precision=cfg["vision_precision"],
-                      projector_input_norm=cfg["projector_input_norm"])
+                      projector_input_norm=cfg["projector_input_norm"],
+                      vision_feature_block=cfg.get("vision_feature_block"))
     torch.manual_seed(cfg["seme"])
     model = LimiteVLForConditionalGeneration.from_pretrained(config, dtype=torch.bfloat16, device=str(device),
-                                                             adapter_dir=str(adapter) if adapter else None)
+                                                             adapter_dir=str(adapter) if adapter else None,
+                                                             check_block=controlla_blocco)
     if model.patch_order != mb.EXPECTED_ORDER[cfg["encoder"]]:
         raise RuntimeError(f"ordine delle patch {model.patch_order} per {cfg['encoder']}")
+    if "vision_feature_block" in cfg and model.vision_blocks != BLOCCHI_ENCODER[cfg["encoder"]]:
+        raise RuntimeError(f"{cfg['encoder']}: {model.vision_blocks} blocchi, attesi {BLOCCHI_ENCODER[cfg['encoder']]}")
     processor = LimiteVLProcessor.from_pretrained(str(mb.VIOLETTO), patch_order=model.patch_order)
     info = {"snapshot_encoder": str(snap), "violetto": str(mb.VIOLETTO), "ordine_patch": model.patch_order,
             "precisione": {"decoder": str(next(model.language_model.parameters()).dtype),
@@ -739,6 +761,11 @@ def modello_reale(cfg: dict, device, adapter: Path | None = None):
             "proiettore": {"ingresso": model.projector.fc1.in_features, "nascosto": model.projector.fc1.out_features,
                            "uscita": model.projector.fc2.out_features,
                            "parametri": sum(p.numel() for p in model.projector.parameters())},
+            "blocco_encoder": {"vision_feature_block": model.config.vision_feature_block,
+                               "blocchi_encoder": model.vision_blocks,
+                               "blocco_effettivo": (None if model.vision_blocks is None else
+                                                    model.vision_blocks - 1 if model.feature_block() is None
+                                                    else model.feature_block())},
             "tf32_globale": {"matmul": torch.backends.cuda.matmul.allow_tf32, "cudnn": torch.backends.cudnn.allow_tf32}}
     return model, processor, info
 
@@ -769,9 +796,9 @@ def impronta_file_adapter(path: Path) -> str:
 
 
 def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int | None = None) -> dict:
-    """Pesi iniziali di limite-vl-f1/2: sha256 di vl_adapter.safetensors uguale a inizializzazione.adapter_sha256,
+    """Pesi iniziali di limite-vl-f1/2 e /3: sha256 di vl_adapter.safetensors uguale a inizializzazione.adapter_sha256,
     vl_config.json con norm del proiettore, precisione dell'encoder e larghezza nascosta (default: quella di VLConfig,
-    2560) compatibili con la config."""
+    2560) compatibili con la config, e blocco dell'encoder nullo (pesi comuni ai rami) o uguale a quello della config."""
     from limite_vl.modeling import ADAPTER_CONFIG, ADAPTER_WEIGHTS, VLConfig
 
     if projector_hidden is None:
@@ -786,15 +813,27 @@ def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int |
             "projector_hidden": projector_hidden}
     if any(vl.get(k) != v for k, v in want.items()):
         raise ValueError(f"{cartella / ADAPTER_CONFIG}: {({k: vl.get(k) for k in want})} invece di {want}")
+    blocco = vl.get("vision_feature_block")
+    if blocco is not None and blocco != cfg.get("vision_feature_block"):
+        raise ValueError(f"{cartella / ADAPTER_CONFIG}: blocco {blocco!r}, config {cfg.get('vision_feature_block')!r}")
     return {"cartella": str(cartella), "adapter_sha256": digest, "origine": cfg["inizializzazione"]["origine"],
-            "vl_config": vl, "impronta_tensori": impronta_file_adapter(path)}
+            "vl_config": vl, "blocco_iniziale": blocco, "impronta_tensori": impronta_file_adapter(path)}
+
+
+def gpu() -> dict | None:
+    """Nome, memoria e identificativi della GPU 0 (tempi e memoria dipendono dalla GPU assegnata)."""
+    if not torch.cuda.is_available():
+        return None
+    p = torch.cuda.get_device_properties(0)
+    return {"nome": p.name, "memoria_totale_byte": int(p.total_memory),
+            **{k: str(getattr(p, k)) for k in ("uuid", "pci_bus_id") if getattr(p, k, None) is not None}}
 
 
 def identita(args, cfg: dict | None) -> dict:
     import transformers
 
     return {"job_id": os.environ.get("SLURM_JOB_ID"), "nodo": platform.node(), "codice": provenance.code_identity(ROOT),
-            "comando": sys.argv, "config": cfg,
+            "comando": sys.argv, "config": cfg, "gpu": gpu(),
             "versioni": {"python": platform.python_version(), "torch": torch.__version__, "cuda": torch.version.cuda,
                          "transformers": transformers.__version__},
             "offline": {v: os.environ.get(v) for v in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}}
@@ -809,7 +848,7 @@ def main() -> int:
     a.add_argument("--dati", type=Path, help="formato F1: cartella di scripts/f1_mix.py prepara")
     a.add_argument("--out", type=Path, required=True, help="cartella del run (nuova, o esistente con --riprendi)")
     a.add_argument("--riprendi", action="store_true")
-    a.add_argument("--parti-da", type=Path, help="limite-vl-f1/2: checkpoint con i pesi iniziali (vl_adapter.safetensors "
+    a.add_argument("--parti-da", type=Path, help="limite-vl-f1/2 e /3: checkpoint con i pesi iniziali (vl_adapter.safetensors "
                                                  "con lo sha256 di inizializzazione.adapter_sha256); stati nuovi")
     p = sub.add_parser("predici")
     p.add_argument("--run", type=Path, required=True)
@@ -845,7 +884,7 @@ def main() -> int:
         if f1 != bool(args.dati):
             sys.exit("--dati serve con il formato F1 e solo con quello")
         if ("inizializzazione" in cfg) != bool(args.parti_da):
-            sys.exit("--parti-da serve con inizializzazione nella config (limite-vl-f1/2) e solo con quella")
+            sys.exit("--parti-da serve con inizializzazione nella config (limite-vl-f1/2 e /3) e solo con quella")
         report["pesi"] = pesi(cfg)
         if args.parti_da:
             report["inizializzazione"] = verifica_inizializzazione(cfg, args.parti_da)
@@ -856,7 +895,7 @@ def main() -> int:
             report["insiemi"] = verifica_file_insiemi(args.insiemi, PILOTA_VALUTAZIONE)
             scenes, counts = f1_dati.scene_selezione(args.dati / "selezione.jsonl")
             report["dati"] = {**counts, "tar": "png/addestramento.tar"}
-            if cfg["formato"] == FORMATO_F1_2:
+            if cfg["formato"] in FORMATI_INIZIALIZZAZIONE:
                 report["ordine"] = f1_dati.verifica_ordine(args.dati, scenes, cfg)
             pngs = dati.carica_png(args.dati / "png/addestramento.tar", scenes)
         else:
@@ -864,7 +903,8 @@ def main() -> int:
             scenes, counts = dati.scene_addestramento(args.insiemi / "coppie.jsonl")
             report["dati"] = {**counts, "tar": "png/addestramento.tar"}
             pngs = dati.carica_png(args.insiemi / "png/addestramento.tar", scenes)
-        model, processor, report["modello"] = modello_reale(cfg, device, adapter=args.parti_da)
+        model, processor, report["modello"] = modello_reale(cfg, device, adapter=args.parti_da,
+                                                            controlla_blocco=args.parti_da is None)
         provenance.write_new_json(args.out / f"manifest-{job}.json", report)
         esito: dict = {"job_id": job}
         try:

@@ -41,6 +41,12 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
     (intersections 83,3% contro 44,0%, quadrant 24,0% contro 15,3%, coords 0), sviluppo v4 78,7% contro 70,3% (+8,4
     [+6,5; +10,4]), costo 1,004. L'elenco si impara in entrambi (87-88% di sequenze esatte, 99% delle lettere), le coppie
     con le lettere scambiate no (0-2 su 30 per compito). Prossimo passo da decidere con Davide.
+- **Confronto F1 fra livelli di SigLIP2** (via libera di Davide del 2026-12-02; scheda §15). Tre rami da un proiettore
+  nuovo con la ricetta del 31992 (NorMuon 0,012, stesso mix da 57.676 esposizioni nello stesso ordine): A sul blocco 26
+  (ultimo, riferimento), B sul 25, C sul 24, con la stessa `post_layernorm` congelata. Una sola copia dei pesi iniziali
+  coi delimitatori estratti a caso (seme 1, scala delle righe di Violetto), che corregge quelli copiati nel 31988. Regola
+  registrata prima dei run (§15.4): un ramo sostituisce A solo con almeno +3 punti di coppie del pilota, IC95 sopra 0 e
+  tenuta; altrimenti resta A. Ordine dei run C, A, B. Fase successiva già decisa: blocchi 8, 16 e 24.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run

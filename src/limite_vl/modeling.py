@@ -19,11 +19,17 @@ token, quindi le immagini entrano con due forward hook sugli embedding.
 Così il ciclo dei layer, il MUDD, le cache e generate() restano quelli del modello originale, e un
 input solo testo dà esattamente gli stessi logit di Violetto. Le feature di un forward si consumano al
 primo lookup degli embedding (il prefill, in generate()).
+
+Livello di SigLIP2 (VLConfig.vision_feature_block, scheda §15): None o l'indice dell'ultimo blocco danno il percorso
+storico, last_hidden_state dopo la post_layernorm. Con un indice k minore, durante la chiamata all'encoder
+vision.encoder.layers contiene solo i blocchi 0..k: l'encoder di Transformers 5.6.2 li esegue in ordine e applica la
+stessa post_layernorm congelata una volta, quindi il proiettore riceve post_layernorm(hidden_states[k + 1]) e i blocchi
+successivi non si eseguono. Fuori dalla chiamata l'encoder resta intero, con gli stessi pesi in tutti i rami.
 """
 from __future__ import annotations
 
 import json
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -79,6 +85,16 @@ class VLConfig:
     # ogni patch, senza parametri appresi (media 0, varianza 1, eps PROJECTOR_NORM_EPS), scelta sperimentale comune ai
     # tre encoder del pilota 1 (scheda §8): Kanana-2 restituisce feature senza norm finale, SigLIP2 dopo post_layernorm.
     projector_input_norm: str = "none"
+    # Blocco di SigLIP2, indice da zero, la cui uscita entra nel proiettore dopo la post_layernorm congelata, applicata
+    # una volta. None: l'ultimo blocco (last_hidden_state), il comportamento storico; l'indice dell'ultimo blocco dà lo
+    # stesso percorso. Solo SigLIP2. Si salva in vl_config.json; load_adapter rifiuta un adapter di un altro blocco.
+    vision_feature_block: int | None = None
+
+
+def vision_blocks(vision: nn.Module) -> int | None:
+    """Numero di blocchi dell'encoder (vision.encoder.layers, SigLIP2); None se l'encoder non ha quell'elenco."""
+    layers = getattr(getattr(vision, "encoder", None), "layers", None)
+    return len(layers) if isinstance(layers, nn.ModuleList) else None
 
 
 @dataclass
@@ -195,6 +211,16 @@ class LimiteVLForConditionalGeneration(nn.Module):
         self.language_model = language_model
         self.vision = vision
         self.patch_order = PATCH_ORDER[vision.config.model_type]  # anche per processing.LimiteVLProcessor
+        self.vision_blocks = vision_blocks(vision) if self.patch_order == "rows" else None
+        block = config.vision_feature_block
+        if block is not None:
+            if isinstance(block, bool) or not isinstance(block, int):
+                raise ValueError(f"vision_feature_block={block!r}: serve un intero o None")
+            if self.vision_blocks is None:
+                raise ValueError("vision_feature_block vale solo per SigLIP2 (vision.encoder.layers)")
+            if not 0 <= block < self.vision_blocks:
+                raise ValueError(f"vision_feature_block={block}: l'encoder ha {self.vision_blocks} blocchi "
+                                 f"(0..{self.vision_blocks - 1})")
         self.projector = PixelShuffleProjector(int(vision.config.hidden_size), int(language_model.config.hidden_size),
                                                config.projector_hidden, order=self.patch_order,
                                                input_norm=config.projector_input_norm)
@@ -212,7 +238,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
     # ---- caricamento e salvataggio ----
     @classmethod
     def from_pretrained(cls, config: VLConfig, dtype: torch.dtype = torch.bfloat16, device: str = "cuda",
-                        attn_implementation: str = "sdpa", adapter_dir: str | None = None):
+                        attn_implementation: str = "sdpa", adapter_dir: str | None = None, check_block: bool = True):
         modeling = limite_code.load()
         language_model = modeling.LimiteForCausalLM.from_pretrained(
             config.decoder_path, local_files_only=True, dtype=dtype, attn_implementation=attn_implementation)
@@ -220,8 +246,18 @@ class LimiteVLForConditionalGeneration(nn.Module):
         load = load_kanana_vision if PATCH_ORDER[vision_model_type(config.vision_path)] == "blocks" else load_vision_tower
         model = cls(config, language_model, load(config.vision_path, vision_dtype))
         if adapter_dir:
-            model.load_adapter(adapter_dir)
+            model.load_adapter(adapter_dir, check_block=check_block)
         return model.to(device)
+
+    def normal_block(self, block: int | None) -> int | None:
+        """Forma con cui si confrontano config e adapter: None per l'ultimo blocco, anche se scritto per indice."""
+        if block is None or (self.vision_blocks is not None and block == self.vision_blocks - 1):
+            return None
+        return block
+
+    def feature_block(self) -> int | None:
+        """Blocco del modello che alimenta il proiettore, in forma normale (None = ultimo)."""
+        return self.normal_block(self.config.vision_feature_block)
 
     def adapter_state_dict(self) -> dict[str, Tensor]:
         state = {f"projector.{k}": v for k, v in self.projector.state_dict().items()}
@@ -238,9 +274,21 @@ class LimiteVLForConditionalGeneration(nn.Module):
         save_file({k: v.contiguous().cpu() for k, v in self.adapter_state_dict().items()}, str(out / ADAPTER_WEIGHTS))
         (out / ADAPTER_CONFIG).write_text(json.dumps(asdict(self.config), indent=1) + "\n")
 
-    def load_adapter(self, directory: str) -> None:
+    def load_adapter(self, directory: str, check_block: bool = True) -> None:
+        """Proiettore e righe dei token visivi da vl_adapter.safetensors. check_block: il vision_feature_block di
+        vl_config.json (assente, null o l'ultimo indice = ultimo blocco) deve essere quello del modello, così valutazione
+        e generazione rileggono un checkpoint col livello con cui è stato addestrato. False solo per pesi iniziali
+        comuni a più rami, verificati a parte (sha256 e vl_config)."""
         from safetensors.torch import load_file
 
+        if check_block:
+            path = Path(directory) / ADAPTER_CONFIG
+            saved = json.loads(path.read_text(encoding="utf-8")).get("vision_feature_block") if path.is_file() else None
+            if saved is not None and (isinstance(saved, bool) or not isinstance(saved, int)):
+                raise ValueError(f"{path}: vision_feature_block={saved!r}")
+            if self.normal_block(saved) != self.feature_block():
+                raise ValueError(f"{directory}: adapter del blocco {saved!r} (None = ultimo), modello col blocco "
+                                 f"{self.config.vision_feature_block!r}")
         state = load_file(str(Path(directory) / ADAPTER_WEIGHTS))
         self.projector.load_state_dict({k[len("projector."):]: v for k, v in state.items() if k.startswith("projector.")})
         if self.vision_token_embeds is not None:
@@ -321,12 +369,28 @@ class LimiteVLForConditionalGeneration(nn.Module):
                     features = self.vision(pixel_values=kanana_patches(pixels, self.vision.config.temporal_patch_size)
                                            .to(dtype), grid_thw=thw).last_hidden_state
                 else:
-                    features = self.vision(pixel_values=pixels.to(dtype),
-                                           pixel_attention_mask=pixel_attention_mask[index, :longest],
-                                           spatial_shapes=shapes).last_hidden_state
+                    with self._vision_up_to_block():
+                        features = self.vision(pixel_values=pixels.to(dtype),
+                                               pixel_attention_mask=pixel_attention_mask[index, :longest],
+                                               spatial_shapes=shapes).last_hidden_state
             tokens = [(r // self.projector.merge) * (c // self.projector.merge) for r, c in shapes.tolist()]
             for i, piece in zip(group, self.projector(features, shapes).split(tokens)):
                 pieces[i] = piece
+
+    @contextmanager
+    def _vision_up_to_block(self):
+        """Durante la chiamata a SigLIP2, encoder.layers con i soli blocchi 0..vision_feature_block (gli stessi moduli);
+        poi l'elenco intero. Con l'ultimo blocco non cambia nulla."""
+        block = self.feature_block()
+        if block is None:
+            yield
+            return
+        layers = self.vision.encoder.layers
+        self.vision.encoder.layers = nn.ModuleList(list(layers)[: block + 1])
+        try:
+            yield
+        finally:
+            self.vision.encoder.layers = layers
 
     def _stage_images(self, input_ids: Tensor, pixel_values, pixel_attention_mask, spatial_shapes) -> None:
         n_pad = int((input_ids == IMAGE_PAD_ID).sum())
