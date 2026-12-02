@@ -52,6 +52,11 @@ GIUDIZIO = {
 }
 for _t in CAPACITA_DI:
     GIUDIZIO.setdefault(_t, "opzione")
+# Compiti aggiunti dopo la selezione del job 31948, fuori da CAPACITA e quindi dalle quote di `obiettivi` e `seleziona`:
+# l'elenco delle etichette del confronto F1 da zero (limite_vl.elenco, docs/SCHEDA_PILOTA_1.md §14).
+COMPITI_AGGIUNTI = {"coord/elenco": "etichette e ordine"}
+CAPACITA_DI.update(COMPITI_AGGIUNTI)
+GIUDIZIO["coord/elenco"] = "elenco"
 COMPITI_PILOTA = {"quadrant": "coord/quadrant", "coords": "coord/coords", "intersections": "function/intersections"}
 
 

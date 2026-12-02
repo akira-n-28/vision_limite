@@ -1424,3 +1424,76 @@ AdamW del 31981 risolve 1 coppia di lettere su 90 sullo sviluppo, con 60 `right`
   - punteggio, riusando `scripts/f1_continuazione_punteggio.py`.
 
   I training completi partono dopo che Davide avrà scelto la ricetta.
+
+## 14. Confronto F1 da zero, AdamW contro NorMuon (via libera di Davide del 2026-12-02)
+
+**Decisione.** Davide approva il piano del §13.2 (commit `7d0fc4a`) con due correzioni: l'elenco usa coppie intere idonee
+e completa la quota con scene idonee del mix ampio; per l'elenco si misurano sia le lettere riconosciute sia la sequenza
+esatta. Davide autorizza la preparazione, la calibrazione e i due training, poi il punteggio CPU con dipendenza afterok
+dai due run. Il riservato resta chiuso.
+
+### 14.1 Elenco delle etichette (`src/limite_vl/elenco.py`)
+
+- **Domanda e gold:** «List the labels of the points from left to right.», con risposta le lettere dei punti per ascissa
+  crescente, separate da virgola e spazio («B, D, K»), calcolate dalle sole coordinate della specifica.
+- **Idoneità:** almeno due punti, ogni coppia di ascisse distante almeno 2 unità. Sulle specifiche v4 circa il 42% delle
+  scene coord è idoneo (81% con 2 punti, 9% con 5): l'elenco pende verso le scene con pochi punti, e i conteggi effettivi
+  per numero di punti sono nel manifest.
+- **Verifica sulle scene reali**, per ogni immagine usata:
+  - la specifica viene dal file delle coppie, oppure dalla chiave della scena (generatore v4, famiglia coord
+    dell'indice);
+  - il disegno della specifica coincide con l'immagine del mix, per byte o per pixel RGB;
+  - sul disegno, l'ordine dei centri dei marcatori è uguale al gold e la distanza minima fra ascisse consecutive è
+    almeno 2 − 0,25 unità;
+  - ogni lettera è legata al proprio marcatore e i testi hanno lo stesso ordine dei marcatori.
+- **Correttore** (`coord/elenco` in `f1_correttore`): considera le lettere maiuscole isolate nell'ordine della risposta
+  finale. L'esito è corretto solo per la sequenza esatta. Per ogni immagine registra anche lettere attese, trovate e in
+  più, ripetizioni e insieme esatto. Il compito sta nelle tabelle di `f1_mix` senza entrare nelle quote della selezione
+  del 31948.
+
+### 14.2 Ricetta (`scripts/f1_zero.py prepara`, una sola per i due rami)
+
+| Componente | Origine | Esempi |
+| --- | --- | ---: |
+| Mix F1 ampio, 31 compiti, una domanda per scena | selezione del job 31948 | 49.276 |
+| Coppie del pilota (quadrant, coords, intersections) | job 31880, 1.800 coppie | 3.600 |
+| Coppie con le lettere scambiate, domande originali | job 31978, 600 coppie | 1.200 |
+| Elenco: coppie con le lettere intere e idonee, poi scene coord idonee del mix ampio fino alla quota | stesse immagini | 3.600 |
+| **Totale** (una epoca, seme 0, batch 16) | | **57.676**, 3.605 passi (l'ultimo da 12) |
+
+- **Sviluppo dell'elenco** (`elenco-sviluppo`, ID opachi): le coppie di sviluppo delle lettere intere e idonee, più fino
+  a 150 scene coord idonee dello sviluppo v4. Si escludono le scene con l'istanza di una scena di training (coord del mix
+  ampio, coppie con le lettere, pilota): i gruppi del manifest includono le lettere, l'istanza no.
+- **Separazione:** nessun PNG del mix nello sviluppo e nel riservato del pilota, nello sviluppo delle lettere, nello
+  sviluppo F1 o nello sviluppo dell'elenco.
+- **Pesi iniziali** (`scripts/f1_zero.py inizializza`): proiettore e delimitatori come nel trainer (seme 0), salvati una
+  volta in `outputs/f1-zero-1/iniziale`, in sola lettura. Lo sha256 va nelle due config; il trainer lo verifica all'avvio
+  (`--parti-da`) e al passo 0 confronta l'impronta dei tensori.
+- **Impostazioni comuni:**
+  - AdamW con lr 10⁻³, betas (0,9; 0,95), eps 10⁻⁸, weight decay 0, clipping globale 1;
+  - riscaldamento di 100 passi e coseno fino alla fine; checkpoint ogni 500 passi;
+  - predizioni ai passi 500 e 2.000 (`f1-sviluppo-campione`, `pilota-sviluppo`, `lettere-sviluppo`, `elenco-sviluppo`)
+    e alla fine (in più `f1-addestramento-campione` e `f1-sviluppo` completo).
+  - Ramo B: NorMuon su `fc1.weight` e `fc2.weight` (μ 0,95, β₂ 0,9, weight decay 0).
+
+### 14.3 Calibrazione e criterio (registrati prima della calibrazione e dei run)
+
+- **Calibrazione** (`scripts/f1_zero_calibrazione.py`, un job H100, solo lotti di training, dalla copia unica dei pesi
+  casuali):
+  1. AdamW e NorMuon a 0,014 per 150 passi;
+  2. η₁ = 0,014 × la media geometrica su fc1 e fc2 del rapporto fra le mediane di ‖ΔW‖/‖W‖ dei due rami ai passi
+     100-149, con due cifre;
+  3. se il fattore esce da [0,5; 2], 150 passi di conferma a η₁: si tiene η₁ se il nuovo rapporto sta in [0,8; 1,25],
+     altrimenti si applica una seconda correzione, segnalata, senza altra conferma;
+  4. il costo si misura sulla stessa GPU, con tre blocchi alternati di 25 passi per ramo dai pesi iniziali, la mediana
+     dei secondi per passo senza i primi 5 di ogni blocco e il rapporto NorMuon/AdamW.
+- **Criterio** (`scripts/f1_zero_punteggio.py`, `CRITERIO`), a fine F1:
+  - primario: media dei tre compiti del pilota delle coppie corrette, NorMuon − AdamW, margine 5 punti con IC95 sopra 0;
+  - tenuta: media dei 31 compiti v4 sullo sviluppo completo, limite inferiore dell'IC95 sopra −3 punti;
+  - costo: rapporto della calibrazione al più 1,10;
+  - altrimenti si resta su AdamW;
+  - la lettura al passo 500 (e 2.000), lettere, elenco, compiti uno per uno e tempi dei run restano descrittivi.
+- **Validità:** tentativi completati, ID completi, config uguali salvo l'ottimizzatore, stessa sequenza, passo finale
+  uguale a quello del manifest dei dati, pesi iniziali verificati al passo 0 in entrambi i run, calibrazione conforme
+  con lo stesso lr della config NorMuon.
+- **Limite:** un solo seme per ramo.

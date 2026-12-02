@@ -26,10 +26,12 @@ CAMPI_SELEZIONE = ("scena", "record_id", "gruppo", "famiglia", "compito", "capac
 # coppie controfattuali, null per il mix F1 ampio.
 CAMPI_SELEZIONE_2 = ("scena", "origine", "coppia", "variante", "famiglia", "compito", "capacita", "domanda", "risposta",
                      "opzioni", "membro", "sha256", "dimensioni")
-ORIGINI_COPPIE = ("pilota1-31880", "lettere-1")
-ORIGINI = ORIGINI_COPPIE + ("f1-proiettore-1",)
+# Confronto F1 da zero (scripts/f1_zero.py): elenco delle etichette sulle immagini delle coppie con le lettere (coppie
+# intere) e su scene coord del mix ampio, con una scena propria (<scena>-elenco) e lo stesso PNG.
+ORIGINI_COPPIE = ("pilota1-31880", "lettere-1", "elenco-lettere-1")
+ORIGINI = ORIGINI_COPPIE + ("f1-proiettore-1", "elenco-ampio-1")
 PACCHETTI_F1 = ("f1-addestramento-campione", "f1-sviluppo-campione", "f1-sviluppo", "pilota-sviluppo-scambiate",
-                "lettere-sviluppo")
+                "lettere-sviluppo", "elenco-sviluppo")
 PACCHETTI_PILOTA = ("pilota-sviluppo", "pilota-sviluppo-neutre")  # dagli insiemi del job 31880
 
 

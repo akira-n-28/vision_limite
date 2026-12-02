@@ -7,7 +7,9 @@ Per tipo di giudizio (`f1_mix.GIUDIZIO`):
 - **opzione** (sopra/sotto, sinistra/destra, sì/no, nomi delle forme, …): menzioni delle opzioni della domanda come parole
   intere, senza maiuscole; un'opzione contenuta in un'altra più lunga e trovata insieme a lei non conta;
 - **etichetta** (vertice, lato): le opzioni come token interi con le maiuscole del gold («B», «DE»);
-- **numero** (lunghezza, angolo): i numeri della risposta, con o senza unità; due numeri diversi sono in conflitto.
+- **numero** (lunghezza, angolo): i numeri della risposta, con o senza unità; due numeri diversi sono in conflitto;
+- **elenco** (`coord/elenco`): limite_vl.elenco.valuta, sequenza esatta delle lettere con le misure delle lettere
+  riconosciute.
 
 Esiti come pilota1_correttore.valuta: corretto, errato, non interpretabile, mancante.
 """
@@ -15,7 +17,7 @@ from __future__ import annotations
 
 import re
 
-from . import f1_mix
+from . import elenco, f1_mix
 from . import pilota1_correttore as pc
 
 _NUMBER = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?![\w.]|\.\d)")
@@ -55,6 +57,8 @@ def atteso(compito: str, gold: str):
     kind = f1_mix.GIUDIZIO[compito]
     if kind in _PILOTA:
         return pc.valore_atteso(_PILOTA[kind], gold)
+    if kind == "elenco":
+        return elenco.atteso(gold)
     if kind == "numero":
         value, why = _numero(gold)
         if value is None:
@@ -71,6 +75,8 @@ def valuta(compito: str, generated: str | None, gold: str, opzioni: list[str] | 
     if kind in _PILOTA:
         out = pc.valuta(_PILOTA[kind], generated, gold)
         return {**out, "giudizio": kind}
+    if kind == "elenco":
+        return elenco.valuta(generated, gold)
     expected = atteso(compito, gold)
     if kind in ("opzione", "etichetta") and (not opzioni or gold not in opzioni):
         raise ValueError(f"{compito}: opzioni {opzioni} senza il gold {gold!r}")
