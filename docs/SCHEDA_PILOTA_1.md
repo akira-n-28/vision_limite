@@ -1758,3 +1758,24 @@ Un controllo fallito ferma l'invio dei run.
   - correzione verificata sui tensori: i delimitatori del file del 31988 sono le righe di Violetto, i nuovi ne sono
     diversi.
 - **Config:** lo sha256 è nelle tre config (`inizializzazione.adapter_sha256`).
+
+### 15.7 Invio (2026-12-02, 23:29, commit `8042760`)
+
+- **Collaudo GPU 32046**, inviato alle 23:13. È in coda per mancanza di GPU: le tre GPU di `lagrange0` sono occupate da
+  job di altri utenti e SLURM ne stima l'avvio per il 3 dicembre alle 07:00.
+- **Cambio di procedura, deciso da Davide prima dell'invio delle 23:29.** Il §15.5 prevedeva di inviare i run dopo aver letto il collaudo
+  conforme. Davide ha scelto di inviare subito la catena, così i run non dipendono dalla VPN al mattino:
+  - i run partono solo se il collaudo esce con codice 0, cioè conforme in tutti i controlli;
+  - il collaudo si legge appena possibile e, se mostra risultati inattesi, i run si cancellano;
+  - con `--kill-on-invalid-dep=yes`, un collaudo non conforme cancella da solo run e punteggio.
+
+| Job | Ruolo | Dipendenze |
+| --- | --- | --- |
+| 32047 | run C, `terzultimo` (blocco 24) | `afterok:32046` |
+| 32048 | run A, `ultimo` (blocco 26, riferimento) | `afterok:32046`, `afterany:32047` |
+| 32049 | run B, `penultimo` (blocco 25) | `afterok:32046`, `afterany:32048` |
+| 32050 | punteggio CPU (`collaudo-32046/collaudo.json`) | `afterok:32047:32048:32049` |
+
+Ogni run dipende anche dal collaudo: se SLURM cancellasse un run dopo un collaudo non conforme, un `afterany` da solo
+lascerebbe partire il successivo.
+

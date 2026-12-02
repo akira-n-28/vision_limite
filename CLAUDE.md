@@ -47,6 +47,9 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
   coi delimitatori estratti a caso (seme 1, scala delle righe di Violetto), che corregge quelli copiati nel 31988. Regola
   registrata prima dei run (§15.4): un ramo sostituisce A solo con almeno +3 punti di coppie del pilota, IC95 sopra 0 e
   tenuta; altrimenti resta A. Ordine dei run C, A, B. Fase successiva già decisa: blocchi 8, 16 e 24.
+  - **Job:** preparazione 32045 (conforme, pesi iniziali `5a0d619a…`); collaudo GPU 32046; run 32047 (C), 32048 (A) e
+    32049 (B), ciascuno con `afterok:32046` e `afterany` dal precedente; punteggio CPU 32050 con `afterok` dai tre.
+    Tutti sul commit `8042760`, con `--kill-on-invalid-dep=yes`. Durante i run il cluster non si aggiorna.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
