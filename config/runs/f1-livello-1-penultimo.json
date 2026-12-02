@@ -54,8 +54,8 @@
   }
  },
  "inizializzazione": {
-  "adapter_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-  "origine": "da registrare dopo il job di inizializzazione"
+  "adapter_sha256": "5a0d619a18d2ea95b2a6751a53bdfe07b0c218f0f74ee7a09870088eb2d145d9",
+  "origine": "outputs/f1-livello-1/iniziale (job 32045, commit 75aa345, una copia in sola lettura): proiettore come nel trainer col seme 0 della config del 31988, uguale a quello del 31988; delimitatori N(0, σ²) in float32 dal generatore CPU col seme 1, σ = 1,1745 (RMS delle righe originali di Violetto); vl_config col blocco nullo"
  },
  "vision_feature_block": 25
 }

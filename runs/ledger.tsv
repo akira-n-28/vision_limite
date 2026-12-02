@@ -1420,3 +1420,4 @@ time	job_id	job_name	status	note
 2026-12-02T13:02:39+01:00	31991	lvl-f1z-run	ok	F1 da zero, ramo adamw: 3.605 passi e predizioni ai passi 500, 2.000 e alla fine -> /home/lebone/vision_limite/outputs/f1-zero-1/adamw
 2026-12-02T14:28:18+01:00	31992	lvl-f1z-run	ok	F1 da zero, ramo normuon: 3.605 passi e predizioni ai passi 500, 2.000 e alla fine -> /home/lebone/vision_limite/outputs/f1-zero-1/normuon
 2026-12-02T14:28:22+01:00	31993	lvl-f1z-punteggio	ok	F1 da zero: punteggio dei due rami valido e regola di scelta applicata -> /home/lebone/vision_limite/outputs/f1-zero-1/punteggio-31993/TABELLA.md
+2026-12-02T23:09:14+01:00	32045	lvl-f1l-prep	ok	F1 fra livelli, preparazione: test conformi, pesi iniziali comuni -> /home/lebone/vision_limite/outputs/f1-livello-1/iniziale (iniziale.json)

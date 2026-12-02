@@ -1744,3 +1744,17 @@ Un controllo fallito ferma l'invio dei run.
   ciascuno sulla H100 del 31992, limite di 3 h) e il punteggio CPU.
 - **Dipendenze**, inviate solo dopo il collaudo conforme e sullo stesso commit: C, poi A con `afterany` da C, poi B con
   `afterany` da A; il punteggio con `afterok` dai tre. Durante i run il cluster non si aggiorna.
+
+### 15.6 Preparazione (job 32045 CPU, commit `75aa345`, conforme)
+
+- **Test:** 9 file, 302 controlli superati e nessuno fallito; il collaudo finto a tre rami è conforme anche sul cluster.
+- **Pesi iniziali** (`outputs/f1-livello-1/iniziale`, in sola lettura; `rapporti/f1-livello-preparazione-32045/`):
+  - sha256 `5a0d619a…`, impronta dei tensori `2a74af53…`, uguale a quella del modello; `vl_config.json` col blocco
+    nullo;
+  - proiettore uguale bit per bit a quello del 31988 (norme di Frobenius fc1 29,20 e fc2 20,65);
+  - delimitatori: σ = 1,1745 (`3f965711` in float32), l'RMS delle due righe di Violetto (1,1746 e 1,1745). Gli estratti
+    hanno RMS 1,211 (1,224 e 1,198 per riga), norme 43,8 e 42,9 contro 42,0 delle righe, coseni con le righe 0,007 e
+    −0,026, e si riproducono uguali da seme e scala;
+  - correzione verificata sui tensori: i delimitatori del file del 31988 sono le righe di Violetto, i nuovi ne sono
+    diversi.
+- **Config:** lo sha256 è nelle tre config (`inizializzazione.adapter_sha256`).
