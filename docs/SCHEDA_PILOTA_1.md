@@ -2038,3 +2038,41 @@ La galleria ne usa una copia JavaScript verificata sugli stessi casi.
 
 **Consegna.** `rapporti/campione-mm-<job>/` con la galleria offline (`galleria/index.html`), il manifest leggero, gli
 scarti, le misure del processor e il rapporto. Mix completo, job GPU e i sei training sono un incarico successivo.
+
+### 16.3 Esito (job 32075, 32076 e 32078; `rapporti/campione-mm-32078/`)
+
+- **Tre generazioni CPU** con lo stesso seme, tutte conformi; si consegna la terza.
+  - **32075 (`8ef774b`).** Sul cluster Pillow trova FriBiDi e usa il layout raqm: le pagine hanno pixel diversi dalla
+    stessa resa sul Mac (dal 2,0% al 9,7%). Il layout di base è fissato in `4e978b7` e registrato nel manifest.
+  - **32076 (`ec45880`).** A vista ho trovato record incoerenti, con i gold giusti:
+    - 11 grafici con «Q5» o «Q6»;
+    - 11 pagine con date fuori ordine o con il nome di una data accanto a un codice;
+    - la coppia T33/T60 con una classifica impossibile (12 punti con 5 pari).
+
+    Corretti in `a5910d3` (controllo `pagine/record_coerente`, restrizioni delle coppie di §16.2).
+  - **32078 (`df45d60`).** Assegnazione `49103ffb…`, 624 candidati: è il campione consegnato.
+- **Campione.**
+  - **Composizione:** 180 esempi, 156 istanze, 24 coppie.
+  - **Controlli:** 2.366 controlli per immagine superati; processor F1 180/180, collator 15/15 lotti.
+  - **Token visivi medi:** grafici 234,6, formule 35,0, pagine 198,5; massimo 288.
+  - **Lunghezze:** al più 382 token col prompt di valutazione e 32 nuovi token; risposte al più 22 token più EOS.
+  - **Leggibilità:** 10 esempi hanno l'altezza x di 7 px, la soglia, tutti negli stili nuovi STIX.
+- **Decontaminazione e scarti.**
+  - **Decontaminazione:** nessuno scarto. Una sola evidenza pHash, F11 verso `dynamath/sample9-00000-of-00009:285`
+    (distanza 4), non esaminata a vista.
+  - **Scarti:** 4 candidati del flusso di addestramento. Tre grafici con la legenda a destra hanno etichette dell'asse x
+    sovrapposte; una tabella `mono/tre-righe` è più larga della pagina.
+- **Riproducibilità.** Sul Mac la stessa resa ha assegnazione, record, domande e gold uguali.
+  - **Pixel:** identici per formule e pagine; 12 grafici a linee differiscono al più di 2 livelli su 255.
+  - **Byte:** i PNG differiscono per la compressione.
+  - **Identità del codice:** `dirty: true` viene dalla sola riga «submitted» del ledger (diff ricostruito, `acfeb8aa…`).
+- **Dopo il job.** Il controllo della classifica ora chiede che esista una riga intera compatibile con le colonne
+  visibili; il job non l'ha usato. Sulle 60 pagine del 32078 non trova violazioni.
+- **Raccomandazione del rapporto** (§9), da decidere con Davide dopo la revisione:
+  - **quote:** per esposizioni (60/15/15/10), registrando anche token visivi e token di risposta;
+  - **coppie:** nella proporzione del campione;
+  - **stili nuovi:** fuori dall'addestramento;
+  - **pagine:** posizione della risposta stratificata per quadrante;
+  - **dove generare:** sul cluster, col layout del testo fissato.
+
+  Mix completo, job GPU e i sei training restano un incarico successivo.

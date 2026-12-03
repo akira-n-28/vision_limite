@@ -30,6 +30,7 @@ matplotlib, come nella scheda §6), col layout del testo di base (mm_comune.LAYO
 """
 from __future__ import annotations
 
+import itertools
 import os
 import random
 from datetime import date, timedelta
@@ -188,16 +189,28 @@ def chiave(rec: dict) -> str:
     return "documento|" + rec["genere"] + "|" + ";".join(f"{c['nome']}={c['valore']}" for c in rec["campi"])
 
 
+COLONNE_CLASSIFICA = ("Played", "Won", "Drawn", "Lost", "Points")
+
+
+def _riga_possibile(visibili: dict) -> bool:
+    """Esiste una riga intera e non negativa con giocate = vinte + pari + perse e punti = 3 · vinte + pari che abbia
+    i valori visibili? Le colonne nascoste (al più due: la tabella ne mostra almeno tre) si cercano fra 0 e 60."""
+    nascoste = [c for c in COLONNE_CLASSIFICA if c not in visibili]
+    for valori in itertools.product(range(61), repeat=len(nascoste)):
+        x = {**visibili, **dict(zip(nascoste, valori))}
+        if x["Played"] == x["Won"] + x["Drawn"] + x["Lost"] and x["Points"] == 3 * x["Won"] + x["Drawn"]:
+            return True
+    return False
+
+
 def coerenza(rec: dict) -> list[str]:
-    """Violazioni della coerenza interna del record; lista vuota se è coerente."""
+    """Violazioni della coerenza interna del record; lista vuota se è coerente. Nella classifica conta anche ciò che
+    le colonne visibili escludono (per esempio punti − pari non multiplo di 3 senza la colonna delle vinte)."""
     errori = []
     if rec["tipo"] == "tabella" and rec["titolo"] == "League table":
         for r in rec["righe"]:
-            v = {c: int(x) for c, x in zip(rec["colonne"], r["celle"])}
-            if {"Played", "Won", "Drawn", "Lost"} <= v.keys() and v["Played"] != v["Won"] + v["Drawn"] + v["Lost"]:
-                errori.append(f"{r['etichetta']}: giocate diverse da vinte + pari + perse")
-            if {"Won", "Drawn", "Points"} <= v.keys() and v["Points"] != 3 * v["Won"] + v["Drawn"]:
-                errori.append(f"{r['etichetta']}: punti diversi da 3 · vinte + pari")
+            if not _riga_possibile({c: int(x) for c, x in zip(rec["colonne"], r["celle"])}):
+                errori.append(f"{r['etichetta']}: nessuna classifica possibile con questi valori")
     if rec["tipo"] == "documento":
         campi = {c["nome"]: c["valore"] for c in rec["campi"]}
         try:

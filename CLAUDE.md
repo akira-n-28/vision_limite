@@ -3,7 +3,7 @@
 Progetto: aggiungere la visione a Limite 1B - Violetto su una H100 NVL del cluster Lagrange, per leggere immagini,
 documenti e formule, collegare più immagini e risolvere problemi di matematica e scienze.
 
-## Stato e decisioni attuali (da leggere per primo; aggiornato il 2026-12-02)
+## Stato e decisioni attuali (da leggere per primo; aggiornato il 2026-12-03)
 
 - **Decisione di Davide del 2026-12-01: SigLIP2 SO400M NaFlex è l'encoder di Limite-VL**, sulla base della prima
   tabella sullo sviluppo (job 31915). I run di Kanana-2 restano come confronto.
@@ -54,6 +54,15 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
     vince C, il blocco 24: coppie del pilota +25,3 punti [+21,4; +28,9] su A, B +6,7 [+3,2; +10,1], sviluppo v4 90,7%
     contro 78,2%. Col blocco 24 il legame lettera-posizione si impara (lettere scambiate 68/90 contro 4; quadrant 90,0%
     contro 24,0%); la loss di C si stacca da A fra i passi 2.400 e 2.800. Costo ×0,94 per passo. Un seme per ramo.
+- **Campione multimodale di revisione** (incarico di Davide del 2026-12-03; scheda §16). Grafici, formule, tabelle e
+  pagine da generatori sintetici nuovi (`src/limite_vl/mm_*.py`, `scripts/campione_mm.py`):
+  - 180 esempi, split per istanza decisi prima della resa, uno stile nuovo solo nello sviluppo;
+  - controlli del layout e delle coppie, decontaminazione contro `pannello-v3`, processor e collator F1;
+  - galleria offline con risposta prima del gold.
+
+  Job CPU 32075, 32076 e 32078 (`slurm/campione_mm_cpu.sbatch`): consegnato il 32078, conforme
+  (`rapporti/campione-mm-32078/` sul Mac). Si aspetta la revisione di Davide; mix completo e training sono un incarico
+  successivo.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run

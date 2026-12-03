@@ -1434,3 +1434,5 @@ time	job_id	job_name	status	note
 2026-12-03T15:43:37+01:00	32075	lvl-campione-mm	ok	campione multimodale: 180 esempi (60 per famiglia, 40 addestramento e 20 sviluppo), galleria -> /home/lebone/vision_limite/outputs/campione-mm/32075
 2026-12-03T15:58:59+01:00	32076	lvl-campione-mm	submitted	campione multimodale, seconda generazione col layout del testo di Pillow fissato a quello di base (commit ec45880, seme 20261203); sostituisce la galleria del 32075
 2026-12-03T16:00:18+01:00	32076	lvl-campione-mm	ok	campione multimodale: 180 esempi (60 per famiglia, 40 addestramento e 20 sviluppo), galleria -> /home/lebone/vision_limite/outputs/campione-mm/32076
+2026-12-03T16:08:13+01:00	32078	lvl-campione-mm	submitted	campione multimodale, terza generazione con record coerenti e coppie che restano coerenti (commit df45d60, seme 20261203); sostituisce la galleria del 32076
+2026-12-03T16:09:40+01:00	32078	lvl-campione-mm	ok	campione multimodale: 180 esempi (60 per famiglia, 40 addestramento e 20 sviluppo), galleria -> /home/lebone/vision_limite/outputs/campione-mm/32078

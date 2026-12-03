@@ -111,7 +111,13 @@ def test_generatori() -> None:
              "righe": [{"etichetta": "Team A", "celle": P._classifica(random.Random(1))}]}
     rotta = P._copia(piena)
     rotta["righe"][0]["celle"] = [str(int(x) + 1) for x in rotta["righe"][0]["celle"]]
-    check("pagine: classifica incoerente riconosciuta", not P.coerenza(piena) and len(P.coerenza(rotta)) == 2)
+    check("pagine: classifica incoerente riconosciuta", not P.coerenza(piena) and len(P.coerenza(rotta)) == 1)
+    parziale = {"tipo": "tabella", "titolo": "League table", "colonne": ["Drawn", "Lost", "Points"],
+                "righe": [{"etichetta": "Team C", "celle": ["9", "12", "12"]}]}
+    impossibile = P._copia(parziale)
+    impossibile["righe"][0]["celle"][0] = "5"
+    check("pagine: punti − pari non multiplo di 3 riconosciuto senza la colonna delle vinte",
+          not P.coerenza(parziale) and bool(P.coerenza(impossibile)))
     documenti = [P.record_documento(random.Random(k)) for k in range(400)]
     check("pagine: 400 documenti coerenti", not [P.coerenza(d) for d in documenti if P.coerenza(d)])
     con_termini = [d for d in documenti if {"Date", "Due date", "Payment terms"} <= {c["nome"] for c in d["campi"]}]
