@@ -1442,3 +1442,5 @@ time	job_id	job_name	status	note
 2026-12-03T17:53:03+01:00	32081	lvl-pannello-voce	ok	pannello-voce: dynamath/sample9-00000-of-00009:285 confrontata con outputs/campione-mm/32078/galleria/immagini/F11.png -> /home/lebone/vision_limite/outputs/pannello-voce/32081
 2026-12-03T20:42:58+01:00	32086	lvl-supplemento	submitted	supplemento di sviluppo indipendente: verifica CPU di 182 candidati (PlotQA validazione, UniMER-1M sviluppo; selezione dcaeac2, verifica a vista sul Mac) contro pannello-v3, dati del pilota, processor F1 (commit 7adab64)
 2026-12-03T20:43:16+01:00	32086	lvl-supplemento	failed	supplemento indipendente: verifica non conforme -> /home/lebone/vision_limite/outputs/supplemento-indipendente/32086 (manifest.json)
+2026-12-03T20:45:31+01:00	32087	lvl-supplemento	submitted	supplemento di sviluppo indipendente: verifica CPU di 182 candidati (selezione dcaeac2, verifica a vista sul Mac), ripetizione del 32086 con le chiavi dei sintetici corrette (commit 9a9e335)
+2026-12-03T20:47:18+01:00	32087	lvl-supplemento	failed	supplemento indipendente: verifica non conforme -> /home/lebone/vision_limite/outputs/supplemento-indipendente/32087 (manifest.json)
