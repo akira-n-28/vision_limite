@@ -6,7 +6,8 @@ Tipi di risposta (`tipo_risposta` nel manifest):
   prima di cercare i numeri; due numeri diversi rendono la risposta contraddittoria;
 - `nome`: una sola fra le opzioni (nomi della legenda o categorie), senza distinguere maiuscole e minuscole; nominarne
   più di una rende la risposta contraddittoria;
-- `formula`: stessa scrittura secondo mm_formule.stessa_scrittura (x+x e 2x restano diverse);
+- `formula`: stessa scrittura secondo mm_formule.stessa_scrittura (x+x e 2x restano diverse), dopo la stessa estrazione
+  della risposta finale su risposta e gold (un punto finale si toglie da entrambi);
 - `valore_unita`: numero uguale e unità uguale; lo spazio fra valore e unità è facoltativo, le unità si confrontano
   esatte salvo le scritture equivalenti in UNITA_EQUIVALENTI (l = L, ml = mL, º = °);
 - `testo`: stringa uguale dopo NFKC, trattini uniformati, spazi compattati, senza distinguere maiuscole e minuscole.
@@ -82,9 +83,18 @@ def finale_formula(testo: str) -> tuple[str | None, str]:
     return (r[:-1].rstrip() if r.endswith(".") else r), ""
 
 
+def entro_tolleranza(v: Decimal, gold: Decimal, tolleranza_relativa: Decimal | None) -> bool:
+    """|v - gold| <= t·|gold|, estremi inclusi, in aritmetica decimale esatta. Senza tolleranza, uguaglianza esatta.
+    Gold zero: t·|gold| = 0, quindi è corretta solo una risposta uguale a zero (anche con la tolleranza)."""
+    if tolleranza_relativa is None:
+        return v == gold
+    return abs(v - gold) <= tolleranza_relativa * abs(gold)
+
+
 def valuta(tipo: str, risposta: str | None, gold: str, opzioni: list[str] | None = None,
-           contesto: list[str] | None = None) -> dict:
-    """{esito, letta, motivo}: esito corretto / errato / non interpretabile / contraddittoria."""
+           contesto: list[str] | None = None, tolleranza_relativa: str | float | None = None) -> dict:
+    """{esito, letta, motivo}: esito corretto / errato / non interpretabile / contraddittoria. `tolleranza_relativa`
+    vale solo per il tipo `numero` (supplemento 32090, compito «valore»: 0,05); vedi entro_tolleranza."""
     if tipo not in TIPI:
         raise ValueError(f"tipo di risposta sconosciuto {tipo!r}")
     if risposta is None:
@@ -95,7 +105,9 @@ def valuta(tipo: str, risposta: str | None, gold: str, opzioni: list[str] | None
             return {"esito": "non interpretabile", "letta": None, "motivo": motivo}
         if mm_formule.prova_analisi(r) is None:
             return {"esito": "non interpretabile", "letta": r, "motivo": "trascrizione non analizzabile"}
-        ok = mm_formule.stessa_scrittura(r, gold)
+        # stessa estrazione sul gold: un punto finale (gold di UniMER come «2\\pi.») si toglie da entrambi
+        g, _ = finale_formula(gold)
+        ok = mm_formule.stessa_scrittura(r, g if g else gold)
         return {"esito": "corretto" if ok else "errato", "letta": mm_formule.canonica(r), "motivo": ""}
     r, motivo = finale(risposta)
     if r is None:
@@ -110,9 +122,17 @@ def valuta(tipo: str, risposta: str | None, gold: str, opzioni: list[str] | None
         if len(valori) > 1:
             return {"esito": "contraddittoria", "letta": r, "motivo": "più numeri diversi"}
         (v,) = valori
-        return {"esito": "corretto" if v == _decimale(gold) else "errato", "letta": str(v), "motivo": ""}
+        tol = None if tolleranza_relativa is None else Decimal(str(tolleranza_relativa))
+        if tol is not None and (not tol.is_finite() or tol < 0):
+            raise ValueError(f"tolleranza relativa {tolleranza_relativa!r}")
+        g = _decimale(gold)
+        if g is None:
+            raise ValueError(f"gold numerico illeggibile {gold!r}")
+        return {"esito": "corretto" if entro_tolleranza(v, g, tol) else "errato", "letta": str(v), "motivo": ""}
     if tipo == "nome":
-        trovati = [o for o in (opzioni or []) if re.search(r"(?<![\w])" + re.escape(o) + r"(?![\w])", r, re.IGNORECASE)]
+        # un punto finale del nome («Yemen, Rep.») può mancare: l'estrazione toglie il punto finale della risposta
+        trovati = [o for o in (opzioni or [])
+                   if re.search(r"(?<![\w])" + re.escape(o.rstrip(".") or o) + r"(?![\w])", r, re.IGNORECASE)]
         if not trovati:
             return {"esito": "non interpretabile", "letta": r, "motivo": "nessuna opzione nominata"}
         if len({t.casefold() for t in trovati}) > 1:

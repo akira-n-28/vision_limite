@@ -1,0 +1,67 @@
+{
+ "formato": "limite-vl-f1/3",
+ "encoder": "siglip2",
+ "seme": 0,
+ "epoche": 1,
+ "esempi_per_passo": 16,
+ "lr": 0.001,
+ "warmup_passi": 100,
+ "schedule": "coseno",
+ "betas": [
+  0.9,
+  0.95
+ ],
+ "eps": 1e-08,
+ "weight_decay": 0.0,
+ "grad_clip": 1.0,
+ "contratto": "f1-prefill-vuoto",
+ "risoluzione": "nativa",
+ "vision_precision": "fp32",
+ "projector_input_norm": "layernorm",
+ "checkpoint_ogni_passi": 500,
+ "max_nuovi_token": 32,
+ "generazione_batch": 1,
+ "valuta_ai_passi": [
+  500,
+  2000
+ ],
+ "valutazioni_intermedie": [
+  "f1-sviluppo-campione",
+  "pilota-sviluppo",
+  "lettere-sviluppo",
+  "elenco-sviluppo",
+  "mm-sviluppo",
+  "mm-sviluppo-stile-nuovo",
+  "supplemento-32090"
+ ],
+ "valutazioni_finali": [
+  "f1-addestramento-campione",
+  "f1-sviluppo",
+  "pilota-sviluppo",
+  "lettere-sviluppo",
+  "elenco-sviluppo",
+  "mm-sviluppo",
+  "mm-sviluppo-stile-nuovo",
+  "supplemento-32090"
+ ],
+ "ottimizzatore": {
+  "tipo": "normuon",
+  "normuon": {
+   "tensori": [
+    "projector.fc1.weight",
+    "projector.fc2.weight"
+   ],
+   "momentum": 0.95,
+   "beta2": 0.9,
+   "weight_decay": 0.0,
+   "reduce": "auto",
+   "shape_lr_mult": false,
+   "lr": 0.012
+  }
+ },
+ "inizializzazione": {
+  "adapter_sha256": "5a0d619a18d2ea95b2a6751a53bdfe07b0c218f0f74ee7a09870088eb2d145d9",
+  "origine": "outputs/f1-livello-1/iniziale (job 32045, commit 75aa345, una copia in sola lettura): proiettore come nel trainer col seme 0 della config del 31988, uguale a quello del 31988; delimitatori N(0, σ²) in float32 dal generatore CPU col seme 1, σ = 1,1745 (RMS delle righe originali di Violetto); vl_config col blocco nullo"
+ },
+ "vision_feature_block": 24
+}

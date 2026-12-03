@@ -72,6 +72,8 @@ def valuta(compito: str, generated: str | None, gold: str, opzioni: list[str] | 
     if compito not in f1_mix.GIUDIZIO:
         raise ValueError(f"compito {compito!r}")
     kind = f1_mix.GIUDIZIO[compito]
+    if kind == "mm":
+        raise ValueError(f"{compito}: compito multimodale, si giudica con limite_vl.mm_punteggio")
     if kind in _PILOTA:
         out = pc.valuta(_PILOTA[kind], generated, gold)
         return {**out, "giudizio": kind}

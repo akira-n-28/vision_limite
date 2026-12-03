@@ -2076,3 +2076,62 @@ scarti, le misure del processor e il rapporto. Mix completo, job GPU e i sei tra
   - **dove generare:** sul cluster, col layout del testo fissato.
 
   Mix completo, job GPU e i sei training restano un incarico successivo.
+
+## 17. Mix F1 multimodale e percorso di valutazione per le sei architetture (incarico di Davide del 2026-12-03)
+
+Davide ha confermato tutte le 180 gold del campione 32078: le sette discrepanze della sua prima risposta erano suoi
+errori di lettura o trascrizione. Anche F11 è chiuso: la somiglianza con DynaMath era accidentale. Questo incarico
+prepara su CPU dati e punteggi; GPU e training sono un incarico successivo.
+
+### 17.1 Piano registrato prima della generazione (`src/limite_vl/mm_mix.py`)
+
+- **Esposizioni:** 57.676 in una epoca a batch 16 (3.605 passi): 34.606 geometria, 8.651 grafici, 8.651 formule, 5.768
+  tabelle o pagine singole. Le quote sono per esposizione.
+- **Geometria:** dal mix del confronto fra livelli (`data/f1/zero-1`). Coppie del pilota (3.600), coppie con le lettere
+  scambiate (1.200) ed elenco sulle coppie delle lettere (366) restano intere. Mix ampio ed elenco sul mix ampio si
+  riducono con la stessa frazione (0,5607): quota per origine e compito coi resti più grandi, dentro lo strato le scene
+  con l'hash più basso. Restano tutti i 32 compiti geometrici.
+- **Famiglie nuove:** stessi generatori, compiti e tipi di coppia del campione. I compiti sono otto (grafici: valore,
+  serie, confronto; formule: trascrizione, dettaglio; pagine: cella, unità, campo): il rapporto 32078 diceva «nove» per
+  un mio errore di conteggio.
+  - Coppie nella proporzione del campione, 16 esempi su 60: 1.153 coppie per grafici e formule, 769 per le pagine, in
+    parti uguali fra i tipi.
+  - Singoli in parti uguali fra i compiti di grafici e pagine; formule trascrizione e dettaglio 19 a 11.
+  - I 120 esempi di addestramento del campione 32078 entrano nel training col loro split; le istanze nuove completano le
+    quote (seme 20261204, prefisso `mm1-`), con le chiavi di tutti i 624 candidati del campione escluse.
+  - Pagine: posizione della risposta bilanciata per quadrante in ogni flusso, contando il campione.
+- **Sviluppo sintetico per famiglia:** 240 esempi con gli stili dell'addestramento (pacchetto `mm-sviluppo`) e 120 con lo
+  stile riservato allo sviluppo (`mm-sviluppo-stile-nuovo`; stesso renderer, altro font e impaginazione), con la stessa
+  quota di coppie; più i 60 esempi di sviluppo del campione 32078 nei rispettivi pacchetti.
+- **Supplemento esterno:** i 124 esempi del 32090 (64 PlotQA, 60 UniMER) solo nel pacchetto `supplemento-32090`.
+- **Ordine:** seme 0 del trainer, fissato una volta per le sei varianti; impronte in `manifest.json` (`ordine`) e
+  `ordine.tsv` (passo, posizione, scena, sha256 del PNG).
+
+### 17.2 Correttore e punteggio dei pacchetti multimodali
+
+`src/limite_vl/mm_punteggio.py`, ingresso unico `scripts/f1_mm_punteggio.py` sulle predizioni scritte dal trainer.
+- **Nomi senza opzioni** (PlotQA «serie» e «massimo»): i nomi ammessi sono quelli del `contesto`; un altro nome del
+  grafico è errato, due nomi diversi rendono la risposta contraddittoria.
+- **«Valore» del supplemento:** corretto se |r − g| ≤ 0,05·|g|, estremi inclusi, in aritmetica decimale esatta; con gold
+  zero è corretto solo lo zero. I numeri dei pacchetti sintetici restano a confronto esatto.
+- **Correzioni emerse sui gold reali:** il punto finale si toglie anche dal gold delle formule (tre gold UniMER finiscono
+  con «.»), e un nome che finisce col punto («Yemen, Rep.») si riconosce anche senza.
+- **Completezza:** con ID mancanti, duplicati o inattesi, o campi non ammessi, nessuna metrica (`valido: false`, uscita 2).
+- PlotQA e UniMER si riportano separati; i pacchetti sintetici per famiglia e compito, con le coppie.
+- `scripts/supplemento_indipendente.py recupera` ora si ferma se manca un'immagine attesa di una fonte richiesta.
+
+### 17.3 Coppia riservata esposta per errore
+
+Il 2026-12-03T16:59:27Z, durante la verifica del supplemento, sono stati mostrati i primi 900 byte della prima riga di
+`data/pilota-1/insiemi-1/coppie.jsonl`: domanda e modifica della coppia `pilota1-riservato-quadrant-0000`. L'ID è stato
+confermato dai soli nomi (campi `coppia`, `scena`, `membro`). Lo stesso controllo ha stampato anche 42 identificativi di
+generazione (`chiave`/`key`) di altre righe riservate di quadrant, senza domande né risposte.
+- **Esclusione:** `pilota1_correttore.ESCLUSE` toglie entrambe le varianti dal punteggio cieco del riservato (299 coppie
+  di quadrant invece di 300); `scripts/pilota1_punteggio.py` toglie le loro predizioni e registra l'esclusione.
+- **Artefatti:** insiemi e chiavi del job 31880 restano intatti.
+
+### 17.4 Job
+
+- `slurm/f1_mm_prep_cpu.sbatch`: test, poi `scripts/f1_mm.py prepara` → `data/f1/mm-1` (chiavi in `data/f1/mm-1-chiave`).
+- `slurm/f1_mm_collaudo_cpu.sbatch` (`afterok` dalla preparazione): `scripts/f1_mm_collaudo.py` con
+  `config/runs/f1-mm-1-collaudo.json` (F1/3, blocco 24, pacchetti multimodali nelle valutazioni) → `outputs/f1-mm-1/`.

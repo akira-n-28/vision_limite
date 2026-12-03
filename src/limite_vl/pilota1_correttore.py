@@ -44,7 +44,8 @@ non riconosciuto, solo alternative escluse, decimali, conteggio negativo o non e
 nessuna predizione per quell'ID. Errati, non interpretabili e mancanti contano come errori e si riportano separati.
 
 **Metrica primaria** (`metriche_esecuzione`). Si parte dall'elenco degli ID opachi attesi per insieme e compito, letto
-dalla chiave (`attesi_da_chiave`): 150 coppie per compito sullo sviluppo, 300 sul riservato. Una coppia è corretta solo
+dalla chiave (`attesi_da_chiave`): 150 coppie per compito sullo sviluppo, 300 sul riservato, meno le coppie di
+ESCLUSE (sul riservato `pilota1-riservato-quadrant-0000`, esposta per errore: 299 coppie di quadrant). Una coppia è corretta solo
 se entrambe le varianti sono corrette; il denominatore resta il numero di coppie attese anche se mancano predizioni.
 Un'esecuzione con predizioni mancanti, anche di una coppia intera, risulta «incompleta». ID duplicati o inattesi e campi
 diversi da `CAMPI_PREDIZIONE` fanno rifiutare le predizioni (ValueError). Per compito: coppie corrette con intervallo
@@ -66,6 +67,34 @@ from fractions import Fraction
 TASKS = ("quadrant", "coords", "intersections")
 ESITI = ("corretto", "errato", "non interpretabile", "mancante")
 COPPIE_ATTESE = {"sviluppo": 150, "riservato": 300}  # coppie per compito nei pacchetti del job 31880
+# Coppie escluse dal punteggio cieco, con entrambe le varianti; gli artefatti del job 31880 restano intatti.
+ESCLUSE = {"riservato": {"pilota1-riservato-quadrant-0000": {
+    "compito": "quadrant",
+    "motivo": "esposta per errore il 2026-12-03T16:59:27Z: durante la verifica del supplemento 32090 sono stati "
+              "mostrati i primi 900 byte della prima riga di insiemi-1/coppie.jsonl (domanda e modifica di questa "
+              "coppia); scheda §17.6"}}}
+
+
+def coppie_attese(insieme: str, compito: str) -> int:
+    """Coppie attese per compito nel punteggio: COPPIE_ATTESE meno le coppie escluse di quel compito."""
+    return COPPIE_ATTESE[insieme] - sum(e["compito"] == compito for e in ESCLUSE.get(insieme, {}).values())
+
+
+def escluse_da_chiave(righe: list[dict], insieme: str) -> dict[str, str]:
+    """ID della chiave che appartengono alle coppie escluse -> coppia. Errore se una coppia esclusa non c'è con
+    entrambe le varianti e il compito registrato: l'esclusione deve colpire esattamente quelle due immagini."""
+    out, found = {}, defaultdict(set)
+    for r in righe:
+        e = ESCLUSE.get(insieme, {}).get(r["coppia"])
+        if e is not None:
+            if r["compito"] != e["compito"]:
+                raise ValueError(f"coppia esclusa {r['coppia']} col compito {r['compito']!r}")
+            found[r["coppia"]].add(r["variante"])
+            out[r["id"]] = r["coppia"]
+    for c in ESCLUSE.get(insieme, {}):
+        if found.get(c) != {"a", "b"}:
+            raise ValueError(f"coppia esclusa {c}: varianti trovate {sorted(found.get(c, ()))}")
+    return out
 CAMPI_PREDIZIONE = {"id", "testo", "eos", "token_generati"}  # obbligatori id e testo
 QUADRANTS = ("first", "second", "third", "fourth")
 MINUS = "−‒–—―﹣－"  # meno e trattini che un modello può usare come meno
@@ -319,6 +348,8 @@ def attesi_da_chiave(righe: list[dict], insieme: str) -> dict[str, dict]:
     varianti o in due compiti e un numero di coppie per compito diverso da COPPIE_ATTESE[insieme]."""
     if insieme not in COPPIE_ATTESE:
         raise ValueError(f"insieme {insieme!r}, ammessi {sorted(COPPIE_ATTESE)}")
+    escluse = escluse_da_chiave(righe, insieme)
+    righe = [r for r in righe if r["id"] not in escluse]
     out: dict[str, dict] = {}
     pairs: dict[str, dict[str, str]] = defaultdict(dict)
     task_of: dict[str, str] = {}
@@ -339,9 +370,9 @@ def attesi_da_chiave(righe: list[dict], insieme: str) -> dict[str, dict]:
     if broken:
         raise ValueError(f"chiave: coppie senza entrambe le varianti: {broken[:5]}")
     per_task = Counter(task_of.values())
-    want = COPPIE_ATTESE[insieme]
-    if any(per_task.get(t, 0) != want for t in TASKS) or set(per_task) - set(TASKS):
-        raise ValueError(f"chiave: coppie per compito {dict(per_task)}, attese {want} per {TASKS}")
+    want = {t: coppie_attese(insieme, t) for t in TASKS}
+    if any(per_task.get(t, 0) != want[t] for t in TASKS) or set(per_task) - set(TASKS):
+        raise ValueError(f"chiave: coppie per compito {dict(per_task)}, attese {want}")
     return out
 
 
@@ -371,7 +402,6 @@ def metriche_esecuzione(attesi: dict[str, dict], predizioni: list[dict], insieme
                         sottogruppi: dict[str, set[str]] | None = None) -> dict:
     """Metrica per coppie di un'esecuzione su un insieme: vedi il modulo. `attesi` viene da attesi_da_chiave;
     `sottogruppi`: nome -> coppie (tutte fra quelle attese), riportate anche a parte."""
-    want = COPPIE_ATTESE[insieme]
     texts = controlla_predizioni(predizioni, attesi)
     items: dict[str, dict] = {}
     for rid, k in attesi.items():
@@ -382,6 +412,7 @@ def metriche_esecuzione(attesi: dict[str, dict], predizioni: list[dict], insieme
         by_pair[it["coppia"]][it["variante"]] = it
     per_task = {}
     for task in TASKS:
+        want = coppie_attese(insieme, task)
         pairs = [v for v in by_pair.values() if v["a"]["compito"] == task]
         if len(pairs) != want:
             raise ValueError(f"{task}: {len(pairs)} coppie attese, servono {want}")

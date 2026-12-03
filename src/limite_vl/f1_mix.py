@@ -55,8 +55,15 @@ for _t in CAPACITA_DI:
 # Compiti aggiunti dopo la selezione del job 31948, fuori da CAPACITA e quindi dalle quote di `obiettivi` e `seleziona`:
 # l'elenco delle etichette del confronto F1 da zero (limite_vl.elenco, docs/SCHEDA_PILOTA_1.md §14).
 COMPITI_AGGIUNTI = {"coord/elenco": "etichette e ordine"}
+# Mix multimodale (limite_vl.mm_mix, scheda §17): gli otto compiti delle tre famiglie nuove, giudicati con
+# limite_vl.mm_correttore secondo il tipo di risposta della chiave (limite_vl.mm_punteggio), non qui.
+COMPITI_MM = {"grafici/valore": "grafici di dati", "grafici/serie": "grafici di dati", "grafici/confronto": "grafici di dati",
+              "formule/trascrizione": "formule e OCR matematico", "formule/dettaglio": "formule e OCR matematico",
+              "pagine/cella": "tabelle e pagine", "pagine/unita": "tabelle e pagine", "pagine/campo": "tabelle e pagine"}
+COMPITI_AGGIUNTI.update(COMPITI_MM)
 CAPACITA_DI.update(COMPITI_AGGIUNTI)
 GIUDIZIO["coord/elenco"] = "elenco"
+GIUDIZIO.update({t: "mm" for t in COMPITI_MM})
 COMPITI_PILOTA = {"quadrant": "coord/quadrant", "coords": "coord/coords", "intersections": "function/intersections"}
 
 

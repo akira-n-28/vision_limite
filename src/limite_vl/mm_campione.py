@@ -122,14 +122,21 @@ def _genera(mod, cella: Cella, rng: random.Random, strato: str) -> dict | None:
     return mod.candidato(rng, cella.nome)
 
 
-def flussi(seme: int, max_tentativi: int = 20000) -> tuple[list[dict], dict]:
-    """(candidati di tutti i flussi nell'ordine, conteggi dei tentativi): l'assegnazione prima della resa."""
+def flussi(seme: int, max_tentativi: int = 20000, piano: tuple[Cella, ...] | None = None,
+           riserva: dict[str, int] | None = None, prefisso: str = "", cifre: int = 3,
+           chiavi_escluse: set[str] | None = None) -> tuple[list[dict], dict]:
+    """(candidati di tutti i flussi nell'ordine, conteggi dei tentativi): l'assegnazione prima della resa.
+    Senza argomenti facoltativi è l'assegnazione del campione (PIANO, RISERVA, nomi a tre cifre). Il mix F1
+    (limite_vl.mm_mix) passa il suo piano, la riserva per famiglia, un prefisso dei nomi delle istanze e le chiavi già
+    usate altrove (campione 32078), che si scartano come quelle già usate nella famiglia."""
+    piano = PIANO if piano is None else piano
     out: list[dict] = []
     conti: dict = {}
     for famiglia in MODULI:
         chiavi: dict[str, str] = {}
         mod = MODULI[famiglia]
-        for cella in (c for c in PIANO if c.famiglia == famiglia):
+        r_fam = RISERVA if riserva is None else riserva[famiglia]
+        for cella in (c for c in piano if c.famiglia == famiglia):
             stili_noti, stile_nuovo = _stili(famiglia, cella)
             for condizione, quota in zip(CONDIZIONI, cella.quote):
                 if quota == 0:
@@ -137,8 +144,8 @@ def flussi(seme: int, max_tentativi: int = 20000) -> tuple[list[dict], dict]:
                 rng = random.Random(f"{seme}|{famiglia}|{cella.nome}|{condizione}")
                 off_strato = rng.randrange(len(cella.strati))
                 off_stile = rng.randrange(len(stili_noti))
-                presi, nulli, doppi, k = 0, 0, 0, 0
-                while presi < RISERVA * quota:
+                presi, nulli, doppi, esclusi, k = 0, 0, 0, 0, 0
+                while presi < r_fam * quota:
                     k += 1
                     if k > max_tentativi:
                         raise RuntimeError(f"{famiglia}/{cella.nome}/{condizione}: {presi} candidati in {k} tentativi")
@@ -150,7 +157,10 @@ def flussi(seme: int, max_tentativi: int = 20000) -> tuple[list[dict], dict]:
                     if any(ch in chiavi for ch in cand["chiavi"]):
                         doppi += 1
                         continue
-                    istanza = f"{famiglia}-{cella.nome.split('/')[-1]}-{SIGLA[condizione]}{presi + 1:03d}"
+                    if chiavi_escluse and any(ch in chiavi_escluse for ch in cand["chiavi"]):
+                        esclusi += 1
+                        continue
+                    istanza = f"{prefisso}{famiglia}-{cella.nome.split('/')[-1]}-{SIGLA[condizione]}{presi + 1:0{cifre}d}"
                     for ch in cand["chiavi"]:
                         chiavi[ch] = istanza
                     stile_id = (stile_nuovo if condizione == "sviluppo-stile-nuovo"
@@ -163,6 +173,8 @@ def flussi(seme: int, max_tentativi: int = 20000) -> tuple[list[dict], dict]:
                     presi += 1
                 conti[f"{famiglia}|{cella.nome}|{condizione}"] = {"candidati": presi, "tentativi": k,
                                                                   "generatore_nullo": nulli, "chiave_gia_usata": doppi}
+                if chiavi_escluse is not None:
+                    conti[f"{famiglia}|{cella.nome}|{condizione}"]["chiave_esclusa"] = esclusi
     return out, conti
 
 

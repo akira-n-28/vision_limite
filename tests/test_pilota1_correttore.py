@@ -246,8 +246,9 @@ def fake_key(insieme: str, seed: int = 0) -> list[dict]:
                 while (rid := "".join(rng.choice("ACDEFHJKMN3479") for _ in range(6))) in ids:
                     pass
                 ids.add(rid)
-                rows.append({"id": rid, "coppia": f"prova-{task}-{j:04d}", "compito": task, "variante": v,
-                             "risposta": answer, "scena": f"prova-{task}-{j:04d}-{v}"})
+                name = f"pilota1-riservato-{task}-{j:04d}" if insieme == "riservato" else f"prova-{task}-{j:04d}"
+                rows.append({"id": rid, "coppia": name, "compito": task, "variante": v,
+                             "risposta": answer, "scena": f"{name}-{v}"})
     rng.shuffle(rows)
     return rows
 
@@ -269,10 +270,23 @@ def test_pair_metrics():
         n = c.COPPIE_ATTESE[insieme]
         key = fake_key(insieme)
         attesi = c.attesi_da_chiave(key, insieme)
-        m = c.metriche_esecuzione(attesi, perfect(key), insieme)
-        check(f"{insieme}: risposte gold → {n}/{n} coppie per compito, esecuzione completa",
-              m["completa"] and all(t["coppie_corrette"] == n and t["coppie_attese"] == n and t["ic95"][1] == 1.0
-                                    for t in m["per_compito"].values()), {k: v["coppie_corrette"] for k, v in m["per_compito"].items()})
+        escl = c.escluse_da_chiave(key, insieme)
+        m = c.metriche_esecuzione(attesi, [p for p in perfect(key) if p["id"] not in escl], insieme)
+        check(f"{insieme}: risposte gold → tutte le coppie attese per compito, esecuzione completa",
+              m["completa"] and all(t["coppie_corrette"] == c.coppie_attese(insieme, k) and t["ic95"][1] == 1.0
+                                    for k, t in m["per_compito"].items()), {k: v["coppie_corrette"] for k, v in m["per_compito"].items()})
+    key = fake_key("riservato")
+    escl = c.escluse_da_chiave(key, "riservato")
+    attesi = c.attesi_da_chiave(key, "riservato")
+    check("riservato: coppia esposta esclusa con entrambe le varianti, 299 coppie di quadrant e 300 per gli altri",
+          sorted(set(escl.values())) == ["pilota1-riservato-quadrant-0000"] and len(escl) == 2
+          and not set(escl) & set(attesi) and c.coppie_attese("riservato", "quadrant") == 299
+          and c.coppie_attese("riservato", "coords") == 300 and c.coppie_attese("sviluppo", "quadrant") == 150, escl)
+    check("riservato: predizioni sulle varianti escluse rifiutate come ID inattesi se non tolte",
+          raises(lambda: c.metriche_esecuzione(attesi, perfect(key), "riservato")) is not None)
+    check("riservato: chiave senza la coppia esclusa rifiutata",
+          raises(lambda: c.attesi_da_chiave([r for r in key if r["coppia"] != "pilota1-riservato-quadrant-0000"],
+                                            "riservato")) is not None)
 
     insieme, n = "sviluppo", 150
     key = fake_key(insieme, seed=1)

@@ -569,8 +569,14 @@ def cmd_recupera(args) -> None:
     u_rows = [r for r in righe if r["sorgente"] == "unimer"]
     if u_rows and args.unimer_zip:
         with zipfile.ZipFile(args.unimer_zip) as zf:
+            nomi = set(zf.namelist())
             for r in u_rows:
-                dati[r["id"]] = zf.read(r["provenienza"]["file"])
+                if r["provenienza"]["file"] in nomi:
+                    dati[r["id"]] = zf.read(r["provenienza"]["file"])
+    richieste = {"plotqa": bool(args.plotqa), "unimer": bool(args.unimer_zip)}
+    mancanti = [r["sigla"] for r in righe if richieste.get(r["sorgente"]) and r["id"] not in dati]
+    if mancanti:  # una fonte richiesta deve dare tutte le sue immagini
+        errori.append(f"immagini attese mancanti nelle copie locali: {len(mancanti)} ({', '.join(mancanti[:10])})")
     voci = []
     for r in righe:
         if r["id"] not in dati:

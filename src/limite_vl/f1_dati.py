@@ -28,10 +28,13 @@ CAMPI_SELEZIONE_2 = ("scena", "origine", "coppia", "variante", "famiglia", "comp
                      "opzioni", "membro", "sha256", "dimensioni")
 # Confronto F1 da zero (scripts/f1_zero.py): elenco delle etichette sulle immagini delle coppie con le lettere (coppie
 # intere) e su scene coord del mix ampio, con una scena propria (<scena>-elenco) e lo stesso PNG.
-ORIGINI_COPPIE = ("pilota1-31880", "lettere-1", "elenco-lettere-1")
-ORIGINI = ORIGINI_COPPIE + ("f1-proiettore-1", "elenco-ampio-1")
+# Mix multimodale (scripts/f1_mm.py, limite_vl.mm_mix): grafici, formule e pagine nuovi (mm-1, a coppie mm-coppie-1) e
+# gli esempi di addestramento del campione 32078 (campione-mm-32078, a coppie campione-mm-32078-coppie).
+ORIGINI_COPPIE = ("pilota1-31880", "lettere-1", "elenco-lettere-1", "mm-coppie-1", "campione-mm-32078-coppie")
+ORIGINI = ORIGINI_COPPIE + ("f1-proiettore-1", "elenco-ampio-1", "mm-1", "campione-mm-32078")
+PACCHETTI_MM = ("mm-sviluppo", "mm-sviluppo-stile-nuovo", "supplemento-32090")
 PACCHETTI_F1 = ("f1-addestramento-campione", "f1-sviluppo-campione", "f1-sviluppo", "pilota-sviluppo-scambiate",
-                "lettere-sviluppo", "elenco-sviluppo")
+                "lettere-sviluppo", "elenco-sviluppo") + PACCHETTI_MM
 PACCHETTI_PILOTA = ("pilota-sviluppo", "pilota-sviluppo-neutre")  # dagli insiemi del job 31880
 
 

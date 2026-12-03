@@ -48,13 +48,18 @@ def qualita_uscite(result: dict, preds: list[dict]) -> dict:
 
 
 def punteggio(chiave: Path, predizioni: Path, insieme: str, coppie: Path | None = None) -> dict:
-    attesi = corr.attesi_da_chiave(dati.leggi_jsonl(chiave), insieme)
+    righe_chiave = dati.leggi_jsonl(chiave)
+    attesi = corr.attesi_da_chiave(righe_chiave, insieme)
+    escluse = corr.escluse_da_chiave(righe_chiave, insieme)
     groups = None
     if coppie is not None:
         flagged = dati.coppie_segnalate(coppie, insieme)
         groups = {"segnalate": flagged}
-    preds = dati.leggi_jsonl(predizioni)
+    preds_tutte = dati.leggi_jsonl(predizioni)
+    preds = [p for p in preds_tutte if p.get("id") not in escluse]  # coppie escluse: fuori dal punteggio cieco
     result = corr.metriche_esecuzione(attesi, preds, insieme, sottogruppi=groups)
+    result["escluse"] = {"coppie": sorted(set(escluse.values())), "id": len(escluse),
+                         "predizioni_tolte": len(preds_tutte) - len(preds)}
     result["qualita_uscite"] = qualita_uscite(result, preds)
     if coppie is not None:
         result["segnalate"] = {"coppie": sorted(flagged), "numero": len(flagged),
