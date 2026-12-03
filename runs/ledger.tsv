@@ -1457,3 +1457,5 @@ time	job_id	job_name	status	note
 2026-12-03T22:28:05+01:00	32094	lvl-f1mm-coll	submitted	mix F1 multimodale, collaudo CPU dopo 32093 (commit bade7b1, config/runs/f1-mm-1-collaudo.json)
 2026-12-03T23:03:32+01:00	32093	lvl-f1mm-prep	ok	mix F1 multimodale, preparazione conforme: 57.676 esposizioni e pacchetti di sviluppo -> /home/lebone/vision_limite/data/f1/mm-1 (manifest.json)
 2026-12-03T23:05:22+01:00	32094	lvl-f1mm-coll	ok	mix F1 multimodale, collaudo CPU conforme -> /home/lebone/vision_limite/outputs/f1-mm-1/collaudo-32094/collaudo.json
+2026-12-03T23:07:02+01:00	32095	lvl-f1mm-ripr	submitted	mix F1 multimodale, riproducibilità 32091 contro 32093 (commit 882a25f)
+2026-12-03T23:08:24+01:00	32095	lvl-f1mm-ripr	failed	fermato dal prologo prima dei confronti: SEED e CONFIG_PATH non impostati nel launcher (annotato a mano)

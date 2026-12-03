@@ -17,6 +17,7 @@
 set -euo pipefail
 : "${SLURM_JOB_ID:?Submit through SLURM}"
 source /home/lebone/vision_limite/config/paths.env
+export SEED=0 CONFIG_PATH=-
 cd "$PROJECT_ROOT"
 source slurm/prologue.sh
 lagrange_prologue cpu
