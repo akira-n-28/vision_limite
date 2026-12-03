@@ -1450,3 +1450,6 @@ time	job_id	job_name	status	note
 2026-12-03T20:57:39+01:00	32089	lvl-supplemento	failed	supplemento indipendente: verifica non conforme -> /home/lebone/vision_limite/outputs/supplemento-indipendente/32089 (manifest.json)
 2026-12-03T21:02:29+01:00	32090	lvl-supplemento	submitted	supplemento indipendente: verifica finale di 378 candidati (selezione 753af13, verifica a vista completa fino al riempimento degli strati, revisione.json e1780382a76bf164b24ee1d2fe9098ee9514a4a58b995c338dc60107a55ee158) (commit 8b6e623)
 2026-12-03T21:04:27+01:00	32090	lvl-supplemento	ok	supplemento indipendente: verifica conforme -> /home/lebone/vision_limite/outputs/supplemento-indipendente/32090
+2026-12-03T21:50:44+01:00	32091	lvl-f1mm-prep	submitted	mix F1 multimodale, preparazione CPU (commit 096cf4b) -> data/f1/mm-1
+2026-12-03T21:50:44+01:00	32092	lvl-f1mm-coll	submitted	mix F1 multimodale, collaudo CPU dopo 32091 (commit 096cf4b, config/runs/f1-mm-1-collaudo.json)
+2026-12-03T22:25:21+01:00	32091	lvl-f1mm-prep	failed	mix F1 multimodale, preparazione non conforme -> /home/lebone/vision_limite/data/f1/mm-1 (manifest.json)

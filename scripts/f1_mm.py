@@ -89,8 +89,8 @@ def pixel_sha(png: bytes) -> str:
 def phash(png: bytes) -> int | None:
     from limite_vl import decontam as D
 
-    ph = D.hash_image_bytes(png, D.IMAGE_CONVENTION)[0]
-    return None if ph is None else int(ph, 16)
+    ph = D.hash_image_bytes(png, D.IMAGE_CONVENTION)[0]  # già un intero, come in campione_mm.Decontaminazione.dopo
+    return None if ph is None else (int(ph, 16) if isinstance(ph, str) else int(ph))
 
 
 # ---------------------------------------------------------------- piano ridotto per la prova sul Mac
@@ -552,7 +552,7 @@ def cmd_prepara(args) -> int:
         problems.append(f"separazione: { {k: v for k, v in sep.items() if v} }")
     # pHash fra training e sviluppo, solo evidenza
     evid_phash = {}
-    if not args.prova:
+    if True:  # anche nella prova sul Mac
         from limite_vl import decontam as D
 
         gruppi_dev = {"sviluppo sintetico": [png_dev[e["scena"]] for e in dev_mm],
