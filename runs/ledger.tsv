@@ -1444,3 +1444,5 @@ time	job_id	job_name	status	note
 2026-12-03T20:43:16+01:00	32086	lvl-supplemento	failed	supplemento indipendente: verifica non conforme -> /home/lebone/vision_limite/outputs/supplemento-indipendente/32086 (manifest.json)
 2026-12-03T20:45:31+01:00	32087	lvl-supplemento	submitted	supplemento di sviluppo indipendente: verifica CPU di 182 candidati (selezione dcaeac2, verifica a vista sul Mac), ripetizione del 32086 con le chiavi dei sintetici corrette (commit 9a9e335)
 2026-12-03T20:47:18+01:00	32087	lvl-supplemento	failed	supplemento indipendente: verifica non conforme -> /home/lebone/vision_limite/outputs/supplemento-indipendente/32087 (manifest.json)
+2026-12-03T20:50:06+01:00	32088	lvl-supplemento	submitted	supplemento indipendente: filtro preliminare di 266 candidati (selezione 0d42cc7, riserve PlotQA 8) contro pannello e pilota; gli 84 nuovi senza verifica a vista, esito non conforme atteso (commit 6012972)
+2026-12-03T20:52:07+01:00	32088	lvl-supplemento	failed	supplemento indipendente: verifica non conforme -> /home/lebone/vision_limite/outputs/supplemento-indipendente/32088 (manifest.json)
