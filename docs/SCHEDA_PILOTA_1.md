@@ -2135,3 +2135,43 @@ generazione (`chiave`/`key`) di altre righe riservate di quadrant, senza domande
 - `slurm/f1_mm_prep_cpu.sbatch`: test, poi `scripts/f1_mm.py prepara` → `data/f1/mm-1` (chiavi in `data/f1/mm-1-chiave`).
 - `slurm/f1_mm_collaudo_cpu.sbatch` (`afterok` dalla preparazione): `scripts/f1_mm_collaudo.py` con
   `config/runs/f1-mm-1-collaudo.json` (F1/3, blocco 24, pacchetti multimodali nelle valutazioni) → `outputs/f1-mm-1/`.
+
+### 17.5 Esito (job 32091-32096; `rapporti/f1-mm-32093/` sul Mac)
+
+**Dati e punteggi pronti per il collaudo delle sei architetture.**
+- **Job:**
+  - 32091 si è fermato nell'ultimo calcolo (pHash già intero), uscite parziali in `data/f1/mm-1-fallito-32091`;
+  - 32093 (`bade7b1`) conforme;
+  - collaudo 32094 conforme, 40/40;
+  - 32096 (`5372b40`): assegnazione, selezione, ordine e tar di training del 32091 e del 32093 uguali byte per byte;
+  - 32095 fermato dal prologo, launcher corretto.
+- **Percorsi su Lagrange:**
+  - dati in `data/f1/mm-1` (833 MB), chiavi in `data/f1/mm-1-chiave`;
+  - collaudo in `outputs/f1-mm-1/collaudo-32094/`, riproducibilità in `outputs/f1-mm-1/riproducibilita-32096.tsv`.
+- **Impronte:**
+  - `selezione.jsonl` `f356b216…`, `ordine.tsv` `0b4448b0…`, `png/addestramento.tar` `e5e75b78…`;
+  - flusso del trainer `19c2d850…` (seme 0, 3.605 passi), con le immagini `7c9cade4…`;
+  - `manifest.json` `4f3de586…`.
+- **Mix:**
+  - geometria 34.606 (33.197 immagini, 1.409 ripetute), grafici 8.651, formule 8.651, pagine 5.768;
+  - immagini nuove mai ripetute;
+  - token visivi 74,6 / 15,1 / 2,2 / 8,1%;
+  - coppie 2.583 di geometria, 1.153 + 1.153 + 769 nuove;
+  - 846 candidati scartati e sostituiti.
+- **Sviluppo:**
+  - `mm-sviluppo` 756 (102 coppie);
+  - `mm-sviluppo-stile-nuovo` 384 (51);
+  - `supplemento-32090` 124;
+  - copie di zero-1 e `pilota-sviluppo`.
+- **Controlli:**
+  - separazione tutta a 0;
+  - nessun testo né pixel del pannello;
+  - 200 vicini pHash tenuti come evidenze (196 formule);
+  - processor 24.210/24.210.
+- **Punteggio:**
+  - gold → 124/124 sul supplemento (PlotQA 64/64, UniMER 60/60) e tutte corrette sui pacchetti sintetici;
+  - controlli mirati superati (P01, nomi, tolleranza, gold zero, formule, completezza).
+- **Punti aperti:**
+  - quadranti delle pagine nello stile nuovo, solo a destra per campo e unità;
+  - vicini pHash, se si vuole la quarantena;
+  - `logica.js` della galleria 32078 con le regole precedenti.

@@ -61,8 +61,14 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
   - galleria offline con risposta prima del gold.
 
   Job CPU 32075, 32076 e 32078 (`slurm/campione_mm_cpu.sbatch`): consegnato il 32078, conforme
-  (`rapporti/campione-mm-32078/` sul Mac). Si aspetta la revisione di Davide; mix completo e training sono un incarico
-  successivo.
+  (`rapporti/campione-mm-32078/` sul Mac). Davide ha confermato le 180 gold; F11 chiuso (somiglianza accidentale).
+- **Mix F1 multimodale per le sei architetture** (incarico di Davide del 2026-12-03; scheda §17). 57.676 esposizioni
+  (34.606 geometria da zero-1, 8.651 grafici, 8.651 formule, 5.768 pagine), seme e ordine fissati una volta per le sei
+  varianti; sviluppo `mm-sviluppo`, `mm-sviluppo-stile-nuovo`, `supplemento-32090`; punteggio multimodale da
+  `scripts/f1_mm_punteggio.py`. Preparazione 32093 conforme (`data/f1/mm-1`, chiavi in `data/f1/mm-1-chiave`), collaudo
+  CPU 32094 conforme (40/40), riproducibilità byte per byte (32096). Coppia riservata
+  `pilota1-riservato-quadrant-0000` esposta per errore ed esclusa dal punteggio cieco (§17.3). Pronti per il collaudo
+  delle sei architetture, che è un incarico GPU successivo (`rapporti/f1-mm-32093/` sul Mac).
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
