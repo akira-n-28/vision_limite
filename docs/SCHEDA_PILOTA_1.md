@@ -1582,7 +1582,7 @@ dai due run. Il riservato resta chiuso.
   - a fine run le norme di fc2 divergono (84,3 contro 64,9; fc1 123,1 contro 121,4);
   - lo sviluppo dell'elenco pende verso le scene con pochi punti.
 
-## 15. Confronto F1 fra livelli di SigLIP2: ultimo, penultimo e terzultimo blocco (via libera di Davide del 2026-12-02)
+## 15. Confronto F1 fra livelli di SigLIP2: ultimo, penultimo e terzultimo blocco (via libera di Davide del 2026-12-02; concluso il 2026-12-03: blocco 24)
 
 **Decisione.** Davide chiede di scegliere quale uscita di SigLIP2 SO400M NaFlex alimenta il proiettore principale di
 Violetto. Encoder e Violetto restano congelati e ogni run parte da un proiettore nuovo; la continuazione dal passo 3080 è
@@ -1779,3 +1779,174 @@ Un controllo fallito ferma l'invio dei run.
 Ogni run dipende anche dal collaudo: se SLURM cancellasse un run dopo un collaudo non conforme, un `afterany` da solo
 lascerebbe partire il successivo.
 
+### 15.8 Esito (job 32046-32050; `rapporti/f1-livello-run-32047-32049/`)
+
+#### Esito dei tre run (job 32047-32049, collaudo 32046, punteggio 32050)
+
+- **Collaudo 32046** (23:58–00:04, 350 s): conforme, 22 controlli su 22.
+  - Su tre lotti reali, in training e in valutazione, A è uguale bit per bit a `modeling.py` del commit `dbd1571`:
+    differenza massima 0 su feature, embedding del decoder, stati finali e loss.
+  - L'ingresso del proiettore di B è uguale a `post_layernorm(hidden_states[26])` e quello di C a
+    `post_layernorm(hidden_states[25])`, con i soli blocchi 0..25 e 0..24 eseguiti. Dopo ogni forward l'encoder torna
+    intero.
+  - I token immagine coincidono nei tre rami (nel lotto 0, 4.495 token per 16 immagini); la generazione di A è uguale al
+    riferimento.
+  - La ricarica rispetta il blocco; tre passi del trainer per ramo sono conformi.
+  - Lo stato «dirty» registrato viene solo dalle righe del ledger aggiunte dopo il commit (verifica sotto).
+- **Run:** tutti `COMPLETED 0:0` al primo tentativo, sulla stessa H100 NVL del collaudo (`lagrange0`, uuid `55e37d33…`,
+  bus 33), nell'ordine registrato:
+  - C dalle 00:04 alle 01:26 (01:22:13);
+  - A dalle 01:26 alle 02:53 (01:26:40);
+  - B dalle 02:53 alle 04:17 (01:24:30).
+- **Validità:** i 14 controlli del §15.4 sono superati:
+  - tentativi completati e ID completi nei pacchetti prescritti;
+  - config uguali salvo `vision_feature_block` (26, 25 e 24) e lo stesso blocco nel checkpoint finale;
+  - stessa sequenza di scene (`af9469b0…`) e passo finale 3.605 uguale ai dati;
+  - pesi iniziali `5a0d619a…` verificati al passo 0 nei tre run;
+  - collaudo conforme sulle stesse config e stesso commit (`8042760`) del collaudo.
+- **Codice eseguito, verificato sul Mac:** in tutti e cinque i job è il commit `8042760`. Lo sha256 del diff registrato
+  da ciascun job coincide con quello delle sole righe del ledger presenti al suo avvio: 5 per il collaudo, 6, 7 e 8 per
+  i run C, A e B, 9 per il punteggio.
+
+| Fine F1 (passo 3.605) | A, 26 | B, 25 | C, 24 | B − A [IC95] | C − A [IC95] | C − B [IC95] |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Coppie quadrant (150) | 24,0% | 38,7% | 90,0% | +14,7 [+6,9; +22,2] | +66,0 [+56,5; +73,3] | +51,3 [+41,6; +59,6] |
+| Coppie coords (150) | 0,7% | 0,7% | 3,3% | 0,0 [−3,1; +3,1] | +2,7 [−0,1; +6,7] | +2,7 [−0,9; +6,9] |
+| Coppie intersections (150) | 80,0% | 85,3% | 87,3% | +5,3 [−0,8; +11,6] | +7,3 [+0,9; +14,0] | +2,0 [−2,5; +6,7] |
+| **Primario, media delle coppie del pilota** | 34,9% | 41,6% | 60,2% | **+6,7 [+3,2; +10,1]** | **+25,3 [+21,4; +28,9]** | +18,7 [+14,9; +22,1] |
+| **Tenuta, sviluppo v4 (31 compiti, 2.608 scene)** | 78,2% | 83,5% | 90,7% | +5,3 [+3,6; +7,0] | +12,5 [+10,8; +14,1] | +7,2 [+5,6; +8,8] |
+| Coppie con le lettere scambiate (90) | 4 | 11 | 68 | | | |
+| Elenco, sequenze esatte (214) | 190 | 186 | 194 | −1,9 [−6,4; +2,5] | +1,9 [−2,4; +6,2] | +3,7 [−0,8; +8,5] |
+| Elenco, lettere trovate / insiemi esatti | 98,7% / 206 | 98,7% / 206 | 98,4% / 204 | | | |
+
+#### Decisione secondo il criterio registrato: C (terzultimo, blocco 24)
+
+- **B e C sono entrambi candidati** (Δ ≥ +3 punti, IC95 sopra 0, limite inferiore della tenuta sopra −3 punti):
+  - B: +6,7 [+3,2; +10,1], tenuta [+3,6; +7,0];
+  - C: +25,3 [+21,4; +28,9], tenuta [+10,8; +14,1].
+- **Scelta:** fra due candidati vale la Δ maggiore, quindi C. L'IC95 di C − B, [+14,9; +22,1], esclude 0, quindi la
+  scelta non è «per stima puntuale».
+- **Sensibilità**, senza peso nella regola:
+  - gli intervalli simultanei di Bonferroni (97,5% ciascuno) restano sopra 0: B − A [+2,7; +10,6], C − A
+    [+20,7; +29,4];
+  - randomizzazione esatta stratificata: p = 1,8·10⁻⁴ (B − A), 1,2·10⁻²⁵ (C − A), 2,9·10⁻¹⁸ (C − B);
+  - McNemar per compito (coppie discordanti):
+
+| Compito | B − A | C − A | C − B |
+| --- | --- | --- | --- |
+| quadrant | 30 contro 8, p = 4,7·10⁻⁴ | 103 contro 4, p = 6,6·10⁻²⁶ | 82 contro 5, p = 5,1·10⁻¹⁹ |
+| intersections | 15 contro 7, p = 0,13 | 18 contro 7, p = 0,043 | 7 contro 4, p = 0,55 |
+| coords | 1 contro 1, p = 1 | 4 contro 0, p = 0,13 | 5 contro 1, p = 0,22 |
+
+#### Quando compare la differenza
+
+- **Letture intermedie** (descrittive): fino al passo 2.000 i tre rami non si distinguono sul pilota.
+  - **passo 500:** primario 5,1%, 7,3% e 9,3% (A, B, C); C − A +4,2 [+1,4; +7,3], B − A +2,2 [−0,3; +4,9];
+  - **passo 2.000:** primario 31,1%, 32,7% e 31,6%; B − A +1,6 [−1,8; +4,9], C − A +0,4 [−3,0; +3,9];
+  - **lettere scambiate:** al passo 2.000 sono 3, 6 e 4 su 90; quadrant 23,3%, 22,0% e 22,0%.
+- **Loss di training.** Le scene sono le stesse e nello stesso ordine, quindi le finestre si confrontano a coppie.
+  - Media della loss sui passi 0-1.999: 0,548 (A), 0,558 (B) e 0,555 (C). Fino al passo 2.400 C segue A.
+  - Fra i passi 2.400 e 2.800 la loss di C scende: C − A passa da −0,03 a −0,09 in finestre di 50 passi.
+  - Sui passi 3.000-3.599 la media è 0,219 (A), 0,195 (B) e 0,131 (C). B si stacca da A più lentamente.
+- **Lettura:** C acquisisce una capacità in più fra i passi 2.400 e 2.800 circa. Non ci sono predizioni fra il passo
+  2.000 e la fine, quindi il momento si ricava solo dalla loss.
+
+#### Dove guadagna C
+
+- **Sviluppo v4, compiti con le etichette** (C − A in punti di accuratezza sulle scene, al passo 3.605):
+
+| Compito | A | B | C | C − A |
+| --- | ---: | ---: | ---: | ---: |
+| coord/quadrant | 48,6% | 64,9% | 97,3% | +48,6 |
+| coord/side_y | 51,4% | 64,9% | 97,3% | +45,9 |
+| shapes/exists | 54,2% | 89,8% | 99,2% | +44,9 |
+| coord/exists | 57,6% | 64,4% | 96,6% | +39,0 |
+| coord/pair_lr | 46,8% | 61,9% | 81,0% | +34,1 |
+| polygon/exists | 62,3% | 82,0% | 95,1% | +32,8 |
+| coord/side_x | 64,9% | 70,3% | 97,3% | +32,4 |
+| coord/pair_ud | 53,2% | 54,8% | 83,3% | +30,2 |
+| shapes/label_type | 70,3% | 85,4% | 99,5% | +29,2 |
+| coord/coords | 5,6% | 14,3% | 23,0% | +17,5 |
+
+  - Sono i compiti che i §11.8, §12 e §13 davano come non appresi: presenza delle etichette, relazioni fra punti
+    nominati, lato degli assi, quadranti.
+  - Gli altri 21 compiti differiscono di −0,8/+6,8 punti; 6 sono al 100% in tutti i rami.
+  - Le perdite maggiori di C sono −0,8 punti, su polygon/side_len e shapes/count_type.
+- **Pilota, quadrant:**
+  - accuratezza per immagine 94,7% contro 46,7% (A) e 60,3% (B);
+  - quota di coppie in cui la risposta cambia fra le due varianti: 96,7%, contro 48,0% e 63,3%. Al passo 2.000 era
+    43-45% in tutti i rami.
+- **Coppie con le lettere scambiate** (30 per compito):
+  - C: pair_lr 22, pair_ud 18, quadrant 28;
+  - A: 0, 2 e 2; B: 4, 3 e 4;
+  - nei run precedenti erano 0-2 su 30 per compito (§12-§14).
+- **Campione di training** (186 scene) **e sviluppo**, media dei compiti: A 88,2% e 78,2%, B 89,2% e 83,5%, C 92,5% e
+  90,7%. Lo scarto di A è di 10 punti, quello di C di 1,8 (descrittivo, campione piccolo).
+- **Coordinate:** restano il collo di bottiglia anche per C: 5 coppie su 150 (3,3%), 20,0% delle immagini, 23,0% su
+  coord/coords.
+
+#### Costo misurato (descrittivo, nessun criterio)
+
+| | A, 26 | B, 25 | C, 24 |
+| --- | ---: | ---: | ---: |
+| Stessa GPU (collaudo), s per passo forward + backward, mediana | 0,973 | 0,949 (×0,975) | 0,915 (×0,941) |
+| Stessa GPU, memoria del passo | 32,4 GiB | 32,4 GiB | 32,4 GiB |
+| Run, s per passo (mediana) | 1,077 | 1,049 (×0,974) | 1,010 (×0,938) |
+| Run, ore di training / picco di memoria | 1,44 h / 40,82 GiB | 1,40 h / 40,82 GiB | 1,37 h / 40,82 GiB |
+
+- C costa circa il 6% in meno per passo, perché non esegue i blocchi 25 e 26.
+- La memoria non cambia: l'encoder gira senza gradiente e il picco dipende dal decoder.
+- I tre run e il collaudo sono sulla stessa GPU fisica, quindi anche i tempi dei run sono confrontabili.
+
+#### A rispetto al run 31992 (contesto)
+
+A differisce dal 31992 nei delimitatori iniziali, estratti invece che copiati da Violetto, e nel non determinismo della
+GPU.
+- Primario −0,9 [−3,7; +1,9], tenuta −0,5 [−2,1; +1,0].
+- Quadrant 24,0% in entrambi; intersections 80,0% contro 83,3%; coords 0,7% contro 0,0%.
+- Lettere scambiate 4 contro 3; elenco 190 contro 186.
+
+La correzione dei delimitatori non cambia il riferimento entro gli intervalli.
+
+#### Lettura
+
+- **Il legame lettera-posizione si impara col blocco 24.** Con l'ultimo livello nessun run lo aveva imparato (§11.8,
+  §12, §13). Col blocco 24 compare nello stesso budget di 3.605 passi e si generalizza alle geometrie nuove dello
+  sviluppo.
+- **L'effetto cresce scendendo da 26 a 24**, almeno su questi tre livelli: B ne ottiene una parte (quadrant 38,7%,
+  lettere 11 su 90, loss sotto A di 0,02).
+- **Spiegazione possibile, non verificata qui.** Gli ultimi blocchi di SigLIP2, addestrati per l'allineamento globale
+  fra immagine e testo, mescolano l'informazione locale che serve per legare una lettera alla sua posizione.
+- **Il learning rate non spiega il risultato.** È stato calibrato sull'ultimo livello (§14.4): se favorisce un ramo,
+  favorisce A.
+- **Con un seme per ramo** la conclusione riguarda questi tre modelli con questo budget. Non dice se A o B imparerebbero
+  il legame con più passi o con un altro seme: la transizione di C è tardiva e il suo momento può variare.
+
+#### Limiti
+
+- Un solo seme per ramo; le 150 coppie per compito non sono repliche dell'addestramento.
+- Nessuna predizione fra il passo 2.000 e la fine: il momento della transizione si ricava solo dalla loss.
+- Solo sviluppo; il riservato resta chiuso.
+- Il pilota misura la generalizzazione a geometrie nuove dello stesso generatore: la conferma su grafici indipendenti
+  resta da fare.
+
+#### Proposte per Davide (da decidere)
+
+1. **Riferimento operativo.** Per la regola registrata il blocco 24 diventa il riferimento per il proiettore principale
+   di Limite-VL.
+2. **Fase dei blocchi 8, 16 e 24.** Il confronto fra fusione all'ingresso e reiniezione dopo i primi tre blocchi del
+   decoder potrebbe usare C (blocco 24 da solo) come riferimento al posto di A. Poiché l'effetto cresce scendendo, si
+   può valutare se includere un livello singolo più basso (per esempio 20 o 16).
+3. **Facoltativo, GPU in sola inferenza.** Valutare i checkpoint intermedi di C e A (passi 2.500, 3.000 e 3.500) sulle
+   lettere e sul pilota, per datare la transizione senza nuovi training.
+
+#### Riferimenti
+
+- Newcombe, R. G. (1998). Improved confidence intervals for the difference between binomial proportions based on paired
+  data. *Statistics in Medicine*, 17(22), 2635–2650.
+- Zou, G. Y., & Donner, A. (2008). Construction of confidence limits about effect measures: A general approach.
+  *Statistics in Medicine*, 27(10), 1693–1702.
+- Kassis, T., Agarwal, V., He, Y., Patel, D., & Brueckner, A. M. (2026). Scientific Agent Skills: A Library of
+  Procedural Knowledge for Research Agents. arXiv:2609.00065. https://doi.org/10.48550/arXiv.2609.00065. Le skill di
+  disegno sperimentale e di analisi statistica sono servite a fissare il confronto a tre rami, l'ordine dei run e
+  l'analisi appaiata.

@@ -49,7 +49,11 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
   tenuta; altrimenti resta A. Ordine dei run C, A, B. Fase successiva già decisa: blocchi 8, 16 e 24.
   - **Job:** preparazione 32045 (conforme, pesi iniziali `5a0d619a…`); collaudo GPU 32046; run 32047 (C), 32048 (A) e
     32049 (B), ciascuno con `afterok:32046` e `afterany` dal precedente; punteggio CPU 32050 con `afterok` dai tre.
-    Tutti sul commit `8042760`, con `--kill-on-invalid-dep=yes`. Durante i run il cluster non si aggiorna.
+    Tutti sul commit `8042760`, con `--kill-on-invalid-dep=yes`.
+  - **Esito (scheda §15.8):** collaudo conforme (22/22), tre run e punteggio conformi sulla stessa H100. Per la regola
+    vince C, il blocco 24: coppie del pilota +25,3 punti [+21,4; +28,9] su A, B +6,7 [+3,2; +10,1], sviluppo v4 90,7%
+    contro 78,2%. Col blocco 24 il legame lettera-posizione si impara (lettere scambiate 68/90 contro 4; quadrant 90,0%
+    contro 24,0%); la loss di C si stacca da A fra i passi 2.400 e 2.800. Costo ×0,94 per passo. Un seme per ramo.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run

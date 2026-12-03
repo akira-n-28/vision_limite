@@ -1426,3 +1426,8 @@ time	job_id	job_name	status	note
 2026-12-02T23:29:12+01:00	32048	lvl-f1l-run	submitted	F1 fra livelli, ramo ultimo (blocco 26, riferimento, commit 8042760): come terzultimo; dopo 32046 (afterok) e 32047 (afterany); 1 GPU 4 CPU 64G 3:00, no-requeue
 2026-12-02T23:29:12+01:00	32049	lvl-f1l-run	submitted	F1 fra livelli, ramo penultimo (blocco 25, commit 8042760): come terzultimo; dopo 32046 (afterok) e 32048 (afterany); 1 GPU 4 CPU 64G 3:00, no-requeue
 2026-12-02T23:29:12+01:00	32050	lvl-f1l-punteggio	submitted	F1 fra livelli: punteggio CPU dei tre rami con la regola registrata (A riferimento), confronto C - B e costo del collaudo 32046; dopo 32047, 32048 e 32049 (afterok); 2 CPU 8G 0:30
+2026-12-03T00:04:21+01:00	32046	lvl-f1l-collaudo	ok	F1 fra livelli, collaudo GPU conforme -> /home/lebone/vision_limite/outputs/f1-livello-1/collaudo-32046/collaudo.json
+2026-12-03T01:26:35+01:00	32047	lvl-f1l-run	ok	F1 fra livelli, ramo terzultimo: 3.605 passi e predizioni ai passi 500, 2.000 e alla fine -> /home/lebone/vision_limite/outputs/f1-livello-1/terzultimo
+2026-12-03T02:53:16+01:00	32048	lvl-f1l-run	ok	F1 fra livelli, ramo ultimo: 3.605 passi e predizioni ai passi 500, 2.000 e alla fine -> /home/lebone/vision_limite/outputs/f1-livello-1/ultimo
+2026-12-03T04:17:46+01:00	32049	lvl-f1l-run	ok	F1 fra livelli, ramo penultimo: 3.605 passi e predizioni ai passi 500, 2.000 e alla fine -> /home/lebone/vision_limite/outputs/f1-livello-1/penultimo
+2026-12-03T04:17:51+01:00	32050	lvl-f1l-punteggio	ok	F1 fra livelli: punteggio dei tre rami valido e regola di scelta applicata -> /home/lebone/vision_limite/outputs/f1-livello-1/punteggio-32050/TABELLA.md
