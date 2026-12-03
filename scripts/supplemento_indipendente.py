@@ -348,8 +348,9 @@ def cmd_seleziona(args) -> None:
 
 def hash_pilota(pilota: Path, synth_scan: Path, campione: Path) -> tuple[list[tuple[str, int]], dict, dict]:
     """(pHash con l'origine, pixel_sha256 -> origini, conti) delle immagini dei dati del pilota: sintetici v4 di train e
-    dev (scansione del pannello, chiavi synth-train e synth-dev), insiemi del pilota di addestramento e di sviluppo
-    (il riservato non si apre), immagini del campione 32078."""
+    dev (scansione del pannello: chiavi synth-<numero> delle 60.000 scene degli shard di train, da cui il manifest
+    ricava train e dev; synth-test-* e synth-pair-* sono riservati e restano fuori), insiemi del pilota di addestramento
+    e di sviluppo (il riservato non si apre), immagini del campione 32078."""
     from limite_vl.decontam import IMAGE_CONVENTION, hash_image_bytes
 
     hashes, pixel, conti = [], defaultdict(list), Counter()
@@ -357,15 +358,16 @@ def hash_pilota(pilota: Path, synth_scan: Path, campione: Path) -> tuple[list[tu
         for riga in f:
             r = json.loads(riga)
             parti = r["key"].split("-")
-            conti[f"synth-v4 {parti[1]}"] += 1
-            if parti[1] not in ("train", "dev"):
+            gruppo = "scene" if parti[1].isdigit() else parti[1]
+            conti[f"synth-v4 {gruppo}"] += 1
+            if gruppo != "scene":
                 continue
             if r.get("phash"):
                 hashes.append((f"synth-v4/{r['key']}", int(r["phash"], 16)))
             if r.get("pixel_sha256"):
                 pixel[r["pixel_sha256"]].append(f"synth-v4/{r['key']}")
-    if not conti.get("synth-v4 train") or not conti.get("synth-v4 dev"):
-        raise SystemExit(f"scansione dei sintetici senza chiavi synth-train o synth-dev: {dict(conti)}")
+    if conti.get("synth-v4 scene") != 60000 or set(conti) - {"synth-v4 scene", "synth-v4 test", "synth-v4 pair"}:
+        raise SystemExit(f"scansione dei sintetici diversa dall'attesa (60.000 scene, test, pair): {dict(conti)}")
     for insieme in ("addestramento", "sviluppo"):
         with tarfile.open(pilota / "png" / f"{insieme}.tar") as tf:
             for m in tf:
