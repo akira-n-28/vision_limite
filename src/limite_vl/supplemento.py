@@ -57,7 +57,7 @@ MODELLI_PLOTQA = {"valore": ("D14", "D15"), "serie": ("D0", "D1", "D2", "D3"), "
 COMPITO_DI = {q: c for c, qs in MODELLI_PLOTQA.items() for q in qs}
 TIPI_FORMULA = ("radici", "frazioni", "operatori", "indici", "lineari")
 PIANO_UNIMER = {t: 12 for t in TIPI_FORMULA}
-RISERVA = {"plotqa": 1, "unimer": 3}
+RISERVA = {"plotqa": 2, "unimer": 6}  # riserve per strato, prese nell'ordine del seme dopo la verifica a vista
 DOMANDA_FORMULA = "Transcribe the formula in the image into LaTeX."
 
 
