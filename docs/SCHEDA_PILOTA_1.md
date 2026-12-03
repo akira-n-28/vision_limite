@@ -1950,3 +1950,88 @@ La correzione dei delimitatori non cambia il riferimento entro gli intervalli.
   Procedural Knowledge for Research Agents. arXiv:2609.00065. https://doi.org/10.48550/arXiv.2609.00065. Le skill di
   disegno sperimentale e di analisi statistica sono servite a fissare il confronto a tre rami, l'ordine dei run e
   l'analisi appaiata.
+
+## 16. Campione multimodale di revisione: grafici, formule, tabelle e pagine (incarico di Davide del 2026-12-03)
+
+Prima di decidere il mix completo e il confronto fra architetture (blocco 24 o 26, da solo, con fusione all'ingresso o
+DeepStack), Davide rivede sul Mac un campione di 180 esempi: 60 per famiglia, 40 candidati di addestramento e 20 di
+sviluppo. Solo materiale stampato e pagine singole; nessun job GPU; il riservato resta chiuso.
+
+### 16.1 Riuso e sorgenti
+
+Nel progetto non c'è un generatore di grafici, tabelle o pagine: `synth.py` disegna solo `coord`, `polygon`,
+`function` e `shapes`. Si riusano processor e collator F1 (`processing.py`, `collator.py`, `pilota1_dati.esempio`), la
+risposta finale del correttore del pilota, la decontaminazione contro pannello-v3 (`decontam.py`, `panel_decontam.py`),
+`cieco.shuffled_order` e l'impostazione della revisione cieca (immagine a pixel nativi, test con jsc). La galleria è nuova
+perché mostra il gold dopo la risposta.
+
+Le fonti esterne restano fuori: ChartQA val/test, DocVQA val e OCRBench sono nel pannello; il train di ChartQA è GPL-3.0
+e non è scaricato; UniMER-1M ha condizioni miste (arXiv; HME100K tolto per diritti); PlotQA, TabMWP, PubTabNet,
+DocLayNet e Docmatix non sono nel catalogo e i loro termini non sono verificati. Per tutte vale l'alternativa sintetica.
+
+| Famiglia | Generatore e resa | Origine del gold | Condizioni rilevanti |
+| --- | --- | --- | --- |
+| Grafici | `mm_grafici.py`: matplotlib 3.11.2 (Agg), font DejaVu Sans e Serif, STIXGeneral nello stile nuovo | tabella sorgente (categorie, serie, valori interi) | DejaVu come in §6; STIX con licenza SIL OFL 1.1, che esclude espressamente i documenti creati coi font |
+| Formule | `mm_formule.py`: mathtext di matplotlib, fontset cm (BaKoMa Computer Modern), stix, dejavusans, dejavuserif; stixsans nello stile nuovo | scrittura canonica della sorgente LaTeX | BaKoMa: «Permission to use these fonts (embedding into PostScript, PDF, SVG and printing by using any software) is hereby granted without fee. It is not required to provide any notices about using these fonts.» |
+| Tabelle e pagine | `mm_pagine.py`: Pillow 12.3.0 con FreeType 2.14.3, font DejaVu Sans, Serif e Sans Mono, STIXGeneral nello stile nuovo | record strutturato (tabella, scheda tecnica, documento) | come sopra; nomi e codici inventati (Depot, Site, Team, codici senza I, O e Q) |
+
+Nessun file di font entra nel repository e le immagini sono raster.
+
+### 16.2 Piano, split, controlli e regole (registrati prima del job)
+
+**Piano** (`mm_campione.PIANO`). Per famiglia: addestramento 30 singoli e 5 coppie (40 esempi), sviluppo con gli stili
+dell'addestramento 8 singoli e 2 coppie (12), sviluppo con uno stile nuovo 6 singoli e 1 coppia (8).
+- Grafici: valore, serie e confronto, su barre e linee, con una o due serie; coppie con i nomi della legenda scambiati
+  (domanda di serie o di valore), un valore cambiato, due etichette dell'asse x scambiate.
+- Formule: trascrizione (polinomi, indici, frazioni, potenze, segni) e dettaglio (esponente o pedice di una lettera,
+  numeratore, denominatore); coppie `x+x`/`2x`, segno, frazione capovolta, esponente, pedice, apice che diventa pedice.
+- Pagine: cella per riga e colonna, valore con l'unità (accanto, in colonna o nell'intestazione), campo di un documento;
+  coppie con una cella cambiata, due righe scambiate, l'unità cambiata, un carattere del campo, due nomi di campo scambiati.
+
+**Stile nuovo, dallo stesso renderer.** Grafici `stampa-grigia/legenda-sotto` (STIX, grigi, tratteggio e linee
+tratteggiate, legenda sotto); formule `stixsans/quadretti` (STIX senza grazie su carta a quadretti); pagine
+`stix/puntini` (STIX, nessuna riga, puntini di guida). Misura un cambio di font e d'impaginazione, non di renderer.
+
+**Split prima della resa.** L'unità è l'istanza: le due varianti di una coppia sono la stessa istanza. Ogni cella del
+piano ha tre flussi, uno per condizione, seminati da (seme 20261203, famiglia, cella, condizione) con la stessa
+distribuzione; un candidato con una chiave già usata nella famiglia (tabella sorgente, scrittura canonica, record) si
+scarta. Ogni flusso ha 4 candidati per esempio richiesto; l'elenco con gli stili si scrive in `assegnazione.json` e se ne
+registra lo sha256 prima di disegnare. Dopo la resa si prendono, nell'ordine del flusso, i primi candidati validi; gli
+altri vanno in `scartati.jsonl` col motivo e nessuno cambia split.
+
+**Controlli di ogni immagine.**
+- Lati multipli di 32 e token visivi ≤ 768.
+- Testi dentro l'immagine e senza sovrapposizioni.
+- Cifre e maiuscole ≥ 10 px (soglia di §4.3) e altezza x ≥ 7 px, misurate con FreeType sui glifi disegnati.
+- Gold accettato dalla propria regola e risposta + EOS ≤ 32 token (`max_nuovi_token`).
+- Grafici: scala dell'asse y ricostruita dalle tacche, valori disegnati uguali alla tabella, legenda nome → colore,
+  legenda fuori dai dati, colore dei dati visibile.
+- Formule: sorgente con la stessa scrittura del gold, cifre e lettere disegnate uguali a quelle della formula.
+- Pagine: gold ritrovato dalle etichette disegnate, testi dentro la cella, nessun testo sulle righe.
+- Coppie: stessa domanda e dimensione, gold diversi per la regola, modifica visibile e localizzata (≤ 35% dell'immagine;
+  per le formule dentro la formula).
+
+**Processor e collator F1.** Col tokenizer di Violetto su CPU, per ogni esempio:
+- codifica di addestramento e di valutazione (contratto `f1-prefill-vuoto`);
+- griglia uguale ai lati/16, cioè nessun ridimensionamento, e pixel ricostruiti esatti dalle patch;
+- token visivi dopo il merge 2×2;
+- lunghezza ≤ 1024 (finestra locale) anche col prompt + 32;
+- lotti da 16 col `PackedCollator` del trainer.
+
+**Decontaminazione** contro pannello-v3.
+- Scarti: formula visibile uguale a una di UniMER-Test o delle risposte HME di OCRBench, 10-gram dei testi in comune,
+  pixel identici.
+- Evidenze, senza scarto: pHash entro distanza 4.
+
+**Regole di confronto** (`mm_correttore.py`).
+- Numero esatto come decimale, dopo aver tolto i nomi visibili che contengono cifre.
+- Nome: una sola opzione.
+- Valore con unità: unità esatta, salvo l = L, ml = mL.
+- Testo: senza distinguere maiuscole e minuscole.
+- Formula: stessa scrittura. Sono uguali le varianti di graffe, spaziatura, dimensione (`\dfrac`, `\left`), sinonimi e
+  Unicode; restano diverse `x+x` e `2x`, `2x` e `2\cdot x`, `x^{21}` e `x^21`.
+
+La galleria ne usa una copia JavaScript verificata sugli stessi casi.
+
+**Consegna.** `rapporti/campione-mm-<job>/` con la galleria offline (`galleria/index.html`), il manifest leggero, gli
+scarti, le misure del processor e il rapporto. Mix completo, job GPU e i sei training sono un incarico successivo.

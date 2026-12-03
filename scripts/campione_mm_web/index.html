@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Campione multimodale: revisione</title>
+<link rel="stylesheet" href="stile.css">
+</head>
+<body>
+<header>
+  <h1>Campione multimodale: revisione</h1>
+  <p id="meta" class="nota-piccola"></p>
+  <p id="avanzamento"></p>
+  <div class="barra">
+    <span id="schede">
+      <button id="scheda-tutti" data-famiglia="">Tutti</button>
+      <button id="scheda-grafici" data-famiglia="grafici">Grafici</button>
+      <button id="scheda-formule" data-famiglia="formule">Formule</button>
+      <button id="scheda-pagine" data-famiglia="pagine">Tabelle e pagine</button>
+    </span>
+    <label>Mostra <select id="filtro">
+      <option value="tutti">tutti</option><option value="da-fare">da fare</option><option value="segnalati">segnalati</option>
+    </select></label>
+  </div>
+</header>
+<main>
+  <div class="barra">
+    <button id="prec" title="freccia sinistra">&#9664; precedente</button>
+    <span id="posizione"></span>
+    <button id="succ" title="freccia destra">successivo &#9654;</button>
+    <label>vai all'ID <input id="vai" size="5"></label>
+    <label><input type="checkbox" id="zoom"> ingrandisci &times;2</label>
+  </div>
+  <h2 id="titolo-voce"></h2>
+  <div id="riquadro"><img id="figura" alt=""></div>
+  <p id="dimensioni" class="nota-piccola"></p>
+  <p id="domanda"></p>
+  <div class="campi">
+    <input id="risposta" autocomplete="off" placeholder="la tua risposta">
+    <label><input type="checkbox" id="non-so"> non so</label>
+    <button id="salva">Salva e mostra il gold (Invio)</button>
+  </div>
+  <p id="messaggio"></p>
+  <section id="soluzione" hidden>
+    <p>Gold: <code id="gold"></code></p>
+    <p id="esito"></p>
+    <p id="dettagli" class="nota-piccola"></p>
+    <p id="sorgente" class="nota-piccola"></p>
+    <div id="coppia"></div>
+  </section>
+  <section id="segnalazione">
+    <strong>Segnala:</strong>
+    <label><input type="checkbox" id="segno-ambiguo"> ambiguo</label>
+    <label><input type="checkbox" id="segno-gold_errato"> gold errato</label>
+    <label><input type="checkbox" id="segno-illeggibile"> illeggibile</label>
+    <input id="nota" placeholder="nota facoltativa">
+    <button id="segnala">Salva segnalazione</button>
+    <span id="stato-segno" class="nota-piccola"></span>
+  </section>
+</main>
+<footer>
+  <button id="scarica-json">Scarica JSON</button>
+  <button id="scarica-tsv">Scarica TSV</button>
+  <button id="copia-segnalati">Copia gli ID segnalati</button>
+  <label class="importa">Importa un JSON <input type="file" id="importa" accept=".json"></label>
+  <p id="lista-segnalati" class="nota-piccola"></p>
+  <p class="nota-piccola">Risposte e segnalazioni restano in questo browser (localStorage) finché non le scarichi. La
+  prima risposta salvata resta quella valutata; una modifica dopo aver visto il gold si conta a parte.</p>
+</footer>
+<script src="dati/pacchetto.js"></script>
+<script src="dati/soluzioni.js"></script>
+<script src="dati/casi_correttore.js"></script>
+<script src="logica.js"></script>
+<script src="app.js"></script>
+<script>CampioneApp.avvia();</script>
+</body>
+</html>

@@ -1,0 +1,27 @@
+body { font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; margin: 1em 2em; color: #111; }
+h1 { font-size: 1.35em; margin: 0 0 0.2em; }
+h2 { font-size: 1.1em; margin: 0.8em 0 0.4em; }
+.barra { display: flex; flex-wrap: wrap; gap: 0.5em 1em; align-items: center; margin: 0.4em 0; }
+#schede button.attiva { font-weight: 700; text-decoration: underline; }
+/* Un pixel dell'immagine per pixel CSS, senza adattamento alla finestra né smussatura: l'immagine è quella che il
+   processor F1 passa all'encoder senza ridimensionarla. */
+#riquadro { overflow: auto; border: 1px solid #bbb; display: inline-block; max-width: 100%; background: #fff; }
+#figura { display: block; max-width: none; width: auto; height: auto; image-rendering: crisp-edges;
+          image-rendering: pixelated; }
+#domanda { font-size: 1.2em; font-weight: 600; margin: 0.7em 0; max-width: 48em; }
+.campi { display: flex; flex-wrap: wrap; gap: 0.6em 1.2em; align-items: center; }
+#risposta { font-size: 1.1em; width: 22em; padding: 0.25em; font-family: Menlo, monospace; }
+#nota { width: 22em; padding: 0.2em; }
+#soluzione { background: #f4f7fb; border-left: 4px solid #4a78b5; padding: 0.4em 1em; margin: 0.6em 0; max-width: 60em; }
+#gold { font-size: 1.15em; }
+#segnalazione { margin: 0.8em 0; display: flex; flex-wrap: wrap; gap: 0.5em 1em; align-items: center; }
+#messaggio.errore { color: #b00020; font-weight: 600; }
+#messaggio.ok { color: #116611; }
+.si { color: #116611; font-weight: 600; }
+.no { color: #b00020; font-weight: 600; }
+.nota-piccola { color: #555; font-size: 0.9em; }
+.coppia-immagini { display: flex; flex-wrap: wrap; gap: 1em; align-items: flex-start; }
+.coppia-immagini figure { margin: 0; }
+.coppia-immagini img { image-rendering: pixelated; border: 1px solid #ccc; }
+footer { margin-top: 1.5em; border-top: 1px solid #ddd; padding-top: 0.6em; }
+.importa { margin-left: 1em; }
