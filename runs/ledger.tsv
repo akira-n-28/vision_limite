@@ -1431,3 +1431,4 @@ time	job_id	job_name	status	note
 2026-12-03T02:53:16+01:00	32048	lvl-f1l-run	ok	F1 fra livelli, ramo ultimo: 3.605 passi e predizioni ai passi 500, 2.000 e alla fine -> /home/lebone/vision_limite/outputs/f1-livello-1/ultimo
 2026-12-03T04:17:46+01:00	32049	lvl-f1l-run	ok	F1 fra livelli, ramo penultimo: 3.605 passi e predizioni ai passi 500, 2.000 e alla fine -> /home/lebone/vision_limite/outputs/f1-livello-1/penultimo
 2026-12-03T04:17:51+01:00	32050	lvl-f1l-punteggio	ok	F1 fra livelli: punteggio dei tre rami valido e regola di scelta applicata -> /home/lebone/vision_limite/outputs/f1-livello-1/punteggio-32050/TABELLA.md
+2026-12-03T15:43:37+01:00	32075	lvl-campione-mm	ok	campione multimodale: 180 esempi (60 per famiglia, 40 addestramento e 20 sviluppo), galleria -> /home/lebone/vision_limite/outputs/campione-mm/32075
