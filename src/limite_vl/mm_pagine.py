@@ -6,15 +6,20 @@ la risposta presa dal record, coppie con una sola modifica, resa con Pillow e co
 - `scheda`: dati tecnici di un oggetto, voci con nome, valore e unità;
 - `documento`: genere (fattura, bolla, rapporto, prenotazione), campi con nome e valore, eventuali righe di dettaglio.
 
+Ogni record è coerente (`coerenza`): nella classifica giocate = vinte + pari + perse e punti = 3 · vinte + pari; nei
+documenti scadenza = data + termini di pagamento, analisi dopo il ricevimento, partenza dopo l'arrivo.
+
 **Domande**:
 - `pagine/cella`: il valore nella cella di una riga e di una colonna date per nome;
 - `pagine/unita`: il valore di una voce con la sua unità; l'unità può stare accanto al valore, in una colonna propria
   o nell'intestazione;
 - `pagine/campo`: il valore di un campo nominato, in un punto della pagina che cambia da documento a documento.
 
-**Coppie**: `cella-valore` (una cella cambiata), `righe-scambiate` (due etichette di riga scambiate, celle ferme),
-`unita-cambiata` (l'unità della voce chiesta), `campo-valore` (un carattere del valore chiesto), `etichette-scambiate`
-(due nomi di campo scambiati, valori fermi).
+**Coppie**: `cella-valore` (una cella cambiata, mai nella classifica, dove giocate e punti dipendono dalle altre
+celle), `righe-scambiate` (due etichette di riga scambiate, celle ferme), `unita-cambiata` (l'unità della voce
+chiesta), `campo-valore` (una cifra del valore chiesto, mai in una data o nei termini di pagamento),
+`etichette-scambiate` (i nomi di due campi con un codice scambiati, valori fermi: il formato del valore non aiuta).
+Entrambe le varianti restano coerenti.
 
 **Controllo del layout** (`controlli`): ogni testo dentro la pagina e, nelle tabelle, dentro la sua cella; nessuna
 sovrapposizione fra testi né fra un testo e una riga; il gold ricalcolato dal record coincide con la stringa disegnata
@@ -27,6 +32,7 @@ from __future__ import annotations
 
 import os
 import random
+from datetime import date, timedelta
 
 COMPITI = ("pagine/cella", "pagine/unita", "pagine/campo")
 COPPIE = {"cella-valore": "pagine/cella", "righe-scambiate": "pagine/cella", "unita-cambiata": "pagine/unita",
@@ -67,6 +73,9 @@ GENERI = {
                                       "Desk code")),
 }
 MESI = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+CAMPI_DATA = ("Date", "Due date", "Date received", "Date tested", "Arrival", "Departure")
+CAMPI_CODICE = ("Invoice no.", "Order no.", "Customer ID", "VAT no.", "Note no.", "Depot", "Vehicle", "Carrier code",
+                "Report no.", "Sample ID", "Analyst code", "Batch", "Booking ref.", "Account no.", "Desk code")
 LETTERE_CODICE = "ABCDEFGHJKLMNPRSTUVWXYZ"  # senza I, O, Q: non si confondono con 1 e 0
 
 
@@ -81,14 +90,20 @@ def _codice(rng: random.Random, prefisso: str = "") -> str:
     return f"{prefisso}{lettere}-{rng.randint(100, 9999)}"
 
 
-def _data(rng: random.Random) -> str:
-    return f"{rng.randint(1, 28)} {rng.choice(MESI)} {rng.choice((2025, 2026))}"
+def _scrivi_data(d: date) -> str:
+    return f"{d.day} {MESI[d.month - 1]} {d.year}"
+
+
+def _leggi_data(s: str) -> date:
+    giorno, mese, anno = s.split()
+    return date(int(anno), MESI.index(mese) + 1, int(giorno))
 
 
 def _valore_campo(rng: random.Random, nome: str) -> str:
+    """Valore di un campo che non dipende dagli altri (le date e i termini di pagamento li fissa record_documento)."""
+    if nome in CAMPI_DATA or nome == "Payment terms":
+        raise ValueError(f"campo {nome!r} legato agli altri")
     n = nome.lower()
-    if "date" in n or n in ("arrival", "departure"):
-        return _data(rng)
     if n in ("total", "rate"):
         return f"EUR {rng.randint(20, 4999)}.{rng.randint(0, 99):02d}"
     if n == "weight":
@@ -101,8 +116,8 @@ def _valore_campo(rng: random.Random, nome: str) -> str:
         return f"{rng.uniform(0.1, 9.9):.2f} mg/L"
     if n == "method":
         return f"M-{rng.randint(10, 99)}"
-    if n == "payment terms":
-        return f"{rng.choice((15, 30, 45, 60))} days"
+    if nome not in CAMPI_CODICE:
+        raise ValueError(f"campo sconosciuto {nome!r}")
     return _codice(rng)
 
 
@@ -140,13 +155,22 @@ def record_documento(rng: random.Random) -> dict:
     genere = rng.choice(sorted(GENERI))
     intest, nomi = GENERI[genere]
     scelti = rng.sample(nomi, rng.randint(5, 7))
+    base = date(rng.choice((2025, 2026)), rng.randint(1, 12), rng.randint(1, 28))
+    termini, dopo = rng.choice((15, 30, 45, 60)), rng.randint(1, 14)
+    legati = {"Date": base, "Date received": base, "Arrival": base, "Due date": base + timedelta(days=termini),
+              "Date tested": base + timedelta(days=dopo), "Departure": base + timedelta(days=dopo)}
     valori: set[str] = set()
     campi = []
     for n in scelti:
-        for _ in range(20):
-            v = _valore_campo(rng, n)
-            if v not in valori:
-                break
+        if n in legati:
+            v = _scrivi_data(legati[n])
+        elif n == "Payment terms":
+            v = f"{termini} days"
+        else:
+            for _ in range(20):
+                v = _valore_campo(rng, n)
+                if v not in valori:
+                    break
         valori.add(v)
         campi.append({"nome": n, "valore": v})
     return {"tipo": "documento", "genere": genere, "intestazione": intest,
@@ -162,6 +186,33 @@ def chiave(rec: dict) -> str:
     if rec["tipo"] == "scheda":
         return "scheda|" + rec["titolo"] + "|" + ";".join(f"{v['nome']}={v['valore']} {v['unita']}" for v in rec["voci"])
     return "documento|" + rec["genere"] + "|" + ";".join(f"{c['nome']}={c['valore']}" for c in rec["campi"])
+
+
+def coerenza(rec: dict) -> list[str]:
+    """Violazioni della coerenza interna del record; lista vuota se è coerente."""
+    errori = []
+    if rec["tipo"] == "tabella" and rec["titolo"] == "League table":
+        for r in rec["righe"]:
+            v = {c: int(x) for c, x in zip(rec["colonne"], r["celle"])}
+            if {"Played", "Won", "Drawn", "Lost"} <= v.keys() and v["Played"] != v["Won"] + v["Drawn"] + v["Lost"]:
+                errori.append(f"{r['etichetta']}: giocate diverse da vinte + pari + perse")
+            if {"Won", "Drawn", "Points"} <= v.keys() and v["Points"] != 3 * v["Won"] + v["Drawn"]:
+                errori.append(f"{r['etichetta']}: punti diversi da 3 · vinte + pari")
+    if rec["tipo"] == "documento":
+        campi = {c["nome"]: c["valore"] for c in rec["campi"]}
+        try:
+            d = {n: _leggi_data(campi[n]) for n in CAMPI_DATA if n in campi}
+        except (ValueError, IndexError) as e:
+            return [f"data non valida: {e}"]
+        if "Date" in d and "Due date" in d:
+            attesa = int(campi["Payment terms"].split()[0]) if "Payment terms" in campi else None
+            giorni = (d["Due date"] - d["Date"]).days
+            if giorni <= 0 or (attesa is not None and giorni != attesa):
+                errori.append(f"scadenza {giorni} giorni dopo la data (termini {attesa})")
+        for prima, poi in (("Date received", "Date tested"), ("Arrival", "Departure")):
+            if prima in d and poi in d and d[poi] <= d[prima]:
+                errori.append(f"{poi} non dopo {prima}")
+    return errori
 
 
 def domanda(rng: random.Random, rec: dict, compito: str, riga: int | None = None, col: int | None = None) -> dict | None:
@@ -232,6 +283,8 @@ def candidato_coppia(rng: random.Random, tipo: str) -> dict | None:
     b = _copia(a)
     det = da["dettaglio"]
     if tipo == "cella-valore":
+        if b["titolo"] == "League table":
+            return None
         i = [r["etichetta"] for r in b["righe"]].index(det["riga"])
         j = b["colonne"].index(det["colonna"])
         nuovo = _cambia_carattere(rng, b["righe"][i]["celle"][j])
@@ -258,6 +311,8 @@ def candidato_coppia(rng: random.Random, tipo: str) -> dict | None:
         mod = f"unità di «{v['nome']}»: {v['unita']} diventa {nuova}"
         v["unita"] = nuova
     elif tipo == "campo-valore":
+        if det["campo"] in CAMPI_DATA or det["campo"] == "Payment terms":
+            return None
         c = next(x for x in b["campi"] if x["nome"] == det["campo"])
         nuovo = _cambia_carattere(rng, c["valore"])
         if nuovo is None or any(x["valore"] == nuovo for x in b["campi"]):
@@ -266,13 +321,16 @@ def candidato_coppia(rng: random.Random, tipo: str) -> dict | None:
         c["valore"] = nuovo
     elif tipo == "etichette-scambiate":
         i = [c["nome"] for c in b["campi"]].index(det["campo"])
-        k = rng.choice([x for x in range(len(b["campi"])) if x != i])
+        altri = [x for x in range(len(b["campi"])) if x != i and b["campi"][x]["nome"] in CAMPI_CODICE]
+        if det["campo"] not in CAMPI_CODICE or not altri:
+            return None
+        k = rng.choice(altri)
         b["campi"][i]["nome"], b["campi"][k]["nome"] = b["campi"][k]["nome"], b["campi"][i]["nome"]
         mod = f"nomi di campo «{a['campi'][i]['nome']}» e «{a['campi'][k]['nome']}» scambiati"
     else:
         raise ValueError(tipo)
     gb = ricalcola(b, da, compito)
-    if gb is None or gb == da["gold"]:
+    if gb is None or gb == da["gold"] or coerenza(a) or coerenza(b):
         return None
     return {"varianti": [{"compito": compito, **da, "record": a}, {"compito": compito, **da, "gold": gb, "record": b}],
             "chiavi": [chiave(a), chiave(b)], "modifica": mod}
@@ -702,6 +760,8 @@ def controlli(variante: dict, layout: dict) -> list[dict]:
     out = []
     ric = ricalcola(rec, variante, compito)
     out.append({"nome": "pagine/gold_ricalcolato", "ok": ric == variante["gold"], "dettaglio": {"ricalcolato": ric}})
+    errori = coerenza(rec)
+    out.append({"nome": "pagine/record_coerente", "ok": not errori, "dettaglio": errori[:5]})
     disegnate, _ = testi_risposta(rec, variante, compito, layout)
     out.append({"nome": "pagine/gold_disegnato_al_suo_posto", "ok": disegnate == [variante["gold"]],
                 "dettaglio": {"disegnate": disegnate}})

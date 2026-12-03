@@ -1986,7 +1986,10 @@ dell'addestramento 8 singoli e 2 coppie (12), sviluppo con uno stile nuovo 6 sin
 - Formule: trascrizione (polinomi, indici, frazioni, potenze, segni) e dettaglio (esponente o pedice di una lettera,
   numeratore, denominatore); coppie `x+x`/`2x`, segno, frazione capovolta, esponente, pedice, apice che diventa pedice.
 - Pagine: cella per riga e colonna, valore con l'unità (accanto, in colonna o nell'intestazione), campo di un documento;
-  coppie con una cella cambiata, due righe scambiate, l'unità cambiata, un carattere del campo, due nomi di campo scambiati.
+  coppie con una cella cambiata (mai nella classifica), due righe scambiate, l'unità cambiata, una cifra del campo (mai in
+  una data o nei termini di pagamento), i nomi di due campi con un codice scambiati. I record sono coerenti: nella
+  classifica giocate = vinte + pari + perse e punti = 3 · vinte + pari; nei documenti scadenza = data + termini, analisi
+  dopo il ricevimento, partenza dopo l'arrivo. Anche le due varianti di una coppia lo restano.
 
 **Stile nuovo, dallo stesso renderer.** Grafici `stampa-grigia/legenda-sotto` (STIX, grigi, tratteggio e linee
 tratteggiate, legenda sotto); formule `stixsans/quadretti` (STIX senza grazie su carta a quadretti); pagine
@@ -2007,7 +2010,7 @@ altri vanno in `scartati.jsonl` col motivo e nessuno cambia split.
 - Grafici: scala dell'asse y ricostruita dalle tacche, valori disegnati uguali alla tabella, legenda nome → colore,
   legenda fuori dai dati, colore dei dati visibile.
 - Formule: sorgente con la stessa scrittura del gold, cifre e lettere disegnate uguali a quelle della formula.
-- Pagine: gold ritrovato dalle etichette disegnate, testi dentro la cella, nessun testo sulle righe.
+- Pagine: gold ritrovato dalle etichette disegnate, record coerente, testi dentro la cella, nessun testo sulle righe.
 - Coppie: stessa domanda e dimensione, gold diversi per la regola, modifica visibile e localizzata (≤ 35% dell'immagine;
   per le formule dentro la formula).
 

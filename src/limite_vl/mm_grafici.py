@@ -35,7 +35,7 @@ COPPIE = {"legenda-serie": "grafici/serie", "legenda-valore": "grafici/valore",
 TEMI = (  # titolo, asse y con unità, categorie possibili, coppie di nomi delle serie
     ("Monthly rainfall", "Rainfall (mm)", ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep"),
      (("North", "South"), ("Coast", "Inland"), ("Site A", "Site B"))),
-    ("Units produced", "Units (thousands)", ("Q1", "Q2", "Q3", "Q4", "Q5", "Q6"),
+    ("Units produced", "Units (thousands)", ("Jan", "Feb", "Mar", "Apr", "May", "Jun"),
      (("Line 1", "Line 2"), ("Plant X", "Plant Y"), ("Day shift", "Night shift"))),
     ("Average temperature", "Temperature (°C)", ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"),
      (("Station K", "Station M"), ("Roof", "Ground"), ("Inside", "Outside"))),

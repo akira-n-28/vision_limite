@@ -105,7 +105,39 @@ def test_generatori() -> None:
     rec = P.record_tabella(random.Random(3))
     while rec["titolo"] != "League table":
         rec = P.record_tabella(rng)
-    check("pagine: classifica coerente", all(len(r["celle"]) == len(rec["colonne"]) for r in rec["righe"]))
+    check("pagine: classifica coerente", all(len(r["celle"]) == len(rec["colonne"]) for r in rec["righe"])
+          and not P.coerenza(rec))
+    piena = {"tipo": "tabella", "titolo": "League table", "colonne": ["Played", "Won", "Drawn", "Lost", "Points"],
+             "righe": [{"etichetta": "Team A", "celle": P._classifica(random.Random(1))}]}
+    rotta = P._copia(piena)
+    rotta["righe"][0]["celle"] = [str(int(x) + 1) for x in rotta["righe"][0]["celle"]]
+    check("pagine: classifica incoerente riconosciuta", not P.coerenza(piena) and len(P.coerenza(rotta)) == 2)
+    documenti = [P.record_documento(random.Random(k)) for k in range(400)]
+    check("pagine: 400 documenti coerenti", not [P.coerenza(d) for d in documenti if P.coerenza(d)])
+    con_termini = [d for d in documenti if {"Date", "Due date", "Payment terms"} <= {c["nome"] for c in d["campi"]}]
+    check("pagine: scadenza uguale a data + termini in qualche documento", len(con_termini) >= 5, str(len(con_termini)))
+    doc = next(d for d in documenti if {"Arrival", "Departure"} <= {c["nome"] for c in d["campi"]})
+    rotto = P._copia(doc)
+    arr = next(c for c in rotto["campi"] if c["nome"] == "Arrival")
+    par = next(c for c in rotto["campi"] if c["nome"] == "Departure")
+    arr["valore"], par["valore"] = par["valore"], arr["valore"]
+    check("pagine: partenza prima dell'arrivo riconosciuta", bool(P.coerenza(rotto)))
+    rng = random.Random(21)
+    for tipo in P.COPPIE:
+        varianti = [c for c in (P.candidato_coppia(rng, tipo) for _ in range(150)) if c]
+        check(f"{tipo}: varianti coerenti", varianti and not [v for c in varianti for v in c["varianti"]
+                                                               if P.coerenza(v["record"])], str(len(varianti)))
+        if tipo == "cella-valore":
+            check("cella-valore: mai nella classifica",
+                  not [c for c in varianti if c["varianti"][0]["record"]["titolo"] == "League table"])
+        if tipo == "campo-valore":
+            check("campo-valore: mai in una data o nei termini",
+                  not [c for c in varianti if c["varianti"][0]["dettaglio"]["campo"] in P.CAMPI_DATA + ("Payment terms",)])
+        if tipo == "etichette-scambiate":
+            scambiati = [{x["nome"] for x in c["varianti"][0]["record"]["campi"]} for c in varianti]
+            check("etichette-scambiate: solo nomi di campi con un codice",
+                  all(c["modifica"].count("«") == 2 and all(n in P.CAMPI_CODICE for n in c["modifica"].split("«")[1:]
+                      for n in [n.split("»")[0]]) for c in varianti) and bool(scambiati))
 
 
 def test_flussi() -> None:
