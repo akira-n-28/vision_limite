@@ -150,7 +150,19 @@ def test_resa() -> None:
     check("resa: una istanza singola e una coppia conformi per famiglia", len(visti) == 6, str(sorted(visti)))
 
 
+def test_layout_testo() -> None:
+    from PIL import ImageFont
+
+    from limite_vl import mm_comune as C
+
+    pagina = P._Pagina(P.parametri_stile(random.Random(0), "sans/griglia"))
+    base = ImageFont.Layout.BASIC
+    check("layout: pagine col layout di base di Pillow", pagina.font("reg", 16.0).layout_engine == base)
+    check("layout: altezze dei glifi col layout di base", C._font_pil(pagina.path["reg"], 16.0).layout_engine == base)
+
+
 if __name__ == "__main__":
+    test_layout_testo()
     test_formule()
     test_correttore()
     test_generatori()

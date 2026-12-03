@@ -21,7 +21,7 @@ sovrapposizione fra testi né fra un testo e una riga; il gold ricalcolato dal r
 nel punto che il record indica.
 
 Solo libreria standard per record, domande e coppie; Pillow nella resa (font DejaVu e STIX della distribuzione di
-matplotlib, come nella scheda §6).
+matplotlib, come nella scheda §6), col layout del testo di base (mm_comune.LAYOUT_PIL).
 """
 from __future__ import annotations
 
@@ -343,7 +343,9 @@ class _Pagina:
     def font(self, peso: str, px: float):
         key = (peso, px)
         if key not in self._f:
-            self._f[key] = self.ImageFont.truetype(self.path[peso], px)
+            from . import mm_comune as C
+
+            self._f[key] = C.font_pil(self.path[peso], px)
         return self._f[key]
 
     def misura(self, testo: str, peso: str = "reg", px: float | None = None) -> tuple[float, float, float]:

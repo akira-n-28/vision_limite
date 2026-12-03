@@ -57,11 +57,22 @@ def bbox_artista(artista, renderer, altezza: int) -> list[float]:
             round(float(altezza - bb.y0), 2)]
 
 
-@lru_cache(maxsize=64)
-def _font_pil(percorso: str, px: float):
+# Layout del testo di Pillow, fissato: il layout raqm (HarfBuzz), che Pillow attiva da sé se il sistema ha FriBiDi,
+# cambia gli avanzamenti dei glifi e quindi i pixel. Sul cluster FriBiDi c'è, sul Mac no: col layout di base (solo
+# FreeType) la stessa resa dà gli stessi pixel sulle due macchine.
+LAYOUT_PIL = "basic"
+
+
+def font_pil(percorso: str, px: float):
+    """Font di Pillow col layout LAYOUT_PIL."""
     from PIL import ImageFont
 
-    return ImageFont.truetype(percorso, px)
+    return ImageFont.truetype(percorso, px, layout_engine=ImageFont.Layout.BASIC)
+
+
+@lru_cache(maxsize=64)
+def _font_pil(percorso: str, px: float):
+    return font_pil(percorso, px)
 
 
 def altezze_glifi(testo: str, percorso_font: str, px: float) -> dict:

@@ -1973,7 +1973,7 @@ DocLayNet e Docmatix non sono nel catalogo e i loro termini non sono verificati.
 | --- | --- | --- | --- |
 | Grafici | `mm_grafici.py`: matplotlib 3.11.2 (Agg), font DejaVu Sans e Serif, STIXGeneral nello stile nuovo | tabella sorgente (categorie, serie, valori interi) | DejaVu come in §6; STIX con licenza SIL OFL 1.1, che esclude espressamente i documenti creati coi font |
 | Formule | `mm_formule.py`: mathtext di matplotlib, fontset cm (BaKoMa Computer Modern), stix, dejavusans, dejavuserif; stixsans nello stile nuovo | scrittura canonica della sorgente LaTeX | BaKoMa: «Permission to use these fonts (embedding into PostScript, PDF, SVG and printing by using any software) is hereby granted without fee. It is not required to provide any notices about using these fonts.» |
-| Tabelle e pagine | `mm_pagine.py`: Pillow 12.3.0 con FreeType 2.14.3, font DejaVu Sans, Serif e Sans Mono, STIXGeneral nello stile nuovo | record strutturato (tabella, scheda tecnica, documento) | come sopra; nomi e codici inventati (Depot, Site, Team, codici senza I, O e Q) |
+| Tabelle e pagine | `mm_pagine.py`: Pillow 12.3.0 con FreeType 2.14.3 e layout del testo di base, font DejaVu Sans, Serif e Sans Mono, STIXGeneral nello stile nuovo | record strutturato (tabella, scheda tecnica, documento) | come sopra; nomi e codici inventati (Depot, Site, Team, codici senza I, O e Q) |
 
 Nessun file di font entra nel repository e le immagini sono raster.
 

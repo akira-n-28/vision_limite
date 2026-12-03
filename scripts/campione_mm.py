@@ -47,8 +47,11 @@ def versioni() -> dict:
     import PIL
     from PIL import features
 
+    from limite_vl.mm_comune import LAYOUT_PIL
+
     return {"python": platform.python_version(), "matplotlib": matplotlib.__version__, "numpy": numpy.__version__,
-            "pillow": PIL.__version__, "freetype": features.version("freetype2")}
+            "pillow": PIL.__version__, "freetype": features.version("freetype2"), "pillow_layout": LAYOUT_PIL,
+            "raqm_disponibile": bool(features.check("raqm"))}
 
 
 def testo_visibile(cand: dict, v: dict) -> str:
