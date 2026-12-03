@@ -20,6 +20,7 @@ set -euo pipefail
 : "${SLURM_JOB_ID:?Submit through SLURM}"
 : "${2:?uso: pannello_voce_cpu.sbatch VOCE IMMAGINE [CONFRONTO...]}"
 source /home/lebone/vision_limite/config/paths.env
+export SEED=0 CONFIG_PATH=-  # nessuna estrazione casuale, nessuna config
 cd "$PROJECT_ROOT"
 test -x "$RUN_PYTHON"
 source slurm/prologue.sh
