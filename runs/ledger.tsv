@@ -1446,3 +1446,5 @@ time	job_id	job_name	status	note
 2026-12-03T20:47:18+01:00	32087	lvl-supplemento	failed	supplemento indipendente: verifica non conforme -> /home/lebone/vision_limite/outputs/supplemento-indipendente/32087 (manifest.json)
 2026-12-03T20:50:06+01:00	32088	lvl-supplemento	submitted	supplemento indipendente: filtro preliminare di 266 candidati (selezione 0d42cc7, riserve PlotQA 8) contro pannello e pilota; gli 84 nuovi senza verifica a vista, esito non conforme atteso (commit 6012972)
 2026-12-03T20:52:07+01:00	32088	lvl-supplemento	failed	supplemento indipendente: verifica non conforme -> /home/lebone/vision_limite/outputs/supplemento-indipendente/32088 (manifest.json)
+2026-12-03T20:55:23+01:00	32089	lvl-supplemento	submitted	supplemento indipendente: filtro preliminare di 378 candidati (selezione 753af13, riserve PlotQA 16) contro pannello e pilota; i 112 nuovi senza verifica a vista, esito non conforme atteso (commit d15a042)
+2026-12-03T20:57:39+01:00	32089	lvl-supplemento	failed	supplemento indipendente: verifica non conforme -> /home/lebone/vision_limite/outputs/supplemento-indipendente/32089 (manifest.json)
