@@ -1453,3 +1453,7 @@ time	job_id	job_name	status	note
 2026-12-03T21:50:44+01:00	32091	lvl-f1mm-prep	submitted	mix F1 multimodale, preparazione CPU (commit 096cf4b) -> data/f1/mm-1
 2026-12-03T21:50:44+01:00	32092	lvl-f1mm-coll	submitted	mix F1 multimodale, collaudo CPU dopo 32091 (commit 096cf4b, config/runs/f1-mm-1-collaudo.json)
 2026-12-03T22:25:21+01:00	32091	lvl-f1mm-prep	failed	mix F1 multimodale, preparazione non conforme -> /home/lebone/vision_limite/data/f1/mm-1 (manifest.json)
+2026-12-03T22:28:05+01:00	32093	lvl-f1mm-prep	submitted	mix F1 multimodale, preparazione CPU (commit bade7b1; uscite parziali del 32091 in data/f1/mm-1-fallito-32091) -> data/f1/mm-1
+2026-12-03T22:28:05+01:00	32094	lvl-f1mm-coll	submitted	mix F1 multimodale, collaudo CPU dopo 32093 (commit bade7b1, config/runs/f1-mm-1-collaudo.json)
+2026-12-03T23:03:32+01:00	32093	lvl-f1mm-prep	ok	mix F1 multimodale, preparazione conforme: 57.676 esposizioni e pacchetti di sviluppo -> /home/lebone/vision_limite/data/f1/mm-1 (manifest.json)
+2026-12-03T23:05:22+01:00	32094	lvl-f1mm-coll	ok	mix F1 multimodale, collaudo CPU conforme -> /home/lebone/vision_limite/outputs/f1-mm-1/collaudo-32094/collaudo.json
