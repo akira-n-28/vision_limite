@@ -1481,3 +1481,9 @@ time	job_id	job_name	status	note
 2026-12-04T15:32:34+01:00	32127	lvl-f1a-diag-camp	ok	F1 diagnosi dei rami, campione conforme: /home/lebone/vision_limite/outputs/f1-architetture-2/diagnosi-rami/campione-32127/campione.json
 2026-12-04T15:35:49+01:00	32131	lvl-f1a-diag	submitted	F1 diagnosi dei rami, sola inferenza CPU: B, C, E, F al passo 12 del 32113 sul campione registrato (commit 8c94348)
 2026-12-04T16:26:54+01:00	32131	lvl-f1a-diag	ok	F1 diagnosi dei rami conforme: /home/lebone/vision_limite/outputs/f1-architetture-2/diagnosi-rami/diagnosi-32131/diagnosi.json
+2026-12-04T22:02:20+01:00	32144	lvl-f1rms-test	submitted	F1 reiniezione riscalata (scheda §21), test CPU e regressioni (commit f72bbec)
+2026-12-04T22:02:20+01:00	32145	lvl-f1rms-collaudo	submitted	F1 reiniezione riscalata, collaudo GPU di 12 passi di C e F contro il 32113, afterok:32144 (commit f72bbec)
+2026-12-04T22:02:20+01:00	32146	lvl-f1rms-diag	submitted	F1 reiniezione riscalata, diagnosi CPU e confronto con la regola registrata sul collaudo 32145, afterok:32145 (commit f72bbec)
+2026-12-04T22:23:59+01:00	32144	lvl-f1rms-test	ok	F1 reiniezione riscalata, test: tests/test_f1_reiniezione_rms.py e regressioni superati
+2026-12-04T22:26:55+01:00	32145	lvl-f1rms-collaudo	ok	F1 reiniezione riscalata, collaudo GPU di C e F conforme -> /home/lebone/vision_limite/outputs/f1-architetture-2-rms/collaudo-32145/collaudo.json
+2026-12-04T22:57:23+01:00	32146	lvl-f1rms-diag	ok	F1 reiniezione riscalata, diagnosi e confronto conformi: /home/lebone/vision_limite/outputs/f1-architetture-2-rms/diagnosi-32146, /home/lebone/vision_limite/outputs/f1-architetture-2-rms/confronto-32146/confronto.json

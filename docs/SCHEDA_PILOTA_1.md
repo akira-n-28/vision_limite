@@ -20,7 +20,8 @@ impara le lettere (§12.7). Il riservato resta chiuso. Dopo §12:
 - diagnosi di sola inferenza dei rami al passo 12 (§20): i rami reiniettati di C ed F non arrivano alle predizioni, e
   Claude propone un collaudo mirato della scala prima dei loro run completi;
 - reiniezione riscalata in C e F (§21, incarico di Davide del 2026-12-04): protocollo e regola registrati prima dei
-  job; collaudo GPU di 12 passi, diagnosi e confronto da eseguire.
+  job (`f72bbec`); test 32144, collaudo GPU 32145 e diagnosi 32146 conformi. Per la regola registrata la reiniezione
+  riscalata è raccomandata sia per C sia per F (§21.6).
 
 Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
@@ -2605,3 +2606,43 @@ decoder congelati; MUDD e xSA nativi. Riferimenti a somma diretta: checkpoint e 
    -> `outputs/f1-architetture-2-rms/collaudo-<job>`.
 3. CPU, `afterok` dal secondo: diagnosi e confronto (`slurm/f1_reiniezione_rms_diagnosi.sbatch <job del collaudo>`)
    -> `outputs/f1-architetture-2-rms/diagnosi-<job>` e `confronto-<job>`.
+
+### 21.6 Esito (job 32144-32146, commit `f72bbec`)
+
+Rapporto sul Mac: `rapporti/f1-reiniezione-rms-32144-32146/`.
+
+- **Test** (32144, CPU, 21 min 39 s): 637 controlli in 11 file, nessuno fallito.
+- **Collaudo GPU** (32145, H100 NVL, 2 min 56 s): 60 controlli su 60.
+  - Pesi iniziali, config, lotti, ordine effettivo e impronte dei congelati uguali al 32112 e al 32113.
+  - Passo zero uguale bit per bit alla somma diretta; loss del passo 0 uguale bit per bit al 32113, gradiente del
+    principale entro 2,1·10⁻⁴ relativo.
+  - Formula verificata sul modello vero; checkpoint del passo 12 ricaricato con gli stessi logit; rifiuto incrociato.
+  - Gradiente che arriva ai rami circa 30, 370 e 2.970 volte quello della somma diretta al passo 0 (rami dopo i
+    blocchi 0, 1 e 2);
+    fattore di clipping quasi invariato (0,0277 in entrambe al passo 0 in C), perché la norma globale è dominata dal
+    principale.
+  - Costo: 1,00 e 1,02 s per passo (C, F) contro 1,04 e 1,10 del 32113, su un'altra H100 NVL; memoria invariata,
+    prefill entro il 3,1%.
+- **Diagnosi** (32146, CPU, 30 min 27 s): 18 controlli su 18; ripetizione identica in tutti gli esempi; NLL diretta
+  riottenuta identica a quella del 32131 in 40/40 esempi per variante.
+  - Nel punto della somma il ramo grezzo resta a RMS circa 0,003; l'aggiornamento riscalato vale 0,09, 1,12-1,13 e
+    9,3 (blocchi 0, 1, 2), cioè lo 0,31-0,32% dello stato. Dopo la scrittura bf16 cambia il 53-55% degli elementi
+    (contro 2,4%, 0,2% e 0,024% con la somma diretta) e la quota scritta è 1,04-1,05 dell'aggiornamento.
+  - Spegnendo tutti i rami la loss peggiora in 33/40 esempi in C (Δ medio +0,089) e 27/40 in F (+0,054); l'effetto di
+    tutti spenti è circa la somma di quelli dei singoli rami. Con la somma diretta: 18/40 e 22/40, senza verso.
+- **Regola registrata (§21.4):**
+
+  | Variante | d medio | Mediana | Positivi / negativi | IC95 bootstrap stratificato | Decisione |
+  | --- | --- | --- | --- | --- | --- |
+  | C | +0,0716 | +0,0481 | 33 / 7 | [+0,0383; +0,1049] | RMS |
+  | F | +0,0444 | +0,0362 | 26 / 14 | [+0,0156; +0,0733] | RMS |
+
+- **Descrittive, fuori dalla regola:**
+  - L'esempio più influente (TPJ3J, geometria/shapes) pesa il 17-18% della somma dei moduli di d; senza di lui
+    l'intervallo resta sopra zero (C [+0,026; +0,083], F [+0,008; +0,049]).
+  - Sui 4 PlotQA esterni d è negativo (C −0,039, 2 positivi; F −0,078, nessun positivo).
+  - Sugli stessi lotti di training la loss dei passi 6-11 è più bassa con la reiniezione riscalata (in media −0,046 in
+    C e −0,063 in F).
+- **Portata:** checkpoint del passo 12, un seme di training, 40 esempi di sviluppo. «Spegnere fa male» dice che il
+  checkpoint si appoggia ai rami, non che portino informazione visiva in più rispetto a uno spostamento appreso.
+  I training completi di C ed F con la reiniezione riscalata richiedono il via libera di Davide.

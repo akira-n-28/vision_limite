@@ -105,6 +105,11 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
     d = NLL_diretta (32131) − NLL_RMS al passo 12 sui 40 esempi del campione, bootstrap stratificato al 95% (seme
     20261205); RMS se l'intervallo è sopra zero, diretta se sotto, altrimenti inconcludente. Catena: test CPU, collaudo
     GPU di 12 passi, diagnosi e confronto CPU (`slurm/f1_reiniezione_rms_*.sbatch`). Niente training completi.
+    - **Esito** (job 32144-32146, conformi; scheda §21.6; `rapporti/f1-reiniezione-rms-32144-32146/` sul Mac): RMS
+      per C (d medio +0,072, IC95 [+0,038; +0,105], 33/40 positivi) e per F (+0,044 [+0,016; +0,073], 26/40). Dopo la
+      somma riscalata cambia il 53-55% degli elementi dello stato; spegnere i rami peggiora 33/40 esempi (C) e 27/40
+      (F). PlotQA esterno negativo (4 esempi). I run completi di C ed F con `f1-architetture-2-rms-{C,F}` partono solo
+      col via libera di Davide.
   - I training completi partono solo col via libera di Davide (rapporto `rapporti/f1-architetture-32110-32113/` sul
     Mac).
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
