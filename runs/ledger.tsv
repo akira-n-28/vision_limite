@@ -1465,3 +1465,7 @@ time	job_id	job_name	status	note
 2026-12-04T02:25:34+01:00	32107	lvl-f1mm-verif	submitted	mix F1 multimodale, verifiche CPU: pHash senza tagli e campione storico (commit b0a7110)
 2026-12-04T02:31:52+01:00	32107	lvl-f1mm-verif	failed	mix F1 multimodale, verifiche non conformi -> /home/lebone/vision_limite/outputs/f1-mm-1/verifiche-32107/verifiche.json
 2026-12-04T02:43:22+01:00	32106	lvl-f1a-prep	failed	F1 sei architetture, preparazione: pesi iniziali non conformi -> /home/lebone/vision_limite/outputs/f1-architetture-1/iniziale
+2026-12-04T02:53:32+01:00	32108	lvl-f1a-prep	submitted	F1 sei architetture, preparazione CPU ripetuta col controllo del limite in float32 (commit 860124b); uscite del 32106 in outputs/f1-architetture-1/iniziale-fallito-32106
+2026-12-04T02:53:32+01:00	32109	lvl-f1mm-verif	submitted	mix F1 multimodale, verifiche CPU ripetute con tutte le posizioni degli elementi dei benchmark (commit 860124b)
+2026-12-04T02:59:54+01:00	32109	lvl-f1mm-verif	ok	mix F1 multimodale, verifiche conformi: pHash senza tagli e campione storico -> /home/lebone/vision_limite/outputs/f1-mm-1/verifiche-32109/verifiche.json
+2026-12-04T03:11:59+01:00	32108	lvl-f1a-prep	ok	F1 sei architetture, preparazione: test conformi, pesi iniziali A-F -> /home/lebone/vision_limite/outputs/f1-architetture-1/iniziale (iniziale.json)
