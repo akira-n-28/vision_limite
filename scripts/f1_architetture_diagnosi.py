@@ -27,11 +27,17 @@ Sottocomandi:
   residuo prodotto, nulla scritto dal ramo spento, stessi stati prima del punto), una reiniezione per blocco e forward,
   pesi dell'adapter, dell'encoder e del decoder invariati. Nessun ottimizzatore, nessun aggiornamento dei pesi.
   -> esempi.jsonl (un record per variante ed esempio) e diagnosi.json (riassunto).
+  Con --serie f1-architetture-2-rms (scheda §21) le varianti sono C e F con la reiniezione riscalata, h + rms(h) · r:
+  nel punto di reiniezione si registrano anche l'RMS dell'aggiornamento dopo la scala e la quota scritta rispetto a
+  esso; con --riproduci-diretto COLLAUDO32113 ogni record riporta anche la NLL a tutti i rami accesi del checkpoint a
+  somma diretta della stessa variante, riottenuta nello stesso job (controllo della NLL del 32131).
 
 Uso (Lagrange, in job CPU: slurm/f1_architetture_diagnosi_*.sbatch):
   python scripts/f1_architetture_diagnosi.py campione --dati data/f1/mm-1 --chiavi data/f1/mm-1-chiave --out OUT
   python scripts/f1_architetture_diagnosi.py diagnosi --configs config/runs --collaudo COLLAUDO --campione FILE \
       --dati data/f1/mm-1 --chiavi data/f1/mm-1-chiave --out OUT
+  python scripts/f1_architetture_diagnosi.py diagnosi --serie f1-architetture-2-rms --varianti C F \
+      --collaudo COLLAUDO_RMS --riproduci-diretto COLLAUDO32113 ...
 """
 from __future__ import annotations
 
@@ -51,6 +57,8 @@ from limite_vl import provenance  # noqa: E402
 import f1_architetture as FA  # noqa: E402
 
 VARIANTI_DIAGNOSI = ("B", "C", "E", "F")
+SERIE_RMS = "f1-architetture-2-rms"  # reiniezione riscalata in C e F (scheda §21; scripts/f1_reiniezione_rms.py)
+SERIE_DIAGNOSI = {FA.NOME_LN: ("diretta", VARIANTI_DIAGNOSI), SERIE_RMS: ("rms", ("C", "F"))}
 PASSO_DIAGNOSI = 12
 SEME_CAMPIONE = 20261204
 # (strato, pacchetto, campo della chiave, valore, esempi)
@@ -274,10 +282,24 @@ def forward_misurato(model, batch: dict, pos, spenti=()) -> dict:
     return {"logit": logits, "stato_finale": hidden[0].float(), "cat": s.cat, "reiniezioni": list(model.reinjection_log)}
 
 
+def aggiornamento(stato, r, modo: str):
+    """Ciò che la reiniezione aggiunge allo stato (float32) prima dell'arrotondamento: r nella somma diretta,
+    rms(stato) · r lungo i canali di ogni token nella modalità "rms". Riscritto qui, indipendente da
+    modeling.reinjection_sum, per ricostruire la somma."""
+    s = stato.float()
+    if modo == "rms":
+        return s.pow(2).mean(dim=-1, keepdim=True).sqrt() * r.float()
+    if modo != "diretta":
+        raise ValueError(modo)
+    return r.float()
+
+
 def misure_somma(model, cat: dict, img, dtype) -> dict:
     """Per ramo, nel forward con tutti i rami accesi: RMS del contributo e dello stato nel punto della somma, rapporto,
     elementi e posizioni che cambiano dopo l'arrotondamento al dtype del decoder, RMS della differenza scritta e sua
-    quota del contributo; coerente = la ricostruzione coincide bit per bit con lo stato scritto dal modello."""
+    quota del contributo; coerente = la ricostruzione coincide bit per bit con lo stato scritto dal modello. Nella
+    reiniezione il contributo è l'aggiornamento (aggiornamento(): r, oppure rms(h) · r in modalità "rms"): rms_ramo è
+    l'uscita grezza del ramo, rms_aggiornamento ciò che si somma, quota_scritta = rms_scritta / rms_aggiornamento."""
     import torch
 
     from limite_vl.modeling import AUX_INPUT
@@ -285,29 +307,34 @@ def misure_somma(model, cat: dict, img, dtype) -> dict:
     p = unico(cat["principale"], "proiettore principale").float()
     rami = {b: unico(cat["rami"][b], f"ramo {b}").float() for b, _ in model.aux}
     fusi = [b for b, d in model.aux if d == AUX_INPUT]
+    modo = model.config.aux_reinjection
     emb_img = cat["emb"][img]
     out = {}
     for b, d in model.aux:
         r = rami[b]
         if d == AUX_INPUT:
             stato = p
+            agg = r
             con = somma_fusi(p, rami, fusi).to(dtype)
             senza = somma_fusi(p, rami, [c for c in fusi if c != b]).to(dtype)
             coerente = bool(torch.equal(con, emb_img))
         else:
             senza, con = cat["prima"][d][img], cat["dopo"][d][img]
             stato = senza.float()
-            coerente = bool(torch.equal(con, (senza.float() + r).to(dtype)))
+            agg = aggiornamento(stato, r, modo)
+            coerente = bool(torch.equal(con, (stato + agg).to(dtype)))
         cambiati = con != senza
         diff = con.float() - senza.float()
-        r_rms, s_rms, w_rms = rms(r), rms(stato), rms(diff)
-        out[str(b)] = {"inserimento": d, "posizioni": int(r.shape[0]), "rms_ramo": r_rms, "rms_stato": s_rms,
+        r_rms, a_rms, s_rms, w_rms = rms(r), rms(agg), rms(stato), rms(diff)
+        out[str(b)] = {"inserimento": d, "modalita": "fusione" if d == AUX_INPUT else modo, "posizioni": int(r.shape[0]),
+                       "rms_ramo": r_rms, "rms_aggiornamento": a_rms, "rms_stato": s_rms,
                        "rapporto": r_rms / s_rms if s_rms else None,
+                       "rapporto_aggiornamento": a_rms / s_rms if s_rms else None,
                        "elementi": int(cambiati.numel()), "elementi_cambiati": int(cambiati.sum()),
                        "frazione_elementi_cambiati": int(cambiati.sum()) / cambiati.numel(),
                        "posizioni_con_cambiamenti": int(cambiati.any(-1).sum()),
                        "elementi_cambiati_con_stato_nullo": int((cambiati & (senza == 0)).sum()), "rms_scritta": w_rms,
-                       "quota_scritta": w_rms / r_rms if r_rms else None, "coerente": coerente}
+                       "quota_scritta": w_rms / a_rms if a_rms else None, "coerente": coerente}
     return out
 
 
@@ -382,7 +409,8 @@ def misura_esempio(model, batch: dict, dtype) -> dict:
             if b in spenti:
                 ok = ok and torch.equal(prima, dopo)  # il ramo spento non scrive nulla
             else:
-                ok = ok and torch.equal(dopo, (prima.float() + rami[b]).to(dtype))
+                ok = ok and torch.equal(dopo, (prima.float() + aggiornamento(prima, rami[b], model.config.aux_reinjection))
+                                        .to(dtype))
             primo_cambio = min([dd for bb, dd in model.aux if bb in spenti and dd != AUX_INPUT], default=None)
             if not any(bb in spenti for bb in fusi) and (primo_cambio is None or d <= primo_cambio):
                 ok = ok and torch.equal(c["prima"][d], on["cat"]["prima"][d])  # stato prima del punto invariato
@@ -434,9 +462,11 @@ def riassumi_variante(recs: list[dict]) -> dict:
     for b in rami:
         vals = [r["somma"][b] for r in recs]
         somma[b] = {"inserimento": vals[0]["inserimento"],
-                    **{k: quantili([v[k] for v in vals]) for k in ("rms_ramo", "rms_stato", "rapporto",
-                                                                   "frazione_elementi_cambiati", "rms_scritta",
-                                                                   "quota_scritta")},
+                    "modalita": vals[0].get("modalita"),
+                    **{k: quantili([v.get(k) for v in vals]) for k in ("rms_ramo", "rms_aggiornamento", "rms_stato",
+                                                                       "rapporto", "rapporto_aggiornamento",
+                                                                       "frazione_elementi_cambiati", "rms_scritta",
+                                                                       "quota_scritta")},
                     "esempi_senza_alcun_elemento_cambiato": sum(v["frazione_elementi_cambiati"] == 0 for v in vals)}
     return {"esempi": len(recs), "somma": somma,
             "condizioni": {n: riassumi_condizione(recs, n) for n in recs[0]["condizioni"]},
@@ -472,6 +502,18 @@ def impronta_adapter(model) -> str:
                                        for k, v in model.adapter_state_dict().items()})
 
 
+def nll_tutti_accesi(model, batch: dict) -> float:
+    """NLL media sui token della risposta (EOS incluso) con tutti i rami accesi: lo stesso forward e la stessa
+    funzione (confronta_logit, loss_rif) di misura_esempio."""
+    from limite_vl.processing import IGNORE
+
+    labels = batch["labels"][0]
+    pos = (labels[1:] != IGNORE).nonzero()[:, 0]
+    target = labels[pos + 1]
+    on = forward_misurato(model, {k: v for k, v in batch.items() if k != "labels"}, pos)
+    return confronta_logit(on["logit"], on["logit"], target, on["stato_finale"], on["stato_finale"])["loss_rif"]
+
+
 def cartella_checkpoint(collaudo: Path, x: str, passo: int) -> Path:
     return collaudo / "trainer" / x / "checkpoint" / f"passo-{passo:06d}"
 
@@ -487,10 +529,16 @@ def cmd_diagnosi(args, device=None) -> int:
     device = torch.device("cpu") if device is None else torch.device(device)
     provenance.refuse_existing(args.out)
     args.out.mkdir(parents=True)
-    varianti = tuple(args.varianti)
+    serie = getattr(args, "serie", None) or FA.NOME_LN
+    modo, ammesse = SERIE_DIAGNOSI[serie]
+    varianti = tuple(args.varianti or ammesse)
+    if not set(varianti) <= set(ammesse):
+        raise ValueError(f"serie {serie}: varianti ammesse {ammesse}, richieste {varianti}")
+    diretto = getattr(args, "riproduci_diretto", None)
     res: dict = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT),
                  "versioni": {"torch": torch.__version__}, "dispositivo": str(device), "thread": torch.get_num_threads(),
-                 "serie": FA.NOME_LN, "passo": args.passo, "varianti": list(varianti),
+                 "serie": serie, "modalita_reiniezione": modo, "passo": args.passo, "varianti": list(varianti),
+                 "riproduzione_diretta": str(diretto) if diretto else None,
                  "convenzioni": {"delta_loss": "loss media per token della condizione − tutti_accesi; > 0 = spegnere "
                                                "il ramo peggiora, cioè il ramo aiuta in quell'esempio",
                                  "spegnimento": "uscita del ramo sostituita da zeri: contributo +0 nel punto della somma",
@@ -498,12 +546,19 @@ def cmd_diagnosi(args, device=None) -> int:
                                                              "<|endoftext|>", "batch": 1, "padding": 0}}
     controlli: dict[str, bool] = {}
     try:
-        cfgs = {x: trainer.carica_config(args.configs / FA.nome_config(x, FA.NOME_LN)) for x in varianti}
-        res["config"] = {x: {"file": str(args.configs / FA.nome_config(x, FA.NOME_LN)),
-                             "sha256": provenance.sha256_file(args.configs / FA.nome_config(x, FA.NOME_LN))} for x in varianti}
-        controlli["config_della_serie_2"] = all(
+        cfgs = {x: trainer.carica_config(args.configs / FA.nome_config(x, serie)) for x in varianti}
+        res["config"] = {x: {"file": str(args.configs / FA.nome_config(x, serie)),
+                             "sha256": provenance.sha256_file(args.configs / FA.nome_config(x, serie))} for x in varianti}
+        controlli["config_della_serie_2" if serie == FA.NOME_LN else "config_della_serie_rms"] = all(
             c["projector_input_norm"] == FA.NORM_SERIE[FA.NOME_LN] and c["rami_ausiliari"] == FA.rami_json(x)
-            and c["vision_feature_block"] == FA.VARIANTI[x][0] for x, c in cfgs.items())
+            and c["vision_feature_block"] == FA.VARIANTI[x][0] and c.get("reiniezione", "diretta") == modo
+            for x, c in cfgs.items())
+        cfgs_d = {}
+        if diretto:  # config della serie 2 e checkpoint del collaudo a somma diretta, per la NLL riottenuta
+            cfgs_d = {x: trainer.carica_config(args.configs / FA.nome_config(x, FA.NOME_LN)) for x in varianti}
+            ck_d = {x: cartella_checkpoint(diretto, x, args.passo) for x in varianti}
+            res["checkpoint_diretti"] = {x: {"cartella": str(d), "vl_adapter_sha256": provenance.sha256_file(d / ADAPTER_WEIGHTS)}
+                                         for x, d in ck_d.items()}
         contratti = {c["contratto"] for c in cfgs.values()}
         if len(contratti) != 1:
             raise ValueError(f"contratti diversi: {contratti}")
@@ -517,11 +572,13 @@ def cmd_diagnosi(args, device=None) -> int:
                                     "vl_adapter_sha256": provenance.sha256_file(d / ADAPTER_WEIGHTS),
                                     "vl_config_sha256": provenance.sha256_file(d / ADAPTER_CONFIG),
                                     "vl_config_rami": vc.get("vision_aux"), "vl_config_norm": vc.get("projector_input_norm"),
-                                    "vl_config_blocco": vc.get("vision_feature_block")}
+                                    "vl_config_blocco": vc.get("vision_feature_block"),
+                                    "vl_config_reiniezione": vc.get("aux_reinjection", "diretta")}
             controlli[f"{x}_checkpoint_del_passo_{args.passo}_ultimo_e_della_variante"] = (
                 ultimo == d.name and vc.get("vision_aux") == FA.rami_json(x)
                 and vc.get("projector_input_norm") == FA.NORM_SERIE[FA.NOME_LN]
-                and vc.get("vision_feature_block") == FA.VARIANTI[x][0])
+                and vc.get("vision_feature_block") == FA.VARIANTI[x][0]
+                and vc.get("aux_reinjection", "diretta") == modo)
 
         campione = json.loads(args.campione.read_text(encoding="utf-8"))
         pacchetti = {p: leggi_pacchetto(p, args.dati, args.chiavi) for p in campione["pacchetti"]}
@@ -561,13 +618,26 @@ def cmd_diagnosi(args, device=None) -> int:
         res["per_variante"] = {}
         with open(args.out / "esempi.jsonl", "w", encoding="utf-8") as fh:
             for x in varianti:
+                riprodotte = {}
+                if diretto:  # NLL a tutti i rami accesi del checkpoint a somma diretta, stesso percorso
+                    m_d = FA.costruisci(cfgs_d[x], lm, vision, device, adapter=ck_d[x], controlla_blocco=True,
+                                        percorsi=percorsi)
+                    controlli[f"{x}_riproduzione_sul_modello_a_somma_diretta"] = m_d.config.aux_reinjection == "diretta"
+                    for e, batch in esempi:
+                        riprodotte[e["pacchetto"], e["id"]] = nll_tutti_accesi(m_d, batch)
+                    m_d.remove_hooks()
+                    del m_d
                 model = FA.costruisci(cfgs[x], lm, vision, device, adapter=ck[x], controlla_blocco=True, percorsi=percorsi)
+                controlli[f"{x}_modello_con_la_reiniezione_della_serie"] = model.config.aux_reinjection == modo
                 adapter_prima = impronta_adapter(model)
                 recs = []
                 for i, (e, batch) in enumerate(esempi):
                     t1 = time.time()
                     rec = {"variante": x, "id": e["id"], "pacchetto": e["pacchetto"], "strato": e["strato"],
                            "griglia": e["griglia"], **misura_esempio(model, batch, dtype)}
+                    if diretto:
+                        rec["riproduzione_diretta"] = {"loss": riprodotte[e["pacchetto"], e["id"]],
+                                                       "checkpoint": str(ck_d[x])}
                     rec["secondi"] = round(time.time() - t1, 2)
                     fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
                     fh.flush()
@@ -622,7 +692,11 @@ def main(argv=None) -> int:
     d.add_argument("--chiavi", type=Path, required=True)
     d.add_argument("--out", type=Path, required=True)
     d.add_argument("--passo", type=int, default=PASSO_DIAGNOSI)
-    d.add_argument("--varianti", nargs="+", default=list(VARIANTI_DIAGNOSI), choices=list(VARIANTI_DIAGNOSI))
+    d.add_argument("--serie", default=FA.NOME_LN, choices=sorted(SERIE_DIAGNOSI))
+    d.add_argument("--varianti", nargs="+", default=None, choices=list(VARIANTI_DIAGNOSI),
+                   help="default: tutte quelle della serie (B, C, E, F; C e F per la serie RMS)")
+    d.add_argument("--riproduci-diretto", type=Path, default=None,
+                   help="collaudo a somma diretta (32113): NLL a tutti i rami accesi dei suoi checkpoint nello stesso job")
     args = ap.parse_args(argv)
     return {"campione": cmd_campione, "diagnosi": cmd_diagnosi}[args.cmd](args)
 

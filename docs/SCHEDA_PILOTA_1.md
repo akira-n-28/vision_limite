@@ -18,7 +18,9 @@ impara le lettere (§12.7). Il riservato resta chiuso. Dopo §12:
 - sei architetture (§18) con la LayerNorm per patch appresa (§19): collaudi GPU 32110 e 32113 conformi, sei config pronte
   per i run completi, che partono col via libera di Davide;
 - diagnosi di sola inferenza dei rami al passo 12 (§20): i rami reiniettati di C ed F non arrivano alle predizioni, e
-  Claude propone un collaudo mirato della scala prima dei loro run completi.
+  Claude propone un collaudo mirato della scala prima dei loro run completi;
+- reiniezione riscalata in C e F (§21, incarico di Davide del 2026-12-04): protocollo e regola registrati prima dei
+  job; collaudo GPU di 12 passi, diagnosi e confronto da eseguire.
 
 Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
@@ -2510,3 +2512,96 @@ aggiornato, nessuna implementazione del residuo riscalato, nessun training.
   - teacher forcing;
   - 40 esempi;
   - nessun controllo con perturbazioni casuali.
+
+## 21. Reiniezione riscalata in C e F (incarico di Davide del 2026-12-04)
+
+**Domanda.** A parità di pesi iniziali e minibatch, riscalare la reiniezione visiva aumenta la probabilità che Violetto
+assegna alle risposte di riferimento al passo 12? Si confrontano C ed F con la somma diretta (collaudo 32113, diagnosi
+32131) e le stesse varianti con la somma riscalata. Fuori dall'incarico: i training da 3.605 passi e il riservato.
+
+### 21.1 Unica modifica: la somma nei punti di reiniezione
+
+Per ogni token immagine valido, h è lo stato in uscita dal blocco del decoder prima della somma e r il residuo del
+proiettore ausiliario; lungo la dimensione dei canali:
+
+```
+h32 = h.float()
+scala = h32.detach().square().mean(dim=-1, keepdim=True).sqrt()
+h_out = (h32 + scala * r.float()).to(h.dtype)
+```
+
+- **Gradiente:** fermato soltanto sulla scala; la via diretta di h (∂h_out/∂h = identità) e quella di r
+  (∂h_out/∂r = scala) restano differenziabili.
+- **Codice:** `modeling.reinjection_sum`, `VLConfig.aux_reinjection` ("diretta" | "rms"; "rms" solo con rami
+  reiniettati); trainer `limite-vl-f1/5` = F1/4 più `reiniezione`; config `config/runs/f1-architetture-2-rms-{C,F}.json`
+  (sha256 `4825817e…` e `ef4527a3…`), uguali alla serie 2 (`67c33b37…`, `939ba5a5…`) salvo `formato` e `reiniezione`.
+- **Checkpoint:** la modalità si salva in vl_config.json (`aux_reinjection`); un vl_config.json senza il campo è della
+  somma diretta, quindi i checkpoint precedenti si rileggono come prima. load_adapter rifiuta una modalità diversa; i
+  pesi iniziali (check_block=False) ne sono esenti, e verifica_inizializzazione ammette una modalità diversa solo con la
+  seconda matrice e il bias d'uscita di ogni ramo reiniettato a zero.
+- **Fusione all'ingresso, principale, MUDD, xSA, value embeddings:** invariati.
+- **Conseguenza da registrare, non da correggere:** con la scala anche il gradiente che arriva al ramo è moltiplicato per
+  `scala` (RMS dello stato circa 29, 360 e 2.890 dopo i blocchi 0, 1 e 2 nella diagnosi 32131) ed entra nel clipping globale a norma 1,0. Il
+  collaudo registra per passo norma globale, fattore di clipping e gradiente del principale, accanto a quelli del 32113.
+
+### 21.2 Condizioni riprodotte
+
+Pesi iniziali del 32112 (`outputs/f1-architetture-2/iniziale/{C,F}`); C con principale 24 e ausiliari 8 e 16 dopo i
+blocchi 0 e 1, F con principale 26 e ausiliari 8, 16 e 24 dopo i blocchi 0, 1 e 2; gli stessi 12 minibatch del 32113
+(192 esempi nello stesso ordine, consumati.tsv), schedule sui 3.605 passi, NorMuon sulle matrici e AdamW su bias,
+delimitatori, γ e β; LayerNorm affini per patch prima del 2×2; SigLIP2 e proiettori in FP32, Violetto in BF16; encoder e
+decoder congelati; MUDD e xSA nativi. Riferimenti a somma diretta: checkpoint e registri del 32113, NLL del 32131.
+
+### 21.3 Controlli
+
+- **Test CPU** (`tests/test_f1_reiniezione_rms.py`, modelli piccoli veri): formula contro un calcolo indipendente, scala
+  per token, un solo arrotondamento, r = 0 senza effetto; gradienti (identità su h, scala su r, anche in bf16); maschera
+  delle posizioni immagine con griglia rettangolare, padding e due immagini, e una manomissione che la prova vede;
+  passo zero uguale bit per bit alla somma diretta; gradiente della seconda matrice = Σ scala · g · aᵀ; cache contro
+  forward con residui non nulli; ricarica e rifiuti; formato F1/5; regola; collaudo, diagnosi e confronto finti.
+- **Collaudo GPU** (`scripts/f1_reiniezione_rms.py collaudo`, per C e F): config e pesi iniziali con gli sha256 del
+  32112 e del 32113; lotti uguali a consumati.tsv del 32113 prima e dopo i passi; passo zero uguale bit per bit alla
+  somma diretta (logit in valutazione e in addestramento, embedding, x0, uscite dei blocchi, tap del MUDD); formula sul
+  modello vero con residui non nulli; perturbazione di un ramo alla volta; solo testo; cache; 12 passi con impronta
+  iniziale uguale al file, una reiniezione per passo e blocco, gradienti e aggiornamenti dei rami attesi, loss e
+  gradiente del principale al passo 0 uguali al 32113 (tolleranze relative 10⁻⁶ sulla loss e 5·10⁻³ sul gradiente: fra
+  i job 32110 e 32113 la loss del passo 0 è uguale bit per bit, il gradiente del principale varia fino a 6,4·10⁻⁴ per il
+  backward non deterministico su GPU); impronte dei moduli congelati uguali
+  al 32113 e invariate; checkpoint del passo 12 con la modalità e gli stessi logit dopo la ricarica; rifiuto incrociato
+  dei checkpoint fra le due modalità; costo (secondi per passo, memoria, prefill sugli stessi ingressi del 32113).
+- **Diagnosi** (`scripts/f1_architetture_diagnosi.py diagnosi --serie f1-architetture-2-rms`): lo stesso percorso CPU
+  del 32131 (eval(), batch 1, forward completo senza cache, risposta di riferimento fissa) sui due checkpoint nuovi e
+  sui 40 esempi registrati (`config/diagnosi/f1-architetture-2-rami-campione.json`, `fede23cf…`): tutti accesi,
+  ripetizione, un ramo spento alla volta, tutti spenti. Per punto di reiniezione: RMS dello stato, del ramo grezzo e
+  dell'aggiornamento dopo la scala, frazione di elementi cambiati dopo la scrittura bf16, quota scritta rispetto
+  all'aggiornamento riscalato. Nello stesso job la NLL a tutti i rami accesi dei checkpoint del 32113 si riottiene
+  (`--riproduci-diretto`), come controllo della NLL del 32131.
+
+### 21.4 Regola registrata (proposta da Davide, registrata prima dei job)
+
+- **Misura:** per C e F separatamente, per ogni esempio d = NLL_diretta − NLL_RMS, con tutti i rami accesi. NLL = media
+  dei −log p sui token della risposta, EOS incluso; NLL_diretta = `condizioni.ripetizione.loss_rif` di esempi.jsonl del
+  32131, NLL_RMS lo stesso campo della diagnosi nuova. Abbinamento per variante, pacchetto e ID, con stesso strato e
+  stessi token. Peso uguale per i 40 esempi. d > 0 favorisce il riscalamento.
+- **Statistiche:** media, mediana, conteggi per segno; intervallo bootstrap appaiato al 95% della media (percentile),
+  ricampionando gli esempi entro i 12 strati originali del campione, 100.000 ricampionamenti, seme 20261205
+  (`numpy.random.default_rng`, un generatore nuovo per variante; `f1_reiniezione_rms.bootstrap_stratificato`).
+- **Decisione per variante:**
+  - intervallo interamente sopra zero e controlli tecnici superati: raccomandare RMS;
+  - intervallo interamente sotto zero: raccomandare la somma diretta;
+  - intervallo che include zero: esito inconcludente.
+- **Controlli tecnici della variante:** collaudo RMS conforme per la variante (compresi i controlli comuni), diagnosi
+  RMS e diagnosi 32131 conformi sullo stesso campione, diagnosi eseguita sul checkpoint del collaudo, abbinamento
+  completo, NLL diretta riottenuta entro 10⁻³ da quella del 32131.
+- **Portata:** la regola riguarda questi checkpoint al passo 12; l'intervallo descrive la variabilità fra esempi con un
+  solo seme di training, non quella fra semi né l'esito dei run completi.
+- **Descrittive, fuori dalla regola:** effetto dello spegnimento entro ciascun checkpoint (quanto si appoggia agli
+  ausiliari), misure nel punto della somma, gradienti e clipping, d con la NLL diretta riottenuta nello stesso job.
+
+### 21.5 Job
+
+1. CPU: test nuovi e regressioni dei moduli toccati (`slurm/f1_reiniezione_rms_test.sbatch`).
+2. GPU, `afterok` dal primo: collaudo di C e F (`slurm/f1_reiniezione_rms_collaudo.sbatch`)
+   -> `outputs/f1-architetture-2-rms/collaudo-<job>`.
+3. CPU, `afterok` dal secondo: diagnosi e confronto (`slurm/f1_reiniezione_rms_diagnosi.sbatch <job del collaudo>`)
+   -> `outputs/f1-architetture-2-rms/diagnosi-<job>` e `confronto-<job>`.

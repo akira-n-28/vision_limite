@@ -99,6 +99,12 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
       e l'effetto sulle predizioni non ha verso (p = 0,64).
     - Nei fusi cambia l'89% degli elementi e spegnerli peggiora 35/40 esempi in B e 38/40 in E.
     - Proposta di Claude: collaudo mirato della scala in C ed F (`h + rms(h).detach() · r`); decide Davide.
+  - **Reiniezione riscalata in C e F** (incarico di Davide del 2026-12-04, scheda §21): stessi pesi iniziali (32112) e
+    minibatch (32113), cambia solo la somma nei punti di reiniezione (`aux_reinjection` "rms", formato
+    `limite-vl-f1/5`, config `config/runs/f1-architetture-2-rms-{C,F}.json`). Regola registrata prima dei job:
+    d = NLL_diretta (32131) − NLL_RMS al passo 12 sui 40 esempi del campione, bootstrap stratificato al 95% (seme
+    20261205); RMS se l'intervallo è sopra zero, diretta se sotto, altrimenti inconcludente. Catena: test CPU, collaudo
+    GPU di 12 passi, diagnosi e confronto CPU (`slurm/f1_reiniezione_rms_*.sbatch`). Niente training completi.
   - I training completi partono solo col via libera di Davide (rapporto `rapporti/f1-architetture-32110-32113/` sul
     Mac).
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite

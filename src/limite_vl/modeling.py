@@ -39,6 +39,11 @@ principale, ha γ e β propri. La somma è diretta e tocca solo le posizioni <|i
   delle immagini quando consuma le feature (il prefill); l'hook del blocco lo consuma una volta, quindi i passi di
   decodifica con la cache non ricevono nulla. Un residuo non consumato alla fine del forward è un errore.
 Con le uscite a zero ogni somma aggiunge +0 e il modello dà gli stessi logit del solo principale.
+
+Modalità della reiniezione (VLConfig.aux_reinjection, incarico di Davide del 2026-12-04, scheda §21): "diretta" è la
+somma qui sopra, h + r; "rms" riscala il residuo con l'RMS dello stato lungo i canali, token per token,
+h + rms(h).detach() · r (reinjection_sum), con il gradiente fermato soltanto sulla scala. La fusione all'ingresso non
+cambia. La modalità si salva in vl_config.json; un vl_config.json senza il campo è della somma diretta.
 """
 from __future__ import annotations
 
@@ -66,6 +71,8 @@ PROJECTOR_NORMS = ("none", "layernorm", "layernorm-affine")
 AUX_NORMS = ("layernorm", "layernorm-affine")  # i rami ausiliari normalizzano sempre le patch
 PROJECTOR_NORM_EPS = 1e-6
 AUX_INPUT = "ingresso"  # inserimento di un ramo ausiliario sommato all'ingresso (fusione)
+AUX_REINJECTION = ("diretta", "rms")  # modalità della somma nei punti di reiniezione (VLConfig.aux_reinjection)
+AUX_REINJECTION_LEGACY = "diretta"  # vl_config.json senza aux_reinjection (checkpoint precedenti alla scheda §21)
 AUX_KEYS = ("blocco_vit", "inserimento")
 
 
@@ -115,6 +122,10 @@ class VLConfig:
     # salvano in vl_config.json nella forma normale (aux_json) e load_adapter rifiuta rami diversi.
     vision_aux: list | None = None
     aux_hidden: int = 1280  # larghezza nascosta dell'MLP di ogni ramo ausiliario
+    # Somma nei punti di reiniezione (scheda §21): "diretta" h + r; "rms" h + rms(h).detach() · r, con rms lungo i
+    # canali di ogni token immagine (reinjection_sum). "rms" vale solo con almeno un ramo reiniettato. Si salva in
+    # vl_config.json; un vl_config.json senza il campo è "diretta" (AUX_REINJECTION_LEGACY).
+    aux_reinjection: str = "diretta"
 
 
 def aux_spec(spec, vision_blocks: int | None = None, feature_block: int | None = None,
@@ -162,6 +173,21 @@ def aux_input_norm(projector_input_norm: str) -> str:
 def aux_json(aux: tuple[tuple[int, str | int], ...]) -> list[dict] | None:
     """Forma di vl_config.json e delle config del trainer: None senza rami."""
     return [{"blocco_vit": b, "inserimento": d} for b, d in aux] or None
+
+
+def reinjection_sum(hidden: Tensor, residual: Tensor, mode: str = "diretta") -> Tensor:
+    """Stato dopo la reiniezione per i token immagine: hidden (token, canali) è l'uscita del blocco del decoder prima
+    della somma, residual l'uscita del ramo. In float32 con un solo arrotondamento al dtype di hidden.
+    "diretta": h + r. "rms": h + scala · r, con scala = sqrt(mean(h²)) lungo i canali di ogni token, calcolata su
+    h.detach(): il gradiente si ferma soltanto sulla scala, mentre la via diretta di h e quella di r restano
+    differenziabili (∂/∂h = identità, ∂/∂r = scala). Con r = 0 entrambe restituiscono h."""
+    h32 = hidden.float()
+    if mode == "rms":
+        scale = h32.detach().square().mean(dim=-1, keepdim=True).sqrt()
+        return (h32 + scale * residual.float()).to(hidden.dtype)
+    if mode != "diretta":
+        raise ValueError(f"aux_reinjection={mode!r}, ammesse {AUX_REINJECTION}")
+    return (h32 + residual.float()).to(hidden.dtype)
 
 
 def vision_blocks(vision: nn.Module) -> int | None:
@@ -345,6 +371,10 @@ class LimiteVLForConditionalGeneration(nn.Module):
             raise ValueError("rami ausiliari solo con SigLIP2 (vision.encoder.layers)")
         if any(d != AUX_INPUT for _, d in self.aux) and self.decoder_layers is None:
             raise ValueError("reiniezione con un decoder senza model.layers")
+        if config.aux_reinjection not in AUX_REINJECTION:
+            raise ValueError(f"aux_reinjection={config.aux_reinjection!r}, ammesse {AUX_REINJECTION}")
+        if config.aux_reinjection != "diretta" and not any(d != AUX_INPUT for _, d in self.aux):
+            raise ValueError(f"aux_reinjection={config.aux_reinjection!r} senza rami reiniettati")
         if self.aux:
             self.aux_projectors = nn.ModuleDict({
                 str(b): aux_projector(int(vision.config.hidden_size), int(language_model.config.hidden_size),
@@ -421,7 +451,10 @@ class LimiteVLForConditionalGeneration(nn.Module):
         indice = ultimo blocco) deve essere quello del modello, così valutazione e generazione rileggono un checkpoint
         col livello con cui è stato addestrato. False solo per pesi iniziali comuni a più rami, verificati a parte
         (sha256 e vl_config). I rami ausiliari di vl_config.json (assenti = nessuno) devono essere sempre quelli del
-        modello, blocchi e inserimenti. Tutti i controlli precedono il caricamento dei pesi."""
+        modello, blocchi e inserimenti. Anche la modalità della reiniezione (aux_reinjection, assente = "diretta") deve
+        essere quella del modello; check_block=False la esenta come il blocco, per i pesi iniziali (seconde matrici dei
+        rami a zero, quindi la modalità non conta: verifica_inizializzazione del trainer lo controlla). Tutti i
+        controlli precedono il caricamento dei pesi."""
         from safetensors.torch import load_file
 
         path = Path(directory) / ADAPTER_CONFIG
@@ -433,6 +466,12 @@ class LimiteVLForConditionalGeneration(nn.Module):
             if self.normal_block(saved) != self.feature_block():
                 raise ValueError(f"{directory}: adapter del blocco {saved!r} (None = ultimo), modello col blocco "
                                  f"{self.config.vision_feature_block!r}")
+        saved_mode = saved_cfg.get("aux_reinjection", AUX_REINJECTION_LEGACY)
+        if saved_mode not in AUX_REINJECTION:
+            raise ValueError(f"{path}: aux_reinjection={saved_mode!r}")
+        if check_block and saved_mode != self.config.aux_reinjection:
+            raise ValueError(f"{directory}: adapter con aux_reinjection={saved_mode!r}, modello con "
+                             f"{self.config.aux_reinjection!r}")
         saved_aux = aux_spec(saved_cfg.get("vision_aux"))
         if saved_aux != self.aux:
             raise ValueError(f"{directory}: rami ausiliari {aux_json(saved_aux)}, modello con {aux_json(self.aux)}")
@@ -503,14 +542,15 @@ class LimiteVLForConditionalGeneration(nn.Module):
 
     def _reinjection_hook(self, layer: int):
         """Forward hook del blocco `layer` del decoder: somma il residuo armato all'uscita del blocco nelle posizioni
-        <|image_pad|>, in float32 con un solo arrotondamento al dtype del decoder, e lo consuma."""
+        <|image_pad|> (reinjection_sum, nella modalità del modello), in float32 con un solo arrotondamento al dtype
+        del decoder, e lo consuma."""
         def hook(module: nn.Module, args: tuple, output):
             armed = self._armed.pop(layer, None)
             if armed is None:
                 return None
             (rows, cols), residual = armed
             hidden = output[0]
-            summed = (hidden[rows, cols].float() + residual.float()).to(hidden.dtype)
+            summed = reinjection_sum(hidden[rows, cols], residual, self.config.aux_reinjection)
             self.reinjection_log.append((layer, int(rows.numel())))
             return (hidden.index_put((rows, cols), summed), *output[1:])
         return hook
