@@ -1,0 +1,87 @@
+{
+ "formato": "limite-vl-f1/4",
+ "encoder": "siglip2",
+ "seme": 0,
+ "epoche": 1,
+ "esempi_per_passo": 16,
+ "lr": 0.001,
+ "warmup_passi": 100,
+ "schedule": "coseno",
+ "betas": [
+  0.9,
+  0.95
+ ],
+ "eps": 1e-08,
+ "weight_decay": 0.0,
+ "grad_clip": 1.0,
+ "contratto": "f1-prefill-vuoto",
+ "risoluzione": "nativa",
+ "vision_precision": "fp32",
+ "projector_input_norm": "layernorm-affine",
+ "checkpoint_ogni_passi": 500,
+ "max_nuovi_token": 32,
+ "generazione_batch": 1,
+ "valuta_ai_passi": [
+  500,
+  2000
+ ],
+ "valutazioni_intermedie": [
+  "f1-sviluppo-campione",
+  "pilota-sviluppo",
+  "lettere-sviluppo",
+  "elenco-sviluppo",
+  "mm-sviluppo",
+  "mm-sviluppo-stile-nuovo",
+  "supplemento-32090"
+ ],
+ "valutazioni_finali": [
+  "f1-addestramento-campione",
+  "f1-sviluppo",
+  "pilota-sviluppo",
+  "lettere-sviluppo",
+  "elenco-sviluppo",
+  "mm-sviluppo",
+  "mm-sviluppo-stile-nuovo",
+  "supplemento-32090"
+ ],
+ "ottimizzatore": {
+  "tipo": "normuon",
+  "normuon": {
+   "tensori": [
+    "projector.fc1.weight",
+    "projector.fc2.weight",
+    "aux_projectors.8.fc1.weight",
+    "aux_projectors.8.fc2.weight",
+    "aux_projectors.16.fc1.weight",
+    "aux_projectors.16.fc2.weight",
+    "aux_projectors.24.fc1.weight",
+    "aux_projectors.24.fc2.weight"
+   ],
+   "momentum": 0.95,
+   "beta2": 0.9,
+   "weight_decay": 0.0,
+   "reduce": "auto",
+   "shape_lr_mult": false,
+   "lr": 0.012
+  }
+ },
+ "inizializzazione": {
+  "adapter_sha256": "84b3c1b15097b628eb1992eadd7a0db283d6a5dea312c071032ed60b59a6cf61",
+  "origine": "outputs/f1-architetture-2/iniziale/F (job 32112, commit 8a83770, sola lettura): tensori dei pesi iniziali outputs/f1-architetture-1/iniziale/F (job 32108, e595a517…) copiati uguali, più γ = 1 e β = 0 (float32, 1152 elementi) della LayerNorm appresa del principale e dei rami 8, 16, 24; stessi byte di E"
+ },
+ "vision_feature_block": 26,
+ "rami_ausiliari": [
+  {
+   "blocco_vit": 8,
+   "inserimento": 0
+  },
+  {
+   "blocco_vit": 16,
+   "inserimento": 1
+  },
+  {
+   "blocco_vit": 24,
+   "inserimento": 2
+  }
+ ]
+}

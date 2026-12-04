@@ -1473,3 +1473,5 @@ time	job_id	job_name	status	note
 2026-12-04T03:22:55+01:00	32110	lvl-f1a-collaudo	ok	F1 sei architetture, collaudo GPU conforme -> /home/lebone/vision_limite/outputs/f1-architetture-1/collaudo-32110/collaudo.json
 2026-12-04T04:02:11+01:00	32111	lvl-f1a-post	submitted	F1 sei architetture, misure CPU dopo il collaudo 32110: scala nel punto della somma (A, D) e foglio extra pHash (commit 125fa5b)
 2026-12-04T04:07:11+01:00	32111	lvl-f1a-post	ok	F1 sei architetture, misure dopo il collaudo conformi: scala -> /home/lebone/vision_limite/outputs/f1-architetture-1/scala-32111/scala.json; foglio extra -> /home/lebone/vision_limite/outputs/f1-mm-1/verifiche-32109-extra-32111
+2026-12-04T04:39:09+01:00	32112	lvl-f1a-ln-prep	submitted	F1 sei architetture, LayerNorm appresa (serie f1-architetture-2), preparazione CPU: test e pesi iniziali A-F con γ e β (commit 8a83770)
+2026-12-04T04:59:29+01:00	32112	lvl-f1a-ln-prep	ok	F1 sei architetture, LayerNorm appresa, preparazione: test conformi, pesi iniziali A-F con γ e β -> /home/lebone/vision_limite/outputs/f1-architetture-2/iniziale (iniziale.json)
