@@ -1,6 +1,6 @@
 # Scheda del primo pilota: tre encoder preaddestrati su coordinate e intersezioni visibili
 
-**Stato:** aggiornata il 2026-12-02. I tre addestramenti comparativi sono conclusi (job 31912-31914), con la prima
+**Stato:** aggiornata il 2026-12-04. I tre addestramenti comparativi sono conclusi (job 31912-31914), con la prima
 tabella sullo sviluppo (job 31915, §10) secondo il protocollo registrato prima dei run (§8, commit `bef56cb`). Davide
 ha scelto SigLIP2 SO400M NaFlex come encoder di Limite-VL. L'esperimento di sola inferenza sulle coordinate (§10.3),
 registrato prima dell'inferenza, è concluso (job 31928-31931): aiuta solo l'anello attorno al punto nominato, di poco.
@@ -11,7 +11,14 @@ continuazione F1 (§12) è conclusa: NorMuon nel trainer, verificato contro l'Al
 le lettere scambiate e mix da 8.000 esposizioni (job 31978), collaudo H100 (job 31979), due run da 500 passi (job
 31980-31981) e punteggio corretto (job 31983). Si resta su AdamW: NorMuon guadagna +1,6 punti di coppie [−1,1; +4,3],
 sotto il margine; entrambi migliorano il pilota di 18-19 punti sul passo 3080 senza perdere lo sviluppo v4, e nessuno
-impara le lettere (§12.7). Il riservato resta chiuso. Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
+impara le lettere (§12.7). Il riservato resta chiuso. Dopo §12:
+- confronto F1 da zero (§§13-14);
+- confronto fra livelli di SigLIP2 (§15), vinto dal blocco 24;
+- campione e mix F1 multimodale (§§16-17);
+- sei architetture (§18) con la LayerNorm per patch appresa (§19): collaudi GPU 32110 e 32113 conformi, sei config pronte
+  per i run completi, che partono col via libera di Davide.
+
+Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
 verifica di `predici` (31910, 31911).
 
@@ -2387,3 +2394,57 @@ Tutti i controlli di §18.2 sulle config nuove, più:
 - Sul Mac: `scripts/f1_architetture.py configura --serie f1-architetture-2` → `config/runs/f1-architetture-2-<X>.json`.
 - `slurm/f1_architetture_ln_collaudo.sbatch` (GPU, breve): `collaudo --serie f1-architetture-2` coi pesi iniziali e il
   collaudo 32110 della serie 1 → `outputs/f1-architetture-2/collaudo-<job>/`.
+
+### 19.4 Esito (job 32112-32113; `rapporti/f1-architetture-32110-32113/` sul Mac)
+
+- **Preparazione** (32112, CPU, `8a83770`): conforme.
+  - Test e regressioni: 475 controlli superati, nessuno fallito.
+  - `estendi`: 8 controlli su 8. Pesi iniziali in `outputs/f1-architetture-2/iniziale/<X>`: A = D `6da17096…`, B = C
+    `5f357725…`, E = F `84b3c1b1…`.
+  - Config della serie 2 (`c7338a1`): A `9f78c69d…`, B `96a194f5…`, C `67c33b37…`, D `75b488c4…`, E `0e5c3157…`, F
+    `939ba5a5…`.
+- **Collaudo GPU** (32113, `c7338a1`, H100 NVL, 476 s): conforme, 169 controlli su 169 (i 136 del 32110 più 33 nuovi),
+  sei varianti pronte.
+  - **Passo zero rispetto alla serie 1** (tolleranza 0): uguali bit per bit in valutazione logit, embedding, `x0`, uscite
+    dei blocchi 0-3 e tap del MUDD, in addestramento i logit. La loss del primo passo coincide (6,928326 per A, B, C;
+    6,630686 per D, E, F). Perturbazioni e cache danno esattamente gli stessi valori del 32110.
+  - **Checkpoint del 32110:** il modello della serie 1 li rilegge col codice nuovo; estesi con γ = 1 e β = 0 danno nel
+    modello nuovo gli stessi logit (differenza 0). Le due serie rifiutano i checkpoint dell'altra.
+  - **Ottimizzatore:** γ e β in AdamW con weight decay zero, ogni parametro addestrabile una volta.
+  - **γ e β del principale:** gradiente e aggiornamento effettivo a ogni passo.
+  - **γ e β dei rami:** gradiente nullo e valori fermi al passo 0; dal passo 1, dopo il primo aggiornamento della seconda
+    matrice, gradiente non nullo e valore float32 cambiato in tutti i rami.
+    - Gradiente di γ al passo 1: 3,8-9,2·10⁻⁴ nei rami fusi; 2,3-3,5·10⁻⁶ dopo il blocco 0, 1,0-1,6·10⁻⁷ dopo il blocco 1,
+      1,4·10⁻⁸ dopo il blocco 2 (F 24).
+    - Dopo 12 passi restano uguali a 1 soltanto 2 elementi di γ su 1.152 nel ramo 16 di F e 7 nel ramo 24.
+    - Al passo 11 l'aggiornamento di γ è più piccolo che nei rami fusi di 2,2-2,6 volte dopo il blocco 0, 7,6-9,4 dopo
+      il blocco 1 e 37-43 dopo il blocco 2.
+    - La previsione di §19.2 (γ fermo nei primi passi dei rami profondi) non si è avverata come blocco; resta
+      l'asimmetria di scala di §18.5.
+  - **Checkpoint del passo 12:** contiene γ e β addestrati e si ricarica con gli stessi logit.
+  - **Traiettoria:** nei 12 passi la loss differisce dalla serie 1 al più di 0,013-0,037.
+  - **Misure:**
+
+    | | Parametri | Memoria di picco | s/passo (mediana) | Prefill PlotQA lungo | Ore stimate (intervallo) |
+    | --- | --- | --- | --- | --- | --- |
+    | A | 15.081.984 | 39,84 GiB | 1,032 | 0,149 s | 1,56 (1,36-2,71) |
+    | B | 30.164.992 | 40,32 GiB | 1,016 | 0,149 s | 1,54 (1,40-2,68) |
+    | C | 30.164.992 | 40,33 GiB | 1,037 | 0,150 s | 1,56 (1,41-2,72) |
+    | D | 15.081.984 | 39,83 GiB | 1,101 | 0,157 s | 1,65 (1,46-2,79) |
+    | E | 37.706.496 | 40,57 GiB | 1,086 | 0,158 s | 1,64 (1,47-2,74) |
+    | F | 37.706.496 | 40,57 GiB | 1,104 | 0,159 s | 1,66 (1,48-2,75) |
+
+    Sei run completi: 9,6 ore GPU (8,6-16,4). L'alto dell'intervallo è dominato dalle valutazioni senza correzione;
+    GPU assegnata e lotti oltre i primi 12 restano incertezze in più.
+- **Pronte per i run completi:** le sei config `config/runs/f1-architetture-2-<X>.json`, che partono solo col via libera
+  di Davide.
+- **Decisione aperta prima di C ed F:** come trattare la scala dei rami reiniettati.
+  - Il clipping a norma 1,0 divide i gradienti per la norma totale (32-93 nei primi passi di A), dominata dal principale.
+  - Nei rami reiniettati i gradienti per elemento di bias, γ e β finiscono sotto l'epsilon di AdamW.
+  - Opzioni nel rapporto, §9:
+    1. ricetta registrata;
+    2. residuo in scala con lo stato, `h + rms(h).detach() · r`: la proposta di Claude, una modifica dell'architettura
+       che richiede un nuovo collaudo breve di C ed F;
+    3. clipping per ramo, non proposto.
+
+  Senza decisione restano le config collaudate.

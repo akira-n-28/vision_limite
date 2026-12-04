@@ -3,7 +3,7 @@
 Progetto: aggiungere la visione a Limite 1B - Violetto su una H100 NVL del cluster Lagrange, per leggere immagini,
 documenti e formule, collegare più immagini e risolvere problemi di matematica e scienze.
 
-## Stato e decisioni attuali (da leggere per primo; aggiornato il 2026-12-03)
+## Stato e decisioni attuali (da leggere per primo; aggiornato il 2026-12-04)
 
 - **Decisione di Davide del 2026-12-01: SigLIP2 SO400M NaFlex è l'encoder di Limite-VL**, sulla base della prima
   tabella sullo sviluppo (job 31915). I run di Kanana-2 restano come confronto.
@@ -69,6 +69,31 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
   CPU 32094 conforme (40/40), riproducibilità byte per byte (32096). Coppia riservata
   `pilota1-riservato-quadrant-0000` esposta per errore ed esclusa dal punteggio cieco (§17.3). Pronti per il collaudo
   delle sei architetture, che è un incarico GPU successivo (`rapporti/f1-mm-32093/` sul Mac).
+- **Sei architetture F1 e LayerNorm per patch appresa** (incarico di Davide del 2026-12-03, scheda §18; decisione del
+  2026-12-04, scheda §19).
+  - **Varianti** (blocchi da zero): A principale 24; B 24 con 8 e 16 all'ingresso; C 24 con 8 e 16 reiniettati dopo i
+    blocchi 0 e 1 del decoder; D principale 26; E 26 con 8, 16 e 24 all'ingresso; F 26 con 8, 16 e 24 dopo i blocchi
+    0, 1 e 2.
+  - **Codice:**
+    - rami in `src/limite_vl/modeling.py` (`vision_aux`, una passata del ViT, fusione prima della RMSNorm iniziale,
+      reiniezione con hook armato nel prefill e consumato una volta);
+    - trainer `limite-vl-f1/4`;
+    - strumenti in `scripts/f1_architetture.py` (`inizializza`, `estendi`, `configura`, `collaudo`, `scala`).
+  - **Ricetta dei run completi** (serie `f1-architetture-2`):
+    - LayerNorm per patch prima del 2×2 con γ e β propri del principale e di ogni ramo (1.152 elementi, 1 e 0, AdamW
+      senza weight decay);
+    - SigLIP2, compresa la `post_layernorm`, e Violetto congelati;
+    - la LayerNorm dopo il 2×2 è un esperimento successivo.
+  - **Job:** serie 1 con 32108 (pesi iniziali), 32109 (verifiche sui dati), 32110 (collaudo GPU, 136/136) e 32111
+    (scala); serie 2 con 32112 (pesi iniziali) e 32113 (collaudo GPU, 169/169, uguale bit per bit alla serie 1 al
+    passo zero).
+  - **Esito:** sei config `config/runs/f1-architetture-2-<X>.json` pronte. Pesi iniziali in
+    `outputs/f1-architetture-2/iniziale`. Sei run da circa 9,6 ore GPU (8,6-16,4).
+  - **Verifiche sui dati:** nessun duplicato nel training, mix intatto; campione storico 106 + 2 + 78 = 186.
+  - **Da decidere con Davide prima di C ed F:** i rami reiniettati partono con un segnale da 2 a 4 ordini di grandezza
+    più debole (scala dello stato ai blocchi 0-2), e col clipping globale bias, γ e β scendono sotto l'epsilon di AdamW.
+  - I training completi partono solo col via libera di Davide (rapporto `rapporti/f1-architetture-32110-32113/` sul
+    Mac).
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
