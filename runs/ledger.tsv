@@ -1477,3 +1477,5 @@ time	job_id	job_name	status	note
 2026-12-04T04:59:29+01:00	32112	lvl-f1a-ln-prep	ok	F1 sei architetture, LayerNorm appresa, preparazione: test conformi, pesi iniziali A-F con γ e β -> /home/lebone/vision_limite/outputs/f1-architetture-2/iniziale (iniziale.json)
 2026-12-04T05:01:41+01:00	32113	lvl-f1a-ln-collaudo	submitted	F1 sei architetture, LayerNorm appresa (serie f1-architetture-2), collaudo GPU breve: passo zero contro la serie 1, gamma e beta, 12 passi, checkpoint (commit c7338a1)
 2026-12-04T05:09:52+01:00	32113	lvl-f1a-ln-collaudo	ok	F1 sei architetture, LayerNorm appresa, collaudo GPU conforme -> /home/lebone/vision_limite/outputs/f1-architetture-2/collaudo-32113/collaudo.json
+2026-12-04T15:31:27+01:00	32127	lvl-f1a-diag-camp	submitted	F1 diagnosi dei rami (B, C, E, F al passo 12 del 32113), campione CPU: test e campione di sviluppo con seme fisso (commit 7b632dd)
+2026-12-04T15:32:34+01:00	32127	lvl-f1a-diag-camp	ok	F1 diagnosi dei rami, campione conforme: /home/lebone/vision_limite/outputs/f1-architetture-2/diagnosi-rami/campione-32127/campione.json

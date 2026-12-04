@@ -1,0 +1,896 @@
+{
+ "job_id": "32127",
+ "codice": {
+  "commit": "7b632ddbb5e0357349c55c1a77647adc2ec67d85",
+  "dirty": true,
+  "diff_sha256": "58cbeab396bdbe824161d749964e56ef2c0d238a2af7cbb49b7ba1fcc4346c9d",
+  "untracked": []
+ },
+ "seme": 20261204,
+ "regola": {
+  "strati": [
+   {
+    "strato": "geometria/coord",
+    "pacchetto": "f1-sviluppo-campione",
+    "campo": "famiglia",
+    "valore": "coord",
+    "esempi": 2
+   },
+   {
+    "strato": "geometria/function",
+    "pacchetto": "f1-sviluppo-campione",
+    "campo": "famiglia",
+    "valore": "function",
+    "esempi": 2
+   },
+   {
+    "strato": "geometria/polygon",
+    "pacchetto": "f1-sviluppo-campione",
+    "campo": "famiglia",
+    "valore": "polygon",
+    "esempi": 2
+   },
+   {
+    "strato": "geometria/shapes",
+    "pacchetto": "f1-sviluppo-campione",
+    "campo": "famiglia",
+    "valore": "shapes",
+    "esempi": 2
+   },
+   {
+    "strato": "grafici/stili-noti",
+    "pacchetto": "mm-sviluppo",
+    "campo": "famiglia",
+    "valore": "grafici",
+    "esempi": 4
+   },
+   {
+    "strato": "formule/stili-noti",
+    "pacchetto": "mm-sviluppo",
+    "campo": "famiglia",
+    "valore": "formule",
+    "esempi": 4
+   },
+   {
+    "strato": "pagine/stili-noti",
+    "pacchetto": "mm-sviluppo",
+    "campo": "famiglia",
+    "valore": "pagine",
+    "esempi": 4
+   },
+   {
+    "strato": "grafici/stile-nuovo",
+    "pacchetto": "mm-sviluppo-stile-nuovo",
+    "campo": "famiglia",
+    "valore": "grafici",
+    "esempi": 4
+   },
+   {
+    "strato": "formule/stile-nuovo",
+    "pacchetto": "mm-sviluppo-stile-nuovo",
+    "campo": "famiglia",
+    "valore": "formule",
+    "esempi": 4
+   },
+   {
+    "strato": "pagine/stile-nuovo",
+    "pacchetto": "mm-sviluppo-stile-nuovo",
+    "campo": "famiglia",
+    "valore": "pagine",
+    "esempi": 4
+   },
+   {
+    "strato": "plotqa",
+    "pacchetto": "supplemento-32090",
+    "campo": "sorgente",
+    "valore": "plotqa",
+    "esempi": 4
+   },
+   {
+    "strato": "unimer",
+    "pacchetto": "supplemento-32090",
+    "campo": "sorgente",
+    "valore": "unimer",
+    "esempi": 4
+   }
+  ],
+  "strato_lungo": "plotqa",
+  "funzione": "scripts/f1_architetture_diagnosi.py:scegli_campione"
+ },
+ "pacchetti": {
+  "f1-sviluppo-campione": {
+   "manifest_sha256": "4f3de5861898a85136b2d2b5fbacb409e7216a26f4f5d243fd5fd69f9b47e750",
+   "job_preparazione": "32093",
+   "file": {
+    "valutazione/f1-sviluppo-campione/ingressi.jsonl": "435ab70200930146721dc21372ec9d8d1e040daeb4e2e23a315022c65a584a0c",
+    "valutazione/f1-sviluppo-campione/immagini.tar": "216d7505b7e2f976ac573a94261d557897a4a93fbf047eb2aca0fb0061d63d85"
+   },
+   "chiave": {
+    "file": "/home/lebone/vision_limite/data/f1/mm-1-chiave/f1-sviluppo-campione/chiave.jsonl",
+    "sha256": "4ad697f309e95d75e6a7b95f2e8ba6b0fb4e98df7428fa1f7b8476f336e488fc"
+   }
+  },
+  "mm-sviluppo": {
+   "manifest_sha256": "4f3de5861898a85136b2d2b5fbacb409e7216a26f4f5d243fd5fd69f9b47e750",
+   "job_preparazione": "32093",
+   "file": {
+    "valutazione/mm-sviluppo/ingressi.jsonl": "209958b396134f437433a0c94575e9ee2659562ff31806f298cc9de974a0d8b4",
+    "valutazione/mm-sviluppo/immagini.tar": "c8b49e6cbbc288b6e34959e58755346bca335e92ece7b5558b9c604cee3750fe"
+   },
+   "chiave": {
+    "file": "/home/lebone/vision_limite/data/f1/mm-1-chiave/mm-sviluppo/chiave.jsonl",
+    "sha256": "a12260ef31a0c4eb4a54a56170e4ab47462e7ba132594c7bad626eb6436609f7"
+   }
+  },
+  "mm-sviluppo-stile-nuovo": {
+   "manifest_sha256": "4f3de5861898a85136b2d2b5fbacb409e7216a26f4f5d243fd5fd69f9b47e750",
+   "job_preparazione": "32093",
+   "file": {
+    "valutazione/mm-sviluppo-stile-nuovo/ingressi.jsonl": "84961a6e38d12849ae1516780f31111aa9025796c1b1226bed03a6ec2bab132c",
+    "valutazione/mm-sviluppo-stile-nuovo/immagini.tar": "752361b7d2fb8b8b6d4bb686d84c2d79afd1f180272a0da11c2628595328994b"
+   },
+   "chiave": {
+    "file": "/home/lebone/vision_limite/data/f1/mm-1-chiave/mm-sviluppo-stile-nuovo/chiave.jsonl",
+    "sha256": "da55ea4e83e7b636ad88a5e3663910f2f5645aa5be7560519f034a7647394d3e"
+   }
+  },
+  "supplemento-32090": {
+   "manifest_sha256": "4f3de5861898a85136b2d2b5fbacb409e7216a26f4f5d243fd5fd69f9b47e750",
+   "job_preparazione": "32093",
+   "file": {
+    "valutazione/supplemento-32090/ingressi.jsonl": "810b7c1e51097fa5ff72e6f069c2b6eff71372dc518a63e845bd90e346547447",
+    "valutazione/supplemento-32090/immagini.tar": "c6bb7f81e99b9b657aebfd045d68620810053cf7610bd182fe9572315f865a3f"
+   },
+   "chiave": {
+    "file": "/home/lebone/vision_limite/data/f1/mm-1-chiave/supplemento-32090/chiave.jsonl",
+    "sha256": "4ff9a505f5924559505bfa3111cb9d91382c913c4c26fce700eccb83e8c3369c"
+   }
+  }
+ },
+ "conteggi": {
+  "geometria/coord": 2,
+  "geometria/function": 2,
+  "geometria/polygon": 2,
+  "geometria/shapes": 2,
+  "grafici/stili-noti": 4,
+  "formule/stili-noti": 4,
+  "pagine/stili-noti": 4,
+  "grafici/stile-nuovo": 4,
+  "formule/stile-nuovo": 4,
+  "pagine/stile-nuovo": 4,
+  "plotqa": 4,
+  "unimer": 4
+ },
+ "esempi": 40,
+ "elenco": [
+  {
+   "strato": "geometria/coord",
+   "pacchetto": "f1-sviluppo-campione",
+   "id": "T3VTU",
+   "immagine": "immagini/T3VTU.png",
+   "sha256": "f875364b42c09d3f402e9fbea158451e49dc215e05505d9fb21c1f90450b26d6",
+   "scena": "synth-0025692",
+   "coppia": "synth-0025692",
+   "compito": "coord/exists",
+   "famiglia": "coord",
+   "stile": null,
+   "condizione": null,
+   "sorgente": "synth-0025692.png",
+   "griglia": [
+    36,
+    40
+   ]
+  },
+  {
+   "strato": "geometria/coord",
+   "pacchetto": "f1-sviluppo-campione",
+   "id": "EFRA9",
+   "immagine": "immagini/EFRA9.png",
+   "sha256": "00c67f5ec38be622ca605b911af28576e320d8c63569441b935c29139f8c5379",
+   "scena": "synth-0053412",
+   "coppia": "synth-0053412",
+   "compito": "coord/count",
+   "famiglia": "coord",
+   "stile": null,
+   "condizione": null,
+   "sorgente": "synth-0053412.png",
+   "griglia": [
+    34,
+    34
+   ]
+  },
+  {
+   "strato": "geometria/function",
+   "pacchetto": "f1-sviluppo-campione",
+   "id": "T4F97",
+   "immagine": "immagini/T4F97.png",
+   "sha256": "978de0ecfc50069af04d552a3aaa44f4bf6edaa401dbe09ef799986d1a83a8d7",
+   "scena": "synth-0006294",
+   "coppia": "synth-0006294",
+   "compito": "function/slope",
+   "famiglia": "function",
+   "stile": null,
+   "condizione": null,
+   "sorgente": "synth-0006294.png",
+   "griglia": [
+    36,
+    34
+   ]
+  },
+  {
+   "strato": "geometria/function",
+   "pacchetto": "f1-sviluppo-campione",
+   "id": "W7HYX",
+   "immagine": "immagini/W7HYX.png",
+   "sha256": "69e065369a2dbd990070fbf275fb240cc14c9adc04e38de444cf3e55bf5e197f",
+   "scena": "synth-0025882",
+   "coppia": "synth-0025882",
+   "compito": "function/vertex_lr",
+   "famiglia": "function",
+   "stile": null,
+   "condizione": null,
+   "sorgente": "synth-0025882.png",
+   "griglia": [
+    40,
+    32
+   ]
+  },
+  {
+   "strato": "geometria/polygon",
+   "pacchetto": "f1-sviluppo-campione",
+   "id": "TXCTX",
+   "immagine": "immagini/TXCTX.png",
+   "sha256": "e3d2b4bc8ac5c318af473b6494a3e8a32742749a25754386609071cf110c2d3c",
+   "scena": "synth-0026861",
+   "coppia": "synth-0026861",
+   "compito": "polygon/highest",
+   "famiglia": "polygon",
+   "stile": null,
+   "condizione": null,
+   "sorgente": "synth-0026861.png",
+   "griglia": [
+    28,
+    30
+   ]
+  },
+  {
+   "strato": "geometria/polygon",
+   "pacchetto": "f1-sviluppo-campione",
+   "id": "QKYA7",
+   "immagine": "immagini/QKYA7.png",
+   "sha256": "2f36891e095c8153ea6c3b051e06862d2a593a58821ba84d49b4a9575c695b4c",
+   "scena": "synth-0012849",
+   "coppia": "synth-0012849",
+   "compito": "polygon/shape_type",
+   "famiglia": "polygon",
+   "stile": null,
+   "condizione": null,
+   "sorgente": "synth-0012849.png",
+   "griglia": [
+    30,
+    28
+   ]
+  },
+  {
+   "strato": "geometria/shapes",
+   "pacchetto": "f1-sviluppo-campione",
+   "id": "DU37F",
+   "immagine": "immagini/DU37F.png",
+   "sha256": "8ce07426409837b34c9ef10dbe62e20e736edfdd1d0611255a8c9459b3af7b6b",
+   "scena": "synth-0027219",
+   "coppia": "synth-0027219",
+   "compito": "shapes/count",
+   "famiglia": "shapes",
+   "stile": null,
+   "condizione": null,
+   "sorgente": "synth-0027219.png",
+   "griglia": [
+    38,
+    30
+   ]
+  },
+  {
+   "strato": "geometria/shapes",
+   "pacchetto": "f1-sviluppo-campione",
+   "id": "TPJ3J",
+   "immagine": "immagini/TPJ3J.png",
+   "sha256": "38953d74e8fc45ac9b78bad3126ada71389eb45f4b9ea50e2e635617c6f23b4f",
+   "scena": "synth-0025051",
+   "coppia": "synth-0025051",
+   "compito": "shapes/has_type",
+   "famiglia": "shapes",
+   "stile": null,
+   "condizione": null,
+   "sorgente": "synth-0025051.png",
+   "griglia": [
+    40,
+    36
+   ]
+  },
+  {
+   "strato": "grafici/stili-noti",
+   "pacchetto": "mm-sviluppo",
+   "id": "7N3JK",
+   "immagine": "immagini/7N3JK.png",
+   "sha256": "54fe4d82d82aef2bca87e0b9f351e990b8c4bcfdaa63e678070a05c6ba5860cb",
+   "scena": "mm1-grafici-valore-cambiato-s00002-b",
+   "coppia": "mm1-grafici-valore-cambiato-s00002",
+   "compito": "grafici/valore",
+   "famiglia": "grafici",
+   "stile": "colori-serif/legenda-destra",
+   "condizione": "sviluppo-stili-noti",
+   "sorgente": "mm1-grafici-valore-cambiato-s00002-b",
+   "griglia": [
+    24,
+    40
+   ]
+  },
+  {
+   "strato": "grafici/stili-noti",
+   "pacchetto": "mm-sviluppo",
+   "id": "PHFTH",
+   "immagine": "immagini/PHFTH.png",
+   "sha256": "b65ddb4bcdab5d39c44df829dab6f944305c67d6e5d3c7d3232739f445f8e5f5",
+   "scena": "mm1-grafici-serie-s00035",
+   "coppia": "mm1-grafici-serie-s00035",
+   "compito": "grafici/serie",
+   "famiglia": "grafici",
+   "stile": "colori/legenda-destra",
+   "condizione": "sviluppo-stili-noti",
+   "sorgente": "mm1-grafici-serie-s00035",
+   "griglia": [
+    28,
+    40
+   ]
+  },
+  {
+   "strato": "grafici/stili-noti",
+   "pacchetto": "mm-sviluppo",
+   "id": "UVJTA",
+   "immagine": "immagini/UVJTA.png",
+   "sha256": "8cd25a480811d6b180d458bf40ec98321ee16d35763845b10886b839dad71c0e",
+   "scena": "mm1-grafici-confronto-s00008",
+   "coppia": "mm1-grafici-confronto-s00008",
+   "compito": "grafici/confronto",
+   "famiglia": "grafici",
+   "stile": "colori/legenda-sopra",
+   "condizione": "sviluppo-stili-noti",
+   "sorgente": "mm1-grafici-confronto-s00008",
+   "griglia": [
+    28,
+    40
+   ]
+  },
+  {
+   "strato": "grafici/stili-noti",
+   "pacchetto": "mm-sviluppo",
+   "id": "4ACET",
+   "immagine": "immagini/4ACET.png",
+   "sha256": "e0015f28255c0b1188d89c351589117410df4316dad77fa28e1a6501d5e548c6",
+   "scena": "mm1-grafici-valore-s00051",
+   "coppia": "mm1-grafici-valore-s00051",
+   "compito": "grafici/valore",
+   "famiglia": "grafici",
+   "stile": "colori-serif/legenda-sopra",
+   "condizione": "sviluppo-stili-noti",
+   "sorgente": "mm1-grafici-valore-s00051",
+   "griglia": [
+    26,
+    40
+   ]
+  },
+  {
+   "strato": "formule/stili-noti",
+   "pacchetto": "mm-sviluppo",
+   "id": "VWCVD",
+   "immagine": "immagini/VWCVD.png",
+   "sha256": "53eb79806db7e9496c18c26b8bab1fd0a9f6d031b2a66377fce3bcc580c6f962",
+   "scena": "mm1-formule-dettaglio-s00004",
+   "coppia": "mm1-formule-dettaglio-s00004",
+   "compito": "formule/dettaglio",
+   "famiglia": "formule",
+   "stile": "dejavusans/riquadro",
+   "condizione": "sviluppo-stili-noti",
+   "sorgente": "mm1-formule-dettaglio-s00004",
+   "griglia": [
+    8,
+    22
+   ]
+  },
+  {
+   "strato": "formule/stili-noti",
+   "pacchetto": "mm-sviluppo",
+   "id": "3PE3T",
+   "immagine": "immagini/3PE3T.png",
+   "sha256": "8de83f0f6a718977e2d2467fb3d350b52c2c8a66039d3c0e7ccde7bc0b204dc7",
+   "scena": "mm1-formule-trascrizione-s00003",
+   "coppia": "mm1-formule-trascrizione-s00003",
+   "compito": "formule/trascrizione",
+   "famiglia": "formule",
+   "stile": "cm/centrata",
+   "condizione": "sviluppo-stili-noti",
+   "sorgente": "mm1-formule-trascrizione-s00003",
+   "griglia": [
+    6,
+    18
+   ]
+  },
+  {
+   "strato": "formule/stili-noti",
+   "pacchetto": "mm-sviluppo",
+   "id": "3UEY9",
+   "immagine": "immagini/3UEY9.png",
+   "sha256": "46545dd382dff2373e71a115a2484680aa401d0577b1047f14282ca5351ff2ac",
+   "scena": "mm1-formule-frazione-invertita-s00003-a",
+   "coppia": "mm1-formule-frazione-invertita-s00003",
+   "compito": "formule/trascrizione",
+   "famiglia": "formule",
+   "stile": "cm/sinistra-carta",
+   "condizione": "sviluppo-stili-noti",
+   "sorgente": "mm1-formule-frazione-invertita-s00003-a",
+   "griglia": [
+    6,
+    26
+   ]
+  },
+  {
+   "strato": "formule/stili-noti",
+   "pacchetto": "mm-sviluppo",
+   "id": "3JWEU",
+   "immagine": "immagini/3JWEU.png",
+   "sha256": "dcd4c97baff200567e5bedb7df86d02e7265561e7643b0cc9df9e0d3df770309",
+   "scena": "mm1-formule-pedice-s00003-b",
+   "coppia": "mm1-formule-pedice-s00003",
+   "compito": "formule/dettaglio",
+   "famiglia": "formule",
+   "stile": "dejavusans/sinistra-carta",
+   "condizione": "sviluppo-stili-noti",
+   "sorgente": "mm1-formule-pedice-s00003-b",
+   "griglia": [
+    6,
+    28
+   ]
+  },
+  {
+   "strato": "pagine/stili-noti",
+   "pacchetto": "mm-sviluppo",
+   "id": "RYK7D",
+   "immagine": "immagini/RYK7D.png",
+   "sha256": "7d50482d29d1e51133c380c56a2be115810a51dd9b1e584e68026c115922caf8",
+   "scena": "mm1-pagine-campo-valore-s00009-b",
+   "coppia": "mm1-pagine-campo-valore-s00009",
+   "compito": "pagine/campo",
+   "famiglia": "pagine",
+   "stile": "serif/rapporto",
+   "condizione": "sviluppo-stili-noti",
+   "sorgente": "mm1-pagine-campo-valore-s00009-b",
+   "griglia": [
+    16,
+    34
+   ]
+  },
+  {
+   "strato": "pagine/stili-noti",
+   "pacchetto": "mm-sviluppo",
+   "id": "7X9QA",
+   "immagine": "immagini/7X9QA.png",
+   "sha256": "6dd25c14242981b3928dd4bfec3da5cec9ad0fc0e59e3f486d8616d0ca4188e5",
+   "scena": "mm1-pagine-unita-s00122",
+   "coppia": "mm1-pagine-unita-s00122",
+   "compito": "pagine/unita",
+   "famiglia": "pagine",
+   "stile": "serif/in-linea",
+   "condizione": "sviluppo-stili-noti",
+   "sorgente": "mm1-pagine-unita-s00122",
+   "griglia": [
+    12,
+    34
+   ]
+  },
+  {
+   "strato": "pagine/stili-noti",
+   "pacchetto": "mm-sviluppo",
+   "id": "VANXM",
+   "immagine": "immagini/VANXM.png",
+   "sha256": "accc9914be41cc1b11cb4390f65163adf273201c2527aae6446076a2a579dc01",
+   "scena": "mm1-pagine-cella-s00025",
+   "coppia": "mm1-pagine-cella-s00025",
+   "compito": "pagine/cella",
+   "famiglia": "pagine",
+   "stile": "mono/tre-righe",
+   "condizione": "sviluppo-stili-noti",
+   "sorgente": "mm1-pagine-cella-s00025",
+   "griglia": [
+    22,
+    36
+   ]
+  },
+  {
+   "strato": "pagine/stili-noti",
+   "pacchetto": "mm-sviluppo",
+   "id": "YVMM9",
+   "immagine": "immagini/YVMM9.png",
+   "sha256": "f1b93d287e90098f90c4ce649a60ec5bd794996173d9fd27170b5ff973fd0e0a",
+   "scena": "campione-mm-32078-T02",
+   "coppia": "campione-mm-32078-pagine-campo-s003",
+   "compito": "pagine/campo",
+   "famiglia": "pagine",
+   "stile": "sans/modulo",
+   "condizione": "sviluppo-stili-noti",
+   "sorgente": "campione-mm-32078-T02",
+   "griglia": [
+    24,
+    36
+   ]
+  },
+  {
+   "strato": "grafici/stile-nuovo",
+   "pacchetto": "mm-sviluppo-stile-nuovo",
+   "id": "Q3C44",
+   "immagine": "immagini/Q3C44.png",
+   "sha256": "597b0085c9e67fc1bcbe0a2c916b0a6adedbf5ee3856a3e64e994f6528311265",
+   "scena": "mm1-grafici-legenda-serie-n00001-a",
+   "coppia": "mm1-grafici-legenda-serie-n00001",
+   "compito": "grafici/serie",
+   "famiglia": "grafici",
+   "stile": "stampa-grigia/legenda-sotto",
+   "condizione": "sviluppo-stile-nuovo",
+   "sorgente": "mm1-grafici-legenda-serie-n00001-a",
+   "griglia": [
+    26,
+    32
+   ]
+  },
+  {
+   "strato": "grafici/stile-nuovo",
+   "pacchetto": "mm-sviluppo-stile-nuovo",
+   "id": "UNVJQ",
+   "immagine": "immagini/UNVJQ.png",
+   "sha256": "23c4f479603cc4dd195a64cd168c9d126fd6d06a9fb641d100b095a85acf12ec",
+   "scena": "mm1-grafici-legenda-valore-n00002-a",
+   "coppia": "mm1-grafici-legenda-valore-n00002",
+   "compito": "grafici/valore",
+   "famiglia": "grafici",
+   "stile": "stampa-grigia/legenda-sotto",
+   "condizione": "sviluppo-stile-nuovo",
+   "sorgente": "mm1-grafici-legenda-valore-n00002-a",
+   "griglia": [
+    26,
+    32
+   ]
+  },
+  {
+   "strato": "grafici/stile-nuovo",
+   "pacchetto": "mm-sviluppo-stile-nuovo",
+   "id": "MPA47",
+   "immagine": "immagini/MPA47.png",
+   "sha256": "79646e994aa4315426db845acea54ff51a5e66d14cb155e9f2a4fc0493519ce5",
+   "scena": "mm1-grafici-confronto-n00006",
+   "coppia": "mm1-grafici-confronto-n00006",
+   "compito": "grafici/confronto",
+   "famiglia": "grafici",
+   "stile": "stampa-grigia/legenda-sotto",
+   "condizione": "sviluppo-stile-nuovo",
+   "sorgente": "mm1-grafici-confronto-n00006",
+   "griglia": [
+    26,
+    36
+   ]
+  },
+  {
+   "strato": "grafici/stile-nuovo",
+   "pacchetto": "mm-sviluppo-stile-nuovo",
+   "id": "HWTPY",
+   "immagine": "immagini/HWTPY.png",
+   "sha256": "5b7b3cec376e901678da05ee858141a99a1f4ea76e9fb015aea091a7bb31029f",
+   "scena": "mm1-grafici-serie-n00007",
+   "coppia": "mm1-grafici-serie-n00007",
+   "compito": "grafici/serie",
+   "famiglia": "grafici",
+   "stile": "stampa-grigia/legenda-sotto",
+   "condizione": "sviluppo-stile-nuovo",
+   "sorgente": "mm1-grafici-serie-n00007",
+   "griglia": [
+    26,
+    32
+   ]
+  },
+  {
+   "strato": "formule/stile-nuovo",
+   "pacchetto": "mm-sviluppo-stile-nuovo",
+   "id": "CTVMN",
+   "immagine": "immagini/CTVMN.png",
+   "sha256": "b5a145a1397260a68e3e922c2f8249820f8b937c28897195e58d46de0a610b9b",
+   "scena": "mm1-formule-apice-pedice-n00001-a",
+   "coppia": "mm1-formule-apice-pedice-n00001",
+   "compito": "formule/trascrizione",
+   "famiglia": "formule",
+   "stile": "stixsans/quadretti",
+   "condizione": "sviluppo-stile-nuovo",
+   "sorgente": "mm1-formule-apice-pedice-n00001-a",
+   "griglia": [
+    6,
+    20
+   ]
+  },
+  {
+   "strato": "formule/stile-nuovo",
+   "pacchetto": "mm-sviluppo-stile-nuovo",
+   "id": "CM4C7",
+   "immagine": "immagini/CM4C7.png",
+   "sha256": "3be808a0065419d316c32740051105c565b8e8f95e0bda61149cf2b897ed90ef",
+   "scena": "campione-mm-32078-F36",
+   "coppia": "campione-mm-32078-formule-dettaglio-n001",
+   "compito": "formule/dettaglio",
+   "famiglia": "formule",
+   "stile": "stixsans/quadretti",
+   "condizione": "sviluppo-stile-nuovo",
+   "sorgente": "campione-mm-32078-F36",
+   "griglia": [
+    8,
+    24
+   ]
+  },
+  {
+   "strato": "formule/stile-nuovo",
+   "pacchetto": "mm-sviluppo-stile-nuovo",
+   "id": "YKJCF",
+   "immagine": "immagini/YKJCF.png",
+   "sha256": "ac6961ee1b1a5211e61e2380db3839758128fc7e7da2fbe0a0d5f209299dff29",
+   "scena": "mm1-formule-segno-n00003-b",
+   "coppia": "mm1-formule-segno-n00003",
+   "compito": "formule/trascrizione",
+   "famiglia": "formule",
+   "stile": "stixsans/quadretti",
+   "condizione": "sviluppo-stile-nuovo",
+   "sorgente": "mm1-formule-segno-n00003-b",
+   "griglia": [
+    8,
+    22
+   ]
+  },
+  {
+   "strato": "formule/stile-nuovo",
+   "pacchetto": "mm-sviluppo-stile-nuovo",
+   "id": "FU7NX",
+   "immagine": "immagini/FU7NX.png",
+   "sha256": "f276e798c7895d858b247d170556e36c73dc70a744f5b829a07cbb6a312b914e",
+   "scena": "mm1-formule-dettaglio-n00013",
+   "coppia": "mm1-formule-dettaglio-n00013",
+   "compito": "formule/dettaglio",
+   "famiglia": "formule",
+   "stile": "stixsans/quadretti",
+   "condizione": "sviluppo-stile-nuovo",
+   "sorgente": "mm1-formule-dettaglio-n00013",
+   "griglia": [
+    4,
+    24
+   ]
+  },
+  {
+   "strato": "pagine/stile-nuovo",
+   "pacchetto": "mm-sviluppo-stile-nuovo",
+   "id": "FNMHR",
+   "immagine": "immagini/FNMHR.png",
+   "sha256": "21416052ef60ef5b4fccc1401f4f114f4e47eca88b49f97b5d74010c296639f0",
+   "scena": "mm1-pagine-cella-n00039",
+   "coppia": "mm1-pagine-cella-n00039",
+   "compito": "pagine/cella",
+   "famiglia": "pagine",
+   "stile": "stix/puntini",
+   "condizione": "sviluppo-stile-nuovo",
+   "sorgente": "mm1-pagine-cella-n00039",
+   "griglia": [
+    26,
+    36
+   ]
+  },
+  {
+   "strato": "pagine/stile-nuovo",
+   "pacchetto": "mm-sviluppo-stile-nuovo",
+   "id": "KQMUJ",
+   "immagine": "immagini/KQMUJ.png",
+   "sha256": "0407c6b67b68ded1cabddac6e49611e171cdec196baa8cd03d45c9fd7cb171a0",
+   "scena": "mm1-pagine-unita-n00019",
+   "coppia": "mm1-pagine-unita-n00019",
+   "compito": "pagine/unita",
+   "famiglia": "pagine",
+   "stile": "stix/puntini",
+   "condizione": "sviluppo-stile-nuovo",
+   "sorgente": "mm1-pagine-unita-n00019",
+   "griglia": [
+    22,
+    36
+   ]
+  },
+  {
+   "strato": "pagine/stile-nuovo",
+   "pacchetto": "mm-sviluppo-stile-nuovo",
+   "id": "JHRVM",
+   "immagine": "immagini/JHRVM.png",
+   "sha256": "58c35c7c5aa9680c56dc4b7cbff24d95139544d7ee5018dbcb513561bf9e7a33",
+   "scena": "mm1-pagine-etichette-scambiate-n00003-a",
+   "coppia": "mm1-pagine-etichette-scambiate-n00003",
+   "compito": "pagine/campo",
+   "famiglia": "pagine",
+   "stile": "stix/puntini",
+   "condizione": "sviluppo-stile-nuovo",
+   "sorgente": "mm1-pagine-etichette-scambiate-n00003-a",
+   "griglia": [
+    22,
+    36
+   ]
+  },
+  {
+   "strato": "pagine/stile-nuovo",
+   "pacchetto": "mm-sviluppo-stile-nuovo",
+   "id": "ECEJ7",
+   "immagine": "immagini/ECEJ7.png",
+   "sha256": "fd6e300261215c05a515ce266e87b2d8aa9372b8d05fce32798a3e5c98fb4ca2",
+   "scena": "mm1-pagine-cella-n00034",
+   "coppia": "mm1-pagine-cella-n00034",
+   "compito": "pagine/cella",
+   "famiglia": "pagine",
+   "stile": "stix/puntini",
+   "condizione": "sviluppo-stile-nuovo",
+   "sorgente": "mm1-pagine-cella-n00034",
+   "griglia": [
+    20,
+    36
+   ]
+  },
+  {
+   "strato": "plotqa",
+   "pacchetto": "supplemento-32090",
+   "id": "V7WKH",
+   "immagine": "immagini/V7WKH.png",
+   "sha256": "7321bc8c9b2d7b49b3dd5cc75cf80eddc2e647a1f1b8f3c5eff9e1afc2590211",
+   "scena": "supplemento-32090-P28",
+   "coppia": "supplemento-32090-P28",
+   "compito": "valore",
+   "famiglia": null,
+   "stile": null,
+   "condizione": null,
+   "sorgente": "plotqa",
+   "griglia": [
+    40,
+    76
+   ]
+  },
+  {
+   "strato": "plotqa",
+   "pacchetto": "supplemento-32090",
+   "id": "H9NXT",
+   "immagine": "immagini/H9NXT.png",
+   "sha256": "c2e693858c64ad58c3f28fa152173a391c59ff385ead8295660354361178b142",
+   "scena": "supplemento-32090-P36",
+   "coppia": "supplemento-32090-P36",
+   "compito": "massimo",
+   "famiglia": null,
+   "stile": null,
+   "condizione": null,
+   "sorgente": "plotqa",
+   "griglia": [
+    40,
+    76
+   ]
+  },
+  {
+   "strato": "plotqa",
+   "pacchetto": "supplemento-32090",
+   "id": "DJ3XP",
+   "immagine": "immagini/DJ3XP.png",
+   "sha256": "f4afae723a48fe82ab416a1542ba04c6d4f4807f27faaa69c42d775f2f2f60d4",
+   "scena": "supplemento-32090-P63",
+   "coppia": "supplemento-32090-P63",
+   "compito": "confronto",
+   "famiglia": null,
+   "stile": null,
+   "condizione": null,
+   "sorgente": "plotqa",
+   "griglia": [
+    42,
+    72
+   ]
+  },
+  {
+   "strato": "plotqa",
+   "pacchetto": "supplemento-32090",
+   "id": "DTNNN",
+   "immagine": "immagini/DTNNN.png",
+   "sha256": "7d59f748331f5f20ca3d3ed96913abc821db18e6e63c802e3bdc031d88519c12",
+   "scena": "supplemento-32090-P11",
+   "coppia": "supplemento-32090-P11",
+   "compito": "serie",
+   "famiglia": null,
+   "stile": null,
+   "condizione": null,
+   "sorgente": "plotqa",
+   "griglia": [
+    42,
+    68
+   ]
+  },
+  {
+   "strato": "unimer",
+   "pacchetto": "supplemento-32090",
+   "id": "WAWDW",
+   "immagine": "immagini/WAWDW.png",
+   "sha256": "cf04245aaf28daf6a4e76d1e226d5c5f79f3118db0ea11546a19a3fd6af933c2",
+   "scena": "supplemento-32090-U14",
+   "coppia": "supplemento-32090-U14",
+   "compito": "trascrizione",
+   "famiglia": null,
+   "stile": null,
+   "condizione": null,
+   "sorgente": "unimer",
+   "griglia": [
+    6,
+    4
+   ]
+  },
+  {
+   "strato": "unimer",
+   "pacchetto": "supplemento-32090",
+   "id": "VNCAU",
+   "immagine": "immagini/VNCAU.png",
+   "sha256": "90afb78d3b9fae61c4355e75afe29137edf1ecd8383655d8f86753275cd5bd50",
+   "scena": "supplemento-32090-U24",
+   "coppia": "supplemento-32090-U24",
+   "compito": "trascrizione",
+   "famiglia": null,
+   "stile": null,
+   "condizione": null,
+   "sorgente": "unimer",
+   "griglia": [
+    6,
+    12
+   ]
+  },
+  {
+   "strato": "unimer",
+   "pacchetto": "supplemento-32090",
+   "id": "3JTVN",
+   "immagine": "immagini/3JTVN.png",
+   "sha256": "3786a2abc5fc3c0169b7ad953a96983e176e34ab9ab6c4002783c186edcf5a43",
+   "scena": "supplemento-32090-U22",
+   "coppia": "supplemento-32090-U22",
+   "compito": "trascrizione",
+   "famiglia": null,
+   "stile": null,
+   "condizione": null,
+   "sorgente": "unimer",
+   "griglia": [
+    8,
+    12
+   ]
+  },
+  {
+   "strato": "unimer",
+   "pacchetto": "supplemento-32090",
+   "id": "XYTMW",
+   "immagine": "immagini/XYTMW.png",
+   "sha256": "d2178a3ef0b4e5f58bb93a2b2b7705cb9330a5921a2abea3e8db37923843e665",
+   "scena": "supplemento-32090-U57",
+   "coppia": "supplemento-32090-U57",
+   "compito": "trascrizione",
+   "famiglia": null,
+   "stile": null,
+   "condizione": null,
+   "sorgente": "unimer",
+   "griglia": [
+    2,
+    8
+   ]
+  }
+ ],
+ "controlli": {
+  "sha256_immagini_uguali_alla_chiave": true,
+  "conteggi_degli_strati": true,
+  "nessuna_riga_del_riservato": true,
+  "risposte_di_riferimento_testuali_non_vuote": true,
+  "grafico_piu_lungo_di_plotqa_incluso": true
+ },
+ "esito": "conforme",
+ "durata_s": 2.0
+}

@@ -68,7 +68,8 @@ STRATI = (
     ("plotqa", "supplemento-32090", "sorgente", "plotqa", 4),
     ("unimer", "supplemento-32090", "sorgente", "unimer", 4),
 )
-STRATO_LUNGO = "plotqa"  # lo strato include il grafico con più patch del pacchetto (quello delle latenze del collaudo)
+STRATO_LUNGO = "plotqa"  # lo strato include un grafico col massimo di patch del pacchetto (a pari merito vince l'id
+# maggiore; 40×76 come PQ4VC delle latenze del collaudo)
 CAMPI_CAMPIONE = ("strato", "pacchetto", "id", "immagine", "sha256", "scena", "coppia", "compito", "famiglia", "stile",
                   "condizione", "sorgente", "griglia")
 CONDIZIONI_BASE = ("tutti_accesi", "ripetizione")
