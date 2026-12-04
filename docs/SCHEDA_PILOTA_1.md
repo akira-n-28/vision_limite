@@ -2175,3 +2175,88 @@ generazione (`chiave`/`key`) di altre righe riservate di quadrant, senza domande
   - quadranti delle pagine nello stile nuovo, solo a destra per campo e unità;
   - vicini pHash, se si vuole la quarantena;
   - `logica.js` della galleria 32078 con le regole precedenti.
+
+## 18. Sei architetture F1 sul mix multimodale (incarico di Davide del 2026-12-03)
+
+Scegliere come passare le informazioni visive da SigLIP2 a Violetto. Questo incarico implementa e collauda le sei
+configurazioni sul mix `data/f1/mm-1` e chiude due verifiche sui dati. I sei training completi restano fuori.
+
+### 18.1 Varianti (blocchi indicizzati da zero)
+
+| | Principale | Ausiliari |
+| --- | --- | --- |
+| A | 24, da solo | nessuno |
+| B | 24 | 8 e 16 sommati all'ingresso |
+| C | 24 all'ingresso | 8 dopo il blocco 0 del decoder, 16 dopo il blocco 1 |
+| D | 26, da solo | nessuno |
+| E | 26 | 8, 16 e 24 sommati all'ingresso |
+| F | 26 all'ingresso | 8, 16 e 24 dopo i blocchi 0, 1 e 2 del decoder |
+
+- **Backbone:** SigLIP2 SO400M NaFlex e Violetto congelati, con MUDD e xSA nativi. Posizione 2D aggiuntiva e
+  modifiche ai value embeddings sono rinviate.
+- **Principale:** proiettore 4608 → 2560 → 1280 e delimitatori coi pesi iniziali del job 32045 (`5a0d619a…`). Il 24
+  riceve `post_layernorm(hidden_states[25])`, il 26 `last_hidden_state`.
+- **Ausiliari** (`VLConfig.vision_aux`, `src/limite_vl/modeling.py`):
+  - uscita del blocco k (`hidden_states[k + 1]`, senza `post_layernorm`), catturata con un forward hook nella stessa
+    passata del principale;
+  - LayerNorm per patch senza parametri, lo stesso 2×2, MLP indipendente 4608 → 1280 → 1280 con GELU;
+  - prima matrice e primo bias U(±1/√4608) dal generatore CPU col seme `20261203·100 + k`, seconda matrice e bias
+    d'uscita a zero: B e C partono dagli stessi byte, come E e F;
+  - somma diretta sulle sole posizioni `<|image_pad|>`. Con la fusione l'uscita si somma, in float32, a quella del
+    principale prima della RMSNorm iniziale (tap `x0` del MUDD). Con la reiniezione si somma all'uscita del blocco j del
+    decoder con un forward hook, armato dagli embedding nel prefill e consumato una volta (un residuo non consumato è
+    un errore).
+- **Ricetta del 31992:** NorMuon (lr 0,012) su tutte e sole le matrici (`limite-vl-f1/4`, campo `rami_ausiliari`),
+  AdamW su bias e delimitatori. I gruppi effettivi dell'ottimizzatore si verificano a ogni costruzione: ogni tensore
+  addestrabile compare una volta, nell'ottimizzatore assegnato.
+- **Mix:** 57.676 esposizioni in 3.605 passi a batch 16, ordine congelato, schedule sui 3.605 passi.
+
+### 18.2 Controlli registrati prima dei job
+
+- **Passo zero:** logit di B e C uguali bit per bit a quelli di A, di E e F a quelli di D (tolleranza dichiarata 0), in
+  valutazione e in addestramento, sullo stesso lotto: griglia rettangolare, padding, una riga con due immagini.
+- **Estrazione:** blocchi 0..principale eseguiti una volta per gruppo; ingresso di ogni ramo uguale a
+  `hidden_states[k + 1]` dell'encoder intero.
+- **MUDD:** perturbazione N(0, 0,02²) della seconda matrice di un ramo alla volta.
+  - Fusione: cambia `x0` nelle sole posizioni immagine.
+  - Reiniezione: `x0` e uscite dei blocchi precedenti uguali, prima differenza all'uscita del blocco assegnato (uscita
+    grezza del blocco uguale).
+  - Si registra ciò che MUDD riceve ai siti 24 (`x0`, `x12`, `x24`) e 47 (`x0`, `x23`, `x47`).
+- **Solo testo:** logit uguali a Violetto senza hook.
+- **Cache:** generazione con la cache contro forward completo con residui non nulli: |Δ logit| ≤ 0,5 e token greedy
+  uguali salvo quasi-pareggi; reiniezione una volta nel prefill.
+- **Collaudo GPU:** 12 passi reali per variante, coi lotti e l'ordine del run.
+  - Gradiente e aggiornamento delle due matrici di ogni ramo: al primo passo gradiente nullo sulla prima, non nullo
+    sulla seconda; dal secondo passo il gradiente arriva alla prima.
+  - Congelamento; checkpoint multilivello ricaricato con gli stessi logit; ogni variante rifiuta i checkpoint delle
+    altre.
+  - Misure: parametri, memoria di picco, tempo per passo senza i primi due, latenza di prefill sugli stessi ingressi
+    (anche il grafico PlotQA più lungo del supplemento); stima delle ore dei run completi con l'intervallo.
+- **Pronta per il run completo:** una variante lo è se passa tutti i suoi controlli e quelli comuni.
+
+### 18.3 Job
+
+- `slurm/f1_architetture_prep_cpu.sbatch`: test (`tests/test_f1_architetture.py` con un Violetto piccolo vero, 48
+  blocchi e MUDD ai siti 24 e 47, e regressioni), poi `scripts/f1_architetture.py inizializza` →
+  `outputs/f1-architetture-1/iniziale/<X>` e `iniziale.json`.
+- Sul Mac: `scripts/f1_architetture.py configura` → `config/runs/f1-architetture-1-<X>.json` con lo sha256 dei pesi
+  iniziali.
+- `slurm/f1_architetture_collaudo.sbatch` (GPU, breve): `scripts/f1_architetture.py collaudo` →
+  `outputs/f1-architetture-1/collaudo-<job>/`, coi trainer di ogni variante in cartelle dedicate.
+- `slurm/f1_mm_verifiche_cpu.sbatch`: `scripts/f1_mm_verifiche.py` → `outputs/f1-mm-1/verifiche-<job>/`.
+
+### 18.4 Verifiche sui dati
+
+- **pHash.** Il 32093 ha registrato 278 evidenze sui candidati esaminati, al più tre vicini per immagine
+  (`campione_mm.Decontaminazione.dopo`), e nel manifest le prime 200 cadute negli esempi scelti (135 PNG). Si
+  ricalcolano tutte le corrispondenze entro distanza 4 sui soli esempi scelti, senza tagli, con lo stesso indice:
+  - esempi delle famiglie nuove e del campione 32078 (training e i due pacchetti di sviluppo);
+  - a parte, la geometria del training e il supplemento 32090;
+  - riepilogo per split, famiglia e benchmark;
+  - F11 conserva l'esito noto: somiglianza accidentale.
+
+  I casi più vicini e un campione stratificato degli altri si guardano in fogli con le sole immagini, senza domande né
+  soluzioni dei benchmark. Il mix congelato resta intatto.
+- **Campione storico.** I 186 esempi di `f1-addestramento-campione` si incrociano col training nuovo in tre classi che
+  sommano a 186: stessa immagine e stessa domanda, immagine presente solo con altre domande, immagine assente. Il
+  riservato del pilota resta chiuso.

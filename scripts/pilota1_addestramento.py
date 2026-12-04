@@ -60,6 +60,14 @@ l'indice da zero del blocco di SigLIP2 la cui uscita, dopo la post_layernorm con
 blocco in training, ripresa e `predici`; i checkpoint lo registrano in vl_config.json e load_adapter rifiuta un
 checkpoint di un altro blocco. I pesi iniziali di `--parti-da`, comuni ai rami, hanno il blocco nullo o uguale.
 
+**Formato F1/4** (`limite-vl-f1/4`, sei architetture, scheda §18): come F1/3, più `rami_ausiliari`, l'elenco dei rami
+ausiliari (VLConfig.vision_aux: [{"blocco_vit": k, "inserimento": "ingresso" | j}], vuoto per il solo principale). Il
+modello li costruisce in training, ripresa e `predici`; i checkpoint li registrano in vl_config.json e load_adapter
+rifiuta rami diversi. Con NorMuon, `ottimizzatore.normuon.tensori` deve elencare tutte e sole le matrici dell'adapter
+(proiettore e rami); bias e delimitatori restano in AdamW. I pesi iniziali hanno gli stessi rami della config.
+In ogni formato i gruppi effettivi dell'ottimizzatore si controllano dopo la costruzione: ogni tensore addestrabile
+compare in esattamente un gruppo e nessun altro tensore vi compare (gruppi_effettivi).
+
 Ogni job scrive manifest-<job>.json ed esito-<job>.json nella cartella del run. Solo in un job GPU; le funzioni si
 provano su CPU con modelli finti in tests/test_pilota1_addestramento.py e sui dati veri in scripts/pilota1_percorso_cpu.py.
 """
@@ -92,6 +100,7 @@ FORMATO_CONFIG = "pilota1-addestramento/1"
 FORMATO_F1 = "limite-vl-f1/1"
 FORMATO_F1_2 = "limite-vl-f1/2"
 FORMATO_F1_3 = "limite-vl-f1/3"
+FORMATO_F1_4 = "limite-vl-f1/4"
 CONFIG = {  # chiave -> tipo; tutte obbligatorie, nessuna in più
     "formato": str, "encoder": str, "seme": int, "epoche": int, "esempi_per_passo": int, "lr": float,
     "warmup_passi": int, "schedule": str, "betas": list, "eps": float, "weight_decay": float, "grad_clip": float,
@@ -104,11 +113,16 @@ CONFIG_F1 = {**{k: v for k, v in CONFIG.items() if k != "valuta_sviluppo_alla_fi
 CONFIG_F1_2 = {**CONFIG_F1, "ottimizzatore": dict, "inizializzazione": dict}
 # limite-vl-f1/3: come F1/2, più il blocco di SigLIP2 che alimenta il proiettore (scheda §15).
 CONFIG_F1_3 = {**CONFIG_F1_2, "vision_feature_block": int}
-SCHEMI = {FORMATO_CONFIG: CONFIG, FORMATO_F1: CONFIG_F1, FORMATO_F1_2: CONFIG_F1_2, FORMATO_F1_3: CONFIG_F1_3}
-FORMATI_F1 = (FORMATO_F1, FORMATO_F1_2, FORMATO_F1_3)
-FORMATI_INIZIALIZZAZIONE = (FORMATO_F1_2, FORMATO_F1_3)  # ottimizzatore, pesi iniziali e ordine registrato
+# limite-vl-f1/4: come F1/3, più i rami ausiliari (scheda §18).
+CONFIG_F1_4 = {**CONFIG_F1_3, "rami_ausiliari": list}
+SCHEMI = {FORMATO_CONFIG: CONFIG, FORMATO_F1: CONFIG_F1, FORMATO_F1_2: CONFIG_F1_2, FORMATO_F1_3: CONFIG_F1_3,
+          FORMATO_F1_4: CONFIG_F1_4}
+FORMATI_F1 = (FORMATO_F1, FORMATO_F1_2, FORMATO_F1_3, FORMATO_F1_4)
+FORMATI_INIZIALIZZAZIONE = (FORMATO_F1_2, FORMATO_F1_3, FORMATO_F1_4)  # ottimizzatore, pesi iniziali e ordine registrato
+FORMATI_BLOCCO = (FORMATO_F1_3, FORMATO_F1_4)  # vision_feature_block nella config
 # Blocchi dell'encoder per vision_feature_block (num_hidden_layers dello snapshot, ricontrollato sul modello costruito).
 BLOCCHI_ENCODER = {"siglip2": 27}
+BLOCCHI_DECODER = 48  # Violetto (num_hidden_layers), per gli inserimenti dei rami; ricontrollato sul modello costruito
 OTTIMIZZATORI = ("adamw", "normuon")
 CAMPI_NORMUON = {"tensori": list, "lr": float, "momentum": float, "beta2": float, "weight_decay": float, "reduce": str,
                  "shape_lr_mult": bool}
@@ -162,13 +176,43 @@ def valida_config(cfg: dict) -> dict:
                                       and all(isinstance(ini[k], t) for k, t in CAMPI_INIZIALIZZAZIONE.items())
                                       and len(ini["adapter_sha256"]) == 64
                                       and set(ini["adapter_sha256"]) <= set("0123456789abcdef"))
-    if cfg["formato"] == FORMATO_F1_3:
+    if cfg["formato"] in FORMATI_BLOCCO:
         checks["vision_feature_block"] = (cfg["encoder"] in BLOCCHI_ENCODER
                                           and 0 <= cfg["vision_feature_block"] < BLOCCHI_ENCODER[cfg["encoder"]])
+    if cfg["formato"] == FORMATO_F1_4:
+        checks.update(_controlli_rami(cfg) if checks["vision_feature_block"] else {"rami_ausiliari": False})
     bad = [k for k, ok in checks.items() if not ok]
     if bad:
         raise ValueError(f"config: valori non ammessi per {bad}")
     return cfg
+
+
+def matrici_adapter(rami) -> list[str]:
+    """Nomi delle matrici dell'adapter (proiettore e rami ausiliari), nell'ordine dei moduli."""
+    from limite_vl.modeling import aux_spec
+
+    names = ["projector.fc1.weight", "projector.fc2.weight"]
+    for block, _ in aux_spec(rami):
+        names += [f"aux_projectors.{block}.fc1.weight", f"aux_projectors.{block}.fc2.weight"]
+    return names
+
+
+def _controlli_rami(cfg: dict) -> dict[str, bool]:
+    """limite-vl-f1/4: rami ausiliari validi per l'encoder (blocchi entro quello del principale) e per Violetto
+    (inserimenti entro BLOCCHI_DECODER); con NorMuon, tensori = tutte e sole le matrici dell'adapter."""
+    from limite_vl.modeling import aux_spec
+
+    blocks = BLOCCHI_ENCODER[cfg["encoder"]]
+    main = None if cfg["vision_feature_block"] == blocks - 1 else cfg["vision_feature_block"]
+    try:
+        aux_spec(cfg["rami_ausiliari"], blocks, main, BLOCCHI_DECODER)
+    except ValueError:
+        return {"rami_ausiliari": False}
+    out = {"rami_ausiliari": True}
+    if cfg["ottimizzatore"].get("tipo") == "normuon" and isinstance(cfg["ottimizzatore"].get("normuon"), dict):
+        out["normuon_sulle_matrici"] = (sorted(cfg["ottimizzatore"]["normuon"].get("tensori", []))
+                                        == sorted(matrici_adapter(cfg["rami_ausiliari"])))
+    return out
 
 
 def _controlli_ottimizzatore(spec: dict) -> dict[str, bool]:
@@ -302,6 +346,7 @@ def costruisci_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Para
     lam = lr_lambda(cfg, total)
     if all(v == "adamw" for v in groups.values()):
         opt = torch.optim.AdamW([p for _, p in trainable], **adam_kw)
+        gruppi_effettivi(opt, trainable, groups)
         return opt, torch.optim.lr_scheduler.LambdaLR(opt, lam), groups
     from limite_vl.optim.normuon import NorMuon
 
@@ -312,7 +357,39 @@ def costruisci_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Para
     adam = torch.optim.AdamW([p for n, p in trainable if groups[n] == "adamw"], **adam_kw)
     opt = OttimizzatoreComposto({"normuon": muon, "adamw": adam})
     sched = ScheduleComposto({k: torch.optim.lr_scheduler.LambdaLR(o, lam) for k, o in opt.ottimizzatori.items()})
+    gruppi_effettivi(opt, trainable, groups)
     return opt, sched, groups
+
+
+def gruppi_effettivi(opt, trainable: list[tuple[str, torch.nn.Parameter]], groups: dict[str, str] | None = None) -> dict:
+    """Dai param_groups effettivi di ogni ottimizzatore: ogni tensore addestrabile compare in esattamente un gruppo,
+    nessun altro tensore compare e (con groups) ciascuno sta nell'ottimizzatore assegnato. RuntimeError altrimenti."""
+    parts = opt.ottimizzatori if isinstance(opt, OttimizzatoreComposto) else {"adamw": opt}
+    by_id = {id(p): n for n, p in trainable}
+    seen: dict[int, int] = {}
+    per: dict[str, list[str]] = {}
+    foreign = 0
+    for key, o in parts.items():
+        names = []
+        for g in o.param_groups:
+            for p in g["params"]:
+                seen[id(p)] = seen.get(id(p), 0) + 1
+                if id(p) in by_id:
+                    names.append(by_id[id(p)])
+                else:
+                    foreign += 1
+        per[key] = names
+    out = {"tensori_addestrabili": len(by_id), "occorrenze": sum(seen.values()),
+           "per_ottimizzatore": {k: len(v) for k, v in per.items()},
+           "elementi_per_ottimizzatore": {k: sum(p.numel() for n, p in trainable if n in set(v)) for k, v in per.items()},
+           "ripetuti": sorted(by_id[i] for i, c in seen.items() if c > 1 and i in by_id),
+           "mancanti": sorted(n for i, n in by_id.items() if i not in seen), "estranei": foreign,
+           "fuori_posto": sorted(n for k, v in per.items() for n in v if groups is not None and groups.get(n) != k)}
+    out["una_volta"] = (not out["ripetuti"] and not out["mancanti"] and not foreign and not out["fuori_posto"]
+                        and out["occorrenze"] == len(by_id) == len(trainable))
+    if not out["una_volta"]:
+        raise RuntimeError(f"gruppi effettivi dell'ottimizzatore non validi: {out}")
+    return out
 
 
 def lr_per_tensore(opt, trainable: list[tuple[str, torch.nn.Parameter]]) -> dict[str, float]:
@@ -460,9 +537,7 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     i pacchetti già completi; dopo la chiamata il modello torna in addestramento con l'encoder in eval."""
     model.set_trainable("f1")
     trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
-    expected = {f"projector.{n}" for n, _ in model.projector.named_parameters()}
-    if model.vision_token_embeds is not None:
-        expected.add("vision_token_embeds")
+    expected = model.adapter_parameter_names()
     if {n for n, _ in trainable} != expected:
         raise RuntimeError(f"parametri addestrabili {sorted(n for n, _ in trainable)}, attesi {sorted(expected)}")
     params = [p for _, p in trainable]
@@ -507,10 +582,12 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     adapter_start = impronta_sintetica({n: hashlib.sha256(p.detach().to("cpu").contiguous().reshape(-1).view(torch.uint8)
                                                           .numpy().tobytes()).hexdigest() for n, p in trainable})
     gruppi = descrivi_gruppi(opt, trainable, groups)
+    effettivi = gruppi_effettivi(opt, trainable, groups)
     with open(tentativi_path, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"tentativo": attempt, "evento": "inizio", "ora": ora(), "id": tentativo_id,
                              "passo_iniziale": start, "passo_finale_previsto": end, "allineamento": aligned,
-                             "impronta_addestrabili_iniziale": adapter_start, "gruppi": gruppi}) + "\n")
+                             "impronta_addestrabili_iniziale": adapter_start, "gruppi": gruppi,
+                             "gruppi_effettivi": effettivi}) + "\n")
     if valuta is not None and start and (start in eval_steps or start == total):
         evaluate(start)  # ripresa da un checkpoint di valutazione: completa le predizioni mancanti
     t_run = time.time()
@@ -596,7 +673,7 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
            "impronta_congelati": {k: {"prima": impronta_sintetica(frozen_before[k]), "dopo": impronta_sintetica(frozen_after[k])}
                                   for k in frozen_modules},
            "parametri_addestrabili": sum(p.numel() for p in params),
-           "impronta_addestrabili_iniziale": adapter_start, "gruppi": gruppi,
+           "impronta_addestrabili_iniziale": adapter_start, "gruppi": gruppi, "gruppi_effettivi": effettivi,
            "sha256_flusso_completo": dati.sha256_bytes("\n".join(s for b in batches for s in b).encode())}
     if end == total:
         out["consumati"] = dati.verifica_consumati(consumed, scenes, cfg["epoche"])
@@ -730,28 +807,51 @@ def valutatore(model, processor, cfg: dict, run: Path, dati_f1: Path, insiemi: P
 
 # ---------------------------------------------------------------- modello reale (GPU)
 
-def modello_reale(cfg: dict, device, adapter: Path | None = None, controlla_blocco: bool = True):
-    """Modello della config (encoder, precisione, norm del proiettore e, nel formato F1/3, blocco di SigLIP2) con
-    l'adapter dato. controlla_blocco=False solo per i pesi iniziali comuni ai rami (--parti-da), verificati da
-    verifica_inizializzazione; checkpoint di ripresa e di `predici` devono avere il blocco della config."""
-    import pilota1_minibatch as mb  # snapshot e revisioni del job 31878
-    from limite_vl.modeling import LimiteVLForConditionalGeneration, VLConfig
-    from limite_vl.processing import LimiteVLProcessor
+def vl_config(cfg: dict, decoder_path: str, vision_path: str):
+    """VLConfig della config del trainer: precisione dell'encoder, norm del proiettore e, nei formati F1/3 e F1/4,
+    blocco di SigLIP2 e rami ausiliari."""
+    from limite_vl.modeling import VLConfig
 
-    snap = mb.snapshots()[cfg["encoder"]]
-    config = VLConfig(decoder_path=str(mb.VIOLETTO), vision_path=str(snap), vision_precision=cfg["vision_precision"],
-                      projector_input_norm=cfg["projector_input_norm"],
-                      vision_feature_block=cfg.get("vision_feature_block"))
-    torch.manual_seed(cfg["seme"])
-    model = LimiteVLForConditionalGeneration.from_pretrained(config, dtype=torch.bfloat16, device=str(device),
-                                                             adapter_dir=str(adapter) if adapter else None,
-                                                             check_block=controlla_blocco)
+    return VLConfig(decoder_path=decoder_path, vision_path=vision_path, vision_precision=cfg["vision_precision"],
+                    projector_input_norm=cfg["projector_input_norm"], vision_feature_block=cfg.get("vision_feature_block"),
+                    vision_aux=cfg.get("rami_ausiliari") or None)
+
+
+def controlla_modello(cfg: dict, model) -> None:
+    """Ordine delle patch, blocchi dell'encoder (formati con il blocco) e del decoder (formato con i rami)."""
+    import pilota1_minibatch as mb
+
     if model.patch_order != mb.EXPECTED_ORDER[cfg["encoder"]]:
         raise RuntimeError(f"ordine delle patch {model.patch_order} per {cfg['encoder']}")
     if "vision_feature_block" in cfg and model.vision_blocks != BLOCCHI_ENCODER[cfg["encoder"]]:
         raise RuntimeError(f"{cfg['encoder']}: {model.vision_blocks} blocchi, attesi {BLOCCHI_ENCODER[cfg['encoder']]}")
+    if "rami_ausiliari" in cfg and model.decoder_layers != BLOCCHI_DECODER:
+        raise RuntimeError(f"decoder con {model.decoder_layers} blocchi, attesi {BLOCCHI_DECODER}")
+
+
+def modello_reale(cfg: dict, device, adapter: Path | None = None, controlla_blocco: bool = True):
+    """Modello della config (encoder, precisione, norm del proiettore e, nei formati F1/3 e F1/4, blocco di SigLIP2 e
+    rami ausiliari) con l'adapter dato. controlla_blocco=False solo per i pesi iniziali comuni ai rami (--parti-da),
+    verificati da verifica_inizializzazione; checkpoint di ripresa e di `predici` devono avere il blocco della config.
+    I rami ausiliari dell'adapter devono essere sempre quelli della config (load_adapter)."""
+    import pilota1_minibatch as mb  # snapshot e revisioni del job 31878
+    from limite_vl.modeling import LimiteVLForConditionalGeneration
+    from limite_vl.processing import LimiteVLProcessor
+
+    snap = mb.snapshots()[cfg["encoder"]]
+    config = vl_config(cfg, str(mb.VIOLETTO), str(snap))
+    torch.manual_seed(cfg["seme"])
+    model = LimiteVLForConditionalGeneration.from_pretrained(config, dtype=torch.bfloat16, device=str(device),
+                                                             adapter_dir=str(adapter) if adapter else None,
+                                                             check_block=controlla_blocco)
+    controlla_modello(cfg, model)
     processor = LimiteVLProcessor.from_pretrained(str(mb.VIOLETTO), patch_order=model.patch_order)
-    info = {"snapshot_encoder": str(snap), "violetto": str(mb.VIOLETTO), "ordine_patch": model.patch_order,
+    return model, processor, info_modello(model, snap, mb.VIOLETTO)
+
+
+def info_modello(model, snap, violetto) -> dict:
+    """Precisioni, proiettore, blocco dell'encoder e rami ausiliari del modello costruito."""
+    info = {"snapshot_encoder": str(snap), "violetto": str(violetto), "ordine_patch": model.patch_order,
             "precisione": {"decoder": str(next(model.language_model.parameters()).dtype),
                            "encoder_pesi": str(next(model.vision.parameters()).dtype),
                            "encoder_calcolo": model.config.vision_precision,
@@ -767,7 +867,15 @@ def modello_reale(cfg: dict, device, adapter: Path | None = None, controlla_bloc
                                                     model.vision_blocks - 1 if model.feature_block() is None
                                                     else model.feature_block())},
             "tf32_globale": {"matmul": torch.backends.cuda.matmul.allow_tf32, "cudnn": torch.backends.cudnn.allow_tf32}}
-    return model, processor, info
+    if getattr(model, "aux", ()):
+        info["rami_ausiliari"] = [{"blocco_vit": b, "inserimento": d,
+                                   "parametri": sum(p.numel() for p in model.aux_projectors[str(b)].parameters()),
+                                   "ingresso": model.aux_projectors[str(b)].fc1.in_features,
+                                   "nascosto": model.aux_projectors[str(b)].fc1.out_features,
+                                   "uscita": model.aux_projectors[str(b)].fc2.out_features} for b, d in model.aux]
+        info["blocchi_decoder"] = model.decoder_layers
+    info["parametri_adapter"] = sum(v.numel() for v in model.adapter_state_dict().values())
+    return info
 
 
 def pesi(cfg: dict) -> list[dict]:
@@ -795,14 +903,19 @@ def impronta_file_adapter(path: Path) -> str:
                                for k, v in load_file(str(path)).items()})
 
 
-def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int | None = None) -> dict:
-    """Pesi iniziali di limite-vl-f1/2 e /3: sha256 di vl_adapter.safetensors uguale a inizializzazione.adapter_sha256,
-    vl_config.json con norm del proiettore, precisione dell'encoder e larghezza nascosta (default: quella di VLConfig,
-    2560) compatibili con la config, e blocco dell'encoder nullo (pesi comuni ai rami) o uguale a quello della config."""
-    from limite_vl.modeling import ADAPTER_CONFIG, ADAPTER_WEIGHTS, VLConfig
+def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int | None = None,
+                              aux_hidden: int | None = None) -> dict:
+    """Pesi iniziali di limite-vl-f1/2, /3 e /4: sha256 di vl_adapter.safetensors uguale a
+    inizializzazione.adapter_sha256, vl_config.json con norm del proiettore, precisione dell'encoder e larghezza nascosta
+    (default: quella di VLConfig, 2560) compatibili con la config, blocco dell'encoder nullo (pesi comuni ai rami) o
+    uguale a quello della config, rami ausiliari uguali a quelli della config (assenti = nessuno) con la larghezza
+    nascosta di VLConfig (1280)."""
+    from limite_vl.modeling import ADAPTER_CONFIG, ADAPTER_WEIGHTS, VLConfig, aux_json, aux_spec
 
     if projector_hidden is None:
         projector_hidden = VLConfig.projector_hidden
+    if aux_hidden is None:
+        aux_hidden = VLConfig.aux_hidden
 
     path = cartella / ADAPTER_WEIGHTS
     digest = provenance.sha256_file(path)
@@ -816,6 +929,11 @@ def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int |
     blocco = vl.get("vision_feature_block")
     if blocco is not None and blocco != cfg.get("vision_feature_block"):
         raise ValueError(f"{cartella / ADAPTER_CONFIG}: blocco {blocco!r}, config {cfg.get('vision_feature_block')!r}")
+    rami, rami_cfg = aux_spec(vl.get("vision_aux")), aux_spec(cfg.get("rami_ausiliari"))
+    if rami != rami_cfg:
+        raise ValueError(f"{cartella / ADAPTER_CONFIG}: rami ausiliari {aux_json(rami)}, config {aux_json(rami_cfg)}")
+    if rami and vl.get("aux_hidden") != aux_hidden:
+        raise ValueError(f"{cartella / ADAPTER_CONFIG}: aux_hidden {vl.get('aux_hidden')!r} invece di {aux_hidden}")
     return {"cartella": str(cartella), "adapter_sha256": digest, "origine": cfg["inizializzazione"]["origine"],
             "vl_config": vl, "blocco_iniziale": blocco, "impronta_tensori": impronta_file_adapter(path)}
 

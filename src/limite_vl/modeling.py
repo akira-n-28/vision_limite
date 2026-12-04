@@ -25,6 +25,19 @@ storico, last_hidden_state dopo la post_layernorm. Con un indice k minore, duran
 vision.encoder.layers contiene solo i blocchi 0..k: l'encoder di Transformers 5.6.2 li esegue in ordine e applica la
 stessa post_layernorm congelata una volta, quindi il proiettore riceve post_layernorm(hidden_states[k + 1]) e i blocchi
 successivi non si eseguono. Fuori dalla chiamata l'encoder resta intero, con gli stessi pesi in tutti i rami.
+
+Rami ausiliari (VLConfig.vision_aux, scheda §18): ogni ramo legge l'uscita di un blocco k di SigLIP2 (hidden_states[k + 1],
+senza post_layernorm), catturata con un forward hook nella stessa passata che alimenta il principale (blocchi 0..k
+eseguiti una volta per gruppo), la normalizza per patch (LayerNorm senza parametri), la raggruppa 2x2 come il principale
+e la proietta con un MLP proprio 4C -> aux_hidden -> 1280 (GELU), con la seconda matrice e il bias d'uscita a zero. La
+somma è diretta e tocca solo le posizioni <|image_pad|>:
+- inserimento "ingresso" (fusione): l'uscita si somma, in float32, a quella del principale prima dell'hook degli
+  embedding, quindi entra nella rms_norm iniziale, cioè nel tap x(0) del MUDD;
+- inserimento j (reiniezione, come DeepStack): l'uscita si somma, in float32 con un solo arrotondamento, all'uscita del
+  blocco j del decoder, con un forward hook su quel blocco. L'hook degli embedding arma il residuo con le posizioni
+  delle immagini quando consuma le feature (il prefill); l'hook del blocco lo consuma una volta, quindi i passi di
+  decodifica con la cache non ricevono nulla. Un residuo non consumato alla fine del forward è un errore.
+Con le uscite a zero ogni somma aggiunge +0 e il modello dà gli stessi logit del solo principale.
 """
 from __future__ import annotations
 
@@ -50,6 +63,8 @@ ADAPTER_CONFIG = "vl_config.json"
 PATCH_ORDER = {"siglip2": "rows", "siglip2_vision_model": "rows", "kanana2_vision_encoder": "blocks"}
 PROJECTOR_NORMS = ("none", "layernorm")
 PROJECTOR_NORM_EPS = 1e-6
+AUX_INPUT = "ingresso"  # inserimento di un ramo ausiliario sommato all'ingresso (fusione)
+AUX_KEYS = ("blocco_vit", "inserimento")
 
 
 def vision_model_type(path: str) -> str:
@@ -89,6 +104,52 @@ class VLConfig:
     # una volta. None: l'ultimo blocco (last_hidden_state), il comportamento storico; l'indice dell'ultimo blocco dà lo
     # stesso percorso. Solo SigLIP2. Si salva in vl_config.json; load_adapter rifiuta un adapter di un altro blocco.
     vision_feature_block: int | None = None
+    # Rami ausiliari (scheda §18): [{"blocco_vit": k, "inserimento": "ingresso" | j}, ...], blocchi di SigLIP2 da zero
+    # (k non oltre il blocco del principale) e blocchi del decoder da zero; None o [] = nessun ramo. Solo SigLIP2. Si
+    # salvano in vl_config.json nella forma normale (aux_json) e load_adapter rifiuta rami diversi.
+    vision_aux: list | None = None
+    aux_hidden: int = 1280  # larghezza nascosta dell'MLP di ogni ramo ausiliario
+
+
+def aux_spec(spec, vision_blocks: int | None = None, feature_block: int | None = None,
+             decoder_layers: int | None = None) -> tuple[tuple[int, str | int], ...]:
+    """Forma normale dei rami ausiliari: tupla di (blocco_vit, inserimento) in ordine di blocco, () senza rami.
+    Errore (ValueError) per voci che non sono dizionari con le sole chiavi AUX_KEYS, blocchi non interi o ripetuti,
+    inserimenti diversi da AUX_INPUT e da un intero, due rami nello stesso blocco del decoder. Con vision_blocks: blocco
+    entro 0..blocco del principale (feature_block in forma normale, None = ultimo); con decoder_layers: inserimento
+    entro 0..decoder_layers - 1."""
+    if spec is None:
+        return ()
+    if not isinstance(spec, (list, tuple)):
+        raise ValueError(f"vision_aux={spec!r}: serve un elenco")
+    out = []
+    for item in spec:
+        if not isinstance(item, dict) or set(item) != set(AUX_KEYS):
+            raise ValueError(f"ramo ausiliario {item!r}: servono le chiavi {AUX_KEYS}")
+        block, dest = item["blocco_vit"], item["inserimento"]
+        if isinstance(block, bool) or not isinstance(block, int):
+            raise ValueError(f"ramo ausiliario {item!r}: blocco_vit non intero")
+        if dest != AUX_INPUT and (isinstance(dest, bool) or not isinstance(dest, int)):
+            raise ValueError(f"ramo ausiliario {item!r}: inserimento {AUX_INPUT!r} o un blocco del decoder")
+        out.append((block, dest))
+    blocks = [b for b, _ in out]
+    dests = [d for _, d in out if d != AUX_INPUT]
+    if len(set(blocks)) != len(blocks):
+        raise ValueError(f"rami ausiliari con blocchi ripetuti: {blocks}")
+    if len(set(dests)) != len(dests):
+        raise ValueError(f"due rami ausiliari dopo lo stesso blocco del decoder: {dests}")
+    if vision_blocks is not None:
+        top = vision_blocks - 1 if feature_block is None else feature_block
+        if any(not 0 <= b <= top for b in blocks):
+            raise ValueError(f"rami ausiliari {blocks}: blocchi ammessi 0..{top} (il principale legge il blocco {top})")
+    if decoder_layers is not None and any(not 0 <= d < decoder_layers for d in dests):
+        raise ValueError(f"rami ausiliari dopo i blocchi {dests}: il decoder ha {decoder_layers} blocchi")
+    return tuple(sorted(out, key=lambda x: x[0]))
+
+
+def aux_json(aux: tuple[tuple[int, str | int], ...]) -> list[dict] | None:
+    """Forma di vl_config.json e delle config del trainer: None senza rami."""
+    return [{"blocco_vit": b, "inserimento": d} for b, d in aux] or None
 
 
 def vision_blocks(vision: nn.Module) -> int | None:
@@ -200,6 +261,16 @@ class PixelShuffleProjector(nn.Module):
         return self.fc2(F.gelu(self.fc1(x)))
 
 
+def aux_projector(vision_dim: int, text_dim: int, hidden: int, order: str) -> PixelShuffleProjector:
+    """Ramo ausiliario: LayerNorm per patch senza parametri, 2x2 come il principale, MLP 4C -> hidden -> text_dim con
+    GELU; prima matrice e primo bias con l'inizializzazione di nn.Linear, seconda matrice e bias d'uscita a zero."""
+    projector = PixelShuffleProjector(vision_dim, text_dim, hidden, order=order, input_norm="layernorm")
+    with torch.no_grad():
+        projector.fc2.weight.zero_()
+        projector.fc2.bias.zero_()
+    return projector
+
+
 class LimiteVLForConditionalGeneration(nn.Module):
     def __init__(self, config: VLConfig, language_model: nn.Module, vision: nn.Module):
         super().__init__()
@@ -230,10 +301,30 @@ class LimiteVLForConditionalGeneration(nn.Module):
             self.vision_token_embeds = nn.Parameter(rows)
         else:
             self.register_parameter("vision_token_embeds", None)
+        # rami ausiliari, costruiti dopo il principale: senza rami il generatore casuale avanza come prima
+        layers = getattr(getattr(language_model, "model", None), "layers", None)
+        self.decoder_layers = len(layers) if isinstance(layers, nn.ModuleList) else None
+        self.aux = aux_spec(config.vision_aux, self.vision_blocks, self.feature_block(), self.decoder_layers)
+        if self.aux and self.vision_blocks is None:
+            raise ValueError("rami ausiliari solo con SigLIP2 (vision.encoder.layers)")
+        if any(d != AUX_INPUT for _, d in self.aux) and self.decoder_layers is None:
+            raise ValueError("reiniezione con un decoder senza model.layers")
+        if self.aux:
+            self.aux_projectors = nn.ModuleDict({
+                str(b): aux_projector(int(vision.config.hidden_size), int(language_model.config.hidden_size),
+                                      config.aux_hidden, self.patch_order) for b, _ in self.aux})
+        else:
+            self.aux_projectors = None
         self._image_features: Tensor | None = None
+        self._aux_residuals: dict[int, Tensor] | None = None  # residui della reiniezione, per blocco del decoder
+        self._armed: dict[int, tuple[tuple[Tensor, Tensor], Tensor]] = {}  # armati dall'hook degli embedding
+        self.reinjection_log: list[tuple[int, int]] = []  # (blocco del decoder, token) di ogni somma applicata
         self._hooks = [embed.register_forward_hook(self._embed_hook)]
         if config.image_value_embeds == "zero":
             self._hooks.append(language_model.model.value_embeds.register_forward_hook(self._value_embed_hook))
+        for _, dest in self.aux:
+            if dest != AUX_INPUT:
+                self._hooks.append(layers[dest].register_forward_hook(self._reinjection_hook(dest)))
 
     # ---- caricamento e salvataggio ----
     @classmethod
@@ -263,47 +354,85 @@ class LimiteVLForConditionalGeneration(nn.Module):
         state = {f"projector.{k}": v for k, v in self.projector.state_dict().items()}
         if self.vision_token_embeds is not None:
             state["vision_token_embeds"] = self.vision_token_embeds.detach()
+        if self.aux_projectors is not None:
+            state.update({f"aux_projectors.{k}": v for k, v in self.aux_projectors.state_dict().items()})
         return state
 
+    def adapter_parameter_names(self) -> set[str]:
+        """Nomi (named_parameters) dei tensori dell'adapter, gli addestrabili di F1: proiettore, delimitatori, rami."""
+        names = {f"projector.{n}" for n, _ in self.projector.named_parameters()}
+        if self.vision_token_embeds is not None:
+            names.add("vision_token_embeds")
+        if self.aux_projectors is not None:
+            names |= {f"aux_projectors.{n}" for n, _ in self.aux_projectors.named_parameters()}
+        return names
+
     def save_adapter(self, directory: str) -> None:
-        """Proiettore e righe dei token visivi (F1); il decoder addestrato si salva a parte."""
+        """Proiettore, righe dei token visivi e rami ausiliari (F1); il decoder addestrato si salva a parte."""
         from safetensors.torch import save_file
 
         out = Path(directory)
         out.mkdir(parents=True, exist_ok=True)
         save_file({k: v.contiguous().cpu() for k, v in self.adapter_state_dict().items()}, str(out / ADAPTER_WEIGHTS))
-        (out / ADAPTER_CONFIG).write_text(json.dumps(asdict(self.config), indent=1) + "\n")
+        cfg = asdict(self.config)
+        cfg["vision_aux"] = aux_json(self.aux)
+        (out / ADAPTER_CONFIG).write_text(json.dumps(cfg, indent=1) + "\n")
 
     def load_adapter(self, directory: str, check_block: bool = True) -> None:
-        """Proiettore e righe dei token visivi da vl_adapter.safetensors. check_block: il vision_feature_block di
-        vl_config.json (assente, null o l'ultimo indice = ultimo blocco) deve essere quello del modello, così valutazione
-        e generazione rileggono un checkpoint col livello con cui è stato addestrato. False solo per pesi iniziali
-        comuni a più rami, verificati a parte (sha256 e vl_config)."""
+        """Proiettore, righe dei token visivi e rami ausiliari da vl_adapter.safetensors, con tutti e soli i tensori
+        dell'adapter del modello. check_block: il vision_feature_block di vl_config.json (assente, null o l'ultimo
+        indice = ultimo blocco) deve essere quello del modello, così valutazione e generazione rileggono un checkpoint
+        col livello con cui è stato addestrato. False solo per pesi iniziali comuni a più rami, verificati a parte
+        (sha256 e vl_config). I rami ausiliari di vl_config.json (assenti = nessuno) devono essere sempre quelli del
+        modello, blocchi e inserimenti. Tutti i controlli precedono il caricamento dei pesi."""
         from safetensors.torch import load_file
 
+        path = Path(directory) / ADAPTER_CONFIG
+        saved_cfg = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         if check_block:
-            path = Path(directory) / ADAPTER_CONFIG
-            saved = json.loads(path.read_text(encoding="utf-8")).get("vision_feature_block") if path.is_file() else None
+            saved = saved_cfg.get("vision_feature_block")
             if saved is not None and (isinstance(saved, bool) or not isinstance(saved, int)):
                 raise ValueError(f"{path}: vision_feature_block={saved!r}")
             if self.normal_block(saved) != self.feature_block():
                 raise ValueError(f"{directory}: adapter del blocco {saved!r} (None = ultimo), modello col blocco "
                                  f"{self.config.vision_feature_block!r}")
+        saved_aux = aux_spec(saved_cfg.get("vision_aux"))
+        if saved_aux != self.aux:
+            raise ValueError(f"{directory}: rami ausiliari {aux_json(saved_aux)}, modello con {aux_json(self.aux)}")
+        if self.aux and saved_cfg.get("aux_hidden", VLConfig.aux_hidden) != self.config.aux_hidden:
+            raise ValueError(f"{path}: aux_hidden={saved_cfg.get('aux_hidden')!r}, modello {self.config.aux_hidden}")
         state = load_file(str(Path(directory) / ADAPTER_WEIGHTS))
+        expected = set(self.adapter_state_dict())
+        if set(state) != expected:
+            raise ValueError(f"{directory}: tensori in più {sorted(set(state) - expected)[:5]}, mancanti "
+                             f"{sorted(expected - set(state))[:5]}")
         self.projector.load_state_dict({k[len("projector."):]: v for k, v in state.items() if k.startswith("projector.")})
+        if self.aux_projectors is not None:
+            self.aux_projectors.load_state_dict({k[len("aux_projectors."):]: v for k, v in state.items()
+                                                 if k.startswith("aux_projectors.")})
         if self.vision_token_embeds is not None:
             with torch.no_grad():
                 self.vision_token_embeds.copy_(state["vision_token_embeds"])
 
     def set_trainable(self, phase: str) -> None:
-        """f1: proiettore e righe dei token visivi; f2: anche tutto il decoder. Encoder sempre congelato."""
+        """f1: proiettore, righe dei token visivi e rami ausiliari; f2: anche tutto il decoder. Encoder sempre
+        congelato."""
         if phase not in ("f1", "f2"):
             raise ValueError(f"fase {phase!r}")
         self.vision.requires_grad_(False)
         self.language_model.requires_grad_(phase == "f2")
         self.projector.requires_grad_(True)
+        if self.aux_projectors is not None:
+            self.aux_projectors.requires_grad_(True)
         if self.vision_token_embeds is not None:
             self.vision_token_embeds.requires_grad_(True)
+
+    def remove_hooks(self) -> None:
+        """Toglie gli hook del modello da embedding, value embedding e blocchi del decoder: serve quando più modelli
+        condividono encoder e decoder (collaudo), uno alla volta."""
+        for hook in self._hooks:
+            hook.remove()
+        self._hooks = []
 
     # ---- hook sugli embedding ----
     def _embed_hook(self, module: nn.Module, args: tuple, output: Tensor) -> Tensor:
@@ -313,17 +442,44 @@ class LimiteVLForConditionalGeneration(nn.Module):
             output = torch.where((input_ids == VISION_START_ID).unsqueeze(-1), rows[0], output)
             output = torch.where((input_ids == VISION_END_ID).unsqueeze(-1), rows[1], output)
         features, self._image_features = self._image_features, None
+        residuals, self._aux_residuals = self._aux_residuals, None
         if features is not None:
-            output = output.masked_scatter((input_ids == IMAGE_PAD_ID).unsqueeze(-1), features.to(output.dtype))
+            mask = input_ids == IMAGE_PAD_ID
+            output = output.masked_scatter(mask.unsqueeze(-1), features.to(output.dtype))
+            if residuals:
+                # stesse posizioni e stesso ordine (riga per riga) di masked_scatter
+                where = mask.nonzero(as_tuple=True)
+                self._armed = {layer: (where, r) for layer, r in residuals.items()}
         return output
 
     def _value_embed_hook(self, module: nn.Module, args: tuple, output: Tensor) -> Tensor:
         return output.masked_fill((args[0] == IMAGE_PAD_ID).unsqueeze(-1), 0)
 
+    def _reinjection_hook(self, layer: int):
+        """Forward hook del blocco `layer` del decoder: somma il residuo armato all'uscita del blocco nelle posizioni
+        <|image_pad|>, in float32 con un solo arrotondamento al dtype del decoder, e lo consuma."""
+        def hook(module: nn.Module, args: tuple, output):
+            armed = self._armed.pop(layer, None)
+            if armed is None:
+                return None
+            (rows, cols), residual = armed
+            hidden = output[0]
+            summed = (hidden[rows, cols].float() + residual.float()).to(hidden.dtype)
+            self.reinjection_log.append((layer, int(rows.numel())))
+            return (hidden.index_put((rows, cols), summed), *output[1:])
+        return hook
+
+    def _check_consumed(self) -> None:
+        if self._armed:
+            pending = sorted(self._armed)
+            self._armed = {}
+            raise RuntimeError(f"residui dei rami ausiliari non sommati dopo i blocchi {pending}")
+
     # ---- forward ----
     def encode_images(self, pixel_values: Tensor, pixel_attention_mask: Tensor, spatial_shapes: Tensor,
                       max_group_patches: int | None = 32768) -> Tensor:
-        """Patch (uint8 o già normalizzate) -> embedding per i token <|image_pad|>, (token totali, 1280).
+        """Patch (uint8 o già normalizzate) -> embedding per i token <|image_pad|>, (token totali, 1280): il principale
+        più i rami ausiliari sommati all'ingresso (encode_visual).
 
         Le immagini passano nell'encoder a gruppi di lunghezza simile (ordinate per numero di patch, al più
         max_group_patches patch per gruppo contando il padding), invece che tutte allineate alla più lunga
@@ -332,6 +488,13 @@ class LimiteVLForConditionalGeneration(nn.Module):
         quindi il risultato non cambia; None = un solo gruppo. Le patch arrivano nell'ordine dell'encoder
         (self.patch_order) e ogni embedding corrisponde a un blocco 2x2, riga per riga sulla griglia dei blocchi.
         """
+        return self.encode_visual(pixel_values, pixel_attention_mask, spatial_shapes, max_group_patches)[0]
+
+    def encode_visual(self, pixel_values: Tensor, pixel_attention_mask: Tensor, spatial_shapes: Tensor,
+                      max_group_patches: int | None = 32768) -> tuple[Tensor, dict[int, Tensor]]:
+        """(embedding dei token <|image_pad|>, {blocco del decoder: residuo}) da una passata dell'encoder per gruppo.
+        Il primo è il principale più i rami con inserimento "ingresso", sommati in float32 in ordine di blocco; i
+        residui sono le uscite dei rami da reiniettare, con le stesse righe (token totali, 1280)."""
         dtype = next(self.vision.parameters()).dtype
         frozen = not any(p.requires_grad for p in self.vision.parameters())
         lengths = pixel_attention_mask.sum(dim=1).tolist()
@@ -343,7 +506,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
                 current = []
             current.append(i)
         groups.append(current)
-        pieces: list[Tensor | None] = [None] * len(lengths)
+        pieces: dict[str, list[Tensor | None]] = {"principale": [None] * len(lengths)}
+        pieces.update({str(b): [None] * len(lengths) for b, _ in self.aux})
         # anche le convoluzioni: Kanana-2 proietta le patch con una Conv3d, che con cudnn.allow_tf32 (vero per default)
         # resterebbe in TF32 pure con vision_precision="fp32"
         tf32 = (torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32)
@@ -352,10 +516,20 @@ class LimiteVLForConditionalGeneration(nn.Module):
             self._encode_groups(groups, lengths, pieces, pixel_values, pixel_attention_mask, spatial_shapes, dtype, frozen)
         finally:
             torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = tf32
-        return torch.cat(pieces)
+        features = torch.cat(pieces["principale"])
+        residuals = {}
+        for block, dest in self.aux:
+            out = torch.cat(pieces[str(block)])
+            if dest == AUX_INPUT:
+                features = features + out
+            else:
+                residuals[dest] = out
+        return features, residuals
 
     def _encode_groups(self, groups, lengths, pieces, pixel_values, pixel_attention_mask, spatial_shapes,
                        dtype, frozen) -> None:
+        """Una passata dell'encoder per gruppo; le uscite dei blocchi dei rami ausiliari si catturano con un forward
+        hook sui blocchi (gli stessi moduli di encoder.layers), una per gruppo."""
         for group in groups:
             index = torch.tensor(group, device=pixel_values.device)
             longest = int(max(lengths[i] for i in group))
@@ -363,19 +537,39 @@ class LimiteVLForConditionalGeneration(nn.Module):
             if pixel_values.dtype == torch.uint8:
                 pixels = (pixels / 255.0 - PIXEL_MEAN) / PIXEL_STD
             shapes = spatial_shapes[index]
-            with torch.no_grad() if frozen else nullcontext():
-                if self.patch_order == "blocks":  # Kanana-2: formato del suo processore, griglie (1, righe, colonne)
-                    thw = torch.cat([torch.ones_like(shapes[:, :1]), shapes], dim=1)
-                    features = self.vision(pixel_values=kanana_patches(pixels, self.vision.config.temporal_patch_size)
-                                           .to(dtype), grid_thw=thw).last_hidden_state
-                else:
-                    with self._vision_up_to_block():
-                        features = self.vision(pixel_values=pixels.to(dtype),
-                                               pixel_attention_mask=pixel_attention_mask[index, :longest],
-                                               spatial_shapes=shapes).last_hidden_state
+            captured: dict[int, Tensor] = {}
+            hooks = [self.vision.encoder.layers[b].register_forward_hook(self._capture_hook(b, captured))
+                     for b, _ in self.aux]
+            try:
+                with torch.no_grad() if frozen else nullcontext():
+                    if self.patch_order == "blocks":  # Kanana-2: formato del suo processore, griglie (1, righe, colonne)
+                        thw = torch.cat([torch.ones_like(shapes[:, :1]), shapes], dim=1)
+                        features = self.vision(pixel_values=kanana_patches(pixels, self.vision.config.temporal_patch_size)
+                                               .to(dtype), grid_thw=thw).last_hidden_state
+                    else:
+                        with self._vision_up_to_block():
+                            features = self.vision(pixel_values=pixels.to(dtype),
+                                                   pixel_attention_mask=pixel_attention_mask[index, :longest],
+                                                   spatial_shapes=shapes).last_hidden_state
+            finally:
+                for hook in hooks:
+                    hook.remove()
+            if sorted(captured) != sorted(b for b, _ in self.aux):
+                raise RuntimeError(f"blocchi catturati {sorted(captured)}, attesi {[b for b, _ in self.aux]}")
             tokens = [(r // self.projector.merge) * (c // self.projector.merge) for r, c in shapes.tolist()]
-            for i, piece in zip(group, self.projector(features, shapes).split(tokens)):
-                pieces[i] = piece
+            outputs = {"principale": self.projector(features, shapes)}
+            outputs.update({str(b): self.aux_projectors[str(b)](captured[b], shapes) for b, _ in self.aux})
+            for name, out in outputs.items():
+                for i, piece in zip(group, out.split(tokens)):
+                    pieces[name][i] = piece
+
+    @staticmethod
+    def _capture_hook(block: int, captured: dict):
+        def hook(module: nn.Module, args: tuple, output) -> None:
+            if block in captured:
+                raise RuntimeError(f"blocco {block} dell'encoder eseguito due volte nella stessa passata")
+            captured[block] = output[0] if isinstance(output, tuple) else output
+        return hook
 
     @contextmanager
     def _vision_up_to_block(self):
@@ -398,10 +592,12 @@ class LimiteVLForConditionalGeneration(nn.Module):
             if n_pad:
                 raise ValueError(f"{n_pad} token <|image_pad|> senza immagini")
             return
-        features = self.encode_images(pixel_values, pixel_attention_mask, spatial_shapes)
-        if features.shape[0] != n_pad:
+        features, residuals = self.encode_visual(pixel_values, pixel_attention_mask, spatial_shapes)
+        if features.shape[0] != n_pad or any(r.shape[0] != n_pad for r in residuals.values()):
             raise ValueError(f"{n_pad} token <|image_pad|> per {features.shape[0]} feature delle immagini")
         self._image_features = features
+        self._aux_residuals = residuals or None
+        self._armed = {}
 
     def forward(self, input_ids: Tensor, pixel_values: Tensor | None = None,
                 pixel_attention_mask: Tensor | None = None, spatial_shapes: Tensor | None = None,
@@ -417,8 +613,9 @@ class LimiteVLForConditionalGeneration(nn.Module):
             out = self.language_model.model(input_ids=input_ids, attention_mask=attention_mask,
                                             position_ids=position_ids, past_key_values=past_key_values,
                                             use_cache=use_cache, return_dict=True)
+            self._check_consumed()
         finally:
-            self._image_features = None
+            self._clear_staged()
         hidden = out.last_hidden_state
         loss = chunked_ce(self.language_model, hidden, labels) if labels is not None else None
         return VLOutput(loss=loss, hidden_states=hidden, past_key_values=out.past_key_values)
@@ -429,9 +626,16 @@ class LimiteVLForConditionalGeneration(nn.Module):
     @torch.no_grad()
     def generate(self, input_ids: Tensor, pixel_values: Tensor | None = None,
                  pixel_attention_mask: Tensor | None = None, spatial_shapes: Tensor | None = None, **kwargs):
-        """generate() di Limite; le feature delle immagini entrano al prefill."""
+        """generate() di Limite; le feature delle immagini e i residui dei rami ausiliari entrano al prefill."""
         self._stage_images(input_ids, pixel_values, pixel_attention_mask, spatial_shapes)
         try:
-            return self.language_model.generate(input_ids=input_ids, **kwargs)
+            out = self.language_model.generate(input_ids=input_ids, **kwargs)
+            self._check_consumed()
+            return out
         finally:
-            self._image_features = None
+            self._clear_staged()
+
+    def _clear_staged(self) -> None:
+        self._image_features = None
+        self._aux_residuals = None
+        self._armed = {}
