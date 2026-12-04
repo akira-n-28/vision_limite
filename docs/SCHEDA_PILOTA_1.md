@@ -2263,7 +2263,7 @@ configurazioni sul mix `data/f1/mm-1` e chiude due verifiche sui dati. I sei tra
   sommano a 186: stessa immagine e stessa domanda, immagine presente solo con altre domande, immagine assente. Il
   riservato del pilota resta chiuso.
 
-### 18.5 Esito della prima serie (job 32106-32111; `rapporti/f1-architetture-32110/` sul Mac)
+### 18.5 Esito della prima serie (job 32106-32111; `rapporti/f1-architetture-32110-32113/` sul Mac)
 
 - **Preparazione.** Il 32106 si è fermato su un solo controllo: `uniform_` in float32 arriva al limite ±1/√4608
   arrotondato, che supera di poco quello in doppia precisione. Corretto il controllo (`860124b`), il 32108 è conforme:
@@ -2312,8 +2312,8 @@ configurazioni sul mix `data/f1/mm-1` e chiude due verifiche sui dati. I sei tra
     verso 86 voci (distanza 2: 39; 4: 234).
     - Per split: training 160 immagini e 258 corrispondenze; `mm-sviluppo` 4 e 8; `mm-sviluppo-stile-nuovo` 2 e 7.
     - Per famiglia: formule 163 e 269, grafici 3 e 4, pagine 0.
-    - Per benchmark (corrispondenze): DynaMath 144, MUIRBench 60, MathVision 20, MathVista 20, MMStar 6, ChartQA 5,
-      DocVQA 4.
+    - Per benchmark (corrispondenze): DynaMath 144, MUIRBench 60, MathVision 20, MathVista 20, We-Math 9, MMStar 6,
+      ChartQA 5, UniMER-Test 5, DocVQA 4.
   - **Geometria del training:** 33.197 immagini, 96 con corrispondenze, 366 corrispondenze verso 107 voci (distanza
     0: 21; 2: 119; 4: 226), quasi tutte verso DynaMath (279).
   - **Supplemento 32090:** nessuna corrispondenza su 124 immagini.
