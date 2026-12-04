@@ -2223,8 +2223,10 @@ configurazioni sul mix `data/f1/mm-1` e chiude due verifiche sui dati. I sei tra
     grezza del blocco uguale).
   - Si registra ciò che MUDD riceve ai siti 24 (`x0`, `x12`, `x24`) e 47 (`x0`, `x23`, `x47`).
 - **Solo testo:** logit uguali a Violetto senza hook.
-- **Cache:** generazione con la cache contro forward completo con residui non nulli: |Δ logit| ≤ 0,5 e token greedy
-  uguali salvo quasi-pareggi; reiniezione una volta nel prefill.
+- **Cache:** generazione con la cache contro forward completo con residui non nulli (seconde matrici N(0, 0,1²)):
+  |Δ logit| ≤ 1,0 sui logit dopo il softcap (in bf16 l'ulp vale 0,125 sopra 16), token greedy uguali salvo
+  quasi-pareggi, reiniezione una volta nel prefill. Si registrano anche la stessa misura senza residui e l'effetto dei
+  residui sugli stessi passi.
 - **Collaudo GPU:** 12 passi reali per variante, coi lotti e l'ordine del run.
   - Gradiente e aggiornamento delle due matrici di ogni ramo: al primo passo gradiente nullo sulla prima, non nullo
     sulla seconda; dal secondo passo il gradiente arriva alla prima.

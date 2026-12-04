@@ -489,6 +489,18 @@ def test_trainer_tre_passi(tmp: Path):
 
 # ---------------------------------------------------------------- funzioni del collaudo
 
+def test_pesi_ausiliari():
+    w = FA.pesi_ausiliario(16, 4608, 1280, 1280)
+    b = 1 / math.sqrt(4608)
+    b32 = float(torch.tensor(b, dtype=torch.float32))
+    m = float(w["fc1.weight"].abs().max())
+    check("rami: prima matrice entro il limite float32 (il ramo 16 lo tocca: oltre il limite in doppia precisione)",
+          m <= b32 and m > b, (m, b, b32))
+    again = FA.pesi_ausiliario(16, 4608, 1280, 1280)
+    check("rami: stessi tensori dal seme, seconda matrice e bias a zero", all(torch.equal(w[k], again[k]) for k in w)
+          and not w["fc2.weight"].any() and not w["fc2.bias"].any() and w["fc1.weight"].dtype == torch.float32)
+
+
 def test_funzioni_collaudo(tmp: Path):
     passi = [{"secondi": s, "secondi_dati": 0.1, "memoria_picco_byte": 2 ** 30 * m, "token_totali": 100, "token_immagine": 40}
              for s, m in ((5.0, 3), (1.2, 2), (1.0, 2), (1.1, 2), (0.9, 2))]
@@ -786,6 +798,7 @@ def test_verifiche_job(tmp: Path):
     h_dev = MV.hash_immagine(data_dev)[0]
     voci = pannello_finto([("mathvista", "m:1", h ^ 0b11), ("dynamath", "d:2", h ^ 0b1), ("mathvista", "m:3", h ^ 0b1111),
                            ("dynamath", "d:4", h ^ 0b111), ("ocrbench", "o:5", h_dev ^ 0b1)])
+    voci.append({**voci[1], "pos": 1, "phash": f"{~h & (2 ** 64 - 1):016x}"})  # seconda immagine di d:2, lontana
     pannello = tmp / "pannello"
     pannello.mkdir()
     (pannello / "index.json").write_text(json.dumps({"convenzione_immagini": "rgb-su-bianco/1", "items": voci}))
@@ -799,7 +812,10 @@ def test_verifiche_job(tmp: Path):
         MV.RIGHE_MANIFEST, MV.PNG_DISTINTI_MANIFEST, MV.RIGHE_CAMPIONE = 1, 1, 6
         MV.F11 = {**MV.F11, "scena": nostra["scena"], "voce": "dynamath/d:2", "distanza": 1}
 
+        chieste = []
+
         def risolvi(items):  # immagini dei benchmark finte, una per voce
+            chieste.extend(items)
             return [png(48, 48, 300 + i) for i, _ in enumerate(items)], []
 
         out = tmp / "verifiche"
@@ -824,6 +840,9 @@ def test_verifiche_job(tmp: Path):
               and all(set(v) >= {"voce", "distanza", "motivo"} for v in visti))
         tsv = (out / "phash" / "corrispondenze.tsv").read_text().splitlines()
         check("verifiche finte: corrispondenze.tsv con tutte le righe", len(tsv) == 1 + 5)
+        d2 = sorted(it["pos"] for it in chieste if (it["benchmark"], it["item"]) == ("dynamath", "d:2"))
+        check("verifiche finte: chieste tutte le posizioni di un elemento con più immagini (d:2, sempre fra i casi)",
+              d2 == [0, 1], d2)
     finally:
         MV.RIGHE_MANIFEST, MV.PNG_DISTINTI_MANIFEST, MV.RIGHE_CAMPIONE, MV.F11 = salvati
 
@@ -837,6 +856,7 @@ if __name__ == "__main__":
     test_passo_zero_e_mudd()
     test_testo_cache_e_residui()
     test_verifiche_funzioni()
+    test_pesi_ausiliari()
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         for name, fn in (("ricarica", test_ricarica), ("trainer", test_trainer_tre_passi),

@@ -102,7 +102,8 @@ SIGMA_PERTURBAZIONE = 0.02
 SIGMA_CACHE = 0.1  # residui ben diversi da zero nel controllo della cache
 SEME_PERTURBAZIONE = 7
 TOLLERANZA_PASSO_ZERO = 0.0  # uguaglianza bit per bit
-TOLLERANZA_CACHE = 0.5  # |Δ logit| massima (logit dopo il softcap, 0..23) fra cache e forward completo, in bf16
+TOLLERANZA_CACHE = 1.0  # |Δ logit| massima (logit dopo il softcap, 0..23; in bf16 l'ulp vale 0,125 sopra 16) fra cache e
+# forward completo; si registra anche la stessa misura senza residui (termine di confronto numerico)
 NUOVI_TOKEN_CACHE = 8
 RIPETIZIONI_LATENZA, RISCALDAMENTO_LATENZA = 5, 2
 NUOVI_TOKEN_DECODIFICA = 16
@@ -236,6 +237,7 @@ def cmd_inizializza(args) -> int:
     files = {x: load_file(str(args.out / x / ADAPTER_WEIGHTS)) for x in VARIANTI}
     again = {b: pesi_ausiliario(b, ingresso, AUSILIARIO_NASCOSTO, uscita) for b in aux}
     bound = 1.0 / math.sqrt(ingresso)
+    bound32 = float(torch.tensor(bound, dtype=torch.float32))  # uniform_ in float32 arriva al limite arrotondato
     for x in VARIANTI:
         for f in (args.out / x / ADAPTER_WEIGHTS, args.out / x / ADAPTER_CONFIG):
             os.chmod(f, 0o444)
@@ -254,7 +256,7 @@ def cmd_inizializza(args) -> int:
             not files[x][f"aux_projectors.{b}.fc2.{k}"].any() for x in VARIANTI for b, _ in VARIANTI[x][1]
             for k in ("weight", "bias")),
         "prima_matrice_e_bias_entro_il_limite_e_non_nulli": all(
-            float(aux[b][k].abs().max()) <= bound and bool(aux[b][k].any()) for b in aux for k in ("fc1.weight", "fc1.bias")),
+            float(aux[b][k].abs().max()) <= bound32 and bool(aux[b][k].any()) for b in aux for k in ("fc1.weight", "fc1.bias")),
         "rami_riproducibili_dal_seme": all(torch.equal(aux[b][k], again[b][k]) for b in aux for k in aux[b]),
         "rami_diversi_fra_blocchi": not torch.equal(aux[8]["fc1.weight"], aux[16]["fc1.weight"])
                                    and not torch.equal(aux[16]["fc1.weight"], aux[24]["fc1.weight"]),
@@ -273,7 +275,9 @@ def cmd_inizializza(args) -> int:
                             "adapter_sha256": sha[x], "vl_config_sha256": sha_vl[x], "vl_config": vl[x],
                             "impronta_tensori": verifiche[x]["impronta_tensori"],
                             "parametri": sum(v.numel() for v in voluti[x].values())} for x in VARIANTI},
-           "rami": {str(b): {"seme": seme_ausiliario(b), "limite": bound, "ingresso": ingresso,
+           "rami": {str(b): {"seme": seme_ausiliario(b), "limite": bound, "limite_float32": bound32,
+                             "massimo_fc1_weight": float(aux[b]["fc1.weight"].abs().max()),
+                             "massimo_fc1_bias": float(aux[b]["fc1.bias"].abs().max()), "ingresso": ingresso,
                              "nascosto": AUSILIARIO_NASCOSTO, "uscita": uscita,
                              "regola": "fc1.weight poi fc1.bias, uniform_(-1/√ingresso, 1/√ingresso) dal generatore CPU "
                                        "col seme; fc2.weight e fc2.bias a zero",
@@ -1063,8 +1067,11 @@ def cmd_collaudo(args, device=None) -> int:
             cache = {}
             reinj = sorted(d for _, d in model.aux if d != AUX_INPUT)
             for nome, ex in (("due_immagini", prompt_due), ("plotqa_lungo", prompt_lungo)):
+                senza_residui = parita_cache(model, ex, device)
                 with perturbato(model, rami, sigma=SIGMA_CACHE):
                     p = parita_cache(model, ex, device)
+                p["senza_residui"] = {k: senza_residui[k] for k in ("diff_max", "diff_media", "token_diversi",
+                                                                    "token_diversi_quasi_pareggi")}
                 n_img = p["token_immagine_prompt"]
                 p["reiniezioni_una_volta_nel_prefill"] = all(
                     sorted(r[0] for r in p[k]) == reinj and all(r[1] == n_img for r in p[k])

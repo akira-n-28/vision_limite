@@ -149,6 +149,11 @@ class Pannello:
         return [(self.hash_idx[k], d) for k, d in self.hidx.query(ph)]
 
 
+def voce_elemento(it: dict) -> tuple:
+    """Elemento del benchmark di una voce (benchmark, file, elemento): le sue posizioni sono le immagini dell'elemento."""
+    return it["benchmark"], it.get("file"), it["item"]
+
+
 def corrispondenze(immagini: list[dict], pannello: Pannello) -> list[dict]:
     """immagini: {sha256, phash, ...campi descrittivi}; una riga per (immagine, voce) entro il raggio, con il rango nella
     lista di HashIndex.query (0 = primo) per riprodurre il taglio del 32093."""
@@ -481,15 +486,19 @@ def esegui(args, risolvi=None) -> int:
 
     # ---- da guardare: fogli con l'immagine del mix e quella del benchmark
     da_guardare = scegli_da_guardare(righe_mm + righe_geo + righe_sup, sempre=[(F11["scena"], F11["voce"])])
-    voci = sorted({r["indice_voce"] for r in da_guardare})
+    # tutte le posizioni di ogni elemento richiesto: resolve_file controlla che un elemento con più immagini le abbia
+    # tutte fra le voci chieste (MuirBench, MV-MATH); nei fogli entra solo la posizione della corrispondenza
+    elementi = {voce_elemento(pannello.items[r["indice_voce"]]) for r in da_guardare}
+    voci = sorted(j for j, it in enumerate(pannello.items) if it.get("pos") is not None and voce_elemento(it) in elementi)
     if risolvi is None:
         import panel_index as PI
 
         def risolvi(items):
             return PI.resolve_entries(items, convenzione)
     byte_voci, errori = risolvi([pannello.items[j] for j in voci])
-    controlli["immagini_dei_benchmark_ritrovate_e_verificate"] = not errori and all(b is not None for b in byte_voci)
     by_voce = dict(zip(voci, byte_voci))
+    controlli["immagini_dei_benchmark_ritrovate_e_verificate"] = not errori and all(
+        by_voce.get(r["indice_voce"]) is not None for r in da_guardare)
     dev_by_sha = {s: d for s, (_, d) in dev.items()}
     sup_by_sha = {sha256(d): d for d in sup.values()}
     train_needed = {f"{r['scena']}.png" for r in da_guardare if r["split"] == "addestramento"}
@@ -515,7 +524,9 @@ def esegui(args, risolvi=None) -> int:
         fogli.append(path.name)
     for i, v in enumerate(visti):
         v["foglio"] = fogli[i // COPPIE_PER_FOGLIO]
-    res["phash"]["da_guardare"] = {"casi": len(visti), "fogli": fogli, "voci_ritrovate": len(voci), "errori": errori[:20],
+    res["phash"]["da_guardare"] = {"casi": len(visti), "fogli": fogli, "elementi": len(elementi),
+                                   "voci_chieste": len(voci), "voci_dei_casi": len({r["indice_voce"] for r in da_guardare}),
+                                   "errori": errori[:20],
                                    "regola": f"distanza minima (o le prime {VICINI_DA_GUARDARE}), poi una per strato "
                                              f"split × benchmark × famiglia (al più {STRATI_DA_GUARDARE}, seme "
                                              f"{SEME_STRATI}), più F11", "pixel_identici": sum(v["pixel_identici"] for v in visti)}

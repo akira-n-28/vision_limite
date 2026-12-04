@@ -1461,3 +1461,7 @@ time	job_id	job_name	status	note
 2026-12-03T23:08:24+01:00	32095	lvl-f1mm-ripr	failed	fermato dal prologo prima dei confronti: SEED e CONFIG_PATH non impostati nel launcher (annotato a mano)
 2026-12-03T23:08:26+01:00	32096	lvl-f1mm-ripr	submitted	mix F1 multimodale, riproducibilità 32091 contro 32093 (commit 5372b40)
 2026-12-03T23:08:29+01:00	32096	lvl-f1mm-ripr	ok	mix F1 multimodale, riproducibilità: assegnazione, selezione, ordine e PNG di training del 32091 uguali al 32093 -> /home/lebone/vision_limite/outputs/f1-mm-1/riproducibilita-32096.tsv
+2026-12-04T02:25:34+01:00	32106	lvl-f1a-prep	submitted	F1 sei architetture, preparazione CPU: test e pesi iniziali A-F (commit b0a7110)
+2026-12-04T02:25:34+01:00	32107	lvl-f1mm-verif	submitted	mix F1 multimodale, verifiche CPU: pHash senza tagli e campione storico (commit b0a7110)
+2026-12-04T02:31:52+01:00	32107	lvl-f1mm-verif	failed	mix F1 multimodale, verifiche non conformi -> /home/lebone/vision_limite/outputs/f1-mm-1/verifiche-32107/verifiche.json
+2026-12-04T02:43:22+01:00	32106	lvl-f1a-prep	failed	F1 sei architetture, preparazione: pesi iniziali non conformi -> /home/lebone/vision_limite/outputs/f1-architetture-1/iniziale
