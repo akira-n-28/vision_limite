@@ -12,9 +12,9 @@
 #SBATCH --partition=mat
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=16
+#SBATCH --cpus-per-task=12
 #SBATCH --mem=64G
-#SBATCH --time=06:00:00
+#SBATCH --time=08:00:00
 #SBATCH --output=/home/lebone/vision_limite/outputs/logs/%x-%j.out
 #SBATCH --error=/home/lebone/vision_limite/outputs/logs/%x-%j.err
 
