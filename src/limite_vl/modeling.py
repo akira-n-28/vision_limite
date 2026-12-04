@@ -29,8 +29,9 @@ successivi non si eseguono. Fuori dalla chiamata l'encoder resta intero, con gli
 Rami ausiliari (VLConfig.vision_aux, scheda §18): ogni ramo legge l'uscita di un blocco k di SigLIP2 (hidden_states[k + 1],
 senza post_layernorm), catturata con un forward hook nella stessa passata che alimenta il principale (blocchi 0..k
 eseguiti una volta per gruppo), la normalizza per patch (LayerNorm senza parametri), la raggruppa 2x2 come il principale
-e la proietta con un MLP proprio 4C -> aux_hidden -> 1280 (GELU), con la seconda matrice e il bias d'uscita a zero. La
-somma è diretta e tocca solo le posizioni <|image_pad|>:
+e la proietta con un MLP proprio 4C -> aux_hidden -> 1280 (GELU), con la seconda matrice e il bias d'uscita a zero. Con
+projector_input_norm "layernorm-affine" (ricetta del 2026-12-04, scheda §19) la LayerNorm di ogni ramo, come quella del
+principale, ha γ e β propri. La somma è diretta e tocca solo le posizioni <|image_pad|>:
 - inserimento "ingresso" (fusione): l'uscita si somma, in float32, a quella del principale prima dell'hook degli
   embedding, quindi entra nella rms_norm iniziale, cioè nel tap x(0) del MUDD;
 - inserimento j (reiniezione, come DeepStack): l'uscita si somma, in float32 con un solo arrotondamento, all'uscita del
@@ -61,7 +62,8 @@ ADAPTER_WEIGHTS = "vl_adapter.safetensors"
 ADAPTER_CONFIG = "vl_config.json"
 # Ordine delle patch in ingresso e in uscita per model_type: del config.json dello snapshot e del config dell'encoder.
 PATCH_ORDER = {"siglip2": "rows", "siglip2_vision_model": "rows", "kanana2_vision_encoder": "blocks"}
-PROJECTOR_NORMS = ("none", "layernorm")
+PROJECTOR_NORMS = ("none", "layernorm", "layernorm-affine")
+AUX_NORMS = ("layernorm", "layernorm-affine")  # i rami ausiliari normalizzano sempre le patch
 PROJECTOR_NORM_EPS = 1e-6
 AUX_INPUT = "ingresso"  # inserimento di un ramo ausiliario sommato all'ingresso (fusione)
 AUX_KEYS = ("blocco_vit", "inserimento")
@@ -99,6 +101,10 @@ class VLConfig:
     # Norm delle feature di ogni patch prima del 2x2. "none": la baseline storica. "layernorm": LayerNorm sui canali di
     # ogni patch, senza parametri appresi (media 0, varianza 1, eps PROJECTOR_NORM_EPS), scelta sperimentale comune ai
     # tre encoder del pilota 1 (scheda §8): Kanana-2 restituisce feature senza norm finale, SigLIP2 dopo post_layernorm.
+    # "layernorm-affine" (scheda §19): la stessa norm seguita da y·γ + β, con γ e β appresi per canale (1 e 0
+    # all'inizio), propri del proiettore principale e di ciascun ramo ausiliario; con γ = 1 e β = 0 l'uscita coincide
+    # bit per bit con "layernorm". I rami ausiliari usano "layernorm-affine" se la usa il principale, altrimenti la
+    # LayerNorm senza parametri (aux_input_norm).
     projector_input_norm: str = "none"
     # Blocco di SigLIP2, indice da zero, la cui uscita entra nel proiettore dopo la post_layernorm congelata, applicata
     # una volta. None: l'ultimo blocco (last_hidden_state), il comportamento storico; l'indice dell'ultimo blocco dà lo
@@ -145,6 +151,12 @@ def aux_spec(spec, vision_blocks: int | None = None, feature_block: int | None =
     if decoder_layers is not None and any(not 0 <= d < decoder_layers for d in dests):
         raise ValueError(f"rami ausiliari dopo i blocchi {dests}: il decoder ha {decoder_layers} blocchi")
     return tuple(sorted(out, key=lambda x: x[0]))
+
+
+def aux_input_norm(projector_input_norm: str) -> str:
+    """Norm per patch dei rami ausiliari: "layernorm-affine" (γ e β propri del ramo) se il principale la usa,
+    altrimenti la LayerNorm senza parametri dei collaudi precedenti (job 32110)."""
+    return "layernorm-affine" if projector_input_norm == "layernorm-affine" else "layernorm"
 
 
 def aux_json(aux: tuple[tuple[int, str | int], ...]) -> list[dict] | None:
@@ -211,6 +223,22 @@ def load_kanana_vision(path: str, dtype: torch.dtype, attn_implementation: str =
     return model.to(dtype).eval()
 
 
+class PatchAffine(nn.Module):
+    """γ (weight) e β (bias) per canale della LayerNorm appresa del proiettore, 1 e 0 all'inizio. Si applicano
+    all'uscita di F.layer_norm senza parametri come y·γ + β, invece di passarli al kernel della norm: con i valori
+    iniziali y·1 + 0 = y esattamente, quindi il proiettore dà le stesse uscite bit per bit della norm senza parametri
+    (equivalenza al passo zero con i collaudi precedenti, scheda §19). Il calcolo segue la promozione dei tipi (feature
+    bf16 e parametri float32 danno float32)."""
+
+    def __init__(self, dim: int):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(dim))
+        self.bias = nn.Parameter(torch.zeros(dim))
+
+    def forward(self, y: Tensor) -> Tensor:
+        return y * self.weight + self.bias
+
+
 class PixelShuffleProjector(nn.Module):
     """Pixel shuffle 2x2 (C -> 4C) per immagine, poi MLP 4C -> hidden -> 1280 con GELU: 4608 in ingresso per SigLIP2
     so400m, 3072 per Kanana-2 medium, 2048 per tiny.
@@ -221,7 +249,8 @@ class PixelShuffleProjector(nn.Module):
     giuste tutte le forme dei tensori.
 
     `input_norm` (VLConfig.projector_input_norm): "layernorm" normalizza i canali di ogni patch (media 0, varianza 1)
-    prima del 2x2, senza parametri appresi e nella precisione delle feature; "none" lascia le feature come escono
+    prima del 2x2, senza parametri appresi e nella precisione delle feature; "layernorm-affine" aggiunge γ e β appresi
+    (PatchAffine, norm.weight e norm.bias, uno per canale dell'encoder); "none" lascia le feature come escono
     dall'encoder. La norm è per patch, quindi non dipende dall'ordine delle patch né dal padding."""
 
     def __init__(self, vision_dim: int, text_dim: int, hidden: int, merge: int = MERGE, order: str = "rows",
@@ -234,14 +263,17 @@ class PixelShuffleProjector(nn.Module):
         self.merge = merge
         self.order = order
         self.input_norm = input_norm
+        # γ e β prima delle matrici: non consumano il generatore casuale, quindi fc1 e fc2 restano quelli di prima
+        self.norm = PatchAffine(vision_dim) if input_norm == "layernorm-affine" else None
         self.fc1 = nn.Linear(vision_dim * merge * merge, hidden)
         self.fc2 = nn.Linear(hidden, text_dim)
 
     def normalize(self, x: Tensor) -> Tensor:
         """Feature (..., C) di patch, con la norm d'ingresso scelta."""
-        if self.input_norm == "layernorm":
-            return F.layer_norm(x, (x.shape[-1],), eps=PROJECTOR_NORM_EPS)
-        return x
+        if self.input_norm == "none":
+            return x
+        y = F.layer_norm(x, (x.shape[-1],), eps=PROJECTOR_NORM_EPS)
+        return y if self.norm is None else self.norm(y)
 
     def shuffle(self, features: Tensor, spatial_shapes: Tensor) -> Tensor:
         """(N, P, C) con padding -> (token totali, C·m·m): token riga per riga sulla griglia dei blocchi, immagini in
@@ -261,10 +293,14 @@ class PixelShuffleProjector(nn.Module):
         return self.fc2(F.gelu(self.fc1(x)))
 
 
-def aux_projector(vision_dim: int, text_dim: int, hidden: int, order: str) -> PixelShuffleProjector:
-    """Ramo ausiliario: LayerNorm per patch senza parametri, 2x2 come il principale, MLP 4C -> hidden -> text_dim con
-    GELU; prima matrice e primo bias con l'inizializzazione di nn.Linear, seconda matrice e bias d'uscita a zero."""
-    projector = PixelShuffleProjector(vision_dim, text_dim, hidden, order=order, input_norm="layernorm")
+def aux_projector(vision_dim: int, text_dim: int, hidden: int, order: str,
+                  input_norm: str = "layernorm") -> PixelShuffleProjector:
+    """Ramo ausiliario: LayerNorm per patch (senza parametri, o con γ = 1 e β = 0 propri del ramo se input_norm è
+    "layernorm-affine"), 2x2 come il principale, MLP 4C -> hidden -> text_dim con GELU; prima matrice e primo bias con
+    l'inizializzazione di nn.Linear, seconda matrice e bias d'uscita a zero."""
+    if input_norm not in AUX_NORMS:
+        raise ValueError(f"norm dei rami ausiliari {input_norm!r}, ammesse {AUX_NORMS}")
+    projector = PixelShuffleProjector(vision_dim, text_dim, hidden, order=order, input_norm=input_norm)
     with torch.no_grad():
         projector.fc2.weight.zero_()
         projector.fc2.bias.zero_()
@@ -312,7 +348,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
         if self.aux:
             self.aux_projectors = nn.ModuleDict({
                 str(b): aux_projector(int(vision.config.hidden_size), int(language_model.config.hidden_size),
-                                      config.aux_hidden, self.patch_order) for b, _ in self.aux})
+                                      config.aux_hidden, self.patch_order, aux_input_norm(config.projector_input_norm))
+                for b, _ in self.aux})
         else:
             self.aux_projectors = None
         self._image_features: Tensor | None = None
@@ -401,10 +438,19 @@ class LimiteVLForConditionalGeneration(nn.Module):
             raise ValueError(f"{directory}: rami ausiliari {aux_json(saved_aux)}, modello con {aux_json(self.aux)}")
         if self.aux and saved_cfg.get("aux_hidden", VLConfig.aux_hidden) != self.config.aux_hidden:
             raise ValueError(f"{path}: aux_hidden={saved_cfg.get('aux_hidden')!r}, modello {self.config.aux_hidden}")
-        state = load_file(str(Path(directory) / ADAPTER_WEIGHTS))
+        saved_norm = saved_cfg.get("projector_input_norm")
+        if (saved_norm is not None and saved_norm != self.config.projector_input_norm
+                and "layernorm-affine" in (saved_norm, self.config.projector_input_norm)):
+            raise ValueError(f"{directory}: adapter con projector_input_norm={saved_norm!r}, modello con "
+                             f"{self.config.projector_input_norm!r} (γ e β presenti in uno solo dei due)")
+        self.load_adapter_state(load_file(str(Path(directory) / ADAPTER_WEIGHTS)), str(directory))
+
+    def load_adapter_state(self, state: dict[str, Tensor], origin: str = "stato") -> None:
+        """Carica tutti e soli i tensori dell'adapter del modello da un dizionario (ValueError per tensori in più o
+        mancanti, prima di toccare i pesi). load_adapter lo usa dopo i controlli di vl_config.json."""
         expected = set(self.adapter_state_dict())
         if set(state) != expected:
-            raise ValueError(f"{directory}: tensori in più {sorted(set(state) - expected)[:5]}, mancanti "
+            raise ValueError(f"{origin}: tensori in più {sorted(set(state) - expected)[:5]}, mancanti "
                              f"{sorted(expected - set(state))[:5]}")
         self.projector.load_state_dict({k[len("projector."):]: v for k, v in state.items() if k.startswith("projector.")})
         if self.aux_projectors is not None:

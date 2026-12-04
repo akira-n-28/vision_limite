@@ -2262,3 +2262,128 @@ configurazioni sul mix `data/f1/mm-1` e chiude due verifiche sui dati. I sei tra
 - **Campione storico.** I 186 esempi di `f1-addestramento-campione` si incrociano col training nuovo in tre classi che
   sommano a 186: stessa immagine e stessa domanda, immagine presente solo con altre domande, immagine assente. Il
   riservato del pilota resta chiuso.
+
+### 18.5 Esito della prima serie (job 32106-32111; `rapporti/f1-architetture-32110/` sul Mac)
+
+- **Preparazione.** Il 32106 si è fermato su un solo controllo: `uniform_` in float32 arriva al limite ±1/√4608
+  arrotondato, che supera di poco quello in doppia precisione. Corretto il controllo (`860124b`), il 32108 è conforme:
+  pesi iniziali in `outputs/f1-architetture-1/iniziale`, A = D = 32045 (`5a0d619a…`), B = C (`3577f719…`), E = F
+  (`e595a517…`). Config `config/runs/f1-architetture-1-<X>.json` (`7511393`).
+- **Verifiche sui dati.** Il 32107 risolveva in modo incompleto gli elementi dei benchmark con più immagini; il 32109
+  (`860124b`) è conforme. I risultati sono al punto successivo.
+- **Collaudo GPU** (32110, `7511393`, H100 NVL, 431 s): conforme, 136 controlli su 136, sei varianti pronte per la regola
+  di §18.2.
+  - **Passo zero:** B e C uguali bit per bit ad A, E e F a D, in valutazione e in addestramento.
+  - **Fusione:** una perturbazione cambia `x0` nelle sole posizioni immagine (fino a 3,8-4,3; nessuna posizione di testo)
+    e tutti i tap dei siti 24 (`x0`, `x12`, `x24`) e 47 (`x0`, `x23`, `x47`).
+  - **Reiniezione:** `x0` resta uguale anche nei tap; la prima uscita diversa è quella del blocco assegnato (C: 0 e 1;
+    F: 0, 1 e 2), mentre la sua uscita grezza resta uguale. Cambiano `x12`, `x24`, `x23` e `x47`.
+  - **Cache contro forward** con residui non nulli: |Δ logit| ≤ 0,67, nessun token diverso, reiniezione una volta nel
+    prefill. Nelle varianti C e F l'effetto dei residui σ = 0,1 sugli stessi passi (0,45-1,38) non supera di 4 volte la
+    differenza fra i due percorsi: la misura non discrimina un errore della reiniezione, che il registro delle
+    reiniezioni verifica direttamente.
+  - **12 passi:** gradienti attesi (prima matrice ferma al primo passo, poi raggiunta), backbone congelati, checkpoint
+    ricaricati con gli stessi logit, rifiuto dei checkpoint delle altre varianti.
+
+  | | Parametri | Memoria di picco | s/passo (mediana) | Prefill PlotQA lungo | Ore stimate (intervallo) |
+  | --- | --- | --- | --- | --- | --- |
+  | A | 15.079.680 | 39,76 GiB | 1,030 | 0,148 s | 1,56 (1,36-2,67) |
+  | B | 30.158.080 | 40,08 GiB | 0,996 | 0,149 s | 1,53 (1,40-2,63) |
+  | C | 30.158.080 | 40,08 GiB | 1,023 | 0,150 s | 1,56 (1,41-2,64) |
+  | D | 15.079.680 | 39,75 GiB | 1,093 | 0,158 s | 1,64 (1,45-2,75) |
+  | E | 37.697.280 | 40,26 GiB | 1,081 | 0,158 s | 1,63 (1,46-2,72) |
+  | F | 37.697.280 | 40,26 GiB | 1,107 | 0,159 s | 1,66 (1,48-2,77) |
+
+- **Scala nel punto della somma** (32111, CPU, pesi iniziali di A e D, cinque scene del lotto diagnostico). Mediana
+  dell'RMS per posizione immagine in A: embedding, dove si somma la fusione, 0,20; `x0` 1,0; uscita del blocco 0 28,5,
+  del blocco 1 356, del blocco 2 2.854 (blocco 3: 4.278; 11: 93; 23: 29). Rapporti sull'embedding: 142, 1.771 e
+  14.208 ai tre siti della reiniezione; D è quasi uguale.
+  - Sono gli stessi ordini di grandezza del rapporto fra i gradienti dei rami fusi e reiniettati nel 32110: prima
+    matrice al passo 1, 1,2-1,6·10⁻² nei rami fusi contro 4,8·10⁻⁵ e 3,4·10⁻⁶ in C, 5,8·10⁻⁵, 4,1·10⁻⁶ e 4,9·10⁻⁷ in F.
+  - Con la stessa scala d'uscita, un residuo reiniettato ha un effetto relativo da 142 a 14.208 volte più piccolo di uno
+    fuso. NorMuon normalizza la grandezza dell'aggiornamento, salvo dove pesano gli epsilon: 10⁻⁶ in Polar Express,
+    10⁻⁸ in AdamW sui bias. Gli epsilon smorzano i primi aggiornamenti dei rami reiniettati, poco per la prima matrice,
+    di più per il primo bias e per i siti profondi.
+  - **Lettura:** C e F sono pronte per la regola registrata, ma partono con un segnale da 2 a 4 ordini di grandezza più
+    debole. Come trattarlo prima dei run completi resta una decisione di Davide: ricetta registrata, epsilon in scala
+    o una scala del residuo. La ricetta non si cambia senza il suo via libera.
+- **pHash senza tagli** (32109, tutte le voci di `pannello-v3` entro distanza 4).
+  - **Esempi delle famiglie nuove e del campione 32078:** 24.210 immagini, 166 con corrispondenze, 273 corrispondenze
+    verso 86 voci (distanza 2: 39; 4: 234).
+    - Per split: training 160 immagini e 258 corrispondenze; `mm-sviluppo` 4 e 8; `mm-sviluppo-stile-nuovo` 2 e 7.
+    - Per famiglia: formule 163 e 269, grafici 3 e 4, pagine 0.
+    - Per benchmark (corrispondenze): DynaMath 144, MUIRBench 60, MathVision 20, MathVista 20, MMStar 6, ChartQA 5,
+      DocVQA 4.
+  - **Geometria del training:** 33.197 immagini, 96 con corrispondenze, 366 corrispondenze verso 107 voci (distanza
+    0: 21; 2: 119; 4: 226), quasi tutte verso DynaMath (279).
+  - **Supplemento 32090:** nessuna corrispondenza su 124 immagini.
+  - **Rispetto al 32093:** le 200 righe del manifest stanno tutte nel taglio a tre vicini riprodotto (245 corrispondenze
+    su 165 PNG). Senza taglio sono 272 su 165 PNG: 27 oltre il terzo vicino.
+  - **F11** è ritrovata con la voce nota (somiglianza accidentale, job 32081).
+  - **Revisione a vista** (46 casi in 8 fogli, nessun pixel identico, più la sola corrispondenza di geometria del
+    training fuori dalla revisione del 2026-11-11, `pilota1-addestramento-coords-0012-a` contro MV-MATH:359 a distanza
+    4, foglio del 32111): tutti a contenuto diverso.
+    - Figure piccole e centrate contro DynaMath 44.
+    - Formule e grafici contro immagini di benchmark senza relazione col contenuto.
+    - Un piano cartesiano con tre punti contro una rosa dei venti.
+  - **Esito:** nessun possibile duplicato nel training; il mix congelato resta intatto.
+- **Campione storico:** dei 186 esempi di `f1-addestramento-campione`, 106 hanno nel training nuovo la stessa immagine e
+  la stessa domanda, 2 l'immagine solo con altre domande, 78 nessuna immagine; somma 186.
+
+## 19. Ricetta con la LayerNorm per patch appresa (decisione di Davide del 2026-12-04)
+
+Per i training completi delle sei varianti la LayerNorm per patch prima del 2×2 diventa appresa, con γ e β propri del
+proiettore principale (tutte le varianti) e di ciascun ramo ausiliario (B, C, E, F). La serie 1 di §18 (config,
+pesi iniziali del 32108, collaudo 32110 e suoi checkpoint) resta com'è. La LayerNorm dopo il 2×2 è un esperimento
+successivo.
+
+### 19.1 Ricetta e codice
+
+- **Parametri:** γ e β da 1.152 elementi (canali di SigLIP2) per ogni proiettore, γ = 1 e β = 0 all'inizio, in AdamW
+  con weight decay zero. Il gruppo è proprio, con gli stessi lr, betas ed eps, qualunque sia il `weight_decay` della
+  config. NorMuon resta su tutte e sole le matrici, AdamW su bias e delimitatori.
+- **Backbone:** SigLIP2, compresa la `post_layernorm`, e Violetto restano congelati.
+- **Codice:**
+  - `projector_input_norm: "layernorm-affine"` (`limite_vl.modeling.PatchAffine`, `norm.weight` e `norm.bias`); i rami
+    usano la norm del principale (`aux_input_norm`).
+  - γ e β si applicano all'uscita di `F.layer_norm` senza parametri come y·γ + β, quindi coi valori iniziali y·1 + 0 = y
+    esattamente: il modello nuovo deve dare gli stessi logit bit per bit della serie 1.
+  - `load_adapter` rifiuta un adapter dell'altra serie (vl_config e insieme dei tensori); `load_adapter_state` carica
+    da un dizionario.
+- **Configurazioni:** serie `f1-architetture-2` (`config/runs/f1-architetture-2-<X>.json`, formato `limite-vl-f1/4`),
+  uguali alla serie 1 salvo `projector_input_norm` e pesi iniziali.
+- **Pesi iniziali:** i tensori del 32108 copiati uguali, più γ e β (`scripts/f1_architetture.py estendi`).
+- **Parametri addestrabili:** +2.304 per proiettore. A e D 15.081.984, B e C 30.164.992, E e F 37.706.496.
+
+### 19.2 Controlli registrati prima dei job
+
+Tutti i controlli di §18.2 sulle config nuove, più:
+- **Pesi iniziali:** tensori della serie 1 uguali, γ = 1 e β = 0 in float32 da 1.152 elementi; A = D, B = C, E = F byte
+  per byte; vl_config diverso solo nella norm.
+- **Passo zero rispetto alla versione precedente:** stessi ingressi nel modello della serie 1 coi suoi pesi iniziali
+  e nel modello nuovo. Devono essere uguali bit per bit (tolleranza dichiarata 0), in valutazione e in addestramento,
+  logit, embedding, `x0`, uscite dei blocchi del decoder e tap del MUDD.
+- **Compatibilità coi checkpoint del 32110:**
+  - il modello della serie 1 li rilegge col codice nuovo;
+  - estesi con γ = 1 e β = 0, nel modello nuovo danno gli stessi logit (tolleranza 0, rami addestrati non nulli);
+  - le due serie rifiutano i checkpoint dell'altra.
+- **Ottimizzatore:** γ e β in AdamW con weight decay zero nei gruppi effettivi (anche a ogni costruzione nel trainer).
+- **12 passi:**
+  - nel principale, gradiente e aggiornamento effettivo di γ e β a ogni passo;
+  - nei rami, gradiente nullo su γ, β e prima matrice al primo passo e non nullo al secondo, dopo il primo
+    aggiornamento della seconda matrice;
+  - almeno un aggiornamento effettivo di γ e β (il valore float32 cambia) entro i 12 passi, col primo passo registrato;
+  - γ e β addestrati nel checkpoint, ricaricato con gli stessi logit.
+
+  Previsione dal 32110: nel ramo 24 di F l'aggiornamento di `fc1.bias` al passo 1 vale circa 5·10⁻⁹ per elemento. Per
+  γ, che parte da 1, è sotto il mezzo ulp di float32 (6·10⁻⁸): nei rami reiniettati profondi γ può restare fermo nei
+  primi passi anche col gradiente già arrivato.
+- **Pronta per il run completo:** una variante lo è se passa tutti i suoi controlli e quelli comuni.
+
+### 19.3 Job
+
+- `slurm/f1_architetture_ln_prep_cpu.sbatch`: test e regressioni, poi `scripts/f1_architetture.py estendi` →
+  `outputs/f1-architetture-2/iniziale/<X>` e `iniziale.json`.
+- Sul Mac: `scripts/f1_architetture.py configura --serie f1-architetture-2` → `config/runs/f1-architetture-2-<X>.json`.
+- `slurm/f1_architetture_ln_collaudo.sbatch` (GPU, breve): `collaudo --serie f1-architetture-2` coi pesi iniziali e il
+  collaudo 32110 della serie 1 → `outputs/f1-architetture-2/collaudo-<job>/`.

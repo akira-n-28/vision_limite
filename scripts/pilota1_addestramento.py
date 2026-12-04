@@ -65,8 +65,12 @@ ausiliari (VLConfig.vision_aux: [{"blocco_vit": k, "inserimento": "ingresso" | j
 modello li costruisce in training, ripresa e `predici`; i checkpoint li registrano in vl_config.json e load_adapter
 rifiuta rami diversi. Con NorMuon, `ottimizzatore.normuon.tensori` deve elencare tutte e sole le matrici dell'adapter
 (proiettore e rami); bias e delimitatori restano in AdamW. I pesi iniziali hanno gli stessi rami della config.
+Con `projector_input_norm` "layernorm-affine" (scheda §19) il proiettore principale e ogni ramo hanno γ e β propri
+(norm.weight, norm.bias): stanno in AdamW, in un gruppo con weight decay zero (stessi lr, betas ed eps), qualunque sia
+`weight_decay` della config.
 In ogni formato i gruppi effettivi dell'ottimizzatore si controllano dopo la costruzione: ogni tensore addestrabile
-compare in esattamente un gruppo e nessun altro tensore vi compare (gruppi_effettivi).
+compare in esattamente un gruppo, nessun altro tensore vi compare e γ e β stanno in AdamW con weight decay zero
+(gruppi_effettivi).
 
 Ogni job scrive manifest-<job>.json ed esito-<job>.json nella cartella del run. Solo in un job GPU; le funzioni si
 provano su CPU con modelli finti in tests/test_pilota1_addestramento.py e sui dati veri in scripts/pilota1_percorso_cpu.py.
@@ -314,6 +318,14 @@ class ScheduleComposto:
             s.load_state_dict(parts[k])
 
 
+def norm_adapter(names) -> list[str]:
+    """γ e β delle LayerNorm apprese del proiettore e dei rami ausiliari (projector_input_norm "layernorm-affine"),
+    nell'ordine dato: AdamW con weight decay zero."""
+    import re
+
+    return [n for n in names if re.fullmatch(r"(projector|aux_projectors\.\d+)\.norm\.(weight|bias)", n)]
+
+
 def gruppi_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Parameter]]) -> dict[str, str]:
     """nome del tensore -> ottimizzatore ("adamw" o "normuon"). Senza blocco `ottimizzatore` (formati precedenti) tutto
     in AdamW. Ogni tensore addestrabile compare esattamente una volta; i tensori di NorMuon devono essere matrici
@@ -344,8 +356,16 @@ def costruisci_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Para
     fused = torch.device(device).type == "cuda"
     adam_kw = dict(lr=cfg["lr"], betas=tuple(cfg["betas"]), eps=cfg["eps"], weight_decay=cfg["weight_decay"], fused=fused)
     lam = lr_lambda(cfg, total)
+    norms = set(norm_adapter(n for n, _ in trainable))
+
+    def adam_params(names_ok) -> list:
+        """Parametri di AdamW: un gruppo come nei run precedenti, più uno con weight decay zero per γ e β."""
+        rest = [p for n, p in trainable if names_ok(n) and n not in norms]
+        gb = [p for n, p in trainable if names_ok(n) and n in norms]
+        return [{"params": rest}, {"params": gb, "weight_decay": 0.0}] if gb else rest
+
     if all(v == "adamw" for v in groups.values()):
-        opt = torch.optim.AdamW([p for _, p in trainable], **adam_kw)
+        opt = torch.optim.AdamW(adam_params(lambda n: True), **adam_kw)
         gruppi_effettivi(opt, trainable, groups)
         return opt, torch.optim.lr_scheduler.LambdaLR(opt, lam), groups
     from limite_vl.optim.normuon import NorMuon
@@ -354,7 +374,7 @@ def costruisci_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Para
     by_name = dict(trainable)
     muon = NorMuon([by_name[n] for n in nm["tensori"]], lr=nm["lr"], momentum=nm["momentum"], beta2=nm["beta2"],
                    weight_decay=nm["weight_decay"], reduce=nm["reduce"], shape_lr_mult=nm["shape_lr_mult"])
-    adam = torch.optim.AdamW([p for n, p in trainable if groups[n] == "adamw"], **adam_kw)
+    adam = torch.optim.AdamW(adam_params(lambda n: groups[n] == "adamw"), **adam_kw)
     opt = OttimizzatoreComposto({"normuon": muon, "adamw": adam})
     sched = ScheduleComposto({k: torch.optim.lr_scheduler.LambdaLR(o, lam) for k, o in opt.ottimizzatori.items()})
     gruppi_effettivi(opt, trainable, groups)
@@ -363,11 +383,13 @@ def costruisci_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Para
 
 def gruppi_effettivi(opt, trainable: list[tuple[str, torch.nn.Parameter]], groups: dict[str, str] | None = None) -> dict:
     """Dai param_groups effettivi di ogni ottimizzatore: ogni tensore addestrabile compare in esattamente un gruppo,
-    nessun altro tensore compare e (con groups) ciascuno sta nell'ottimizzatore assegnato. RuntimeError altrimenti."""
+    nessun altro tensore compare, (con groups) ciascuno sta nell'ottimizzatore assegnato e γ e β delle norm apprese
+    (norm_adapter) stanno in AdamW con weight decay zero. RuntimeError altrimenti."""
     parts = opt.ottimizzatori if isinstance(opt, OttimizzatoreComposto) else {"adamw": opt}
     by_id = {id(p): n for n, p in trainable}
     seen: dict[int, int] = {}
     per: dict[str, list[str]] = {}
+    wd: dict[str, float] = {}
     foreign = 0
     for key, o in parts.items():
         names = []
@@ -376,6 +398,7 @@ def gruppi_effettivi(opt, trainable: list[tuple[str, torch.nn.Parameter]], group
                 seen[id(p)] = seen.get(id(p), 0) + 1
                 if id(p) in by_id:
                     names.append(by_id[id(p)])
+                    wd[by_id[id(p)]] = float(g.get("weight_decay", 0.0))
                 else:
                     foreign += 1
         per[key] = names
@@ -384,9 +407,16 @@ def gruppi_effettivi(opt, trainable: list[tuple[str, torch.nn.Parameter]], group
            "elementi_per_ottimizzatore": {k: sum(p.numel() for n, p in trainable if n in set(v)) for k, v in per.items()},
            "ripetuti": sorted(by_id[i] for i, c in seen.items() if c > 1 and i in by_id),
            "mancanti": sorted(n for i, n in by_id.items() if i not in seen), "estranei": foreign,
-           "fuori_posto": sorted(n for k, v in per.items() for n in v if groups is not None and groups.get(n) != k)}
+           "fuori_posto": sorted(n for k, v in per.items() for n in v if groups is not None and groups.get(n) != k),
+           "weight_decay_per_tensore": wd}
+    norms = norm_adapter(n for n, _ in trainable)
+    out["norm_apprese"] = {n: {"ottimizzatore": next((k for k, v in per.items() if n in v), None), "weight_decay": wd.get(n)}
+                           for n in norms}
+    out["norm_apprese_in_adamw_senza_weight_decay"] = all(
+        v["ottimizzatore"] == "adamw" and v["weight_decay"] == 0.0 for v in out["norm_apprese"].values())
     out["una_volta"] = (not out["ripetuti"] and not out["mancanti"] and not foreign and not out["fuori_posto"]
-                        and out["occorrenze"] == len(by_id) == len(trainable))
+                        and out["occorrenze"] == len(by_id) == len(trainable)
+                        and out["norm_apprese_in_adamw_senza_weight_decay"])
     if not out["una_volta"]:
         raise RuntimeError(f"gruppi effettivi dell'ottimizzatore non validi: {out}")
     return out
@@ -860,7 +890,9 @@ def info_modello(model, snap, violetto) -> dict:
                            "attenzione_decoder": model.language_model.config._attn_implementation},
             "proiettore": {"ingresso": model.projector.fc1.in_features, "nascosto": model.projector.fc1.out_features,
                            "uscita": model.projector.fc2.out_features,
-                           "parametri": sum(p.numel() for p in model.projector.parameters())},
+                           "parametri": sum(p.numel() for p in model.projector.parameters()),
+                           "norm": model.projector.input_norm,
+                           "norm_apprese": norm_adapter(n for n, _ in model.named_parameters())},
             "blocco_encoder": {"vision_feature_block": model.config.vision_feature_block,
                                "blocchi_encoder": model.vision_blocks,
                                "blocco_effettivo": (None if model.vision_blocks is None else
@@ -870,6 +902,7 @@ def info_modello(model, snap, violetto) -> dict:
     if getattr(model, "aux", ()):
         info["rami_ausiliari"] = [{"blocco_vit": b, "inserimento": d,
                                    "parametri": sum(p.numel() for p in model.aux_projectors[str(b)].parameters()),
+                                   "norm": model.aux_projectors[str(b)].input_norm,
                                    "ingresso": model.aux_projectors[str(b)].fc1.in_features,
                                    "nascosto": model.aux_projectors[str(b)].fc1.out_features,
                                    "uscita": model.aux_projectors[str(b)].fc2.out_features} for b, d in model.aux]
