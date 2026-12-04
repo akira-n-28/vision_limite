@@ -719,6 +719,18 @@ def test_collaudo_finto(tmp: Path):
               and set(pert["mudd"]["24"]) == {"x0", "x12", "x24"} and set(pert["mudd"]["47"]) == {"x0", "x23", "x47"})
         check("collaudo finto: checkpoint dei trainer nelle cartelle dedicate", all(
             (out / "trainer" / x / "checkpoint").is_dir() for x in FA.VARIANTI))
+        code_s = FA.cmd_scala(Namespace(configs=cfgdir, iniziali=ini, dati=data, out=tmp / "scala"), device="cpu")
+        sc = json.loads((tmp / "scala" / "scala.json").read_text())
+        va = sc["varianti"]["A"]
+        check("scala finta: conforme, stati dell'embedding, di x0 e delle uscite 0-3 misurati sulle posizioni immagine",
+              code_s == 0 and sc["esito"] == "conforme" and set(sc["varianti"]) == {"A", "D"}
+              and all(va[k]["immagine"]["posizioni"] == sum(sc["token_immagine_per_riga"])
+                      for k in ("embedding", "x0", "uscita_0", "uscita_1", "uscita_2", "uscita_3"))
+              and va["rapporto_mediane_immagine_su_embedding"]["embedding"] == 1.0,
+              {k: va.get(k) for k in ("embedding", "uscita_0")})
+        rms0 = va["uscita_0"]["immagine"]["mediana"]
+        check("scala finta: RMS positivi e testo senza il padding", rms0 > 0 and va["x0"]["testo"]["posizioni"]
+              == sum(sc["token_per_riga"]) - sum(sc["token_immagine_per_riga"]), va["x0"]["testo"])
     finally:
         trainer.modello_reale = salvati["modello_reale"]
         mb.snapshots = salvati["snapshots"]
@@ -843,6 +855,40 @@ def test_verifiche_job(tmp: Path):
         d2 = sorted(it["pos"] for it in chieste if (it["benchmark"], it["item"]) == ("dynamath", "d:2"))
         check("verifiche finte: chieste tutte le posizioni di un elemento con più immagini (d:2, sempre fra i casi)",
               d2 == [0, 1], d2)
+
+        # fogli extra: la corrispondenza d:2 (pos 0) del PNG di training, con l'immagine del benchmark uguale a quella
+        # del mix (pHash nell'indice ricalcolato da quei byte: distanza 0, pixel identici)
+        voci_x = [dict(v) for v in voci]
+        voci_x[1]["phash"] = f"{h:016x}"
+        pannello_x = tmp / "pannello-extra"
+        pannello_x.mkdir()
+        (pannello_x / "index.json").write_text(json.dumps({"convenzione_immagini": "rgb-su-bianco/1", "items": voci_x}))
+        campi = tsv[0].split("\t")
+        righe_tsv = [dict(zip(campi, x.split("\t"))) for x in tsv[1:]]
+        riga = next(r for r in righe_tsv if r["voce"] == "dynamath/d:2" and r["split"] == "addestramento")
+        riga["distanza"] = "0"
+        extra_tsv = tmp / "corrispondenze-extra.tsv"
+        extra_tsv.write_text("\t".join(campi) + "\n" + "\t".join(riga[c] for c in campi) + "\n")
+
+        def risolvi_x(items):
+            return [pngs[nostra["scena"]] if (it["item"], it["pos"]) == ("d:2", 0) else png(48, 48, 7) for it in items], []
+
+        out_x = tmp / "extra"
+        args_x = Namespace(dati=data, pannello=pannello_x, out=out_x, workers=1, extra_da=extra_tsv,
+                           caso=[[nostra["scena"], "dynamath/d:2", "0"]])
+        code_x = MV.esegui_extra(args_x, risolvi=risolvi_x)
+        rx = json.loads((out_x / "extra.json").read_text())
+        check("verifiche finte, fogli extra: conformi, distanza 0 ricalcolata, pixel identici, foglio scritto",
+              code_x == 0 and rx["esito"] == "conforme" and rx["casi"][0]["distanza_ricalcolata"] == 0
+              and rx["casi"][0]["pixel_identici"] and (out_x / "foglio-extra.png").is_file(),
+              {k: v for k, v in rx["controlli"].items() if not v})
+        try:
+            MV.esegui_extra(Namespace(**{**vars(args_x), "out": tmp / "extra-2", "caso": [["assente", "dynamath/d:2", "0"]]}),
+                            risolvi=risolvi_x)
+            assente = False
+        except ValueError:
+            assente = True
+        check("verifiche finte, fogli extra: un caso assente dalle corrispondenze è un errore", assente)
     finally:
         MV.RIGHE_MANIFEST, MV.PNG_DISTINTI_MANIFEST, MV.RIGHE_CAMPIONE, MV.F11 = salvati
 

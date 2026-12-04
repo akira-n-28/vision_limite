@@ -1231,6 +1231,93 @@ def logit_su_lm(lm, batch: dict):
         return lm._softcapped_logits(out.last_hidden_state).float().cpu()
 
 
+# ---------------------------------------------------------------- scala nel punto della somma (CPU, dopo il 32110)
+
+BLOCCHI_SCALA = (0, 1, 2, 3, 11, 23)  # uscite dei blocchi del decoder misurate (0-2: siti della reiniezione)
+QUANTILI_SCALA = (0.1, 0.5, 0.9)
+
+
+def rms_posizioni(t, mask) -> dict:
+    """RMS lungo l'ultima dimensione per ogni posizione della maschera: media, quantili 10-50-90, minimo e massimo."""
+    import torch
+
+    v = t.float()[mask].pow(2).mean(-1).sqrt()
+    if not v.numel():
+        return {"posizioni": 0}
+    q = torch.quantile(v, torch.tensor(QUANTILI_SCALA))
+    return {"posizioni": int(v.numel()), "media": float(v.mean()), "p10": float(q[0]), "mediana": float(q[1]),
+            "p90": float(q[2]), "min": float(v.min()), "max": float(v.max())}
+
+
+def scala_stati(cat: dict, valide) -> dict:
+    """Dalle catture di un forward: RMS per posizione degli stati in cui un residuo si somma, sulle posizioni immagine
+    e su quelle di testo valide. «embedding» è l'ingresso della RMSNorm iniziale (uscita del proiettore sulle posizioni
+    immagine), dove si somma la fusione; «uscita_j» lo stato dopo il blocco j, dove si somma la reiniezione dopo j. Il
+    rapporto di ciascuno stato con l'embedding dice quanto un residuo dovrebbe essere più ampio dopo il blocco j per
+    cambiare lo stato della stessa frazione che all'ingresso."""
+    img = cat["img_mask"] & valide
+    txt = ~cat["img_mask"] & valide
+    stati = {"embedding": cat["emb"], "x0": cat["dec_in"][0]}
+    stati.update({f"uscita_{j}": cat["dec_post"][j] for j in BLOCCHI_SCALA if j in cat["dec_post"]})
+    out = {k: {"immagine": rms_posizioni(v, img), "testo": rms_posizioni(v, txt)} for k, v in stati.items()}
+    base = out["embedding"]["immagine"]["mediana"]
+    out["rapporto_mediane_immagine_su_embedding"] = {k: v["immagine"]["mediana"] / base for k, v in out.items()
+                                                     if isinstance(v, dict) and "immagine" in v}
+    return out
+
+
+def cmd_scala(args, device=None) -> int:
+    """Ampiezza nel punto della somma (nota di ricerca, «Gradiente e misura»): coi pesi iniziali di A e D, sulle scene
+    del lotto diagnostico del collaudo (una per famiglia e la griglia più rettangolare, dai primi 12 lotti), RMS per
+    posizione dell'embedding (uscita del proiettore principale), di x0 e delle uscite dei blocchi BLOCCHI_SCALA del
+    decoder. Al passo zero i residui sono nulli: si misura la scala degli stati a cui si sommano. Nessun training,
+    nessun ottimizzatore; device CPU nel job."""
+    import torch
+
+    import pilota1_addestramento as trainer
+    from limite_vl import f1_dati
+    from limite_vl import pilota1_dati as dati
+
+    t0 = time.time()
+    device = torch.device("cpu") if device is None else torch.device(device)
+    provenance.refuse_existing(args.out)
+    args.out.mkdir(parents=True)
+    cfgs = {x: trainer.carica_config(args.configs / nome_config(x)) for x in ("A", "D")}
+    scenes, _ = f1_dati.scene_selezione(args.dati / "selezione.jsonl")
+    batches = dati.lotti(dati.ordine(scenes, cfgs["A"]["seme"], cfgs["A"]["epoche"]), cfgs["A"]["esempi_per_passo"])
+    by_name = {s["scena"]: s for s in scenes}
+    primi = [by_name[n] for b in batches[:PASSI_COLLAUDO] for n in b]
+    pngs = dati.carica_png(args.dati / "png/addestramento.tar", primi)
+    sel = scegli_diagnostici(primi, pngs)
+    scelte = [sel["rettangolare"]] + [s for f, s in sorted(sel["famiglie"].items()) if s["scena"] != sel["rettangolare"]["scena"]]
+    res: dict = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT),
+                 "dispositivo": str(device), "scene": [{k: s[k] for k in ("scena", "famiglia")} for s in scelte],
+                 "blocchi": list(BLOCCHI_SCALA), "varianti": {}}
+    model0, processor, info = trainer.modello_reale(cfgs["A"], device, adapter=args.iniziali / "A", controlla_blocco=False)
+    lm, vision = model0.language_model, model0.vision
+    percorsi = (info.get("violetto", "-"), info.get("snapshot_encoder", "-"))
+    model0.remove_hooks()
+    esempi = [dati.esempio(processor, pngs[s["scena"]], s["domanda"], s["risposta"], cfgs["A"]["contratto"]) for s in scelte]
+    batch = lotto_su(trainer.collate(esempi), device)
+    valide = torch.zeros(batch["input_ids"].shape, dtype=torch.bool)  # un esempio per riga, padding in coda
+    for i, e in enumerate(esempi):
+        valide[i, :len(e)] = True
+    res["token_per_riga"] = [len(e) for e in esempi]
+    res["token_immagine_per_riga"] = (batch["input_ids"] == trainer.IMAGE_PAD_ID).sum(1).tolist()
+    for x in ("A", "D"):
+        model = costruisci(cfgs[x], lm, vision, device, adapter=args.iniziali / x, percorsi=percorsi)
+        cat = cattura(model, batch, "eval")
+        model.remove_hooks()
+        res["varianti"][x] = {"principale": VARIANTI[x][0], **scala_stati(cat, valide)}
+        print(x, json.dumps(res["varianti"][x]["rapporto_mediane_immagine_su_embedding"]), flush=True)
+    res["durata_s"] = round(time.time() - t0, 1)
+    res["esito"] = "conforme" if all(v["embedding"]["immagine"].get("posizioni") for v in res["varianti"].values()) \
+        else "non conforme"
+    provenance.write_new_json(args.out / "scala.json", res)
+    print(f"ESITO: {res['esito']} ({res['durata_s']} s) -> {args.out}", flush=True)
+    return 0 if res["esito"] == "conforme" else 1
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1249,13 +1336,20 @@ def main(argv=None) -> int:
     c.add_argument("--insiemi", type=Path, required=True, help="data/pilota-1/insiemi-1")
     c.add_argument("--tempi-livello", type=Path, required=True, help="outputs/f1-livello-1 (run 32047-32049)")
     c.add_argument("--out", type=Path, required=True)
+    sc = sub.add_parser("scala")
+    sc.add_argument("--configs", type=Path, required=True, help="config/runs")
+    sc.add_argument("--iniziali", type=Path, required=True, help=f"outputs/{NOME}/iniziale")
+    sc.add_argument("--dati", type=Path, required=True, help="data/f1/mm-1")
+    sc.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
     if args.cmd == "configura":
         return cmd_configura(args)
     if not os.environ.get("SLURM_JOB_ID"):
-        sys.exit("f1_architetture.py inizializza e collaudo vanno eseguiti in un job SLURM")
+        sys.exit("f1_architetture.py inizializza, collaudo e scala vanno eseguiti in un job SLURM")
     if args.cmd == "inizializza":
         return cmd_inizializza(args)
+    if args.cmd == "scala":
+        return cmd_scala(args)
     import torch
 
     if not torch.cuda.is_available():

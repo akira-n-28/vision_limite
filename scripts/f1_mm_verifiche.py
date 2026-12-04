@@ -354,10 +354,97 @@ def main(argv=None) -> int:
     ap.add_argument("--pannello", type=Path, required=True, help="data/decontam/pannello-v3")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "1")))
+    ap.add_argument("--extra-da", type=Path, help="phash/corrispondenze.tsv di un job di verifica: solo i fogli dei --caso")
+    ap.add_argument("--caso", nargs=3, action="append", metavar=("SCENA", "VOCE", "POSIZIONE"),
+                    help="corrispondenza di training da guardare, presa da --extra-da (ripetibile)")
     args = ap.parse_args(argv)
     if not os.environ.get("SLURM_JOB_ID") and argv is None:
         sys.exit("f1_mm_verifiche.py va eseguito in un job SLURM")
+    if args.extra_da is not None or args.caso:
+        if args.extra_da is None or not args.caso:
+            ap.error("--extra-da e --caso vanno insieme")
+        return esegui_extra(args)
     return esegui(args)
+
+
+def esegui_extra(args, risolvi=None) -> int:
+    """Fogli per corrispondenze di training scelte dopo un job di verifica, prese dal suo corrispondenze.tsv: stessi
+    lettori, stessa resa e nessuna nuova ricerca. Ricalcola pHash e distanza dalle due immagini e il confronto dei pixel.
+    Uscite: foglio-extra.png e extra.json in --out."""
+    import csv
+
+    import panel_decontam as P
+    from limite_vl import decontam as D
+
+    t0 = time.time()
+    provenance.refuse_existing(args.out)
+    args.out.mkdir(parents=True)
+    controlli: dict[str, bool] = {}
+    prima = verifica_mix(args.dati)
+    with open(args.extra_da, encoding="utf-8") as fh:
+        righe = list(csv.DictReader(fh, delimiter="\t"))
+    index, index_sha = P.read_index(args.pannello)
+    convenzione = D.index_convention(index, D.IMAGE_CONVENTION)
+    items = index["items"]
+    per_voce = {(f"{it['benchmark']}/{it['item']}", it.get("pos")): j for j, it in enumerate(items)}
+    casi = []
+    for scena, voce, pos in args.caso:
+        trovate = [r for r in righe if (r["scena"], r["voce"], r["posizione_voce"]) == (scena, voce, pos)]
+        casi.append({"scena": scena, "voce": voce, "posizione_voce": int(pos), "righe": trovate,
+                     "indice_voce": per_voce.get((voce, int(pos)))})
+    controlli["casi_trovati_una_volta_nelle_corrispondenze"] = all(
+        len(c["righe"]) == 1 and c["righe"][0]["split"] == "addestramento" and c["indice_voce"] is not None for c in casi)
+    if not controlli["casi_trovati_una_volta_nelle_corrispondenze"]:
+        raise ValueError(f"casi non trovati una volta fra le corrispondenze di training: {casi}")
+    elementi = {voce_elemento(items[c["indice_voce"]]) for c in casi}
+    voci = sorted(j for j, it in enumerate(items) if it.get("pos") is not None and voce_elemento(it) in elementi)
+    if risolvi is None:
+        import panel_index as PI
+
+        def risolvi(chieste):
+            return PI.resolve_entries(chieste, convenzione)
+    byte_voci, errori = risolvi([items[j] for j in voci])
+    by_voce = dict(zip(voci, byte_voci))
+    train = membri_tar(args.dati / "png/addestramento.tar", {f"{c['scena']}.png" for c in casi})
+    visti, coppie = [], []
+    for n, c in enumerate(casi, 1):
+        r = c["righe"][0]
+        nostra, voce = train.get(f"{c['scena']}.png"), by_voce.get(c["indice_voce"])
+        if nostra is None or voce is None:
+            visti.append({"caso": n, "scena": c["scena"], "voce": c["voce"], "ritrovata": False})
+            continue
+        ph_n, pix_n, size_n = hash_immagine(nostra)
+        ph_v, pix_v, size_v = hash_immagine(voce)
+        visti.append({"caso": n, **{k: r[k] for k in ("gruppo", "split", "famiglia", "origine", "scena", "sha256", "phash",
+                                                      "voce", "posizione_voce")},
+                      "distanza_registrata": int(r["distanza"]), "ritrovata": True,
+                      "sha256_uguale": sha256(nostra) == r["sha256"], "phash_ricalcolato": f"{ph_n:016x}",
+                      "phash_voce": f"{ph_v:016x}", "phash_voce_nell_indice": items[c["indice_voce"]].get("phash"),
+                      "distanza_ricalcolata": bin(ph_n ^ ph_v).count("1"), "pixel_identici": pix_n == pix_v,
+                      "dimensioni_mix": size_n, "dimensioni_voce": size_v})
+        coppie.append((nostra, voce, f"E{n}. {r['split']} · {r['famiglia']} · {r['scena']}  |  {r['voce']}"
+                                     f" (pos {r['posizione_voce']}) · d = {r['distanza']}"))
+    controlli["immagini_ritrovate_e_verificate"] = not errori and all(v["ritrovata"] for v in visti)
+    controlli["sha256_del_mix_uguale_a_quello_registrato"] = all(v.get("sha256_uguale") for v in visti)
+    controlli["phash_ricalcolati_uguali_a_quelli_registrati"] = all(
+        v.get("ritrovata") and int(v["phash_ricalcolato"], 16) == int(v["phash"], 16)
+        and v.get("phash_voce_nell_indice") is not None and int(v["phash_voce"], 16) == int(v["phash_voce_nell_indice"], 16)
+        for v in visti)
+    controlli["distanza_ricalcolata_uguale"] = all(v.get("distanza_ricalcolata") == v.get("distanza_registrata")
+                                                   for v in visti)
+    if coppie:
+        foglio(coppie, args.out / "foglio-extra.png")
+    dopo = verifica_mix(args.dati)
+    controlli["mix_intatto"] = dopo["file"] == prima["file"] and dopo["manifest_sha256"] == prima["manifest_sha256"]
+    res = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT),
+           "corrispondenze": {"path": str(args.extra_da), "sha256": provenance.sha256_file(args.extra_da)},
+           "pannello": {"index_sha256": index_sha, "convenzione": convenzione}, "casi": visti,
+           "errori": errori[:20], "controlli": controlli, "durata_s": round(time.time() - t0, 1)}
+    res["esito"] = "conforme" if all(controlli.values()) else "non conforme"
+    provenance.write_new_json(args.out / "extra.json", res)
+    print(json.dumps({"controlli": controlli, "casi": visti}, ensure_ascii=False, indent=1))
+    print(f"ESITO: {res['esito']} ({res['durata_s']} s) -> {args.out}", flush=True)
+    return 0 if res["esito"] == "conforme" else 1
 
 
 def esegui(args, risolvi=None) -> int:
