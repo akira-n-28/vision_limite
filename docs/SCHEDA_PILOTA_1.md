@@ -16,7 +16,9 @@ impara le lettere (§12.7). Il riservato resta chiuso. Dopo §12:
 - confronto fra livelli di SigLIP2 (§15), vinto dal blocco 24;
 - campione e mix F1 multimodale (§§16-17);
 - sei architetture (§18) con la LayerNorm per patch appresa (§19): collaudi GPU 32110 e 32113 conformi, sei config pronte
-  per i run completi, che partono col via libera di Davide.
+  per i run completi, che partono col via libera di Davide;
+- diagnosi di sola inferenza dei rami al passo 12 (§20): i rami reiniettati di C ed F non arrivano alle predizioni, e
+  Claude propone un collaudo mirato della scala prima dei loro run completi.
 
 Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
@@ -2448,3 +2450,63 @@ Tutti i controlli di §18.2 sulle config nuove, più:
     3. clipping per ramo, non proposto.
 
   Senza decisione restano le config collaudate.
+
+## 20. Diagnosi dei rami ausiliari al passo 12 (incarico di Davide del 2026-12-04)
+
+**Scopo.** Decidere per C ed F fra somma diretta e collaudo di un residuo riscalato (§19.4, decisione aperta). Si misura
+con sola inferenza quanto incidono i rami sui checkpoint del passo 12 del collaudo 32113 (B, C, E, F). Nessun peso
+aggiornato, nessuna implementazione del residuo riscalato, nessun training.
+
+### 20.1 Protocollo
+
+- **Campione:** regola e seme 20261204 nel commit `7b632dd`; ID dal job 32127, registrati nel commit `c965fd0` prima
+  della diagnosi (`config/diagnosi/f1-architetture-2-rami-campione.json`, sha256 `fede23cf…`). 40 esempi di sviluppo:
+  - geometria v4, 2 per famiglia;
+  - grafici, formule e pagine, 4 per stile noto e 4 per stile nuovo;
+  - 4 PlotQA, compresi i due grafici da 40×76 patch;
+  - 4 UniMER.
+  Il riservato resta chiuso.
+- **Condizioni:** tutti i rami accesi, ripetizione, un ramo spento alla volta, tutti spenti. Il ramo si spegne con la
+  sua uscita a zero, cioè con un contributo +0 nel punto della somma, e gli stessi pesi.
+- **Forward:** completo, senza cache, in `eval()`, a batch 1, con la risposta di riferimento come continuazione fissa;
+  logit sulle posizioni che predicono la risposta, dal primo token a `<|endoftext|>`.
+- **Misure sulle posizioni immagine:**
+  - RMS del ramo e dello stato nel punto della somma, e loro rapporto;
+  - elementi cambiati dopo l'arrotondamento al bf16 e RMS scritta;
+  - effetto su logit e loss della risposta.
+- **Codice:** `scripts/f1_architetture_diagnosi.py` (`campione`, `diagnosi`), test `tests/test_f1_architetture_diagnosi.py`
+  (70 controlli), launcher `slurm/f1_architetture_diagnosi_campione.sbatch` e `slurm/f1_architetture_diagnosi.sbatch`.
+- **Dispositivo:** CPU, perché la GPU non era nominata nella richiesta; confronti interni allo stesso dispositivo.
+
+### 20.2 Esito (job 32127 e 32131; `rapporti/f1-diagnosi-rami-32127-32131/` sul Mac)
+
+- **Job:** 32127 (CPU, `7b632dd`) conforme, test 70/70. 32131 (CPU, 12 CPU, 51 min, `8c94348`) conforme, 24 controlli
+  su 24. Ripetizione identica in 160 casi su 160; interruttore attivo solo nel punto della somma; pesi invariati.
+- **Il ramo produce un residuo:** sì, ovunque della stessa ampiezza (RMS mediano 0,0029-0,0031).
+- **Rapporto col suo stato:**
+  - 1,5·10⁻² nei rami fusi;
+  - 1,0·10⁻⁴ dopo il blocco 0;
+  - 8,3·10⁻⁶ dopo il blocco 1;
+  - 1,0·10⁻⁶ dopo il blocco 2 (F 24).
+- **Il decoder lo conserva:**
+  - nei rami fusi cambia l'88-89% degli elementi e la differenza scritta vale il residuo intero;
+  - nei reiniettati cambia il 2,4-2,5% degli elementi dopo il blocco 0, lo 0,20% dopo il blocco 1 e lo 0,024% dopo il
+    blocco 2;
+  - nei reiniettati la differenza scritta sono salti di un ulp bf16 (quota scritta 0,28, 0,08, 0,03).
+- **Il contributo arriva alle predizioni:**
+  - nei rami fusi sì, con un effetto additivo e un verso: spegnendo tutti i rami peggiorano 35 esempi su 40 in B e 38 in
+    E (Δloss mediana +0,49 e +0,62);
+  - nei reiniettati no: max|Δlogit| vale 0,38-0,50 con uno o tutti i rami spenti, KL circa 0,001, Δloss senza verso (C
+    18 peggiorano e 22 migliorano, F 22 e 18; test dei segni p = 0,64);
+  - sugli stessi esempi, |Δloss| di C è il 3,5% di quello di B (mediana) e quello di F il 2,0% di quello di E.
+- **Proposta di Claude:** collaudo mirato della scala in C ed F, con `h + rms(h).detach() · r` (§19.4, opzione 2), prima
+  dei loro run completi; B ed E restano con la somma diretta.
+  - Stima ottimistica, con crescita proporzionale alla lr cumulata: il rapporto dei rami fusi si raggiungerebbe verso il
+    passo 160 dopo il blocco 0, verso il 1.700-1.760 dopo il blocco 1, e mai dopo il blocco 2.
+  - La decisione spetta a Davide.
+- **Limiti:**
+  - un checkpoint per variante al passo 12 (lr fra l'1% e il 12% del picco);
+  - CPU;
+  - teacher forcing;
+  - 40 esempi;
+  - nessun controllo con perturbazioni casuali.

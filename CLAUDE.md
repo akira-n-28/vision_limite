@@ -92,6 +92,13 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
   - **Verifiche sui dati:** nessun duplicato nel training, mix intatto; campione storico 106 + 2 + 78 = 186.
   - **Da decidere con Davide prima di C ed F:** i rami reiniettati partono con un segnale da 2 a 4 ordini di grandezza
     più debole (scala dello stato ai blocchi 0-2), e col clipping globale bias, γ e β scendono sotto l'epsilon di AdamW.
+  - **Diagnosi di sola inferenza al passo 12** (scheda §20; job 32127 e 32131, CPU, conformi;
+    `rapporti/f1-diagnosi-rami-32127-32131/` sul Mac).
+    - I rami producono ovunque lo stesso residuo, RMS circa 0,003.
+    - Nei reiniettati il bf16 del decoder cambia solo il 2,4%, lo 0,2% e lo 0,024% degli elementi (blocchi 0, 1 e 2),
+      e l'effetto sulle predizioni non ha verso (p = 0,64).
+    - Nei fusi cambia l'89% degli elementi e spegnerli peggiora 35/40 esempi in B e 38/40 in E.
+    - Proposta di Claude: collaudo mirato della scala in C ed F (`h + rms(h).detach() · r`); decide Davide.
   - I training completi partono solo col via libera di Davide (rapporto `rapporti/f1-architetture-32110-32113/` sul
     Mac).
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
