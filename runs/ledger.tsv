@@ -1507,3 +1507,5 @@ time	job_id	job_name	status	note
 2026-12-05T12:58:59+01:00	32169	lvl-f1a-run	ok	F1 sei architetture, variante F: 3.605 passi e predizioni ai passi 500, 2.000 e alla fine -> /home/lebone/vision_limite/outputs/f1-architetture-2/run/F
 2026-12-05T13:10:03+01:00	32170	lvl-f1a-latenza	ok	F1 sei architetture, latenza (finale) conforme -> /home/lebone/vision_limite/outputs/f1-architetture-2/latenza-finale-32170/latenza.json
 2026-12-05T13:10:22+01:00	32171	lvl-f1a-punteggio	ok	F1 sei architetture: punteggio valido e regola di scelta applicata -> /home/lebone/vision_limite/outputs/f1-architetture-2/punteggio-32171/TABELLA.md
+2026-12-05T16:04:06+01:00	32191	lvl-f1a3-prep	submitted	F1 norm dei rami dopo il 2x2, preparazione CPU: test e pesi iniziali di C e F dal 32112 -> /home/lebone/vision_limite/outputs/f1-architetture-3/iniziale (commit f45a5e0)
+2026-12-05T16:31:21+01:00	32191	lvl-f1a3-prep	ok	F1 norm dei rami dopo il 2x2, preparazione CPU: test superati, pesi iniziali di C e F conformi -> /home/lebone/vision_limite/outputs/f1-architetture-3/iniziale.json

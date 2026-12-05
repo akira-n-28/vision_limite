@@ -42,9 +42,15 @@ NORMA_RAMI = "post-shuffle"
 NORMA_RAMI_STORICA = "pre-shuffle"
 CONFIG = {"C3": f"config/runs/{SERIE}-C.json", "F3": f"config/runs/{SERIE}-F.json",
           "C2": S.CONFIG["C"], "F2": S.CONFIG["F"]}
-# sha256 delle config nuove e dei pesi iniziali nuovi: registrati prima del collaudo e dei run (scheda §23.4).
-CONFIG_SHA256 = {"C3": None, "F3": None, "C2": S.CONFIG_SHA256["C"], "F2": S.CONFIG_SHA256["F"]}
-INIZIALE_SHA256 = {"C3": None, "F3": None, "C2": S.INIZIALE_SHA256["C"], "F2": S.INIZIALE_SHA256["F"]}
+# sha256 delle config nuove (scripts/f1_architetture_3.py configura) e dei pesi iniziali nuovi (preparazione 32191,
+# outputs/f1-architetture-3/iniziale/<X>/vl_adapter.safetensors): registrati prima della verifica, del collaudo e dei run
+# (scheda §23.2).
+CONFIG_SHA256 = {"C3": "77482bbc3bd54a3dfa961e48b543f41b65ef74449051298a8522e2cfe9e7f5b2",
+                 "F3": "fe46699c22989458590e47bf76532ff38fdc2e8187a4dc508f21897526a4aa8a",
+                 "C2": S.CONFIG_SHA256["C"], "F2": S.CONFIG_SHA256["F"]}
+INIZIALE_SHA256 = {"C3": "3fe9a1ae9ca74a28ec52511cfc73e00642f1e7cb6c06d26f6a7a5ccd7ac76e0e",
+                   "F3": "a9fd68c6331e446d5c3a4003ca075c7eb7a481a6af8d422ce1bff195f02579aa",
+                   "C2": S.INIZIALE_SHA256["C"], "F2": S.INIZIALE_SHA256["F"]}
 ARCHITETTURA = {  # blocco principale, rami (blocco, inserimento), somma della reiniezione, ordine della norm dei rami
     "C3": (24, ((8, 0), (16, 1)), "rms", NORMA_RAMI), "F3": (26, ((8, 0), (16, 1), (24, 2)), "rms", NORMA_RAMI),
     "C2": (24, ((8, 0), (16, 1)), "rms", NORMA_RAMI_STORICA),

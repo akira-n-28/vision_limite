@@ -2885,12 +2885,12 @@ riferimenti storici, confronti e regola sono registrati prima del collaudo e dei
 
 ### 23.2 Varianti e pesi iniziali
 
-| Variante | Config (`config/runs/`) | Principale | Rami | Somma | γ e β per ramo |
-| --- | --- | --- | --- | --- | --- |
-| C3 | `f1-architetture-3-C.json` | 24 | 8, 16 dopo i blocchi 0, 1 del decoder | RMS | 4.608 dopo il 2×2 |
-| F3 | `f1-architetture-3-F.json` | 26 | 8, 16, 24 dopo i blocchi 0, 1, 2 | RMS | 4.608 dopo il 2×2 |
-| C2 | `f1-architetture-2-rms-C.json` (run 32166) | 24 | come C3 | RMS | 1.152 per patch |
-| F2 | `f1-architetture-2-rms-F.json` (run 32169) | 26 | come F3 | RMS | 1.152 per patch |
+| Variante | Config (`config/runs/`) | sha256 della config | Principale | Rami | Somma | γ e β per ramo | Pesi iniziali |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| C3 | `f1-architetture-3-C.json` | `77482bbc…` | 24 | 8, 16 dopo i blocchi 0, 1 del decoder | RMS | 4.608 dopo il 2×2 | `3fe9a1ae…` |
+| F3 | `f1-architetture-3-F.json` | `fe46699c…` | 26 | 8, 16, 24 dopo i blocchi 0, 1, 2 | RMS | 4.608 dopo il 2×2 | `a9fd68c6…` |
+| C2 | `f1-architetture-2-rms-C.json` (run 32166) | `4825817e…` | 24 | come C3 | RMS | 1.152 per patch | `5f357725…` |
+| F2 | `f1-architetture-2-rms-F.json` (run 32169) | `ef4527a3…` | 26 | come F3 | RMS | 1.152 per patch | `84b3c1b1…` |
 
 - **Config nuove:** uguali alle storiche della stessa variante salvo `formato`, `norma_rami` e `inizializzazione`.
 - **Pesi iniziali** (`scripts/f1_architetture_3.py inizializza`): partono dai pesi del passo zero del 32112
@@ -2901,8 +2901,16 @@ riferimenti storici, confronti e regola sono registrati prima del collaudo e dei
     di 4.608 elementi in float32.
   - Con la seconda matrice dei rami a zero, al passo zero le nuove varianti coincidono bit per bit con le storiche.
 - **Parametri visivi attivi attesi:** C3 412.349.520 (+13.824 rispetto a C2), F3 450.376.944 (+20.736 rispetto a F2).
-- **Registrazione:** gli sha256 delle config e dei pesi iniziali si registrano in `f1_selezione_3` dopo la
-  preparazione CPU e prima della verifica, del collaudo e dei run.
+- **Registrazione:** gli sha256 completi delle config e dei pesi iniziali sono in `f1_selezione_3.CONFIG_SHA256` e
+  `INIZIALE_SHA256`, registrati dopo la preparazione CPU e prima della verifica, del collaudo e dei run.
+- **Preparazione 32191** (commit `f45a5e0`, CPU, 27 min, conforme; `rapporti/f1-architetture-3-prep-32191/` sul Mac):
+  - i 13 file di test superati;
+  - pesi iniziali 22/22 controlli: tensori compatibili copiati col digest del 32112 (15 in C, 19 in F), tolta solo
+    la norm per patch dei rami (che valeva 1 e 0), aggiunti solo γ = 1 e β = 0 di `block_norm` da 4.608 elementi;
+  - principale invariato, `vl_config.json` diverso dal 32112 solo in reiniezione e ordine della norm, verifica del
+    trainer superata;
+  - file in sola lettura. Lo stato «dirty» del job viene solo dalla riga `submitted` del ledger (`diff_sha256`
+    `a6e0516c…` ricostruito sul Mac).
 
 ### 23.3 Collaudo GPU (`scripts/f1_architetture_3.py collaudo`, per C e F)
 
