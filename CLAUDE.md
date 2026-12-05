@@ -3,7 +3,7 @@
 Progetto: aggiungere la visione a Limite 1B - Violetto su una H100 NVL del cluster Lagrange, per leggere immagini,
 documenti e formule, collegare più immagini e risolvere problemi di matematica e scienze.
 
-## Stato e decisioni attuali (da leggere per primo; aggiornato il 2026-12-04)
+## Stato e decisioni attuali (da leggere per primo; aggiornato il 2026-12-05)
 
 - **Decisione di Davide del 2026-12-01: SigLIP2 SO400M NaFlex è l'encoder di Limite-VL**, sulla base della prima
   tabella sullo sviluppo (job 31915). I run di Kanana-2 restano come confronto.
@@ -110,8 +110,15 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
       somma riscalata cambia il 53-55% degli elementi dello stato; spegnere i rami peggiora 33/40 esempi (C) e 27/40
       (F). PlotQA esterno negativo (4 esempi). I run completi di C ed F con `f1-architetture-2-rms-{C,F}` partono solo
       col via libera di Davide.
-  - I training completi partono solo col via libera di Davide (rapporto `rapporti/f1-architetture-32110-32113/` sul
-    Mac).
+  - **Sei training completi A-F** (incarico di Davide del 2026-12-05, scheda §22): A, B, D, E con
+    `config/runs/f1-architetture-2-<X>.json`, C ed F con la reiniezione riscalata `f1-architetture-2-rms-{C,F}.json`,
+    tutti dal passo zero coi pesi iniziali del 32112. Criterio registrato prima del primo lancio
+    (`src/limite_vl/f1_selezione.py`):
+    - punteggio primario al passo 3.605, 25% per geometria, grafici, formule e pagine;
+    - ammesse le varianti entro 3 punti dal riferimento e 5 per famiglia; fra queste la più veloce al primo token;
+    - a parità entro la variabilità, meno parametri visivi attivi.
+    Catena: verifica CPU, prova breve della latenza, sei run GPU (una GPU per volta), latenza e punteggio
+    (`slurm/f1_architetture_*.sbatch`). Durante i run il clone sul cluster non si aggiorna.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run

@@ -1,6 +1,6 @@
 # Scheda del primo pilota: tre encoder preaddestrati su coordinate e intersezioni visibili
 
-**Stato:** aggiornata il 2026-12-04. I tre addestramenti comparativi sono conclusi (job 31912-31914), con la prima
+**Stato:** aggiornata il 2026-12-05. I tre addestramenti comparativi sono conclusi (job 31912-31914), con la prima
 tabella sullo sviluppo (job 31915, §10) secondo il protocollo registrato prima dei run (§8, commit `bef56cb`). Davide
 ha scelto SigLIP2 SO400M NaFlex come encoder di Limite-VL. L'esperimento di sola inferenza sulle coordinate (§10.3),
 registrato prima dell'inferenza, è concluso (job 31928-31931): aiuta solo l'anello attorno al punto nominato, di poco.
@@ -22,6 +22,8 @@ impara le lettere (§12.7). Il riservato resta chiuso. Dopo §12:
 - reiniezione riscalata in C e F (§21, incarico di Davide del 2026-12-04): protocollo e regola registrati prima dei
   job (`f72bbec`); test 32144, collaudo GPU 32145 e diagnosi 32146 conformi. Per la regola registrata la reiniezione
   riscalata è raccomandata sia per C sia per F (§21.6).
+- sei training completi A-F (§22, incarico di Davide del 2026-12-05): criterio, digest delle config, punteggio e metodo
+  della latenza registrati prima del primo lancio.
 
 Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
@@ -2646,3 +2648,172 @@ Rapporto sul Mac: `rapporti/f1-reiniezione-rms-32144-32146/`.
 - **Portata:** checkpoint del passo 12, un seme di training, 40 esempi di sviluppo. «Spegnere fa male» dice che il
   checkpoint si appoggia ai rami, non che portino informazione visiva in più rispetto a uno spostamento appreso.
   I training completi di C ed F con la reiniezione riscalata richiedono il via libera di Davide.
+
+## 22. Sei training completi A-F (incarico di Davide del 2026-12-05)
+
+Davide autorizza i sei training completi, le valutazioni e una raccomandazione motivata: come collegare SigLIP2 a
+Violetto per ottenere risposte matematiche corrette con una buona latenza. Stima precedente: circa 9,6 ore H100 NVL per
+i sei run, oltre alle code. Criterio, digest delle config e calcolo del punteggio sono registrati in questo commit,
+prima del primo lancio, in `src/limite_vl/f1_selezione.py` (`CRITERIO`, `LATENZA`).
+
+### 22.1 Varianti
+
+Blocchi indicizzati da zero. Pesi iniziali del job 32112 in `outputs/f1-architetture-2/iniziale/<X>`.
+
+| Variante | Config (`config/runs/`) | sha256 della config | Principale | Rami | Somma | Pesi iniziali |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | `f1-architetture-2-A.json` | `9f78c69d…` | 24 | nessuno | – | `6da17096…` |
+| B | `f1-architetture-2-B.json` | `96a194f5…` | 24 | 8, 16 fusi all'ingresso | diretta | `5f357725…` |
+| C | `f1-architetture-2-rms-C.json` | `4825817e…` | 24 | 8, 16 dopo i blocchi 0, 1 del decoder | `h + rms(h).detach() · r` | `5f357725…` |
+| D | `f1-architetture-2-D.json` | `75b488c4…` | 26 | nessuno | – | `6da17096…` |
+| E | `f1-architetture-2-E.json` | `0e5c3157…` | 26 | 8, 16, 24 fusi all'ingresso | diretta | `84b3c1b1…` |
+| F | `f1-architetture-2-rms-F.json` | `ef4527a3…` | 26 | 8, 16, 24 dopo i blocchi 0, 1, 2 | `h + rms(h).detach() · r` | `84b3c1b1…` |
+
+Gli sha256 completi sono in `f1_selezione.CONFIG_SHA256` e `INIZIALE_SHA256`. Le config differiscono solo nei campi
+dell'architettura (`formato`, `vision_feature_block`, `rami_ausiliari`, `reiniezione`, `inizializzazione`, elenco dei
+tensori NorMuon). B-C ed E-F cambiano insieme sede e scala dell'iniezione. Fra le famiglie multilivello 24 e 26 cambia
+anche il numero dei rami.
+
+### 22.2 Ricetta comune
+
+- **Dati:** `data/f1/mm-1` del job 32093 (`ordine.tsv` con lo sha256 del manifest) e `data/pilota-1/insiemi-1` per il
+  pilota.
+- **Ordine e passi:** le stesse 57.676 esposizioni nello stesso ordine in ogni run: un'epoca, batch 16, 3.605 passi,
+  seme 0.
+- **Ottimizzazione:** risoluzione nativa, scheduler coseno con 100 passi di warmup, NorMuon (lr 0,012) sulle matrici,
+  AdamW (lr 0,001, senza weight decay) su bias, delimitatori, γ e β, clipping 1,0.
+- **Precisione e moduli:** SigLIP2 e proiettori in FP32, Violetto in BF16, encoder e decoder congelati, LayerNorm affine
+  per patch prima del 2×2, MUDD e xSA nativi.
+- **Ogni run** parte dal passo zero coi pesi iniziali della sua variante (sha256 e impronta verificati all'avvio). I
+  checkpoint del passo 12 dei collaudi documentano solo i collaudi.
+- **Predizioni:** greedy a batch 1, al più 32 token, ai passi 500, 2.000 e 3.605. Il riservato resta chiuso durante
+  tutta la selezione.
+- **Dopo la scelta:** le prove BF16 sull'encoder e poi sui proiettori.
+
+### 22.3 Punteggio registrato
+
+Si sceglie sulle risposte del checkpoint finale (passo 3.605). I passi 500 e 2.000 descrivono l'andamento.
+
+- **Primario:** 25% a ciascuna famiglia.
+  - **Geometria:** media dei sei tassi di coppie con entrambe le risposte corrette: quadrant, coords e intersections del
+    pilota (150 coppie ciascuno) e i tre compiti delle lettere scambiate (coord/quadrant, coord/pair_lr, coord/pair_ud,
+    30 coppie ciascuno).
+  - **Grafici, formule, pagine:** entro famiglia e stile, la media delle accuratezze dei compiti presenti nello stile.
+    Poi 0,5 per gli stili noti (`mm-sviluppo`) e 0,5 per lo stile nuovo (`mm-sviluppo-stile-nuovo`).
+- **Sensibilità:** la stessa graduatoria coi pesi delle esposizioni di training (60/15/15/10).
+- **A parte, fuori dal primario:**
+  - PlotQA (64) e UniMER (60) del supplemento 32090, coi correttori collaudati;
+  - i 31 compiti dello sviluppo v4 e l'elenco delle lettere, con insieme corretto e ordine esatto distinti;
+  - denominatori e coppie interamente corrette dei pacchetti multimodali;
+  - controllo visivo delle coppie a domanda identica: quota di cambi e immagine scambiata ricavata (risposta dell'altra
+    variante giudicata col proprio gold), per pilota, lettere e coppie multimodali;
+  - diagnosi sul training: i 106 esempi con immagine e domanda viste, dal TSV del 32109
+    (`outputs/f1-mm-1/verifiche-32109/campione/campione.tsv`, sha256 `8c1ee679…`), contro gli altri 80.
+- **Stime puntuali** in frazioni esatte: il confronto coi margini non dipende dagli arrotondamenti.
+
+### 22.4 Regola di scelta
+
+1. **Riferimento:** la variante col punteggio primario maggiore. A parità esatta, meno parametri visivi attivi, poi la
+   lettera.
+2. **Ammesse:** primario non più di 3 punti sotto il riferimento e, in ciascuna famiglia, non più di 5 punti sotto il
+   riferimento. Gli estremi sono inclusi.
+3. **Latenza:** fra le ammesse vince la latenza fino al primo token (TTFT) più bassa.
+4. **Parità di latenza:** le ammesse con |TTFT − TTFT_min| ≤ massimo fra le due variabilità (§22.5) sono alla pari. Fra
+   queste: meno parametri visivi attivi, poi primario maggiore.
+5. **Parametri visivi attivi:** quelli di SigLIP2 eseguiti (embedding, blocchi 0..principale, post_layernorm; la testa
+   non si esegue) più tutti quelli dell'adapter (proiettori con γ e β, rami, delimitatori). Si contano con hook sui
+   moduli eseguiti in un forward.
+6. **Finaliste vicine:** se questo unico seme lascia due finaliste vicine, il rapporto indica quale raccomanda la regola
+   e quale verifica futura chiarirebbe il dubbio.
+
+### 22.5 Latenza: ingressi e metodo (registrati prima dei run)
+
+- **Ingressi:** i 40 esempi del campione registrato `config/diagnosi/f1-architetture-2-rami-campione.json` (job 32127,
+  sha256 `fede23cf…`). Comprendono:
+  - geometria v4, 2 per famiglia;
+  - grafici, formule e pagine, 4 per stile noto e 4 per stile nuovo;
+  - 4 PlotQA, compresi i due grafici da 40×76 patch;
+  - 4 UniMER.
+  PNG e domande vengono dai pacchetti di `data/f1/mm-1`, con gli sha256 controllati.
+- **Modelli:** i sei checkpoint finali caricati insieme nello stesso job, sulla stessa H100 fisica, a batch 1 senza
+  padding.
+- **Misure:**
+  - **TTFT:** dal PNG in memoria e dal testo della domanda al primo token greedy sulla CPU. Comprende processore
+    (decodifica, patch, token col prefill del contratto), copia sulla GPU, forward con la cache (encoder fino al
+    principale, proiettori, rami, decoder), logit dell'ultima posizione, argmax e `.item()`.
+  - **Prefill:** dal lotto già sulla GPU alla fine del forward con la cache e dei logit, con sincronizzazione ai due
+    estremi.
+- **Ripetizioni:**
+  - 3 misure di riscaldamento per ingresso e variante;
+  - 5 giri; nel giro k le varianti nell'ordine A-F ruotato di k posizioni;
+  - dentro la variante, ogni ingresso ripetuto 5 volte di fila.
+- **Sintesi:** per variante e giro, la media sui 40 ingressi della mediana delle ripetizioni. Latenza = mediana dei
+  giri, variabilità = massimo − minimo dei giri. Si riportano anche i valori per famiglia degli ingressi.
+- **Controllo:** il primo token misurato coincide con quello di `generate()` con un token nuovo su ogni ingresso. È
+  ammesso un disaccordo solo come quasi-pareggio bf16, con distanza fra i primi due logit ≤ 0,125, riportato.
+- **Script:** `scripts/f1_architetture_latenza.py`, `slurm/f1_architetture_latenza.sbatch finale`. La modalità
+  `collaudo` (`--prova`, 1 giro) prova lo script sui checkpoint del passo 12 e non è accettata dal punteggio.
+
+### 22.6 Statistica
+
+- **Differenze appaiate** al passo 3.605 per ogni punteggio, nei confronti B-A, C-A, E-D, F-D, B-C, E-F e A-D.
+- **Bootstrap a grappoli stratificato:** entro ogni componente (compito e pacchetto, quindi stile) si ricampionano con
+  reinserimento le unità intere:
+  - la coppia nel pilota e nelle lettere;
+  - l'istanza, con tutte le sue domande, nei pacchetti multimodali;
+  - l'esempio nel supplemento.
+- **Indici:** gli stessi per tutte le varianti; 10.000 repliche, `numpy.random.default_rng(20261206)`.
+- **Intervalli:** IC95 percentile. Si riportano anche gli IC95 di ciascuna variante e la quota di repliche con
+  differenza positiva.
+
+### 22.7 Controlli di validità del punteggio
+
+Il punteggio non decide se fallisce uno di questi controlli:
+- config del run uguale al file registrato (sha256);
+- tentativo completato al passo 3.605;
+- ID completi una volta per pacchetto ai passi 500, 2.000 e 3.605;
+- `consumati.tsv` uguale a `ordine.tsv` e sequenza uguale nei sei run;
+- pesi iniziali verificati al passo 0;
+- moduli congelati identici in ogni tentativo, con impronte uguali nei sei run;
+- architettura nel `vl_config.json` finale;
+- config diverse solo nei campi dell'architettura;
+- stesso commit nei sei run;
+- latenza conforme sugli stessi checkpoint finali (sha256) e su una sola GPU.
+
+La verifica CPU prima dei run, che fa da porta dei run GPU, controlla:
+- variante, config e pesi iniziali su disco;
+- mix, ordine e lotti del trainer;
+- ID degli ingressi uguali alle chiavi in ogni pacchetto valutato;
+- struttura dei componenti;
+- TSV del 32109;
+- ingressi della latenza;
+- il caso a esito noto: predizioni dalle chiavi vere con errori scelti, punteggi esatti attesi e scelta attesa in due
+  scenari di latenza.
+
+### 22.8 Job e ripresa
+
+1. **CPU:** test e verifica (`slurm/f1_architetture_verifica_cpu.sbatch`) -> `outputs/f1-architetture-2/verifica-<job>`.
+2. **GPU, prova breve dello script della latenza** sui checkpoint del passo 12 (`slurm/f1_architetture_latenza.sbatch
+   collaudo`). Prima della catena, perché i job leggono il codice del clone al momento dell'esecuzione: durante i run il
+   clone sul cluster non si aggiorna.
+3. **GPU, sei run** in ordine A, B, C, D, E, F, una GPU per volta (`slurm/f1_architetture_run.sbatch <X>` ->
+   `outputs/f1-architetture-2/run/<X>`). Il primo ha `afterok` dalla verifica, gli altri anche `afterany` dal
+   precedente; `--kill-on-invalid-dep=yes`.
+4. **GPU, latenza** sui sei checkpoint finali (`afterok` dai sei run).
+5. **CPU, punteggio** (`slurm/f1_architetture_punteggio_cpu.sbatch <latenza.json>`, `afterok` dai run e dalla latenza)
+   -> `outputs/f1-architetture-2/punteggio-<job>`.
+
+Un'interruzione recuperabile non cancella il tentativo: si rilancia la stessa variante con lo stesso launcher, che
+riprende dall'ultimo checkpoint valido (`--riprendi`, stessa config) e completa le predizioni mancanti. Il punteggio
+verifica i registri di tutti i tentativi.
+
+### 22.9 Rettifiche al rapporto 32146
+
+Il rapporto `rapporti/f1-reiniezione-rms-32144-32146/` contiene tre affermazioni inesatte; quando lo si cita valgono
+queste correzioni:
+1. **Ottimizzatore della prima matrice:** `fc1.weight` dei rami è nel gruppo NorMuon, non in AdamW. La spiegazione con
+   l'epsilon di AdamW («γ, β e prima matrice dei rami profondi») vale per γ e β, non per `fc1.weight`.
+2. **Bias riscalato:** il bias d'uscita di un ramo, moltiplicato per rms(h), ha la stessa direzione in ogni posizione
+   immagine ma un'ampiezza che dipende dal token. Non è uno spostamento uguale per ogni posizione.
+3. **Strati negativi:** PlotQA non è l'unico strato con media negativa in entrambe le varianti. Anche geometria/function
+   lo è: C −0,001, F −0,060.
