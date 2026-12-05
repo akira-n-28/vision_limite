@@ -26,6 +26,10 @@ impara le lettere (§12.7). Il riservato resta chiuso. Dopo §12:
   della latenza registrati prima del primo lancio. Job 32162-32171 conformi; per la regola registrata la scelta è F
   (primario 59,50), con C finalista vicina (59,08, esclusa per 1,84 punti di margine nelle pagine) e più veloce
   (§22.10).
+- norm dei rami DeepStack dopo il 2×2 in C e F (§23, incarico di Davide del 2026-12-05): job 32191-32224 conformi; per
+  la regola registrata fra le due nuove la scelta è C3 (primario 60,06, unica ammessa; F3 esclusa per la geometria,
+  −6,89 punti), più veloce di 2,85 ms. Rispetto ai riferimenti storici C +0,98 e F −1,08 punti di primario, IC95 con lo
+  zero (§23.9).
 
 Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
@@ -3037,3 +3041,50 @@ L'ordine effettivo si verifica da `consumati.tsv`: deve essere uguale a `ordine.
 - **Nuova misura:** un nuovo job di latenza sugli stessi quattro checkpoint finali, poi il punteggio. Decide la nuova
   misura. Le misure del 32196 restano nel rapporto come riferimento: C3 70,76 ms, F3 73,80, C2 70,80, F2 73,92, ampiezze
   0,12-0,15 ms.
+
+### 23.9 Esito (job 32191-32224)
+
+Rapporto: `rapporti/f1-architetture-3-run-32191-32197/RAPPORTO.md` sul Mac, con risultati per ID e checksum.
+
+- **Catena:**
+  - preparazione 32191, verifica 32192 (43/43) e collaudo 32193 (90/90) conformi;
+  - run 32194 (C3) e 32195 (F3) conformi;
+  - latenza 32196 non conforme per il controllo rettificato nel §23.8 (punteggio 32197 cancellato);
+  - nuova latenza 32223 conforme (20/20) sul commit `84693c7`, punteggio 32224 valido (33/33).
+  - Tutti i job GPU sulla stessa H100 dei run storici; 3 h 34 min GPU in tutto, di cui 3 h 15 min per i due run.
+- **Collaudo:**
+  - l'ingresso della prima matrice dei rami è uguale al calcolo indipendente congiunto su quattro patch distinguibili
+    (scarto ≤ 8,4·10⁻⁸; alternative per patch, per colonne o senza norm a 0,51-1,82);
+  - passo zero uguale bit per bit alle storiche;
+  - γ e β di `block_norm` aggiornati dal passo 1;
+  - checkpoint storici ricaricati "pre-shuffle" con 32/32 predizioni rigenerate identiche per variante; rifiuti
+    incrociati prima di toccare i pesi.
+- **Punteggi al passo 3.605:**
+
+  | Variante | Primario | Geometria | Grafici | Formule | Pagine | Coordinate | TTFT (ms) |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | C3 | 60,06 | 94,89 | 31,11 | 96,71 | 17,55 | 122/150 | 71,41 |
+  | F3 | 58,43 | 88,00 | 32,85 | 92,75 | 20,10 | 79/150 | 74,26 |
+  | C2 (32166) | 59,08 | 95,11 | 29,91 | 95,86 | 15,45 | 123/150 | 71,25 |
+  | F2 (32169) | 59,50 | 89,56 | 32,33 | 93,83 | 22,29 | 89/150 | 74,81 |
+
+- **Differenze appaiate** (punti, IC95 del §22.6):
+
+  | Confronto | Primario | Geometria | Grafici | Formule | Pagine |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | C3 − C2 | +0,98 [−0,55; +2,53] | −0,22 [−1,56; +1,22] | +1,20 [−3,10; +5,64] | +0,85 [−1,28; +3,08] | +2,10 [−1,54; +5,85] |
+  | F3 − F2 | −1,08 [−2,88; +0,75] | −1,56 [−3,78; +0,56] | +0,52 [−3,89; +4,95] | −1,07 [−4,28; +2,07] | −2,19 [−6,49; +2,04] |
+  | F3 − C3 | −1,64 [−3,17; −0,11] | −6,89 [−9,11; −5,00] | +1,75 [−1,77; +5,41] | −3,96 [−6,83; −1,47] | +2,55 [−1,01; +6,21] |
+
+- **Regola del §22.4 fra C3 e F3: C3.**
+  - C3 è il riferimento ed è l'unica ammessa: F3 ha il primario entro 3 punti ma la geometria 6,89 punti sotto, oltre 5.
+  - C3 è anche più veloce di 2,85 ms (variabilità 0,53 ms) con 38.027.424 parametri visivi attivi in meno.
+- **Rispetto ai riferimenti:** nessuna famiglia cambia in modo distinguibile da zero né in C né in F. Il cambio di
+  scelta rispetto al §22.10 (F) viene dal vantaggio di F sulle pagine, sceso da +6,84 a +2,55, e dallo svantaggio in
+  geometria, cresciuto da −5,56 a −6,89 (coordinate 79 contro 122).
+- **PlotQA e UniMER:** 0/64 e 0/60 in C3, 2/64 e 1/60 in F3; uscite UniMER senza EOS al limite di 32 token 35 (C3) e 31
+  (F3).
+- **Finaliste vicine** (§22.4, punto 6): un solo seme, margine geometrico superato di 1,89 punti. La verifica che
+  chiarirebbe il dubbio è un secondo seme di C3 e F3 (circa 3,3 ore H100) con uno sviluppo delle pagine più grande.
+  Decide Davide.
+- **Portata:** come nel §23.7.

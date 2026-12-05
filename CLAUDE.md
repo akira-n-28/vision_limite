@@ -136,6 +136,12 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
     `src/limite_vl/f1_selezione_3.py`. Catena (`slurm/f1_architetture_3_*.sbatch`): preparazione CPU, verifica CPU,
     collaudo GPU, run C e F da 3.605 passi (seme 0, ricetta del §22.2), latenza, punteggio. Uscite in
     `outputs/f1-architetture-3/`. Durante la catena il clone sul cluster non si aggiorna.
+    - **Esito** (job 32191-32195, 32223, 32224, conformi; latenza 32196 non conforme per un controllo rettificato nel
+      §23.8; scheda §23.9; `rapporti/f1-architetture-3-run-32191-32197/` sul Mac): per la regola registrata fra le due
+      nuove la scelta è **C3** (primario 60,06, unica ammessa). F3 è esclusa per la geometria (−6,89 punti, oltre 5).
+      C3 è più veloce di 2,85 ms (71,41 contro 74,26). Rispetto ai riferimenti storici C3 − C2 +0,98 [−0,55; +2,53] e
+      F3 − F2 −1,08 [−2,88; +0,75] punti di primario; coordinate 122 contro 123 e 79 contro 89 su 150. Checkpoint in
+      `outputs/f1-architetture-3/run/<X>/checkpoint/passo-003605`. Un seme; Davide decide fra C3 e un secondo seme.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run

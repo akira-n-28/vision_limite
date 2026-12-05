@@ -1520,3 +1520,7 @@ time	job_id	job_name	status	note
 2026-12-05T18:14:47+01:00	32194	lvl-f1a3-run	ok	F1 norm dei rami dopo il 2x2, variante C: 3.605 passi e predizioni ai passi 500, 2.000 e alla fine -> /home/lebone/vision_limite/outputs/f1-architetture-3/run/C
 2026-12-05T19:53:49+01:00	32195	lvl-f1a3-run	ok	F1 norm dei rami dopo il 2x2, variante F: 3.605 passi e predizioni ai passi 500, 2.000 e alla fine -> /home/lebone/vision_limite/outputs/f1-architetture-3/run/F
 2026-12-05T20:01:36+01:00	32196	lvl-f1a3-latenza	failed	F1 norm dei rami dopo il 2x2, latenza non conforme o interrotta -> /home/lebone/vision_limite/outputs/f1-architetture-3/latenza-32196
+2026-12-05T20:04:16+01:00	32223	lvl-f1a3-latenza	submitted	F1 norm dei rami dopo il 2x2, latenza su C3, F3, C2, F2 dopo la rettifica del controllo dell argmax (scheda 23.8, 32196 non conforme) -> /home/lebone/vision_limite/outputs/f1-architetture-3/latenza-32223 (commit 84693c7)
+2026-12-05T20:04:16+01:00	32224	lvl-f1a3-punteggio	submitted	F1 norm dei rami dopo il 2x2, punteggio CPU e regola fra C3 e F3, afterok:32223 -> /home/lebone/vision_limite/outputs/f1-architetture-3/punteggio-32224 (commit 84693c7)
+2026-12-05T20:12:11+01:00	32223	lvl-f1a3-latenza	ok	F1 norm dei rami dopo il 2x2, latenza conforme -> /home/lebone/vision_limite/outputs/f1-architetture-3/latenza-32223/latenza.json
+2026-12-05T20:12:24+01:00	32224	lvl-f1a3-punteggio	ok	F1 norm dei rami dopo il 2x2: punteggio valido e regola applicata fra C3 e F3 -> /home/lebone/vision_limite/outputs/f1-architetture-3/punteggio-32224/TABELLA.md
