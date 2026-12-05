@@ -23,7 +23,9 @@ impara le lettere (§12.7). Il riservato resta chiuso. Dopo §12:
   job (`f72bbec`); test 32144, collaudo GPU 32145 e diagnosi 32146 conformi. Per la regola registrata la reiniezione
   riscalata è raccomandata sia per C sia per F (§21.6).
 - sei training completi A-F (§22, incarico di Davide del 2026-12-05): criterio, digest delle config, punteggio e metodo
-  della latenza registrati prima del primo lancio.
+  della latenza registrati prima del primo lancio. Job 32162-32171 conformi; per la regola registrata la scelta è F
+  (primario 59,50), con C finalista vicina (59,08, esclusa per 1,84 punti di margine nelle pagine) e più veloce
+  (§22.10).
 
 Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
@@ -2817,3 +2819,37 @@ queste correzioni:
    immagine ma un'ampiezza che dipende dal token. Non è uno spostamento uguale per ogni posizione.
 3. **Strati negativi:** PlotQA non è l'unico strato con media negativa in entrambe le varianti. Anche geometria/function
    lo è: C −0,001, F −0,060.
+
+### 22.10 Esito (job 32162-32171)
+
+Catena eseguita sul commit `5e977c3`, sempre sulla stessa H100 NVL fisica (uuid `23fa2f27…`). Rapporto completo in
+`rapporti/f1-architetture-run-32162-32171/` sul Mac.
+- **Job:** verifica CPU 32162 (58/58); prova della latenza 32163, conforme e non usata per la scelta; run A-F
+  32164-32169, ciascuno in un tentativo, completi al passo 3.605 (1 h 35 min - 1 h 40 min, 9,72 ore GPU in tutto);
+  latenza 32170, conforme; punteggio 32171, valido (59/59).
+- **Validità:** stessa sequenza di esposizioni nei sei run (`19c2d850…`), pesi iniziali verificati, congelati identici
+  (vision `0e5fa9b6…`, language_model `22a99dc3…`). Lo stato «dirty» registrato nei job viene solo dalle righe aggiunte
+  a `runs/ledger.tsv` sul cluster, verificato col `diff_sha256`.
+
+| Variante | Primario | Geometria | Grafici | Formule | Pagine | Sensibilità | TTFT (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 54,49 | 83,00 | 29,80 | 92,67 | 12,49 | 69,42 | 69,47 |
+| B | 55,60 | 88,56 | 30,06 | 94,12 | 9,66 | 72,73 | 70,65 |
+| C | 59,08 | 95,11 | 29,91 | 95,86 | 15,45 | 77,48 | 71,16 |
+| D | 54,27 | 85,44 | 26,89 | 89,52 | 15,24 | 70,25 | 72,51 |
+| E | 57,62 | 88,56 | 31,97 | 93,61 | 16,35 | 73,61 | 73,64 |
+| F | 59,50 | 89,56 | 32,33 | 93,83 | 22,29 | 74,89 | 74,22 |
+
+- **Regola registrata: F.** È il riferimento ed è l'unica ammessa. C è entro 3 punti nel primario (−0,42) ma 6,84
+  sotto F nelle pagine; E è 5,94 sotto nelle pagine; A, B e D sono oltre −3 nel primario.
+- **Finaliste vicine F e C.** F − C: primario +0,4 [−1,3; +2,2], geometria −5,6 [−7,4; −3,7], pagine +6,8
+  [+2,9; +10,9], sensibilità −2,6 [−4,0; −1,2]. C è più veloce di 3,06 ms, oltre la variabilità delle misure (0,92 ms),
+  e ha 38 M parametri visivi attivi in meno: se fosse ammessa la regola sceglierebbe C. Verifica proposta: un secondo
+  seme di C e F (circa 3,3 ore H100) e uno sviluppo delle pagine più grande.
+- **Confronti principali** (primario): B − A +1,1 [−0,8; +2,9], C − A +4,6 [+2,7; +6,4], E − D +3,3 [+1,6; +5,2],
+  F − D +5,2 [+3,4; +7,1], B − C −3,5 [−5,1; −1,8], E − F −1,9 [−3,7; −0,1], A − D +0,2 [−1,6; +2,0]. B − C ed E − F
+  cambiano insieme sede e scala dell'iniezione; fra le famiglie 24 e 26 cambia anche il numero dei rami.
+- **Riferimenti esterni:** PlotQA 0-2 su 64 e UniMER 0-1 su 60 per tutte le varianti, per risposte sbagliate e non per
+  il correttore.
+- **Decisione:** spetta a Davide, fra F secondo la regola e un secondo seme di C e F prima di fissare l'architettura.
+  Il riservato resta chiuso.

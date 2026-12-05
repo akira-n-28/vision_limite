@@ -119,6 +119,12 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
     - a parità entro la variabilità, meno parametri visivi attivi.
     Catena: verifica CPU, prova breve della latenza, sei run GPU (una GPU per volta), latenza e punteggio
     (`slurm/f1_architetture_*.sbatch`). Durante i run il clone sul cluster non si aggiorna.
+    - **Esito** (job 32162-32171, conformi, commit `5e977c3`, stessa H100; scheda §22.10;
+      `rapporti/f1-architetture-run-32162-32171/` sul Mac): per la regola registrata la scelta è **F** (primario 59,50,
+      unica ammessa). C è la finalista vicina: 59,08 nel primario ma 6,84 punti sotto F nelle pagine, oltre il margine
+      di 5; è più veloce di 3,06 ms (71,16 contro 74,22) e prima nella sensibilità. PlotQA e UniMER restano a 0-2 su
+      64 e 0-1 su 60. Checkpoint in `outputs/f1-architetture-2/run/<X>/checkpoint/passo-003605`. Davide decide fra F e
+      un secondo seme di C e F.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
