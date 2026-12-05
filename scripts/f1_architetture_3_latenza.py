@@ -19,7 +19,9 @@ Uso:
   ruotato di k posizioni; dentro la variante gli ingressi nell'ordine del campione, 5 ripetizioni di fila.
 - **Controlli:** il token di ogni misura cronometrata (l'argmax calcolato dentro il tempo misurato) è uguale a quello di
   generate() con un token nuovo sullo stesso ingresso, salvo quasi-pareggi bf16 (distanza fra i primi due logit della
-  misura ≤ 0,125); lo stesso per il controllo separato del §22.5; parametri visivi attivi contati sui moduli di SigLIP2
+  misura ≤ 0,125, e il token di generate() è il migliore diverso da quello cronometrato); lo stesso per il controllo
+  separato del §22.5; l'argmax cronometrato è uno dei massimi dei logit, con i pareggi esatti riportati (rettifica dopo
+  il job 32196, scheda §23.8); parametri visivi attivi contati sui moduli di SigLIP2
   eseguiti più l'adapter; blocchi eseguiti 0..principale; checkpoint coi rami, la somma e l'ordine della norm della
   variante; checkpoint storici con gli sha256 registrati.
 -> OUT/latenza.json (formato f1-architetture-3-latenza/1) e OUT/misure.jsonl.
@@ -83,11 +85,20 @@ def misura_una(model, processor, x: dict, contratto: str, device, sync) -> dict:
     t2 = time.perf_counter()
     tok = int(lg[0, -1].argmax().item())
     t3 = time.perf_counter()
-    top = torch.topk(lg[0, -1].float(), 2)
+    v = lg[0, -1].float()
+    top = torch.topk(v, 2)
+    massimo = float(top.values[0])
+    pari = torch.nonzero(v == massimo).flatten().tolist()
+    # con logit bf16 uguali (pareggio esatto) topk può elencare per primo un altro dei massimi: il secondo candidato è
+    # il migliore diverso dal token cronometrato
+    altri = v.clone()
+    altri[tok] = float("-inf")
+    secondo = int(altri.argmax())
     return {"token": tok, "preparazione_s": t1 - t0, "prefill_s": t2 - t1, "ttft_s": t3 - t0,
-            "lunghezza": int(batch["input_ids"].shape[1]), "secondo": int(top.indices[1]),
+            "lunghezza": int(batch["input_ids"].shape[1]), "secondo": secondo,
             "distanza_primi_due": float(top.values[0] - top.values[1]),
-            "argmax_uguale_al_primo_del_topk": tok == int(top.indices[0])}
+            "argmax_fra_i_massimi": float(v[tok]) == massimo, "token_ai_pari_merito": pari[:8],
+            "pareggio_esatto": len(pari) > 1}
 
 
 def main(argv=None) -> int:
@@ -204,7 +215,12 @@ def main(argv=None) -> int:
         for v in S3.VARIANTI}
     controlli["token_cronometrato_uguale_a_generate_salvo_quasi_pareggi"] = all(
         r["distanza_primi_due"] <= S3.QUASI_PAREGGIO and r["secondo"] == r["token_generate"] for r in diversi)
-    controlli["argmax_cronometrato_uguale_al_topk"] = all(r["argmax_uguale_al_primo_del_topk"] for r in righe)
+    # rettifica dopo il job 32196 (scheda §23.8): il controllo «argmax uguale al primo del topk» falliva per un pareggio
+    # esatto dei logit bf16, dove topk elenca per primo un altro dei massimi; si controlla che l'argmax cronometrato sia
+    # uno dei massimi e si riportano i pareggi esatti
+    controlli["argmax_cronometrato_fra_i_massimi_dei_logit"] = all(r["argmax_fra_i_massimi"] for r in righe)
+    res["pareggi_esatti"] = {v: sorted({r["id"] for r in righe if r["variante"] == v and r["pareggio_esatto"]})
+                             for v in S3.VARIANTI}
     fam = {x["chiave"]: x["famiglia"] for x in ingressi}
     res["sintesi"] = S.riassumi_latenza(righe, fam)
     for v in S3.VARIANTI:

@@ -3014,3 +3014,26 @@ L'ordine effettivo si verifica da `consumati.tsv`: deve essere uguale a `ordine.
 - **Un solo seme di training.**
 - Il confronto con le storiche misura insieme due cambi: le statistiche di normalizzazione (per patch contro blocco
   2×2) e il passaggio a coefficienti affini distinti per posizione nel blocco.
+
+### 23.8 Rettifica dopo la latenza 32196 (registrata prima della nuova misura)
+
+- **Catena:**
+  - verifica 32192 conforme (43/43), collaudo 32193 conforme (90/90);
+  - run C 32194 (1 h 36 min) e F 32195 (1 h 39 min) conformi, in un tentativo ciascuno, sulla stessa H100 dei run
+    storici (uuid `23fa2f27…`), con la sequenza `19c2d850…` e `consumati.tsv` uguale ai run storici (`026d2eda…`).
+- **Latenza 32196 non conforme per un solo controllo:** «argmax cronometrato uguale al primo del topk», un controllo di
+  coerenza aggiunto nello script e non registrato nel §23.5. Su un ingresso (C3, `supplemento-32090/XYTMW`) due token,
+  785 e 1654, hanno lo stesso logit massimo in bf16 (distanza 0,0).
+  - L'argmax cronometrato e `generate()` scelgono 785 in tutte le 25 misure.
+  - `torch.topk` elenca per primo 1654, senza contraddire l'argmax.
+  - I controlli registrati sono superati: token cronometrato uguale a `generate()` in 4.000 misure su 4.000, primo
+    token del §22.5 uguale salvo questo pareggio esatto, misure complete, config e checkpoint registrati.
+  - Il punteggio 32197 è stato cancellato da SLURM per la dipendenza.
+- **Correzione dello script** (`scripts/f1_architetture_3_latenza.py`), senza cambiare metodo, ingressi, ordine e
+  tempi:
+  - il controllo diventa «argmax cronometrato fra i massimi dei logit»;
+  - i pareggi esatti si riportano per variante;
+  - il «secondo» candidato è il migliore diverso dal token cronometrato.
+- **Nuova misura:** un nuovo job di latenza sugli stessi quattro checkpoint finali, poi il punteggio. Decide la nuova
+  misura. Le misure del 32196 restano nel rapporto come riferimento: C3 70,76 ms, F3 73,80, C2 70,80, F2 73,92, ampiezze
+  0,12-0,15 ms.
