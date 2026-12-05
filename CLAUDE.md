@@ -125,6 +125,17 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
       di 5; è più veloce di 3,06 ms (71,16 contro 74,22) e prima nella sensibilità. PlotQA e UniMER restano a 0-2 su
       64 e 0-1 su 60. Checkpoint in `outputs/f1-architetture-2/run/<X>/checkpoint/passo-003605`. Davide decide fra F e
       un secondo seme di C e F.
+  - **Norm dei rami dopo il 2×2 in C e F** (incarico di Davide del 2026-12-05, scheda §23). Nuovo default dei rami
+    DeepStack (`VLConfig.aux_norm_order` "post-shuffle"):
+    - raggruppamento 2×2, poi LayerNorm affine sui 4.608 canali con γ e β propri di ogni ramo, poi l'MLP;
+    - principale con la LayerNorm per patch, reiniezione RMS in FP32;
+    - un `vl_config.json` senza il campo vale "pre-shuffle", quindi i checkpoint storici si rileggono come prima;
+    - trainer `limite-vl-f1/6` con `norma_rami` obbligatorio.
+
+    Strumenti in `scripts/f1_architetture_3.py` e `scripts/f1_architetture_3_latenza.py`; confronti e regola in
+    `src/limite_vl/f1_selezione_3.py`. Catena (`slurm/f1_architetture_3_*.sbatch`): preparazione CPU, verifica CPU,
+    collaudo GPU, run C e F da 3.605 passi (seme 0, ricetta del §22.2), latenza, punteggio. Uscite in
+    `outputs/f1-architetture-3/`. Durante la catena il clone sul cluster non si aggiorna.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run

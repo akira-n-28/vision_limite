@@ -120,7 +120,8 @@ def rami(x):
 
 def vl_config(x, **over):
     kw = dict(decoder_path="-", vision_path="-", projector_hidden=48, projector_input_norm="layernorm",
-              vision_precision="fp32", vision_feature_block=FA.VARIANTI[x][0], vision_aux=rami(x), aux_hidden=40)
+              vision_precision="fp32", vision_feature_block=FA.VARIANTI[x][0], vision_aux=rami(x), aux_hidden=40,
+              aux_norm_order=modeling.AUX_NORM_ORDER_LEGACY)  # serie 1 e 2: norm dei rami per patch (scheda §23)
     kw.update(over)
     return modeling.VLConfig(**kw)
 

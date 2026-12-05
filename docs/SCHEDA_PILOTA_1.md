@@ -2853,3 +2853,156 @@ Catena eseguita sul commit `5e977c3`, sempre sulla stessa H100 NVL fisica (uuid 
   il correttore.
 - **Decisione:** spetta a Davide, fra F secondo la regola e un secondo seme di C e F prima di fissare l'architettura.
   Il riservato resta chiuso.
+
+## 23. Norm dei rami DeepStack dopo il 2×2 in C e F (incarico di Davide del 2026-12-05)
+
+Davide fissa un nuovo default per i rami ausiliari: la norm si applica dopo il raggruppamento 2×2. Chiede un collaudo
+GPU e, se il collaudo è conforme, i due training completi di C ed F con la ricetta del §22.2, la valutazione e il
+rapporto. Fuori dall'incarico: il riservato, le prove BF16 di encoder e proiettori e un secondo seme. Varianti,
+riferimenti storici, confronti e regola sono registrati prima del collaudo e dei run in `src/limite_vl/f1_selezione_3.py`
+(`CRITERIO`, `LATENZA`).
+
+### 23.1 Modifica
+
+- **Rami ausiliari** (`norma_rami` "post-shuffle", default nuovo):
+  1. le quattro patch di ogni blocco 2×2 si concatenano nell'ordine del proiettore (righe);
+  2. una LayerNorm affine standard sui 4.608 canali del vettore concatenato (eps 10⁻⁶, varianza distorta), con γ e β
+     propri di 4.608 elementi per ramo (`aux_projectors.<b>.block_norm`);
+  3. poi l'MLP 4.608 → 1.280 → 1.280, con la seconda matrice a zero all'inizio.
+- **Principale:** invariato, LayerNorm affine per patch (`LayerNorm(1152)`, γ e β di 1.152 elementi) prima del 2×2.
+- **Reiniezione:** invariata, `h + rms(h).detach() · r` con RMS e somma in FP32 (§21.1).
+- **Fuori dai rami:** fusione all'ingresso, MUDD, xSA e value embeddings invariati.
+- **Ordine esplicito:**
+  - `VLConfig.aux_norm_order` ("pre-shuffle" | "post-shuffle"), salvato in `vl_config.json`. Un `vl_config.json` senza
+    il campo vale "pre-shuffle", quindi i checkpoint storici si rileggono col comportamento originale.
+  - Con rami, `load_adapter` rifiuta un ordine diverso da quello del modello prima di toccare i pesi, anche coi pesi
+    iniziali (`check_block=False`). I nomi dei tensori sono diversi (`norm` contro `block_norm`).
+  - Trainer `limite-vl-f1/6`: F1/5 più il campo obbligatorio `norma_rami`. I formati fino a F1/5 valgono
+    "pre-shuffle".
+- **Uscite:** directory nuove sotto `outputs/f1-architetture-3/`.
+- **Ottimizzatori:** γ e β di `block_norm` stanno con quelli del principale in AdamW senza weight decay; le matrici
+  dei rami restano in NorMuon.
+
+### 23.2 Varianti e pesi iniziali
+
+| Variante | Config (`config/runs/`) | Principale | Rami | Somma | γ e β per ramo |
+| --- | --- | --- | --- | --- | --- |
+| C3 | `f1-architetture-3-C.json` | 24 | 8, 16 dopo i blocchi 0, 1 del decoder | RMS | 4.608 dopo il 2×2 |
+| F3 | `f1-architetture-3-F.json` | 26 | 8, 16, 24 dopo i blocchi 0, 1, 2 | RMS | 4.608 dopo il 2×2 |
+| C2 | `f1-architetture-2-rms-C.json` (run 32166) | 24 | come C3 | RMS | 1.152 per patch |
+| F2 | `f1-architetture-2-rms-F.json` (run 32169) | 26 | come F3 | RMS | 1.152 per patch |
+
+- **Config nuove:** uguali alle storiche della stessa variante salvo `formato`, `norma_rami` e `inizializzazione`.
+- **Pesi iniziali** (`scripts/f1_architetture_3.py inizializza`): partono dai pesi del passo zero del 32112
+  (`outputs/f1-architetture-2/iniziale/<X>`).
+  - Ogni tensore compatibile (principale, matrici e bias dei rami, delimitatori) è copiato e verificato col digest di
+    dtype, forma e byte.
+  - γ e β per patch dei rami (1.152 elementi, che valgono 1 e 0) sono tolti; `block_norm` è nuovo, con γ = 1 e β = 0
+    di 4.608 elementi in float32.
+  - Con la seconda matrice dei rami a zero, al passo zero le nuove varianti coincidono bit per bit con le storiche.
+- **Parametri visivi attivi attesi:** C3 412.349.520 (+13.824 rispetto a C2), F3 450.376.944 (+20.736 rispetto a F2).
+- **Registrazione:** gli sha256 delle config e dei pesi iniziali si registrano in `f1_selezione_3` dopo la
+  preparazione CPU e prima della verifica, del collaudo e dei run.
+
+### 23.3 Collaudo GPU (`scripts/f1_architetture_3.py collaudo`, per C e F)
+
+- **Ingressi registrati:**
+  - config e pesi iniziali con gli sha256 registrati;
+  - tensori compatibili uguali ai pesi del 32112, `block_norm` 1 e 0;
+  - ordine intero del mix uguale ai consumati dei run 32166 e 32169;
+  - ingressi diagnostici uguali al collaudo RMS 32145;
+  - impronte dei congelati uguali ai run storici.
+- **Quattro patch distinguibili** (`prova_quattro_patch`, seme 20261205):
+  - l'ingresso della prima matrice di ogni ramo si confronta con un calcolo indipendente in float64 (indici del
+    blocco 2×2 calcolati a parte, LayerNorm congiunta sui 4·C canali), su una griglia 2×2 e su una 4×6 con padding;
+  - due casi: i γ e β del modulo e γ e β casuali (seme 20261206);
+  - le alternative (norm per patch, ordine per colonne, nessuna norm) devono distare almeno 0,1, così la prova
+    distingue ordine spaziale e normalizzazione congiunta;
+  - il principale si controlla contro il calcolo per patch.
+- **Percorso reale:** sulle feature vere di SigLIP2 (`hidden_states[k+1]`), l'ingresso di ogni ramo è uguale al calcolo
+  congiunto. La reiniezione RMS è verificata sul modello vero in FP32, insieme alla perturbazione di ciascun ramo
+  dopo il blocco assegnato, al solo testo uguale a Violetto e alla cache contro il forward.
+- **Passo zero:** logit uguali bit per bit alla variante storica coi pesi del 32112.
+- **12 passi del trainer** (stessi 192 esempi, schedule sui 3.605 passi):
+  - ordine effettivo uguale ai primi 12 passi del run storico;
+  - γ e β di `block_norm` in AdamW senza weight decay, aggiornati dal passo 1 e cambiati dopo 12 passi;
+  - backbone congelati senza gradienti, encoder e decoder identici a fine collaudo;
+  - loss e gradiente del principale al passo 0 uguali al run storico (tolleranze relative 10⁻⁶ e 5·10⁻³, §21.3);
+  - quattro patch e percorso reale anche coi γ e β addestrati.
+- **Checkpoint:**
+  - quello del passo 12 registra "post-shuffle" e dà gli stessi logit dopo la ricarica;
+  - rifiuti incrociati fra i due ordini prima di toccare i pesi;
+  - checkpoint finali storici (32166, 32169) con lo sha256 registrato, ricaricati come "pre-shuffle" con l'ingresso
+    per patch;
+  - le prime 8 righe di quattro pacchetti (pilota, mm-sviluppo, stile nuovo, supplemento), rigenerate a batch 1,
+    devono essere uguali alle predizioni registrate. Un disaccordo è ammesso solo come quasi-pareggio bf16 (distanza
+    fra i primi due logit ≤ 0,125) nel primo token divergente.
+- **Costo:** secondi per passo e memoria.
+
+### 23.4 Training
+
+Ricetta del §22.2 senza altre modifiche:
+- le stesse 57.676 esposizioni nello stesso ordine, un'epoca, batch 16, 3.605 passi, seme 0;
+- NorMuon (lr 0,012) sulle matrici e AdamW (lr 0,001, senza weight decay) su bias, delimitatori, γ e β;
+- scheduler coseno con 100 passi di warmup, clipping 1,0;
+- SigLIP2 e proiettori in FP32, Violetto in BF16, encoder e decoder congelati;
+- predizioni greedy a batch 1, al più 32 token, ai passi 500, 2.000 e 3.605.
+
+L'ordine effettivo si verifica da `consumati.tsv`: deve essere uguale a `ordine.tsv` e ai consumati dei run storici
+(sha256 `026d2eda…`, sequenza `19c2d850…`).
+
+### 23.5 Confronti e regola (registrati prima dei run)
+
+- **Confronti al passo 3.605:**
+  - C3 − C2 e F3 − F2: ciascuna variante contro il proprio riferimento storico;
+  - F3 − C3: fra le due finaliste nuove;
+  - F2 − C2 è descrittivo e deve riprodurre il §22.10.
+- **Punteggi e statistica:**
+  - primario e quattro famiglie del §22.3, con gli stessi ID, correttori e parametri di generazione;
+  - IC95 appaiati col bootstrap a grappoli del §22.6 (10.000 repliche, `default_rng(20261206)`). Gli indici dipendono
+    solo dai componenti, quindi le repliche di C2 e F2 sono quelle del 32171.
+- **In evidenza:**
+  - pagine: famiglia, due stili e sei componenti compito × stile;
+  - coordinate: coppie `coords` del pilota, storicamente 123/150 in C e 89/150 in F.
+  Per ogni componente si riportano conteggi, differenza, IC95 appaiato e IC95 del solo componente.
+- **A parte:** PlotQA (64) e UniMER (60), con le uscite senza EOS che raggiungono il limite di 32 token; passi 500 e
+  2.000; risultati per ID.
+- **Regola del §22.4 fra C3 e F3:**
+  - riferimento = primario maggiore;
+  - l'altra è ammessa con primario al più 3 punti sotto e ogni famiglia al più 5 punti sotto (estremi inclusi);
+  - fra le ammesse vince la TTFT più bassa;
+  - entro la variabilità delle misure ripetute: meno parametri visivi attivi, poi primario maggiore.
+- **Latenza** (`scripts/f1_architetture_3_latenza.py`): metodo del §22.5 sui due checkpoint finali nuovi, nello stesso
+  job e sulla stessa H100. I finali storici C2 e F2 entrano nella stessa rotazione (C3, F3, C2, F2) solo come
+  riferimento descrittivo. Il primo token di ogni misura cronometrata (l'argmax calcolato dentro il tempo misurato) deve
+  coincidere con quello di `generate()`, salvo quasi-pareggi bf16 (≤ 0,125, distanza calcolata dopo la fine del tempo).
+- **Validità del punteggio:**
+  - config e pesi registrati, tentativo completato, valutazioni complete;
+  - pesi verificati al passo 0, congelati identici con le impronte storiche;
+  - ordine uguale a `ordine.tsv` e ai consumati storici;
+  - architettura e norma nel `vl_config.json` finale, stesso commit nei due run;
+  - storiche con predizioni, checkpoint e config registrati;
+  - latenza conforme sugli stessi checkpoint (sha256);
+  - 32171 riprodotto esattamente.
+
+### 23.6 Job
+
+1. **CPU, preparazione:** test (`tests/test_f1_architetture_3.py` e regressioni) e pesi iniziali
+   (`slurm/f1_architetture_3_prep_cpu.sbatch`) -> `outputs/f1-architetture-3/iniziale`. Poi, sul Mac, config
+   (`configura`) e sha256 registrati in un commit.
+2. **CPU, verifica** (`slurm/f1_architetture_3_verifica_cpu.sbatch`):
+   - config, pesi, mix, ordine e ID;
+   - ingressi della latenza, predizioni e checkpoint storici;
+   - 32171 riprodotto, regola su tre scenari noti.
+3. **GPU, collaudo** (`slurm/f1_architetture_3_collaudo.sbatch`, `afterok` dalla verifica).
+4. **GPU, run C poi F** (`slurm/f1_architetture_3_run.sbatch <X>` -> `outputs/f1-architetture-3/run/<X>`). Entrambi
+   con `afterok` dal collaudo, F anche `afterany` da C; `--kill-on-invalid-dep=yes`. Durante la catena il clone sul
+   cluster non si aggiorna.
+5. **GPU, latenza** (`afterok` dai due run).
+6. **CPU, punteggio** (`slurm/f1_architetture_3_punteggio_cpu.sbatch <latenza.json>`, `afterok` dalla latenza).
+
+### 23.7 Portata
+
+- **Un solo seme di training.**
+- Il confronto con le storiche misura insieme due cambi: le statistiche di normalizzazione (per patch contro blocco
+  2×2) e il passaggio a coefficienti affini distinti per posizione nel blocco.

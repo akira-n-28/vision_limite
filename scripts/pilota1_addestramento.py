@@ -75,6 +75,13 @@ reiniettato. I checkpoint la registrano in vl_config.json e load_adapter rifiuta
 possono avere un'altra modalità (un vl_config.json senza il campo è della somma diretta) soltanto se la seconda matrice
 e il bias d'uscita di ogni ramo reiniettato sono a zero: allora la modalità non cambia il forward
 (verifica_inizializzazione).
+**Formato F1/6** (`limite-vl-f1/6`, norm dei rami dopo il 2×2, scheda §23): come F1/5, più `norma_rami`, l'ordine della
+norm nei rami ausiliari (VLConfig.aux_norm_order): "post-shuffle" (il default nuovo: 2×2 sulle feature grezze, poi
+LayerNorm affine sui 4.608 canali del blocco, con γ e β di 4.608 elementi propri del ramo, block_norm.weight e
+block_norm.bias, in AdamW senza weight decay come le altre norm apprese) oppure "pre-shuffle" (LayerNorm per patch, poi
+2×2, come i rami dei formati precedenti). I formati precedenti sono sempre "pre-shuffle". I checkpoint registrano
+l'ordine in vl_config.json e load_adapter rifiuta un ordine diverso; i pesi iniziali devono avere lo stesso ordine della
+config (verifica_inizializzazione), senza esenzioni.
 In ogni formato i gruppi effettivi dell'ottimizzatore si controllano dopo la costruzione: ogni tensore addestrabile
 compare in esattamente un gruppo, nessun altro tensore vi compare e γ e β stanno in AdamW con weight decay zero
 (gruppi_effettivi).
@@ -113,6 +120,7 @@ FORMATO_F1_2 = "limite-vl-f1/2"
 FORMATO_F1_3 = "limite-vl-f1/3"
 FORMATO_F1_4 = "limite-vl-f1/4"
 FORMATO_F1_5 = "limite-vl-f1/5"
+FORMATO_F1_6 = "limite-vl-f1/6"
 CONFIG = {  # chiave -> tipo; tutte obbligatorie, nessuna in più
     "formato": str, "encoder": str, "seme": int, "epoche": int, "esempi_per_passo": int, "lr": float,
     "warmup_passi": int, "schedule": str, "betas": list, "eps": float, "weight_decay": float, "grad_clip": float,
@@ -129,12 +137,16 @@ CONFIG_F1_3 = {**CONFIG_F1_2, "vision_feature_block": int}
 CONFIG_F1_4 = {**CONFIG_F1_3, "rami_ausiliari": list}
 # limite-vl-f1/5: come F1/4, più la modalità della somma nei punti di reiniezione (scheda §21).
 CONFIG_F1_5 = {**CONFIG_F1_4, "reiniezione": str}
+# limite-vl-f1/6: come F1/5, più l'ordine della norm nei rami ausiliari (scheda §23).
+CONFIG_F1_6 = {**CONFIG_F1_5, "norma_rami": str}
 SCHEMI = {FORMATO_CONFIG: CONFIG, FORMATO_F1: CONFIG_F1, FORMATO_F1_2: CONFIG_F1_2, FORMATO_F1_3: CONFIG_F1_3,
-          FORMATO_F1_4: CONFIG_F1_4, FORMATO_F1_5: CONFIG_F1_5}
-FORMATI_F1 = (FORMATO_F1, FORMATO_F1_2, FORMATO_F1_3, FORMATO_F1_4, FORMATO_F1_5)
-FORMATI_INIZIALIZZAZIONE = (FORMATO_F1_2, FORMATO_F1_3, FORMATO_F1_4, FORMATO_F1_5)  # ottimizzatore, pesi iniziali, ordine
-FORMATI_BLOCCO = (FORMATO_F1_3, FORMATO_F1_4, FORMATO_F1_5)  # vision_feature_block nella config
-FORMATI_RAMI = (FORMATO_F1_4, FORMATO_F1_5)  # rami_ausiliari nella config
+          FORMATO_F1_4: CONFIG_F1_4, FORMATO_F1_5: CONFIG_F1_5, FORMATO_F1_6: CONFIG_F1_6}
+FORMATI_F1 = (FORMATO_F1, FORMATO_F1_2, FORMATO_F1_3, FORMATO_F1_4, FORMATO_F1_5, FORMATO_F1_6)
+FORMATI_INIZIALIZZAZIONE = (FORMATO_F1_2, FORMATO_F1_3, FORMATO_F1_4, FORMATO_F1_5,
+                            FORMATO_F1_6)  # ottimizzatore, pesi iniziali, ordine
+FORMATI_BLOCCO = (FORMATO_F1_3, FORMATO_F1_4, FORMATO_F1_5, FORMATO_F1_6)  # vision_feature_block nella config
+FORMATI_RAMI = (FORMATO_F1_4, FORMATO_F1_5, FORMATO_F1_6)  # rami_ausiliari nella config
+FORMATI_REINIEZIONE = (FORMATO_F1_5, FORMATO_F1_6)  # reiniezione nella config
 # Blocchi dell'encoder per vision_feature_block (num_hidden_layers dello snapshot, ricontrollato sul modello costruito).
 BLOCCHI_ENCODER = {"siglip2": 27}
 BLOCCHI_DECODER = 48  # Violetto (num_hidden_layers), per gli inserimenti dei rami; ricontrollato sul modello costruito
@@ -196,12 +208,16 @@ def valida_config(cfg: dict) -> dict:
                                           and 0 <= cfg["vision_feature_block"] < BLOCCHI_ENCODER[cfg["encoder"]])
     if cfg["formato"] in FORMATI_RAMI:
         checks.update(_controlli_rami(cfg) if checks["vision_feature_block"] else {"rami_ausiliari": False})
-    if cfg["formato"] == FORMATO_F1_5:
+    if cfg["formato"] in FORMATI_REINIEZIONE:
         from limite_vl.modeling import AUX_INPUT, AUX_REINJECTION
 
         reiniettati = checks["rami_ausiliari"] and any(
             r.get("inserimento") != AUX_INPUT for r in cfg["rami_ausiliari"] if isinstance(r, dict))
         checks["reiniezione"] = cfg["reiniezione"] in AUX_REINJECTION and (cfg["reiniezione"] == "diretta" or reiniettati)
+    if cfg["formato"] == FORMATO_F1_6:
+        from limite_vl.modeling import AUX_NORM_ORDERS
+
+        checks["norma_rami"] = cfg["norma_rami"] in AUX_NORM_ORDERS
     bad = [k for k, ok in checks.items() if not ok]
     if bad:
         raise ValueError(f"config: valori non ammessi per {bad}")
@@ -336,11 +352,12 @@ class ScheduleComposto:
 
 
 def norm_adapter(names) -> list[str]:
-    """γ e β delle LayerNorm apprese del proiettore e dei rami ausiliari (projector_input_norm "layernorm-affine"),
-    nell'ordine dato: AdamW con weight decay zero."""
+    """γ e β delle LayerNorm apprese del proiettore e dei rami ausiliari, nell'ordine dato: AdamW con weight decay
+    zero. norm.* è la norm per patch (projector_input_norm "layernorm-affine"), block_norm.* quella dopo il 2×2 dei rami
+    (norma_rami "post-shuffle")."""
     import re
 
-    return [n for n in names if re.fullmatch(r"(projector|aux_projectors\.\d+)\.norm\.(weight|bias)", n)]
+    return [n for n in names if re.fullmatch(r"(projector|aux_projectors\.\d+)\.(norm|block_norm)\.(weight|bias)", n)]
 
 
 def gruppi_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Parameter]]) -> dict[str, str]:
@@ -855,13 +872,15 @@ def valutatore(model, processor, cfg: dict, run: Path, dati_f1: Path, insiemi: P
 # ---------------------------------------------------------------- modello reale (GPU)
 
 def vl_config(cfg: dict, decoder_path: str, vision_path: str):
-    """VLConfig della config del trainer: precisione dell'encoder, norm del proiettore e, nei formati F1/3, F1/4 e
-    F1/5, blocco di SigLIP2, rami ausiliari e modalità della reiniezione (assente = somma diretta)."""
-    from limite_vl.modeling import VLConfig
+    """VLConfig della config del trainer: precisione dell'encoder, norm del proiettore e, nei formati F1/3-F1/6, blocco
+    di SigLIP2, rami ausiliari, modalità della reiniezione (assente = somma diretta) e ordine della norm nei rami
+    (norma_rami, assente nei formati precedenti a F1/6 = "pre-shuffle", il comportamento originale)."""
+    from limite_vl.modeling import AUX_NORM_ORDER_LEGACY, VLConfig
 
     return VLConfig(decoder_path=decoder_path, vision_path=vision_path, vision_precision=cfg["vision_precision"],
                     projector_input_norm=cfg["projector_input_norm"], vision_feature_block=cfg.get("vision_feature_block"),
-                    vision_aux=cfg.get("rami_ausiliari") or None, aux_reinjection=cfg.get("reiniezione", "diretta"))
+                    vision_aux=cfg.get("rami_ausiliari") or None, aux_reinjection=cfg.get("reiniezione", "diretta"),
+                    aux_norm_order=cfg.get("norma_rami", AUX_NORM_ORDER_LEGACY))
 
 
 def controlla_modello(cfg: dict, model) -> None:
@@ -923,8 +942,13 @@ def info_modello(model, snap, violetto) -> dict:
                                    "ingresso": model.aux_projectors[str(b)].fc1.in_features,
                                    "nascosto": model.aux_projectors[str(b)].fc1.out_features,
                                    "uscita": model.aux_projectors[str(b)].fc2.out_features} for b, d in model.aux]
+        for r, (b, _) in zip(info["rami_ausiliari"], model.aux):
+            r["ordine_norm"] = model.aux_projectors[str(b)].norm_order
+            r["elementi_norm_blocco"] = (None if model.aux_projectors[str(b)].block_norm is None
+                                         else model.aux_projectors[str(b)].block_norm.normalized_shape[0])
         info["blocchi_decoder"] = model.decoder_layers
         info["reiniezione"] = model.config.aux_reinjection
+        info["norma_rami"] = model.config.aux_norm_order
     info["parametri_adapter"] = sum(v.numel() for v in model.adapter_state_dict().values())
     return info
 
@@ -962,9 +986,11 @@ def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int |
     uguale a quello della config, rami ausiliari uguali a quelli della config (assenti = nessuno) con la larghezza
     nascosta di VLConfig (1280). Modalità della reiniezione (aux_reinjection del vl_config.json, assente = "diretta")
     uguale a quella della config (reiniezione, assente = "diretta"), oppure diversa soltanto se la seconda matrice e il
-    bias d'uscita di ogni ramo reiniettato sono a zero nel file, così il forward iniziale non dipende dalla modalità."""
-    from limite_vl.modeling import (ADAPTER_CONFIG, ADAPTER_WEIGHTS, AUX_INPUT, AUX_REINJECTION_LEGACY, VLConfig,
-                                    aux_json, aux_spec)
+    bias d'uscita di ogni ramo reiniettato sono a zero nel file, così il forward iniziale non dipende dalla modalità.
+    Con i rami, ordine della norm nei rami (aux_norm_order del vl_config.json, assente = "pre-shuffle") uguale a quello
+    della config (norma_rami, assente = "pre-shuffle"), senza esenzioni: i tensori della norm cambiano."""
+    from limite_vl.modeling import (ADAPTER_CONFIG, ADAPTER_WEIGHTS, AUX_INPUT, AUX_NORM_ORDER_LEGACY,
+                                    AUX_REINJECTION_LEGACY, VLConfig, aux_json, aux_spec)
 
     if projector_hidden is None:
         projector_hidden = VLConfig.projector_hidden
@@ -988,6 +1014,9 @@ def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int |
         raise ValueError(f"{cartella / ADAPTER_CONFIG}: rami ausiliari {aux_json(rami)}, config {aux_json(rami_cfg)}")
     if rami and vl.get("aux_hidden") != aux_hidden:
         raise ValueError(f"{cartella / ADAPTER_CONFIG}: aux_hidden {vl.get('aux_hidden')!r} invece di {aux_hidden}")
+    ordine_file, ordine_cfg = vl.get("aux_norm_order", AUX_NORM_ORDER_LEGACY), cfg.get("norma_rami", AUX_NORM_ORDER_LEGACY)
+    if rami and ordine_file != ordine_cfg:
+        raise ValueError(f"{cartella / ADAPTER_CONFIG}: norm dei rami {ordine_file!r}, config {ordine_cfg!r}")
     modo_file, modo_cfg = vl.get("aux_reinjection", AUX_REINJECTION_LEGACY), cfg.get("reiniezione", "diretta")
     nulle = None
     if modo_file != modo_cfg:
@@ -1002,7 +1031,8 @@ def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int |
     return {"cartella": str(cartella), "adapter_sha256": digest, "origine": cfg["inizializzazione"]["origine"],
             "vl_config": vl, "blocco_iniziale": blocco, "impronta_tensori": impronta_file_adapter(path),
             "reiniezione": {"pesi_iniziali": modo_file, "config": modo_cfg,
-                            "uscite_dei_rami_reiniettati_nulle": nulle}}
+                            "uscite_dei_rami_reiniettati_nulle": nulle},
+            "norma_rami": {"pesi_iniziali": ordine_file, "config": ordine_cfg}}
 
 
 def gpu() -> dict | None:

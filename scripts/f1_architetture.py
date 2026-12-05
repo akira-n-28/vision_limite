@@ -845,7 +845,8 @@ def analisi_passi(passi: list[dict], cfg: dict, rami: list[int], totale: int = P
     ramo e del principale per passo; attese del primo passo (gradiente nullo sulla prima matrice e sul primo bias,
     non nullo sulla seconda e sul bias d'uscita, seconda aggiornata, prima ferma) e del secondo (gradiente sulla prima
     dopo il primo aggiornamento della seconda); learning rate di ogni tensore uguale alla schedule su `totale` passi.
-    Con γ e β (serie 2): nei rami gradiente nullo e nessun aggiornamento al primo passo, gradiente non nullo al secondo
+    Con γ e β (serie 2, o block_norm dopo il 2×2 con norma_rami "post-shuffle"): nei rami gradiente nullo e nessun
+    aggiornamento al primo passo, gradiente non nullo al secondo
     e almeno un aggiornamento effettivo (il valore float32 cambia) entro i passi, col primo passo registrato; nel
     principale gradiente e aggiornamento a ogni passo."""
     import pilota1_addestramento as trainer
@@ -877,7 +878,9 @@ def analisi_passi(passi: list[dict], cfg: dict, rami: list[int], totale: int = P
             "passo_1_prima_matrice_aggiornata": len(passi) > 1 and u(1, f"{p}.fc1.weight") > 0,
             "aggiornamenti_successivi_di_entrambe": all(u(k, f"{p}.fc1.weight") > 0 and u(k, f"{p}.fc2.weight") > 0
                                                         for k in range(1, len(passi)))}
-        gb = (f"{p}.norm.weight", f"{p}.norm.bias")
+        # γ e β del ramo: norm per patch (serie 2) o norm dopo il 2×2 (block_norm, norma_rami "post-shuffle", §23)
+        gb = next(((f"{p}.{m}.weight", f"{p}.{m}.bias") for m in ("norm", "block_norm") if f"{p}.{m}.weight" in presenti),
+                  (f"{p}.norm.weight", f"{p}.norm.bias"))
         if gb[0] in presenti:  # γ e β del ramo: fermi finché la seconda matrice è zero, poi il gradiente arriva
             attese[str(b)].update({
                 "passo_0_gradiente_nullo_su_gamma_e_beta": all(g(0, n) == 0.0 for n in gb),

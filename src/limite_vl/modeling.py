@@ -44,6 +44,17 @@ Modalità della reiniezione (VLConfig.aux_reinjection, incarico di Davide del 20
 somma qui sopra, h + r; "rms" riscala il residuo con l'RMS dello stato lungo i canali, token per token,
 h + rms(h).detach() · r (reinjection_sum), con il gradiente fermato soltanto sulla scala. La fusione all'ingresso non
 cambia. La modalità si salva in vl_config.json; un vl_config.json senza il campo è della somma diretta.
+
+Ordine della norm nei rami ausiliari (VLConfig.aux_norm_order, incarico di Davide del 2026-12-05, scheda §23):
+- "post-shuffle", il default nuovo: il ramo raggruppa prima le quattro patch del blocco 2x2 (feature grezze
+  hidden_states[k + 1], riga per riga come il principale), poi applica una LayerNorm affine standard sui 4C canali del
+  vettore concatenato (block_norm, nn.LayerNorm(4C) con 4C scale γ e 4C bias β propri del ramo, 1 e 0 all'inizio),
+  poi l'MLP;
+- "pre-shuffle", il comportamento originale dei rami: LayerNorm per patch sui C canali (con γ e β di C elementi se
+  projector_input_norm è "layernorm-affine"), poi il 2x2.
+Il proiettore principale non cambia (norm per patch prima del 2x2). L'ordine si salva in vl_config.json; un
+vl_config.json senza il campo è "pre-shuffle" (AUX_NORM_ORDER_LEGACY), e load_adapter rifiuta sempre, prima di toccare i
+pesi, un adapter coi rami di un ordine diverso da quello del modello (i tensori della norm hanno nomi e forme diversi).
 """
 from __future__ import annotations
 
@@ -74,6 +85,9 @@ AUX_INPUT = "ingresso"  # inserimento di un ramo ausiliario sommato all'ingresso
 AUX_REINJECTION = ("diretta", "rms")  # modalità della somma nei punti di reiniezione (VLConfig.aux_reinjection)
 AUX_REINJECTION_LEGACY = "diretta"  # vl_config.json senza aux_reinjection (checkpoint precedenti alla scheda §21)
 AUX_KEYS = ("blocco_vit", "inserimento")
+AUX_NORM_ORDERS = ("pre-shuffle", "post-shuffle")  # ordine della norm nei rami ausiliari (VLConfig.aux_norm_order)
+AUX_NORM_ORDER_DEFAULT = "post-shuffle"  # default nuovo dei rami (scheda §23)
+AUX_NORM_ORDER_LEGACY = "pre-shuffle"  # vl_config.json senza aux_norm_order (checkpoint precedenti alla scheda §23)
 
 
 def vision_model_type(path: str) -> str:
@@ -126,6 +140,11 @@ class VLConfig:
     # canali di ogni token immagine (reinjection_sum). "rms" vale solo con almeno un ramo reiniettato. Si salva in
     # vl_config.json; un vl_config.json senza il campo è "diretta" (AUX_REINJECTION_LEGACY).
     aux_reinjection: str = "diretta"
+    # Ordine della norm nei rami ausiliari (scheda §23): "post-shuffle" (default nuovo) 2x2, poi LayerNorm affine sui
+    # 4C canali del blocco; "pre-shuffle" LayerNorm per patch (aux_input_norm), poi 2x2, come i rami fino alla scheda
+    # §22. Il principale non cambia. Si salva in vl_config.json; un vl_config.json senza il campo è "pre-shuffle"
+    # (AUX_NORM_ORDER_LEGACY): i checkpoint storici si rileggono col comportamento originale. Senza rami non conta.
+    aux_norm_order: str = AUX_NORM_ORDER_DEFAULT
 
 
 def aux_spec(spec, vision_blocks: int | None = None, feature_block: int | None = None,
@@ -277,20 +296,29 @@ class PixelShuffleProjector(nn.Module):
     `input_norm` (VLConfig.projector_input_norm): "layernorm" normalizza i canali di ogni patch (media 0, varianza 1)
     prima del 2x2, senza parametri appresi e nella precisione delle feature; "layernorm-affine" aggiunge γ e β appresi
     (PatchAffine, norm.weight e norm.bias, uno per canale dell'encoder); "none" lascia le feature come escono
-    dall'encoder. La norm è per patch, quindi non dipende dall'ordine delle patch né dal padding."""
+    dall'encoder. La norm è per patch, quindi non dipende dall'ordine delle patch né dal padding.
+
+    `block_norm=True` (rami ausiliari con VLConfig.aux_norm_order "post-shuffle", scheda §23): nessuna norm per patch
+    (input_norm deve essere "none"); dopo il 2x2 una LayerNorm affine standard sui C·m·m canali di ogni token
+    (nn.LayerNorm, eps PROJECTOR_NORM_EPS, γ = 1 e β = 0 all'inizio), in float32 come le matrici, poi l'MLP. La norm
+    mescola le quattro patch del blocco: media e varianza sono quelle del vettore concatenato."""
 
     def __init__(self, vision_dim: int, text_dim: int, hidden: int, merge: int = MERGE, order: str = "rows",
-                 input_norm: str = "none"):
+                 input_norm: str = "none", block_norm: bool = False):
         super().__init__()
         if order not in ("rows", "blocks"):
             raise ValueError(f"order={order!r}")
         if input_norm not in PROJECTOR_NORMS:
             raise ValueError(f"input_norm={input_norm!r}, ammessi {PROJECTOR_NORMS}")
+        if block_norm and input_norm != "none":
+            raise ValueError(f"block_norm con input_norm={input_norm!r}: la norm dopo il 2x2 sostituisce quella per patch")
         self.merge = merge
         self.order = order
         self.input_norm = input_norm
+        self.norm_order = "post-shuffle" if block_norm else "pre-shuffle"
         # γ e β prima delle matrici: non consumano il generatore casuale, quindi fc1 e fc2 restano quelli di prima
         self.norm = PatchAffine(vision_dim) if input_norm == "layernorm-affine" else None
+        self.block_norm = nn.LayerNorm(vision_dim * merge * merge, eps=PROJECTOR_NORM_EPS) if block_norm else None
         self.fc1 = nn.Linear(vision_dim * merge * merge, hidden)
         self.fc2 = nn.Linear(hidden, text_dim)
 
@@ -314,19 +342,32 @@ class PixelShuffleProjector(nn.Module):
             out.append(x.reshape((rows // m) * (cols // m), -1))
         return torch.cat(out)
 
-    def forward(self, features: Tensor, spatial_shapes: Tensor) -> Tensor:
+    def fc1_input(self, features: Tensor, spatial_shapes: Tensor) -> Tensor:
+        """Ingresso della prima matrice: 2x2 (con la norm per patch, se c'è) nel dtype delle matrici, poi la norm del
+        blocco (block_norm), se c'è."""
         x = self.shuffle(features, spatial_shapes).to(self.fc1.weight.dtype)
-        return self.fc2(F.gelu(self.fc1(x)))
+        return x if self.block_norm is None else self.block_norm(x)
+
+    def forward(self, features: Tensor, spatial_shapes: Tensor) -> Tensor:
+        return self.fc2(F.gelu(self.fc1(self.fc1_input(features, spatial_shapes))))
 
 
 def aux_projector(vision_dim: int, text_dim: int, hidden: int, order: str,
-                  input_norm: str = "layernorm") -> PixelShuffleProjector:
-    """Ramo ausiliario: LayerNorm per patch (senza parametri, o con γ = 1 e β = 0 propri del ramo se input_norm è
-    "layernorm-affine"), 2x2 come il principale, MLP 4C -> hidden -> text_dim con GELU; prima matrice e primo bias con
-    l'inizializzazione di nn.Linear, seconda matrice e bias d'uscita a zero."""
+                  input_norm: str = "layernorm", norm_order: str = AUX_NORM_ORDER_LEGACY) -> PixelShuffleProjector:
+    """Ramo ausiliario, MLP 4C -> hidden -> text_dim con GELU; prima matrice e primo bias con l'inizializzazione di
+    nn.Linear, seconda matrice e bias d'uscita a zero. Norm secondo norm_order (VLConfig.aux_norm_order):
+    - "pre-shuffle": LayerNorm per patch (senza parametri, o con γ = 1 e β = 0 propri del ramo se input_norm è
+      "layernorm-affine"), poi 2x2 come il principale;
+    - "post-shuffle": 2x2 sulle feature grezze, poi LayerNorm affine sui 4C canali del blocco (block_norm, γ = 1 e
+      β = 0 di 4C elementi); input_norm non conta."""
     if input_norm not in AUX_NORMS:
         raise ValueError(f"norm dei rami ausiliari {input_norm!r}, ammesse {AUX_NORMS}")
-    projector = PixelShuffleProjector(vision_dim, text_dim, hidden, order=order, input_norm=input_norm)
+    if norm_order not in AUX_NORM_ORDERS:
+        raise ValueError(f"ordine della norm dei rami {norm_order!r}, ammessi {AUX_NORM_ORDERS}")
+    if norm_order == "post-shuffle":
+        projector = PixelShuffleProjector(vision_dim, text_dim, hidden, order=order, input_norm="none", block_norm=True)
+    else:
+        projector = PixelShuffleProjector(vision_dim, text_dim, hidden, order=order, input_norm=input_norm)
     with torch.no_grad():
         projector.fc2.weight.zero_()
         projector.fc2.bias.zero_()
@@ -375,10 +416,13 @@ class LimiteVLForConditionalGeneration(nn.Module):
             raise ValueError(f"aux_reinjection={config.aux_reinjection!r}, ammesse {AUX_REINJECTION}")
         if config.aux_reinjection != "diretta" and not any(d != AUX_INPUT for _, d in self.aux):
             raise ValueError(f"aux_reinjection={config.aux_reinjection!r} senza rami reiniettati")
+        if config.aux_norm_order not in AUX_NORM_ORDERS:
+            raise ValueError(f"aux_norm_order={config.aux_norm_order!r}, ammessi {AUX_NORM_ORDERS}")
         if self.aux:
             self.aux_projectors = nn.ModuleDict({
                 str(b): aux_projector(int(vision.config.hidden_size), int(language_model.config.hidden_size),
-                                      config.aux_hidden, self.patch_order, aux_input_norm(config.projector_input_norm))
+                                      config.aux_hidden, self.patch_order, aux_input_norm(config.projector_input_norm),
+                                      config.aux_norm_order)
                 for b, _ in self.aux})
         else:
             self.aux_projectors = None
@@ -453,7 +497,9 @@ class LimiteVLForConditionalGeneration(nn.Module):
         (sha256 e vl_config). I rami ausiliari di vl_config.json (assenti = nessuno) devono essere sempre quelli del
         modello, blocchi e inserimenti. Anche la modalità della reiniezione (aux_reinjection, assente = "diretta") deve
         essere quella del modello; check_block=False la esenta come il blocco, per i pesi iniziali (seconde matrici dei
-        rami a zero, quindi la modalità non conta: verifica_inizializzazione del trainer lo controlla). Tutti i
+        rami a zero, quindi la modalità non conta: verifica_inizializzazione del trainer lo controlla). L'ordine della
+        norm nei rami (aux_norm_order, assente = "pre-shuffle") deve essere quello del modello quando il modello ha
+        rami, anche per i pesi iniziali: i tensori della norm hanno nomi e forme diversi nei due ordini. Tutti i
         controlli precedono il caricamento dei pesi."""
         from safetensors.torch import load_file
 
@@ -477,6 +523,12 @@ class LimiteVLForConditionalGeneration(nn.Module):
             raise ValueError(f"{directory}: rami ausiliari {aux_json(saved_aux)}, modello con {aux_json(self.aux)}")
         if self.aux and saved_cfg.get("aux_hidden", VLConfig.aux_hidden) != self.config.aux_hidden:
             raise ValueError(f"{path}: aux_hidden={saved_cfg.get('aux_hidden')!r}, modello {self.config.aux_hidden}")
+        saved_order = saved_cfg.get("aux_norm_order", AUX_NORM_ORDER_LEGACY)
+        if saved_order not in AUX_NORM_ORDERS:
+            raise ValueError(f"{path}: aux_norm_order={saved_order!r}")
+        if self.aux and saved_order != self.config.aux_norm_order:
+            raise ValueError(f"{directory}: adapter coi rami aux_norm_order={saved_order!r} (assente = "
+                             f"{AUX_NORM_ORDER_LEGACY!r}), modello con {self.config.aux_norm_order!r}")
         saved_norm = saved_cfg.get("projector_input_norm")
         if (saved_norm is not None and saved_norm != self.config.projector_input_norm
                 and "layernorm-affine" in (saved_norm, self.config.projector_input_norm)):
