@@ -30,6 +30,8 @@ impara le lettere (§12.7). Il riservato resta chiuso. Dopo §12:
   la regola registrata fra le due nuove la scelta è C3 (primario 60,06, unica ammessa; F3 esclusa per la geometria,
   −6,89 punti), più veloce di 2,85 ms. Rispetto ai riferimenti storici C +0,98 e F −1,08 punti di primario, IC95 con lo
   zero (§23.9).
+- encoder SigLIP2 in BF16 sul checkpoint C3, sola inferenza (§24, incarico di Davide del 2026-12-05): feature in float32
+  al confine fra encoder e proiettori; condizioni, controlli, misure e lettura registrati prima delle uscite BF16.
 
 Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
@@ -3088,3 +3090,128 @@ Rapporto: `rapporti/f1-architetture-3-run-32191-32197/RAPPORTO.md` sul Mac, con 
   chiarirebbe il dubbio è un secondo seme di C3 e F3 (circa 3,3 ore H100) con uno sviluppo delle pagine più grande.
   Decide Davide.
 - **Portata:** come nel §23.7.
+
+## 24. Encoder SigLIP2 in BF16 sul checkpoint C3, sola inferenza (incarico di Davide del 2026-12-05)
+
+Davide usa C3 come architettura di riferimento. Chiede se eseguire **il solo encoder SigLIP2 in BF16** sul checkpoint
+già addestrato riduce il tempo al primo token e la memoria GPU, e quanto cambia la qualità delle risposte. Il confronto
+è di sola inferenza, sullo sviluppo; il riservato resta chiuso. La precisione mista dei proiettori è una prova
+successiva. Condizioni, controlli, misure e lettura sono registrati qui e in `src/limite_vl/f1_encoder_bf16.py`
+(`CRITERIO`) prima di esaminare qualunque uscita BF16.
+
+### 24.1 Checkpoint e condizioni
+
+- **Checkpoint:** C3 al passo 3.605 (run 32194), `outputs/f1-architetture-3/run/C/checkpoint/passo-003605`, in sola
+  lettura. Ogni job GPU controlla all'inizio e alla fine lo sha256 di `vl_adapter.safetensors`, `8b5e5c19…`.
+- **Config:** quella registrata di C3 (`config/runs/f1-architetture-3-C.json`, `77482bbc…`). La condizione BF16 cambia
+  soltanto `vision_precision`, in memoria (`E.config_condizione`); nessuna config nuova su disco.
+
+| Condizione | `vision_precision` | Encoder (pesi, calcolo, `post_layernorm`) | TF32 nell'encoder |
+| --- | --- | --- | --- |
+| FP32 (riferimento) | `fp32` | float32 | spento |
+| BF16 | `bf16` | bfloat16, ingresso dei pixel compreso | spento |
+
+- **Comune alle due condizioni:**
+  - stesso snapshot di SigLIP2 e di Violetto e stesso adapter;
+  - principale 24, rami 8 e 16 reiniettati dopo i blocchi 0 e 1 del decoder;
+  - feature in float32 al confine fra encoder e proiettori (§24.2); LayerNorm per patch del principale, `block_norm`
+    dei rami, matrici e bias dei proiettori in FP32;
+  - Violetto in BF16, RMS e somma della reiniezione in FP32;
+  - attenzione `sdpa` nell'encoder e nel decoder, generazione greedy a batch 1 con al più 32 token, contratto della
+    config.
+
+### 24.2 Confine fra encoder e proiettori
+
+- **Prima:** `fc1_input()` convertiva al dtype delle matrici dopo `shuffle()`, ma il principale applica la LayerNorm per
+  patch dentro `shuffle()`. Con l'encoder in BF16 la norm del principale avrebbe ricevuto feature bf16 e restituito
+  `F.layer_norm` arrotondata a bf16. I rami (`block_norm` dopo il 2×2) convertivano già prima della loro norm.
+- **Ora** (`modeling._encode_groups`): le uscite dell'encoder passano in float32 subito dopo SigLIP2 e prima di
+  qualunque proiettore, sia il principale (dopo la `post_layernorm`, che resta nell'encoder) sia i blocchi 8 e 16
+  catturati.
+  - Con l'encoder FP32 o TF32 `.float()` restituisce lo stesso tensore: il percorso storico non cambia.
+  - Per i rami il percorso nuovo è uguale bit per bit al precedente anche in BF16.
+  - Nessuna config registrata in `config/` usa `vision_precision` "bf16": la modifica tocca solo la condizione BF16
+    di questa prova.
+- **Test** (`tests/test_f1_encoder_bf16.py`, modelli piccoli): dtype e confine esatti nelle due condizioni; ingresso
+  di fc1 entro 10⁻⁴ dal calcolo indipendente in float64. In BF16 il percorso precedente del principale si scosta dal
+  float64 più di dieci volte tanto; `encode_visual` coincide coi proiettori applicati alle feature bf16 convertite.
+
+### 24.3 Catena di job e controlli
+
+1. **Verifica CPU** (`slurm/f1_encoder_bf16_verifica_cpu.sbatch`, porta della catena):
+   - test del protocollo e dei moduli riusati;
+   - adapter, config e predizioni archiviate del 32194 registrati;
+   - ID degli ingressi uguali alle chiavi e all'archivio;
+   - punteggio 32224 di C3 riprodotto esattamente dalle predizioni archiviate (punteggi, 27 componenti, 35 uscite
+     UniMER al limite);
+   - campione della latenza registrato e lettura su cinque scenari noti.
+2. **Collaudo GPU** (`slurm/f1_encoder_bf16_collaudo.sbatch`, porta dei job GPU), con le due condizioni caricate
+   insieme.
+   - Sui 40 ingressi della latenza:
+     - dtype effettivi dell'uscita dell'encoder e della `post_layernorm` (precisione della condizione);
+     - ingresso, uscita di `F.layer_norm` e di γβ, `fc1` e uscita del principale e dei rami (float32);
+     - confine esatto (ingresso del proiettore uguale bit per bit all'uscita dell'encoder convertita);
+     - ingresso di fc1 contro il float64 entro 10⁻⁴, con lo scarto del percorso precedente per contrasto;
+     - residui armati in float32 e somma della reiniezione uguale a bf16(h + rms(h)·r) calcolata a parte;
+     - TF32 spento durante l'encoder, stessi ingressi nelle due condizioni.
+   - Sui modelli: pesi dell'encoder interamente nella precisione della condizione, proiettori in float32, decoder in
+     bf16, `sdpa`.
+   - Pesi uguali fra le condizioni: stesso adapter e stesso decoder; encoder BF16 uguale all'FP32 arrotondato.
+   - Riproduzione FP32 del campione fissato: le prime 8 righe di ciascuno dei sette pacchetti (56) uguali alle
+     predizioni archiviate (testo, EOS, token), con disaccordi ammessi solo come quasi-pareggi ≤ 0,125 al primo token
+     diverso.
+   - Prova BF16 sulle stesse 56 righe; descrittivi: scarto FP32/BF16 (L2 relativo, coseno, massimo) di encoder,
+     proiettori e logit, accordo sul primo token, kernel dell'attenzione dell'encoder.
+3. **Inferenza GPU** (`slurm/f1_encoder_bf16_inferenza.sbatch`):
+   - sette pacchetti di sviluppo in FP32 e in BF16, ordine delle condizioni alternato per pacchetto (`pilota-sviluppo`,
+     `lettere-sviluppo`, `mm-sviluppo`, `mm-sviluppo-stile-nuovo`, `supplemento-32090`, `f1-sviluppo`,
+     `elenco-sviluppo`; escluso il campione di training);
+   - FP32 confrontate ID per ID con l'archivio, con la distanza dei logit al primo token diverso.
+4. **Costi GPU** (`slurm/f1_encoder_bf16_costi.sbatch`, stessa H100 per memoria e latenza): memoria FP32 e poi BF16 in
+   due processi nuovi, poi la latenza.
+5. **Punteggio CPU** (`slurm/f1_encoder_bf16_punteggio_cpu.sbatch`).
+
+Dipendenze: collaudo `afterok` sulla verifica; inferenza `afterok` sul collaudo; costi `afterok` sul collaudo e
+`afterany` sull'inferenza; punteggio `afterok` su inferenza e costi; tutti con `--kill-on-invalid-dep=yes`. Uscite in
+directory nuove sotto `outputs/f1-encoder-bf16/`. Durante la catena il clone sul cluster non si aggiorna.
+
+### 24.4 Qualità
+
+- **Riferimento FP32:** le predizioni FP32 rigenerate per intero nel job di inferenza, con lo stesso codice e nello
+  stesso job delle BF16.
+  - Se coincidono con l'archivio ID per ID, il riferimento è anche il 32224: primario 60,06, coordinate 122/150,
+    PlotQA 0/64, UniMER 0/60.
+  - Altrimenti si riportano i disaccordi con la distanza dei logit e il punteggio di entrambi.
+- **Misure** (correttori, pesi, componenti e ID del 32224, §22.3):
+  - primario, quattro famiglie, sensibilità 60/15/15/10 e conteggi per componente nelle due condizioni;
+  - BF16 − FP32 con IC95 appaiati (bootstrap del §22.6, `S3.bootstrap_componenti`: 10.000 repliche,
+    `default_rng(20261206)`), anche per componente e per stile;
+  - coordinate del pilota: coppie risolte solo in FP32, solo in BF16, in entrambe e in nessuna;
+  - PlotQA (64) e UniMER (60) a parte, con le uscite senza EOS al limite di 32 token;
+  - descrittivi: sviluppo v4, elenco delle lettere, uscite uguali fra le condizioni per pacchetto, esempi che cambiano
+    esito per compito, tempo di generazione per pacchetto.
+
+### 24.5 Latenza e memoria
+
+- **Latenza** (metodo del 32223, §22.5, `E.LATENZA`):
+  - le due condizioni caricate insieme sulla stessa H100, 40 ingressi registrati (`fede23cf…`), batch 1;
+  - 3 riscaldamenti, 5 giri con l'ordine FP32, BF16 ruotato di k nel giro k, 5 ripetizioni;
+  - TTFT end-to-end e prefill, variabilità fra i giri, risultati per famiglia;
+  - token cronometrato con `argmax` uguale a `generate()` salvo quasi-pareggi ≤ 0,125, argmax fra i massimi e
+    pareggi esatti riportati;
+  - descrittivo: tempo di encoder e proiettori per ingresso.
+- **Memoria** (`E.MEMORIA`):
+  - una sola configurazione residente alla volta, in un processo nuovo per condizione, sugli stessi 40 ingressi;
+  - GiB allocati dopo il caricamento; picco allocato in inferenza (forward con la cache come la TTFT, poi
+    `generate()` di al più 32 token), per ingresso e massimo;
+  - memoria riservata dall'allocatore e memoria occupata sul dispositivo riportate a parte.
+
+### 24.6 Lettura registrata
+
+1. BF16 è **ammessa per la qualità** se il suo primario è al più 3 punti sotto FP32 e ogni famiglia al più 5 punti
+   sotto (stime esatte, estremi inclusi), come nel §22.4 con FP32 come riferimento fisso.
+2. BF16 è **più veloce** se TTFT_FP32 − TTFT_BF16 supera il massimo fra le due variabilità.
+3. **Raccomandazione:** BF16 per l'inferenza di C3 se ammessa e più veloce, altrimenti FP32.
+   - Memoria, tempo di generazione e IC95 si riportano e non cambiano la lettura.
+   - Le differenze con IC95 lontano dallo zero si segnalano.
+   - La decisione resta di Davide.

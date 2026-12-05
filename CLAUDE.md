@@ -142,6 +142,14 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
       C3 è più veloce di 2,85 ms (71,41 contro 74,26). Rispetto ai riferimenti storici C3 − C2 +0,98 [−0,55; +2,53] e
       F3 − F2 −1,08 [−2,88; +0,75] punti di primario; coordinate 122 contro 123 e 79 contro 89 su 150. Checkpoint in
       `outputs/f1-architetture-3/run/<X>/checkpoint/passo-003605`. Un seme; Davide decide fra C3 e un secondo seme.
+  - **Encoder SigLIP2 in BF16 sul checkpoint C3** (incarico di Davide del 2026-12-05, scheda §24): sola inferenza sullo
+    sviluppo, FP32 contro BF16 col solo `vision_precision` diverso, stesso snapshot e stesso adapter (passo 3.605 del
+    32194, in sola lettura). Le feature passano in float32 al confine fra encoder e proiettori
+    (`modeling._encode_groups`); con l'encoder FP32 il percorso non cambia. Protocollo e lettura registrati prima delle
+    uscite BF16 in `src/limite_vl/f1_encoder_bf16.py`; strumenti in `scripts/f1_encoder_bf16.py`; catena
+    (`slurm/f1_encoder_bf16_*.sbatch`): verifica CPU, collaudo GPU, inferenza GPU, costi GPU (memoria in un processo per
+    condizione, latenza del 32223), punteggio CPU. Uscite in `outputs/f1-encoder-bf16/`. La precisione mista dei
+    proiettori è una prova successiva.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run

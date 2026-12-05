@@ -117,7 +117,8 @@ class VLConfig:
     # Precisione dell'encoder congelato. In bf16 SigLIP2 so400m si allontana molto da fp32 (job 29446:
     # differenza relativa media 26% sull'ultimo hidden state, 13% dopo il proiettore) e l'output cambia
     # del 5-13% con la composizione del batch (job 29445); TF32 resta entro il 2% (0.7% dopo il
-    # proiettore) a circa 4 volte il costo di bf16. "bf16" | "tf32" | "fp32".
+    # proiettore) a circa 4 volte il costo di bf16. "bf16" | "tf32" | "fp32". Riguarda solo l'encoder (compresa la sua
+    # post_layernorm): le feature passano in float32 al confine coi proiettori (_encode_groups, scheda §24).
     vision_precision: str = "tf32"
     # Norm delle feature di ogni patch prima del 2x2. "none": la baseline storica. "layernorm": LayerNorm sui canali di
     # ogni patch, senza parametri appresi (media 0, varianza 1, eps PROJECTOR_NORM_EPS), scelta sperimentale comune ai
@@ -344,7 +345,8 @@ class PixelShuffleProjector(nn.Module):
 
     def fc1_input(self, features: Tensor, spatial_shapes: Tensor) -> Tensor:
         """Ingresso della prima matrice: 2x2 (con la norm per patch, se c'è) nel dtype delle matrici, poi la norm del
-        blocco (block_norm), se c'è."""
+        blocco (block_norm), se c'è. La norm per patch segue il dtype delle feature ricevute: nel modello VL arrivano già
+        in float32 dal confine con l'encoder (_encode_groups), anche con l'encoder in BF16."""
         x = self.shuffle(features, spatial_shapes).to(self.fc1.weight.dtype)
         return x if self.block_norm is None else self.block_norm(x)
 
@@ -694,6 +696,12 @@ class LimiteVLForConditionalGeneration(nn.Module):
                     hook.remove()
             if sorted(captured) != sorted(b for b, _ in self.aux):
                 raise RuntimeError(f"blocchi catturati {sorted(captured)}, attesi {[b for b, _ in self.aux]}")
+            # confine fra encoder e proiettori (scheda §24): le feature passano in float32 prima della prima norm dei
+            # proiettori (la LayerNorm per patch del principale dentro shuffle, block_norm dei rami). Con l'encoder in
+            # FP32 o TF32 .float() restituisce lo stesso tensore, quindi il percorso storico non cambia; con l'encoder in
+            # BF16 la norm del principale non si calcola più in bf16. La post_layernorm di SigLIP2 resta nell'encoder.
+            features = features.float()
+            captured = {b: t.float() for b, t in captured.items()}
             tokens = [(r // self.projector.merge) * (c // self.projector.merge) for r, c in shapes.tolist()]
             outputs = {"principale": self.projector(features, shapes)}
             outputs.update({str(b): self.aux_projectors[str(b)](captured[b], shapes) for b, _ in self.aux})
