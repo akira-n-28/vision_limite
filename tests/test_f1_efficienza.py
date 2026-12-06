@@ -318,6 +318,82 @@ def test_loss_supervisionate():
           (float(la), float(lb)))
 
 
+# ---------------------------------------------------------------- diagnosi del collaudo 32245 (§25.5)
+
+def test_diagnosi_loss():
+    one = torch.tensor([1.0], dtype=torch.bfloat16)
+    succ = (one.view(torch.int16) + 1).view(torch.bfloat16)
+    zero, mzero = torch.tensor([0.0], dtype=torch.bfloat16), torch.tensor([-0.0], dtype=torch.bfloat16)
+    tiny = torch.tensor([1e-38], dtype=torch.bfloat16)
+    check("ulp bf16: successivo di 1 a 1 ulp, +0 e −0 a 0, simmetrica attorno allo zero",
+          int(FE.ulp_bf16(one, succ)) == 1 and int(FE.ulp_bf16(zero, mzero)) == 0
+          and int(FE.ulp_bf16(tiny, -tiny)) == 2 * int(FE.ulp_bf16(tiny, zero)) and int(FE.ulp_bf16(one, one)) == 0)
+    lab = etichette([3, 5], [4, 6], 12)
+    r = FE.righe_supervisionate(lab)
+    check("posizioni supervisionate: labels spostate di uno, ultima esclusa",
+          torch.equal(r[:, :-1], lab[:, 1:] != -100) and not bool(r[:, -1].any()) and int(r.sum()) == 10)
+    # Limite piccolo con la testa vera ("oracle_exact", bf16, 151.680 righe)
+    lm_vero, _ = TA.componenti()
+    g = torch.Generator().manual_seed(4)
+    ids = torch.randint(0, 100, (2, 12), generator=g)
+    with torch.no_grad():
+        h = lm_vero.model(input_ids=ids, use_cache=False, return_dict=True).last_hidden_state
+    righe = FE.righe_supervisionate(lab)
+    check("testa del Limite piccolo in modo oracle_exact, bf16", lm_vero.head_precision_mode == "oracle_exact"
+          and lm_vero.lm_head.weight.dtype == torch.bfloat16)
+    check("replica bf16 della formula della testa uguale bit per bit a _softcapped_logits",
+          torch.equal(FE.TestaFormula(lm_vero, "bfloat16")._softcapped_logits(h[righe]),
+                      lm_vero._softcapped_logits(h[righe])))
+    t32 = FE.TestaFormula(lm_vero, "float32")
+    l32 = t32._softcapped_logits(h[righe])
+    rif = lm_vero.softcap_a * torch.sigmoid((h[righe].double() @ lm_vero.lm_head.weight.double().t() + lm_vero.softcap_b)
+                                           / lm_vero.softcap_c)
+    check("testa float32: logit float32 vicini al calcolo float64", l32.dtype == torch.float32
+          and float((l32.double() - rif).abs().max()) <= 1e-5, float((l32.double() - rif).abs().max()))
+    check("testa: dtype non previsto rifiutato", raises(lambda: FE.TestaFormula(lm_vero, "float16"), ValueError))
+    FN = {"tutte": train_utils.chunked_ce, "supervisionate": train_utils.supervised_chunked_ce}
+
+    def gs(p, testa, hh):
+        x = hh.clone().requires_grad_(True)
+        (gg,) = torch.autograd.grad(FN[p](testa, x, lab), x)
+        return gg
+
+    for nome, testa, hh in (("bf16", lm_vero, h), ("float32", t32, h.float())):
+        gr = {p: [gs(p, testa, hh) for _ in range(2)] for p in F.PERCORSI_LOSS}
+        cs = FE.confronto_stati(gr, righe)
+        check(f"confronto degli stati, testa {nome}: zeri fuori dalle posizioni supervisionate, ripetibile, 10 posizioni",
+              cs["righe_non_supervisionate_nulle"] and all(cs["ripetibile_bit_per_bit"].values())
+              and cs["posizioni_supervisionate"] == 10 and cs["elementi"] == 10 * h.shape[-1], cs)
+        if nome == "bf16":
+            check("confronto bf16: ulp e istogramma presenti", "ulp_massimo" in cs and "≥4" in cs["ulp_istogramma"], cs)
+        else:
+            check("confronto float32: distanza entro la soglia registrata",
+                  cs["distanza_relativa"] <= F.DIAGNOSI_LOSS["soglia_gradiente_stati_float32"]
+                  and "elementi_diversi_dopo_bf16" in cs, cs["distanza_relativa"])
+    sporco = {p: [x.clone() for x in gr[p]] for p in F.PERCORSI_LOSS}
+    sporco["supervisionate"][0][0, 0, 0] = 1.0  # posizione 0 della riga 0: non supervisionata
+    check("confronto degli stati: un valore fuori dalle posizioni supervisionate si vede",
+          not FE.confronto_stati(sporco, righe)["righe_non_supervisionate_nulle"])
+    sl = F.lettura_diagnosi_loss
+    check("lettura della diagnosi: confermata solo con i quattro criteri",
+          sl(True, 1e-6, True, True)["ipotesi_confermata"]
+          and not sl(False, 1e-6, True, True)["ipotesi_confermata"]
+          and not sl(True, 2e-4, True, True)["ipotesi_confermata"]
+          and not sl(True, 1e-6, False, True)["ipotesi_confermata"]
+          and not sl(True, 1e-6, True, False)["ipotesi_confermata"]
+          and sl(True, 1e-4, True, True)["lettura"] == F.LETTURA_DIAGNOSI_LOSS[1])
+    check("protocollo della diagnosi: 32245 registrato", F.JOB_LOSS == 32245 and len(F.LOSS_32245_SHA256) == 64
+          and F.DIAGNOSI_LOSS["ripetizioni"] == 3)
+    def aiuto():
+        try:
+            FE.main(["diagnosi-loss", "--help"])
+        except SystemExit as e:
+            return e.code == 0
+        return False
+
+    check("sottocomando diagnosi-loss registrato", "diagnosi-loss" in FE.FORMATO and aiuto())
+
+
 # ---------------------------------------------------------------- campione del batching e letture
 
 def per_pacchetto_finto(seme=0):
@@ -510,6 +586,7 @@ def main() -> int:
     test_operatori_attesi()
     test_precisione_proiettori()
     test_loss_supervisionate()
+    test_diagnosi_loss()
     test_campione_batch()
     with tempfile.TemporaryDirectory() as t:
         test_punteggio_e_sintesi(Path(t))

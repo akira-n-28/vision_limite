@@ -3406,3 +3406,47 @@ Il trainer non cambia: l'adozione della loss nuova nei training è una decisione
 
 Tutti con `--kill-on-invalid-dep=yes`; uscite in directory nuove sotto `outputs/f1-efficienza/`. Durante la catena il
 clone sul cluster non si aggiorna.
+
+Catena inviata sul commit `1039e8d`: verifica 32241, collaudo 32242, inferenza 32243, costi 32244, loss 32245,
+punteggio 32246, batching 32247, sintesi 32248.
+
+### 25.5 Collaudo della loss 32245 non conforme: diagnosi registrata
+
+- **Esito del 32245** (`outputs/f1-efficienza/loss-32245/loss.json`, sha256 `83df1bf4…`): non conforme per un solo
+  controllo, `gradienti_entro_tolleranza`. Gli altri 12 controlli sono veri.
+  - Al passo 3.501 i sei gradienti del principale (norm, fc1, fc2) distano fra i percorsi da 2,38 a 2,60 volte la
+    distanza massima fra ripetizioni dello stesso percorso, oltre il fattore 2 registrato. Nei passi 3.500, 3.502 e
+    3.503 il rapporto resta fra 1,11 e 1,96; nei rami fra 1,16 e 1,69 e nelle righe dei token visivi fra 1,12 e 1,44
+    in tutti i passi.
+  - La loss coincide bit per bit ai passi 3.501 e 3.502 e differisce di 1,1·10⁻⁷ e 1,4·10⁻⁷ relativi negli altri due.
+    Coseni dei gradienti fra i percorsi da 0,99961 (righe dei token visivi) a 0,99998. Aggiornamento dell'adapter entro la tolleranza, lotto
+    senza supervisione con loss 0 e gradienti nulli, passo 3.500 del run riprodotto.
+  - Il rumore fra ripetizioni dello stesso percorso è già da 0,4 a 2,4% relativo: il backward del decoder bf16 non è
+    deterministico.
+  - L'esito del 32245 resta non conforme per la regola registrata.
+- **Ipotesi.** La testa di Violetto è in modo `oracle_exact`: logit da `F.linear` in bf16 arrotondati prima della
+  conversione in float32, e nel backward il gradiente degli stati è un prodotto bf16 sulle 151.680 righe del
+  vocabolario. Il kernel dipende dal numero di righe: da 6.608 a 6.976 in `chunked_ce`, da 58 a 75 nel percorso nuovo.
+  Gli arrotondamenti bf16 del gradiente che torna al decoder cambiano quindi con la selezione. L'attesa del §25.2 («la
+  sola differenza attesa è l'ordine delle somme float32») non teneva conto di questo arrotondamento.
+- **Diagnosi** (`F.DIAGNOSI_LOSS`, `F.LETTURA_DIAGNOSI_LOSS`, `scripts/f1_efficienza.py diagnosi-loss`, launcher
+  `slurm/f1_efficienza_diagnosi_loss.sbatch`), registrata dopo il 32245 e prima del job. Stesso stato del passo 3.500,
+  minibatch 3.500-3.503, precisione storica e seme del 32245.
+  - Gradiente della loss rispetto agli stati finali del decoder nei due percorsi, 3 ripetizioni alternate, con la testa
+    del modello (stati bf16) e con una testa in float32: stessa formula di `_softcapped_logits`, logit da `F.linear` su
+    stati e matrice in float32 con TF32 spento. Prima si verifica che la replica bf16 della formula coincida bit per bit
+    con la testa del modello.
+  - Per entrambe: zeri nelle posizioni non supervisionate, ripetibilità bit per bit in ciascun percorso, distanza
+    relativa ed elementi diversi sulle posizioni supervisionate; con la testa bf16 anche le distanze in ulp.
+  - Gradienti di tutti i tensori addestrabili con la testa in float32 nei due percorsi, con le distanze e le tolleranze
+    del §25.2.
+- **Lettura registrata.** Ipotesi confermata se:
+  - (a) nelle posizioni non supervisionate il gradiente degli stati è zero in entrambi i percorsi;
+  - (b) con la testa in float32 il gradiente degli stati differisce fra i percorsi al più di 10⁻⁴ relativo;
+  - (c) con la testa in float32 loss e gradienti di tutti i tensori addestrabili sono entro le tolleranze del §25.2 a
+    ogni passo.
+
+  Se confermata, la differenza del 32245 viene dagli arrotondamenti bf16 della testa, che dipendono dal numero di
+  righe, e i due percorsi calcolano la stessa funzione. Altrimenti la differenza non è spiegata dalla testa e il
+  percorso nuovo non si raccomanda.
+- La diagnosi parte dopo la catena, col clone del cluster aggiornato al commit che la contiene.

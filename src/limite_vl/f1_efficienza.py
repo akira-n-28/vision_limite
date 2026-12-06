@@ -261,6 +261,52 @@ def lettura_loss(controlli: dict[str, bool], tempi: dict[str, dict], memoria: di
             "raccomandazione": racc}
 
 
+# Diagnosi del collaudo 32245 (scheda §25.5), registrata dopo il 32245 e prima del job di diagnosi. Il 32245 non è
+# conforme per un solo controllo: al passo 3.501 sei gradienti del principale superano 2 × il rumore fra ripetizioni
+# (rapporto 2,38-2,60), con loss uguale bit per bit e coseni ≥ 0,9996. Il suo esito non cambia; la diagnosi ne cerca la
+# causa. Ipotesi: la testa di Violetto ("oracle_exact") arrotonda a bf16 i logit e, nel backward, il gradiente degli
+# stati (prodotto bf16 sulle 151.680 righe del vocabolario); il kernel dipende dal numero di righe (6.608-6.976 in
+# chunked_ce, 58-75 in supervised_chunked_ce), quindi gli arrotondamenti cambiano con la selezione.
+JOB_LOSS = 32245
+LOSS_32245_SHA256 = "83df1bf4a40c5a41b90611cc9125e8e7a2c9bc07242ddba96b091e647d56997a"
+DIAGNOSI_LOSS = {
+    "stato_e_minibatch": "come nel 32245: stato del passo 3.500 (sha256 della verifica 32241), minibatch 3.500-3.503, "
+                         "precisione storica, train() con l'encoder in eval(), seme fissato prima di ogni forward",
+    "gradiente_degli_stati": "per passo, stati finali del decoder (dopo la norm) da un forward senza gradiente, poi "
+                             "gradiente della loss rispetto agli stati nei due percorsi, 3 ripetizioni alternate: con la "
+                             "testa del modello (stati bf16) e con la testa in float32 (stati float32)",
+    "testa_float32": "stessa formula di _softcapped_logits (a · sigmoid((logit + b) / c)) con logit = F.linear su stati e "
+                     "matrice della testa convertiti in float32 (TF32 spento); la replica in bf16 della formula deve "
+                     "coincidere bit per bit con _softcapped_logits del modello",
+    "gradienti_testa_float32": "gradienti di tutti i tensori addestrabili coi due percorsi e la testa in float32 (stati "
+                               "bf16 del decoder convertiti in float32 dentro la testa), 3 ripetizioni alternate, "
+                               "distanze e tolleranze del §25.2 (TOLLERANZE_LOSS)",
+    "soglia_gradiente_stati_float32": 1e-4,  # distanza relativa (norma L2) fra i percorsi, testa float32
+    "ripetizioni": 3}
+LETTURA_DIAGNOSI_LOSS = [
+    "ipotesi confermata se: (a) nelle posizioni non supervisionate il gradiente degli stati è zero in entrambi i "
+    "percorsi; (b) con la testa in float32 il gradiente degli stati differisce fra i percorsi al più di 1e-4 relativo; "
+    "(c) con la testa in float32 loss e gradienti di tutti i tensori addestrabili sono entro le tolleranze registrate del "
+    "§25.2 a ogni passo",
+    "se confermata: la differenza del 32245 viene dagli arrotondamenti bf16 della testa, che dipendono dal numero di "
+    "righe; i due percorsi calcolano la stessa funzione; l'esito del 32245 resta non conforme per la regola registrata",
+    "altrimenti: differenza non spiegata dalla testa, il percorso nuovo non si raccomanda"]
+
+
+def lettura_diagnosi_loss(righe_nulle: bool, distanza_stati_float32: float, loss_float32_ok: bool,
+                          gradienti_float32_ok: bool) -> dict:
+    """Lettura registrata della diagnosi: distanza_stati_float32 = massimo sui passi della distanza relativa fra i
+    gradienti degli stati dei due percorsi con la testa in float32."""
+    criteri = {"righe_non_supervisionate_nulle": righe_nulle,
+               "gradiente_stati_float32_entro_soglia":
+                   distanza_stati_float32 <= DIAGNOSI_LOSS["soglia_gradiente_stati_float32"],
+               "loss_float32_entro_tolleranza": loss_float32_ok,
+               "gradienti_float32_entro_tolleranza": gradienti_float32_ok}
+    ok = all(criteri.values())
+    return {"criteri": criteri, "ipotesi_confermata": ok,
+            "lettura": LETTURA_DIAGNOSI_LOSS[1] if ok else LETTURA_DIAGNOSI_LOSS[2]}
+
+
 # ---------------------------------------------------------------- 3. throughput a batch 1, 2, 4, 8
 
 BATCH = (1, 2, 4, 8)
