@@ -55,6 +55,11 @@ Ordine della norm nei rami ausiliari (VLConfig.aux_norm_order, incarico di David
 Il proiettore principale non cambia (norm per patch prima del 2x2). L'ordine si salva in vl_config.json; un
 vl_config.json senza il campo è "pre-shuffle" (AUX_NORM_ORDER_LEGACY), e load_adapter rifiuta sempre, prima di toccare i
 pesi, un adapter coi rami di un ordine diverso da quello del modello (i tensori della norm hanno nomi e forme diversi).
+
+Precisione delle matrici dei proiettori in inferenza (set_projector_precision, incarico di Davide del 2026-12-06, scheda
+§25): "fp32", il percorso storico, oppure "bf16", con fc1 e fc2 del principale e dei rami sostituite una volta da
+ProjectorLinearBF16 (matrice bfloat16, bias float32). Solo inferenza: non si salva, e save_adapter, set_trainable e il
+caricamento dell'adapter la rifiutano.
 """
 from __future__ import annotations
 
@@ -88,6 +93,7 @@ AUX_KEYS = ("blocco_vit", "inserimento")
 AUX_NORM_ORDERS = ("pre-shuffle", "post-shuffle")  # ordine della norm nei rami ausiliari (VLConfig.aux_norm_order)
 AUX_NORM_ORDER_DEFAULT = "post-shuffle"  # default nuovo dei rami (scheda §23)
 AUX_NORM_ORDER_LEGACY = "pre-shuffle"  # vl_config.json senza aux_norm_order (checkpoint precedenti alla scheda §23)
+PROJECTOR_PRECISIONS = ("fp32", "bf16")  # matrici dei proiettori in inferenza (set_projector_precision, scheda §25)
 
 
 def vision_model_type(path: str) -> str:
@@ -285,6 +291,36 @@ class PatchAffine(nn.Module):
         return y * self.weight + self.bias
 
 
+def matmul_bf16_float32(x: Tensor, weight: Tensor) -> Tensor:
+    """x (..., in) per weight (out, in) bfloat16: x si converte una volta in bfloat16, il prodotto accumula in float32 e
+    restituisce float32 senza arrotondare l'uscita (torch.mm con out_dtype, come la testa di Violetto). mm.dtype esiste
+    solo su CUDA: su CPU gli stessi fattori bf16 si moltiplicano in float32 (prodotti esatti, accumulo float32)."""
+    a = x.reshape(-1, x.shape[-1]).to(torch.bfloat16)
+    if a.is_cuda:
+        out = torch.mm(a, weight.t(), out_dtype=torch.float32)
+    else:
+        out = torch.mm(a.float(), weight.t().float())
+    return out.reshape(*x.shape[:-1], weight.shape[0])
+
+
+class ProjectorLinearBF16(nn.Module):
+    """fc1 o fc2 di un proiettore con la matrice in bfloat16, solo inferenza (scheda §25). Si costruisce una volta da un
+    nn.Linear float32 (set_projector_precision): weight = matrice arrotondata a bf16, bias = copia float32. Forward:
+    ingresso float32 convertito in bf16, prodotto bf16 × bf16 con accumulo e uscita float32 (matmul_bf16_float32), poi il
+    bias float32 sommato in float32. Stessi nomi dei tensori di nn.Linear (weight, bias)."""
+
+    def __init__(self, linear: nn.Linear):
+        super().__init__()
+        if linear.bias is None:
+            raise ValueError("ProjectorLinearBF16: serve un nn.Linear con bias")
+        self.in_features, self.out_features = linear.in_features, linear.out_features
+        self.weight = nn.Parameter(linear.weight.detach().to(torch.bfloat16).clone(), requires_grad=False)
+        self.bias = nn.Parameter(linear.bias.detach().float().clone(), requires_grad=False)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return matmul_bf16_float32(x, self.weight) + self.bias
+
+
 class PixelShuffleProjector(nn.Module):
     """Pixel shuffle 2x2 (C -> 4C) per immagine, poi MLP 4C -> hidden -> 1280 con GELU: 4608 in ingresso per SigLIP2
     so400m, 3072 per Kanana-2 medium, 2048 per tiny.
@@ -344,10 +380,12 @@ class PixelShuffleProjector(nn.Module):
         return torch.cat(out)
 
     def fc1_input(self, features: Tensor, spatial_shapes: Tensor) -> Tensor:
-        """Ingresso della prima matrice: 2x2 (con la norm per patch, se c'è) nel dtype delle matrici, poi la norm del
-        blocco (block_norm), se c'è. La norm per patch segue il dtype delle feature ricevute: nel modello VL arrivano già
-        in float32 dal confine con l'encoder (_encode_groups), anche con l'encoder in BF16."""
-        x = self.shuffle(features, spatial_shapes).to(self.fc1.weight.dtype)
+        """Ingresso della prima matrice: 2x2 (con la norm per patch, se c'è) nel dtype dei bias delle matrici, poi la
+        norm del blocco (block_norm), se c'è. Nel percorso storico matrici e bias hanno lo stesso dtype (float32); con
+        ProjectorLinearBF16 (scheda §25) il bias resta float32, quindi 2x2 e block_norm restano in float32 e la
+        conversione in bf16 avviene dentro fc1. La norm per patch segue il dtype delle feature ricevute: nel modello VL
+        arrivano già in float32 dal confine con l'encoder (_encode_groups), anche con l'encoder in BF16."""
+        x = self.shuffle(features, spatial_shapes).to(self.fc1.bias.dtype)
         return x if self.block_norm is None else self.block_norm(x)
 
     def forward(self, features: Tensor, spatial_shapes: Tensor) -> Tensor:
@@ -428,6 +466,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
                 for b, _ in self.aux})
         else:
             self.aux_projectors = None
+        self.projector_precision = "fp32"  # set_projector_precision (solo inferenza, scheda §25)
         self._image_features: Tensor | None = None
         self._aux_residuals: dict[int, Tensor] | None = None  # residui della reiniezione, per blocco del decoder
         self._armed: dict[int, tuple[tuple[Tensor, Tensor], Tensor]] = {}  # armati dall'hook degli embedding
@@ -480,10 +519,40 @@ class LimiteVLForConditionalGeneration(nn.Module):
             names |= {f"aux_projectors.{n}" for n, _ in self.aux_projectors.named_parameters()}
         return names
 
+    def projector_modules(self) -> dict[str, PixelShuffleProjector]:
+        """Proiettore principale ("principale") e rami ausiliari (blocco di SigLIP2 come chiave)."""
+        out = {"principale": self.projector}
+        if self.aux_projectors is not None:
+            out.update(dict(self.aux_projectors.items()))
+        return out
+
+    def set_projector_precision(self, precision: str) -> None:
+        """Solo inferenza (scheda §25). "bf16": sostituisce una volta fc1 e fc2 del principale e dei rami con
+        ProjectorLinearBF16 (matrici arrotondate a bfloat16, bias float32), dopo il caricamento dell'adapter e fuori da
+        ogni misura; le norm dei proiettori, la GELU, l'RMS e la somma della reiniezione non cambiano e restano in
+        float32. "fp32" lascia il percorso storico e vale solo se le matrici non sono già state convertite: la conversione
+        non si annulla (si ricarica il modello)."""
+        if precision not in PROJECTOR_PRECISIONS:
+            raise ValueError(f"precisione dei proiettori {precision!r}, ammesse {PROJECTOR_PRECISIONS}")
+        if precision == self.projector_precision:
+            return
+        if self.projector_precision != "fp32":
+            raise ValueError(f"proiettori già in {self.projector_precision!r}: ricaricare il modello")
+        for p in self.projector_modules().values():
+            if not all(isinstance(m, nn.Linear) and m.weight.dtype == torch.float32 for m in (p.fc1, p.fc2)):
+                raise ValueError("set_projector_precision: fc1 e fc2 devono essere nn.Linear float32")
+            p.fc1, p.fc2 = ProjectorLinearBF16(p.fc1), ProjectorLinearBF16(p.fc2)
+        self.projector_precision = precision
+
+    def _require_fp32_projectors(self, operation: str) -> None:
+        if self.projector_precision != "fp32":
+            raise RuntimeError(f"{operation}: proiettori in {self.projector_precision!r} (solo inferenza, scheda §25)")
+
     def save_adapter(self, directory: str) -> None:
         """Proiettore, righe dei token visivi e rami ausiliari (F1); il decoder addestrato si salva a parte."""
         from safetensors.torch import save_file
 
+        self._require_fp32_projectors("save_adapter")
         out = Path(directory)
         out.mkdir(parents=True, exist_ok=True)
         save_file({k: v.contiguous().cpu() for k, v in self.adapter_state_dict().items()}, str(out / ADAPTER_WEIGHTS))
@@ -541,6 +610,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
     def load_adapter_state(self, state: dict[str, Tensor], origin: str = "stato") -> None:
         """Carica tutti e soli i tensori dell'adapter del modello da un dizionario (ValueError per tensori in più o
         mancanti, prima di toccare i pesi). load_adapter lo usa dopo i controlli di vl_config.json."""
+        self._require_fp32_projectors("caricamento dell'adapter")
         expected = set(self.adapter_state_dict())
         if set(state) != expected:
             raise ValueError(f"{origin}: tensori in più {sorted(set(state) - expected)[:5]}, mancanti "
@@ -558,6 +628,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
         congelato."""
         if phase not in ("f1", "f2"):
             raise ValueError(f"fase {phase!r}")
+        self._require_fp32_projectors("set_trainable")
         self.vision.requires_grad_(False)
         self.language_model.requires_grad_(phase == "f2")
         self.projector.requires_grad_(True)

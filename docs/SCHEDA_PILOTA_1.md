@@ -1,6 +1,6 @@
 # Scheda del primo pilota: tre encoder preaddestrati su coordinate e intersezioni visibili
 
-**Stato:** aggiornata il 2026-12-05. I tre addestramenti comparativi sono conclusi (job 31912-31914), con la prima
+**Stato:** aggiornata il 2026-12-06. I tre addestramenti comparativi sono conclusi (job 31912-31914), con la prima
 tabella sullo sviluppo (job 31915, §10) secondo il protocollo registrato prima dei run (§8, commit `bef56cb`). Davide
 ha scelto SigLIP2 SO400M NaFlex come encoder di Limite-VL. L'esperimento di sola inferenza sulle coordinate (§10.3),
 registrato prima dell'inferenza, è concluso (job 31928-31931): aiuta solo l'anello attorno al punto nominato, di poco.
@@ -34,6 +34,9 @@ impara le lettere (§12.7). Il riservato resta chiuso. Dopo §12:
   al confine fra encoder e proiettori; condizioni, controlli, misure e lettura registrati prima delle uscite BF16. Job
   32236-32240 conformi; per la lettura registrata BF16: TTFT −26,40 ms (da 70,29 a 43,90), picco allocato −0,86 GiB,
   primario +0,27 punti [−0,31; +0,84], pagine +1,65 unico IC95 lontano dallo zero (§24.7).
+- efficienza di C3 a parità di architettura, pesi e dati (§25, incarico di Davide del 2026-12-06): matrici dei
+  proiettori in bf16 in inferenza, loss sulle sole posizioni supervisionate nel training F1, throughput delle
+  valutazioni a batch 1, 2, 4 e 8; protocollo, campioni, tolleranze e letture registrati prima dei job.
 
 Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
@@ -3262,3 +3265,144 @@ Rapporto: `rapporti/f1-encoder-bf16-32236-32240/RAPPORTO.md` sul Mac, con prediz
 - **Portata:** un checkpoint, il solo sviluppo, batch 1 (la dipendenza dell'encoder BF16 dalla composizione del batch,
   vista nel job 29445, non è misurata). Il risparmio di tempo comprende il cambio di kernel dell'attenzione. Restano la
   precisione mista dei proiettori, un controllo a batch maggiore di 1 e la conferma su grafici indipendenti.
+
+## 25. Efficienza di C3 a parità di architettura, pesi e dati (incarico di Davide del 2026-12-06)
+
+Davide chiede di migliorare l'efficienza di C3 senza cambiare architettura, pesi di partenza e dati, con due confronti
+prioritari e una prova breve di batching. Il perimetro è lo sviluppo e i collaudi descritti qui; il riservato resta
+chiuso e i checkpoint scientifici restano in sola lettura. Configurazioni, campioni, controlli, tolleranze e letture sono
+registrati qui e in `src/limite_vl/f1_efficienza.py` (`CRITERIO`) prima dei confronti; strumenti in
+`scripts/f1_efficienza.py`, test in `tests/test_f1_efficienza.py`.
+
+Modifiche al codice, circoscritte:
+- `modeling.py`: `set_projector_precision` e `ProjectorLinearBF16` (solo inferenza, nulla si salva); `fc1_input()`
+  converte al dtype dei bias delle matrici invece che a quello dei pesi, uguale nel percorso storico (entrambi
+  float32);
+- `train_utils.py`: `supervised_chunked_ce` accanto a `chunked_ce`, che resta il percorso del modello e dei run.
+
+Il trainer non cambia: l'adozione della loss nuova nei training è una decisione successiva.
+
+### 25.1 Precisione delle matrici dei proiettori in inferenza
+
+- **Checkpoint:** C3 al passo 3.605 del 32194 (`8b5e5c19…`), in sola lettura, controllato all'inizio e alla fine di ogni
+  job GPU. Config della condizione BF16 del §24 (`vision_precision` "bf16", sha `203f1602…`), uguale nelle due
+  condizioni.
+
+| Condizione | Encoder | fc1 e fc2 di principale e rami 8, 16 | Norm, GELU, RMS e somma della reiniezione |
+| --- | --- | --- | --- |
+| PF32 (riferimento, = BF16 del 32238) | bf16 | float32 | float32 |
+| PBF16 | bf16 | matrici bf16, bias float32, accumulo e uscita float32 | float32 |
+
+- **Gestione in PBF16** (`F.GESTIONE_PBF16`):
+  - matrici arrotondate una volta a bf16 da `set_projector_precision("bf16")` dopo il caricamento dell'adapter, fuori
+    dai tratti cronometrati; le float32 non restano in memoria;
+  - ingresso float32 dopo la norm del proiettore, convertito in bf16 dentro `ProjectorLinearBF16`;
+  - `torch.mm(bf16, bf16, out_dtype=float32)`: accumulo float32 di cuBLAS, uscita non arrotondata; bias sommato in
+    float32;
+  - GELU sull'uscita float32 di fc1; l'uscita del principale si arrotonda a bf16 nell'hook degli embedding come nel
+    riferimento.
+  - `save_adapter`, `set_trainable` e il caricamento dell'adapter rifiutano i proiettori convertiti.
+  - Su CPU `mm` con `out_dtype` non esiste: gli stessi fattori bf16 si moltiplicano in float32, solo per i test.
+- **Collaudo GPU:** le due condizioni caricate insieme, sui 40 ingressi della latenza.
+  - dtype dei pesi: encoder e decoder bf16, `sdpa`; nei proiettori solo `fc1.weight` e `fc2.weight` di PBF16 in bf16;
+  - matrici PBF16 uguali alle PF32 arrotondate, ogni altro tensore uguale bit per bit;
+  - registro degli operatori aten di un passaggio di ciascun proiettore (`TorchDispatchMode`):
+    - PF32: due moltiplicazioni float32 e nessuna uscita bf16;
+    - PBF16: esattamente due `mm` bf16 × bf16 → float32 e, fuori dalle viste, due sole conversioni float32 → bf16,
+      quelle delle attivazioni con le forme attese; nessuna conversione delle matrici nel forward;
+    - in entrambe norm e GELU in float32;
+  - uscite di fc1 e fc2 contro il float64 sugli stessi fattori più il bias, entro 10⁻⁴ (scarto relativo L2);
+  - GELU uguale bit per bit a `F.gelu` dell'uscita di fc1;
+  - confine, norm, ingresso di fc1 (10⁻⁴ dal float64), residui e somma della reiniezione come nel §24.3.
+  - **Riproduzione:** PF32 sulle prime 8 righe dei sette pacchetti contro le uscite BF16 archiviate del 32238.
+    Disaccordi ammessi solo come quasi-pareggi ≤ 0,125.
+  - **Prova PBF16** sulle stesse 56 righe.
+  - **Descrittivi:** scarto PBF16/PF32 di proiettori e logit, accordo sul primo token, stato delle riduzioni bf16 di
+    cuBLAS.
+- **Inferenza:** sette pacchetti a batch 1, ordine delle condizioni alternato per pacchetto. PF32 contro le 5.166 uscite
+  del 32238 ID per ID. Se coincidono, il riferimento è il punteggio BF16 del 32240: primario 60,33, coordinate
+  124/150, PlotQA 0/64, UniMER 0/60.
+- **Qualità:** come nel §24.4 con PF32 e PBF16 (primario, famiglie, componenti, IC95 appaiati del §22.6, coordinate
+  solo PF32 o solo PBF16, PlotQA e UniMER con le uscite al limite, esempi che cambiano esito per compito).
+- **Costi** (`F.LATENZA_P`, `F.MEMORIA_P`; stessa H100):
+  - TTFT e prefill col metodo del 32223 (3 riscaldamenti, 5 giri alternati, 5 ripetizioni), token cronometrato contro
+    `generate()`;
+  - TPOT: `generate()` con 1 e con 32 token nuovi (EOS soppresso), (t32 − t1)/31, 3 giri × 2 ripetizioni;
+  - soli proiettori: feature catturate una volta, principale più rami con eventi CUDA (10 riscaldamenti, 30 iterazioni,
+    3 giri), per capire quanta parte del guadagno arriva alla TTFT;
+  - memoria in un processo per condizione; per PBF16 dopo la preparazione delle matrici.
+- **Lettura** (§24.6 con PF32 come riferimento fisso): PBF16 ammessa con primario ≥ PF32 − 3 punti e ogni famiglia
+  ≥ PF32 − 5; più veloce se il guadagno di TTFT supera la variabilità maggiore dei giri. PBF16 se ammessa e più veloce,
+  altrimenti PF32, anche quando il guadagno è indistinguibile dal rumore. La scelta fissa la configurazione del §25.3.
+
+### 25.2 Loss sulle sole posizioni supervisionate (training F1)
+
+- **Prima:** `chunked_ce` applica la testa di Violetto a tutte le posizioni di `hidden[:, :-1]`. Nel run C3 hanno label
+  223.376 posizioni su 24.059.604.
+- **Ora** (`supervised_chunked_ce`):
+  - seleziona gli stati con `labels[:, 1:] != -100` (maschera booleana, ordine riga per riga);
+  - poi `_softcapped_logits` e la cross-entropy a blocchi di 2.048 posizioni selezionate, ciascuno con checkpoint;
+  - il decoder elabora sempre l'intera sequenza;
+  - soft-capping, somma float32 e media sui token validi come prima;
+  - senza label valide la loss è 0, collegata al grafo, e i gradienti sono nulli.
+  - Nelle posizioni non selezionate il gradiente degli stati è zero, come in `chunked_ce`, dove quelle righe hanno
+    gradiente dei logit nullo. La sola differenza attesa è l'ordine delle somme float32.
+- **Test CPU:** padding, risposte di lunghezza diversa, una riga senza supervisione, label sull'ultima posizione, blocchi
+  da 1, 2, 3 e 2.048. Loss entro 10⁻⁶ relativo (accumulo float32), gradienti uguali entro 10⁻¹⁴ in float64. Lotto
+  senza label: 0 e gradienti nulli. Testa vera di un Limite piccolo.
+- **Collaudo GPU** (`F.TOLLERANZE_LOSS`, `F.TEMPI_LOSS`):
+  - stato del passo 3.500 del run C3 (adapter, ottimizzatore NorMuon e AdamW, schedule), sha256 registrati dalla
+    verifica e ricontrollati alla fine;
+  - minibatch reali 3.500-3.507 ricostruiti come nel trainer e uguali a `consumati.tsv` e `passi.jsonl`;
+  - precisione storica: encoder FP32, Violetto bf16, `train()` con l'encoder in `eval()`; seme fissato prima di ogni
+    forward.
+  - **Controlli:**
+    - forward del trainer (`model(**batch).loss`) uguale alla scomposizione usata;
+    - riproduzione del passo 3.500 del run: loss entro 10⁻³ e norma del gradiente entro 10⁻² relativi;
+    - equivalenza su 3.500-3.503 con tre ripetizioni alternate per percorso. Per loss, gradiente di ogni tensore
+      addestrabile e aggiornamento: distanza fra i percorsi ≤ max(2 × distanza fra ripetizioni dello stesso percorso,
+      minimo), con minimi 10⁻⁵ (loss), 10⁻³ (gradienti) e 10⁻² (aggiornamento), relativi;
+    - aggiornamento dell'adapter con il vero NorMuon più AdamW (clip del gradiente compreso), dallo stesso stato, per
+      ciascun insieme di gradienti; learning rate invariati;
+    - lotto senza supervisione: loss 0 e gradienti presenti e nulli nei due percorsi.
+  - **Tempi:** passo completo (zero_grad, forward, loss, backward, clip, passo dell'ottimizzatore) sincronizzato,
+    dopo 2 passi di riscaldamento; 5 giri sugli 8 minibatch, percorsi alternati, stato ripristinato fuori dal tempo.
+    Mediana dei giri e variabilità; picco di memoria allocata per passo. Scomposizione delle fasi descrittiva.
+- **Lettura:** equivalente se tutti i controlli sono veri; più veloce se il risparmio mediano supera la variabilità
+  maggiore. Raccomandazione `supervisionate` per i training successivi se equivalente e più veloce o con meno memoria.
+  Il risparmio sull'intero run è una stima (passi × risparmio per passo), non una misura.
+
+### 25.3 Throughput delle valutazioni a batch 1, 2, 4 e 8
+
+- **Campione** (`F.campione_batch`, costruito e scritto dalla verifica CPU prima dei job GPU): 448 esempi di sviluppo.
+  - Quote: 64 pilota, 32 lettere, 96 `mm-sviluppo`, 64 stile nuovo, 64 supplemento, 96 sviluppo v4, 32 elenco.
+  - In ogni pacchetto: terzili delle patch native dell'immagine e classe della risposta archiviata a batch 1 nel
+    32238: breve 1-3 token, media 4-11, lunga ≥ 12 o senza EOS.
+  - Celle mescolate col seme 20261206 per pacchetto, un esempio per cella a turno.
+- **Configurazione:** quella scelta dalla lettura del §25.1; raggruppamento per lunghezza del prompt di
+  `generation.generate_all`.
+- **Misure:**
+  - riscaldamento di 16 esempi per batch, poi 3 passaggi completi con l'ordine dei batch ruotato;
+  - esempi al secondo (mediana dei passaggi) e picco di memoria allocata e riservata;
+  - uscite per ID contro batch 1 nello stesso job: testo, EOS e token generati;
+  - divergenze per pacchetto, con il primo token diverso e la distanza dei primi due logit a batch 1;
+  - effetto sul punteggio: uscite del campione sostituite in quelle complete della configurazione scelta;
+  - batch 1 del job confrontato con l'inferenza del §25.1.
+- **Lettura:** un batch è equivalente sul campione se tutte le uscite coincidono con batch 1. Il riferimento scientifico
+  resta batch 1 finché l'equivalenza è verificata solo sul campione.
+
+### 25.4 Catena di job
+
+1. Verifica CPU (`slurm/f1_efficienza_verifica_cpu.sbatch`): test, checkpoint, config, archivio del 32238 e punteggio
+   32240 riprodotto, campione della latenza, campione del batching, stato del passo 3.500 e minibatch, letture su
+   scenari noti.
+2. Collaudo GPU dei proiettori (`afterok` sulla verifica).
+3. Inferenza GPU (`afterok` sul collaudo).
+4. Costi GPU: memoria PF32 e PBF16 in due processi, latenza (`afterok` sul collaudo, `afterany` sull'inferenza).
+5. Loss GPU (`afterok` sulla verifica, `afterany` sui costi).
+6. Punteggio CPU dei proiettori (`afterok` su inferenza e costi).
+7. Batching GPU (`afterok` sul punteggio, `afterany` sulla loss).
+8. Sintesi CPU (`afterok` su punteggio e batching, `afterany` sulla loss).
+
+Tutti con `--kill-on-invalid-dep=yes`; uscite in directory nuove sotto `outputs/f1-efficienza/`. Durante la catena il
+clone sul cluster non si aggiorna.

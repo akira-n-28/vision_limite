@@ -1,5 +1,6 @@
 """Loss a blocchi e gradient checkpointing per layer, validati da scripts/f0_checks.py (job 29378); pesi master
-fp32 per il decoder addestrabile di F2."""
+fp32 per il decoder addestrabile di F2. supervised_chunked_ce (scheda §25) applica la testa alle sole posizioni
+supervisionate; chunked_ce resta il percorso dei run storici."""
 from __future__ import annotations
 
 import torch
@@ -46,6 +47,33 @@ def chunked_ce(model, hidden: torch.Tensor, labels: torch.Tensor, chunk: int = 2
                                    ignore_index=-100, reduction="sum")
         total = total + checkpoint(piece, h[:, s:s + chunk], y[:, s:s + chunk], use_reentrant=False)
     return total / count.clamp(min=1)
+
+
+def supervised_chunked_ce(model, hidden: torch.Tensor, labels: torch.Tensor, chunk: int = 2048) -> torch.Tensor:
+    """Come chunked_ce, con la testa applicata alle sole posizioni supervisionate (scheda §25): dopo lo shift causale si
+    selezionano gli stati di hidden[:, :-1] con labels[:, 1:] != -100 (maschera booleana, ordine riga per riga), poi
+    _softcapped_logits e la cross-entropy a blocchi di `chunk` posizioni selezionate, ciascuno con checkpoint. Il decoder
+    elabora sempre l'intera sequenza; soft-capping e media sui token validi sono quelli di chunked_ce. Il gradiente
+    torna a hidden attraverso la selezione: zero nelle posizioni non supervisionate, come in chunked_ce, dove quelle
+    righe hanno gradiente dei logit nullo. Senza label valide la loss è 0 come in chunked_ce, resta collegata al grafo
+    (somma di una fetta vuota di hidden) e il backward dà gradienti nulli invece di fallire, senza moltiplicazioni su
+    matrici vuote."""
+    softcap = getattr(model, "_softcapped_logits", None)
+    if softcap is None:
+        raise RuntimeError("manca model._softcapped_logits")
+    y = labels[:, 1:]
+    mask = y != -100
+    h = hidden[:, :-1][mask]
+    t = y[mask]
+    if h.shape[0] == 0:
+        return hidden[:, :0].float().sum()
+    total = hidden.new_zeros((), dtype=torch.float32)
+    for s in range(0, h.shape[0], chunk):
+        def piece(hh, yy):
+            logits = softcap(hh).float()
+            return F.cross_entropy(logits.reshape(-1, logits.shape[-1]), yy.reshape(-1), reduction="sum")
+        total = total + checkpoint(piece, h[s:s + chunk], t[s:s + chunk], use_reentrant=False)
+    return total / mask.sum()
 
 
 class MasterWeights:

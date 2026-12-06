@@ -3,7 +3,7 @@
 Progetto: aggiungere la visione a Limite 1B - Violetto su una H100 NVL del cluster Lagrange, per leggere immagini,
 documenti e formule, collegare più immagini e risolvere problemi di matematica e scienze.
 
-## Stato e decisioni attuali (da leggere per primo; aggiornato il 2026-12-05)
+## Stato e decisioni attuali (da leggere per primo; aggiornato il 2026-12-06)
 
 - **Decisione di Davide del 2026-12-01: SigLIP2 SO400M NaFlex è l'encoder di Limite-VL**, sulla base della prima
   tabella sullo sviluppo (job 31915). I run di Kanana-2 restano come confronto.
@@ -156,6 +156,13 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
       (−0,857), allocati dopo il caricamento −0,771 GiB. Primario 60,06 → 60,33, +0,27 [−0,31; +0,84]; pagine +1,65
       [+0,57; +3,05] unico IC95 lontano dallo zero; grafici −0,93 [−2,69; +0,57]; coordinate 122 → 124 su 150;
       PlotQA 0/64 e UniMER 0/60 in entrambe. Batch 1, un checkpoint; decide Davide.
+  - **Efficienza di C3 a parità di architettura, pesi e dati** (incarico di Davide del 2026-12-06, scheda §25):
+    matrici fc1 e fc2 dei proiettori in bf16 in inferenza (`set_projector_precision`, solo inferenza, encoder BF16 in
+    entrambe le condizioni), loss sulle sole posizioni supervisionate (`train_utils.supervised_chunked_ce`, collaudo
+    dallo stato del passo 3.500 di C3 senza toccare il trainer), throughput delle valutazioni a batch 1, 2, 4 e 8 su
+    un campione di 448 esempi. Protocollo in `src/limite_vl/f1_efficienza.py`, strumenti in `scripts/f1_efficienza.py`,
+    catena `slurm/f1_efficienza_*.sbatch`, uscite in `outputs/f1-efficienza/`. Durante la catena il clone sul cluster
+    non si aggiorna.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
