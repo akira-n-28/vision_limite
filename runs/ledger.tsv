@@ -1550,3 +1550,5 @@ time	job_id	job_name	status	note
 2026-12-06T03:29:51+01:00	32245	lvl-effic-loss	failed	F1 efficienza di C3, loss sulle posizioni supervisionate non conforme o interrotta -> /home/lebone/vision_limite/outputs/f1-efficienza/loss-32245
 2026-12-06T03:43:36+01:00	32247	lvl-effic-batch	ok	F1 efficienza di C3, batching 1/2/4/8 sul campione misurato -> /home/lebone/vision_limite/outputs/f1-efficienza/batch-32247/batch.json
 2026-12-06T03:43:41+01:00	32248	lvl-effic-sintesi	ok	F1 efficienza di C3: sintesi dei tre interventi -> /home/lebone/vision_limite/outputs/f1-efficienza/sintesi-32248/SINTESI.md
+2026-12-06T03:45:09+01:00	32249	lvl-effic-diagnosi-loss	submitted	F1 efficienza di C3 (scheda 25.5), diagnosi del collaudo 32245: gradiente degli stati con la testa bf16 e float32, gradienti con la testa float32 -> /home/lebone/vision_limite/outputs/f1-efficienza/diagnosi-loss-32249
+2026-12-06T03:46:53+01:00	32249	lvl-effic-diagnosi-loss	ok	F1 efficienza di C3, diagnosi del collaudo 32245 conforme -> /home/lebone/vision_limite/outputs/f1-efficienza/diagnosi-loss-32249/diagnosi.json

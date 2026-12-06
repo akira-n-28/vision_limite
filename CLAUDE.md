@@ -163,6 +163,15 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
     un campione di 448 esempi. Protocollo in `src/limite_vl/f1_efficienza.py`, strumenti in `scripts/f1_efficienza.py`,
     catena `slurm/f1_efficienza_*.sbatch`, uscite in `outputs/f1-efficienza/`. Durante la catena il clone sul cluster
     non si aggiorna.
+    - **Esito** (job 32241-32249, commit `1039e8d` e diagnosi su `418949a`, stessa H100 NVL `55e37d33…`; scheda §25.6;
+      `rapporti/f1-efficienza-32241-32249/` sul Mac):
+      - proiettori: **resta PF32**. PBF16 −0,13 [−0,48; +0,23] punti di primario; TTFT −0,37 ms, entro la
+        variabilità di 0,93 ms; −0,057 GiB.
+      - loss: collaudo 32245 **non conforme** (gradienti oltre 2 × il rumore al passo 3.501), diagnosi 32249 con
+        l'ipotesi della testa non confermata. Il trainer resta su `chunked_ce`. Misurati −69,2 ms (−7,5%) e −15,65
+        GiB di picco per passo.
+      - batching: batch 1 resta il riferimento. Batch 2, 4 e 8 danno ×1,55, ×2,47 e ×4,00 esempi/s sul campione, con
+        uscite uguali a batch 1 in 442, 437 e 440 su 448.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
@@ -553,6 +562,10 @@ nuova verifica (precisione, controlli di §3.2) i vecchi job orientano ma non ba
 - Gradient checkpointing sul modello VL (job 29402): in fp32 i gradienti del proiettore
   differiscono di 4·10⁻⁷. In bf16 la differenza (circa 1%) è uguale a quella fra due backward
   identici senza checkpointing, cioè è il non determinismo dei kernel.
+- Testa di Violetto in modo `oracle_exact`: logit e gradiente degli stati sono prodotti bf16 sulle 151.680 righe del
+  vocabolario, e il kernel dipende dal numero di righe. Applicarla alle sole posizioni supervisionate cambia gli
+  arrotondamenti del gradiente degli stati (25-27% degli elementi, per lo più 1 ulp). Anche con la testa in float32
+  resta 4·10⁻⁴; nel decoder bf16 queste differenze arrivano all'1% circa sui gradienti dell'adapter (scheda §25.5-25.6).
 
 ## Formato delle risposte di Violetto
 

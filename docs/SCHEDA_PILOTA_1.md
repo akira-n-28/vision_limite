@@ -3450,3 +3450,43 @@ punteggio 32246, batching 32247, sintesi 32248.
   righe, e i due percorsi calcolano la stessa funzione. Altrimenti la differenza non è spiegata dalla testa e il
   percorso nuovo non si raccomanda.
 - La diagnosi parte dopo la catena, col clone del cluster aggiornato al commit che la contiene.
+
+### 25.6 Esito (job 32241-32249)
+
+Catena sul commit `1039e8d`, diagnosi sul commit `418949a`. Tutti i job GPU sulla stessa H100 NVL (lagrange0,
+`55e37d33…`), checkpoint in sola lettura, riservato chiuso. Rapporto: `rapporti/f1-efficienza-32241-32249/` sul Mac.
+
+- **Job:**
+  - conformi: verifica 32241 (773 controlli dei test, 23/23), collaudo 32242 (19/19), inferenza 32243 (24/24), costi
+    32244 (memoria 9/9 per condizione, latenza 15/15), batching 32247 (10/10), diagnosi 32249 (10/10);
+  - validi: punteggio 32246 (26/26) e sintesi 32248 (15/15);
+  - **non conforme:** collaudo della loss 32245 (12/13).
+- **1. Proiettori.** PF32 rigenera le 5.166 uscite del 32238; PBF16 coincide con PF32 in 5.121 righe.
+  - Primario 60,33 → 60,21, −0,13 [−0,48; +0,23]; nessuna famiglia con IC95 lontano dallo zero; coordinate 124 → 125
+    su 150; PlotQA 0/64 e UniMER 0/60 in entrambe.
+  - TTFT 44,44 → 44,07 ms (−0,37), sotto la variabilità di PBF16 (0,93 ms, dal primo giro). Soli proiettori 1,12 →
+    0,60 ms; TPOT 30,43 → 30,41 ms.
+  - Picco allocato 3,316 → 3,259 GiB.
+  - Per la lettura registrata **resta PF32**: PBF16 è ammessa, ma il guadagno al primo token non supera la variabilità.
+- **2. Loss sulle posizioni supervisionate.**
+  - Passo completo 916,9 → 847,8 ms (−69,2 ms, −7,5%, oltre la variabilità di 25,7 ms); picco allocato 39,09 →
+    23,44 GiB.
+  - Loss uguale; aggiornamento dell'adapter entro la tolleranza.
+  - Gradienti oltre il fattore 2 registrato al passo 3.501: 32245 non conforme.
+  - Diagnosi (§25.5): con la testa del modello il gradiente degli stati è nullo fuori dalle posizioni supervisionate e
+    differisce sul 25-27% degli elementi supervisionati, per lo più di 1 ulp bf16. Con la testa in float32 la loss
+    coincide bit per bit, ma il gradiente degli stati differisce ancora di 3,6-5,5·10⁻⁴ (soglia 10⁻⁴). I gradienti
+    degli addestrabili restano a distanze uguali a quelle con la testa bf16 e fuori tolleranza ai passi 3.500 e 3.501.
+  - **Ipotesi non confermata**: per la lettura registrata il percorso nuovo non si raccomanda e il trainer resta su
+    `chunked_ce`.
+  - Proposta: un confronto col riferimento float64 della testa, per stabilire se il percorso nuovo è preciso quanto il
+    vecchio. Decide Davide.
+- **3. Batching.**
+  - Throughput sul campione di 448 esempi: 4,78, 7,39, 11,78 e 19,13 esempi/s a batch 1, 2, 4 e 8 (×1,55, ×2,47,
+    ×4,00). Picco allocato 3,316, 3,435, 3,659 e 4,107 GiB.
+  - Uscite uguali a batch 1: 442, 437 e 440 su 448. Divergenze anche oltre i quasi-pareggi: 1, 4 e 3, fino a 0,54 di
+    distanza dei logit.
+  - Esiti cambiati sul campione: 0, 2 e 0 (primario +0,00, +0,07, +0,00).
+  - **Batch 1 resta il riferimento scientifico.**
+- **Stime, non misure:** circa 4,2 minuti in meno per run da 3.605 passi con la loss nuova; circa 2,9 minuti invece di
+  11,4 per una valutazione completa dello sviluppo a batch 8.
