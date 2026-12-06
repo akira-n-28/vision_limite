@@ -150,6 +150,12 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
     (`slurm/f1_encoder_bf16_*.sbatch`): verifica CPU, collaudo GPU, inferenza GPU, costi GPU (memoria in un processo per
     condizione, latenza del 32223), punteggio CPU. Uscite in `outputs/f1-encoder-bf16/`. La precisione mista dei
     proiettori è una prova successiva.
+    - **Esito** (job 32236-32240, conformi, commit `e1e7416`, stessa H100 NVL `55e37d33…` per i tre job GPU; scheda
+      §24.7; `rapporti/f1-encoder-bf16-32236-32240/` sul Mac): per la lettura registrata **BF16**. FP32 rigenera
+      l'archivio del 32194 in 5.166/5.166 righe. TTFT 70,29 → 43,90 ms (−26,40), picco allocato 4,173 → 3,316 GiB
+      (−0,857), allocati dopo il caricamento −0,771 GiB. Primario 60,06 → 60,33, +0,27 [−0,31; +0,84]; pagine +1,65
+      [+0,57; +3,05] unico IC95 lontano dallo zero; grafici −0,93 [−2,69; +0,57]; coordinate 122 → 124 su 150;
+      PlotQA 0/64 e UniMER 0/60 in entrambe. Batch 1, un checkpoint; decide Davide.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
@@ -527,7 +533,10 @@ nuova verifica (precisione, controlli di §3.2) i vecchi job orientano ma non ba
   sull'ultimo hidden state, coseno 0.96; 13% dopo il proiettore di f1-mid) e l'output cambia del 5-13% con
   la composizione del batch (job 29445). In fp32 non dipende dal padding (1e-5). TF32: 1.9% (0.7% dopo il
   proiettore) a circa 4 volte il costo di bf16 sull'encoder. Default del codice `VLConfig.vision_precision = "tf32"`;
-  misure con encoder congelato: con il ViT addestrabile la precisione va riverificata.
+  misure con encoder congelato: con il ViT addestrabile la precisione va riverificata. Sul checkpoint C3, a batch 1
+  e con le feature convertite in float32 prima dei proiettori, l'encoder bf16 non cambia la qualità sullo sviluppo
+  in modo distinguibile e toglie 26 ms di TTFT (scheda §24.7); con `sdpa` PyTorch passa dal kernel CUTLASS fp32 a
+  quello flash di cuDNN.
 - SigLIP2 NaFlex è addestrato con sequenze fino a 1024 patch (articolo di SigLIP 2); la baseline usa fino a 2304
   patch per i diagrammi (`processing.DIAGRAM_MAX_PATCHES`). Risoluzione e token per immagine sono decisioni aperte.
 - `encode_images` passa le immagini nell'encoder a gruppi di lunghezza simile (al più 32768 patch con il

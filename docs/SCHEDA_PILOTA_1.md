@@ -31,7 +31,9 @@ impara le lettere (§12.7). Il riservato resta chiuso. Dopo §12:
   −6,89 punti), più veloce di 2,85 ms. Rispetto ai riferimenti storici C +0,98 e F −1,08 punti di primario, IC95 con lo
   zero (§23.9).
 - encoder SigLIP2 in BF16 sul checkpoint C3, sola inferenza (§24, incarico di Davide del 2026-12-05): feature in float32
-  al confine fra encoder e proiettori; condizioni, controlli, misure e lettura registrati prima delle uscite BF16.
+  al confine fra encoder e proiettori; condizioni, controlli, misure e lettura registrati prima delle uscite BF16. Job
+  32236-32240 conformi; per la lettura registrata BF16: TTFT −26,40 ms (da 70,29 a 43,90), picco allocato −0,86 GiB,
+  primario +0,27 punti [−0,31; +0,84], pagine +1,65 unico IC95 lontano dallo zero (§24.7).
 
 Storia: ingressi dei tre encoder (job 31876), passo tecnico (31878), insiemi e correttore
 (31880), verifiche CPU (31895-31906), revisione cieca delle intersezioni (§7.1.6), collaudo GPU (31905, 31907), T0, T1 e
@@ -3215,3 +3217,48 @@ directory nuove sotto `outputs/f1-encoder-bf16/`. Durante la catena il clone sul
    - Memoria, tempo di generazione e IC95 si riportano e non cambiano la lettura.
    - Le differenze con IC95 lontano dallo zero si segnalano.
    - La decisione resta di Davide.
+
+### 24.7 Esito (job 32236-32240)
+
+Rapporto: `rapporti/f1-encoder-bf16-32236-32240/RAPPORTO.md` sul Mac, con predizioni per ID, misure grezze e checksum.
+
+- **Catena** sul commit `e1e7416`, tutta conforme in un tentativo per job:
+  - verifica 32236 (test, poi 21/21; 32224 riprodotto esattamente dalle predizioni archiviate);
+  - collaudo 32237 (21/21), inferenza 32238 (23/23), costi 32239 (memoria 9/9 per condizione, latenza 15/15);
+  - punteggio 32240 valido (30/30).
+  - I tre job GPU sulla stessa H100 NVL (`55e37d33…`), diversa da quella dei run 32162-32224; 36 min GPU in tutto.
+  - Albero sporco per le sole righe del ledger: i sette `diff_sha256` coincidono con `git diff HEAD` ricostruito.
+- **Collaudo:**
+  - FP32 riproduce l'archivio del 32194 nelle 56 righe del campione, senza quasi-pareggi;
+  - con l'encoder BF16 l'ingresso di tutti i proiettori è float32 e uguale all'uscita dell'encoder convertita;
+  - ingresso di fc1 entro 2,8·10⁻⁷ dal calcolo in float64 in entrambe le condizioni; il percorso precedente del
+    principale in BF16 si scostava di 3,4·10⁻³, quello dei rami era già uguale (40/40);
+  - con lo stesso `sdpa` PyTorch sceglie il kernel CUTLASS in FP32 e quello flash di cuDNN in BF16.
+- **Riferimento FP32:** l'inferenza rigenera l'archivio in 5.166 righe su 5.166, quindi coincide col 32224.
+- **Qualità** (punti, IC95 appaiati del §22.6):
+
+  | | FP32 | BF16 | BF16 − FP32 |
+  | --- | ---: | ---: | ---: |
+  | Primario | 60,06 | 60,33 | +0,27 [−0,31; +0,84] |
+  | Geometria | 94,89 | 95,22 | +0,33 [−0,22; +0,89] |
+  | Grafici | 31,11 | 30,18 | −0,93 [−2,69; +0,57] |
+  | Formule | 96,71 | 96,73 | +0,02 [−0,81; +0,89] |
+  | Pagine | 17,55 | 19,19 | +1,65 [+0,57; +3,05] |
+  | Coordinate (coppie) | 122/150 | 124/150 | solo FP32 1, solo BF16 3 |
+
+  - Pagine: unico IC95 lontano dallo zero; 7 risposte corrette solo in BF16, nessuna solo in FP32.
+  - Grafici: stile nuovo `serie` da 20/41 a 17/41, stili noti `valore` da 29 a 31 su 114.
+  - PlotQA 0/64 e UniMER 0/60 in entrambe, 35 uscite UniMER al limite di 32 token in entrambe.
+  - Uscite uguali fra le condizioni: 5.068 su 5.166.
+- **Latenza** (32239, metodo del 32223): TTFT 70,29 ms (variabilità 0,70) in FP32 contro 43,90 (0,10) in BF16,
+  −26,40 ms; prefill 67,27 contro 40,93; encoder e proiettori 34,70 contro 8,15 ms. Risparmio per famiglia da 1,9 ms
+  (UniMER) a 97,8 ms (PlotQA). Token cronometrato uguale a `generate()` in 1.000/1.000 misure per condizione; nel
+  controllo separato un pareggio esatto bf16 in FP32 (`supplemento-32090/XYTMW`), ammesso come nel §23.8.
+- **Memoria** (32239, un processo per condizione), GiB: allocati dopo il caricamento 3,951 contro 3,179 (−0,771); picco
+  allocato 4,173 contro 3,316 (−0,857); riservati dopo il caricamento 4,301 contro 3,344, picco riservato 4,635 contro
+  3,568.
+- **Lettura registrata (§24.6): BF16**, ammessa per la qualità e più veloce di 26,40 ms contro una soglia di 0,70 ms.
+  Decide Davide.
+- **Portata:** un checkpoint, il solo sviluppo, batch 1 (la dipendenza dell'encoder BF16 dalla composizione del batch,
+  vista nel job 29445, non è misurata). Il risparmio di tempo comprende il cambio di kernel dell'attenzione. Restano la
+  precisione mista dei proiettori, un controllo a batch maggiore di 1 e la conferma su grafici indipendenti.
