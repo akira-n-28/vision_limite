@@ -13,6 +13,7 @@ import contextlib
 import copy
 import json
 import math
+import os
 import sys
 import tempfile
 from argparse import Namespace
@@ -624,8 +625,11 @@ def main() -> int:
     test_backward()
     test_lotti_e_accumulo()
     test_letture()
-    with tempfile.TemporaryDirectory() as t:
-        test_collaudo_finto(Path(t))
+    if os.environ.get("LIMITE_SALTA_COLLAUDI_SIMULATI") == "1":  # verifiche mirate su dtype e accumulo (scheda §26)
+        print("collaudo finto saltato (LIMITE_SALTA_COLLAUDI_SIMULATI=1)")
+    else:
+        with tempfile.TemporaryDirectory() as t:
+            test_collaudo_finto(Path(t))
     print(f"\n{'FALLITI: ' + ', '.join(FAILS) if FAILS else 'tutti i controlli superati'}")
     return 1 if FAILS else 0
 

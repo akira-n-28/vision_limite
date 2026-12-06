@@ -1155,6 +1155,9 @@ if __name__ == "__main__":
                          ("norm", test_norm_appresa), ("trainer-norm", test_trainer_norm),
                          ("funzioni", test_funzioni_collaudo), ("verifiche", test_verifiche_job),
                          ("collaudo", test_collaudo_finto)):
+            if name == "collaudo" and os.environ.get("LIMITE_SALTA_COLLAUDI_SIMULATI") == "1":  # verifiche mirate (scheda §26)
+                print("collaudo finto saltato (LIMITE_SALTA_COLLAUDI_SIMULATI=1)")
+                continue
             (tmp / name).mkdir()
             fn(tmp / name)
     print("\nfalliti:", FAILS or "nessuno")

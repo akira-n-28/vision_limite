@@ -3586,9 +3586,18 @@ successivo.
 
 ### 26.3 Catena di job
 
-1. Verifica CPU (`slurm/f1_precisione_mista_verifica_cpu.sbatch`): test nuovi e dei moduli riusati (lista del 32241),
+1. Verifica CPU (`slurm/f1_precisione_mista_verifica_cpu.sbatch`): verifiche mirate (prodotti bf16 dei proiettori,
+   esami dei dtype degli operatori, microbatch e accumulo 2×16, letture) e test dei moduli riusati (lista del 32241),
    config, stato del passo 3.500, minibatch del run, 3.500-3.507 uguali alla verifica 32241, gruppi lunghi ricalcolati
    e scritti in `gruppi.json`, letture su scenari noti.
 2. Collaudo GPU (`slurm/f1_precisione_mista_collaudo.sbatch`, `afterok` sulla verifica, `--kill-on-invalid-dep=yes`).
 
 Uscite in directory nuove sotto `outputs/f1-precisione-mista/`; durante la catena il clone sul cluster non si aggiorna.
+
+- **Prima catena** sul commit `454ff3e` (verifica 32261, collaudo 32262): annullata dopo 4 min 45 s di verifica, su
+  indicazione di Davide. Nel 32241 il launcher aveva avviato tutti e tre i collaudi simulati storici (architetture,
+  RMS, serie 3); per i richiami annidati quello di base era stato eseguito tre volte e quello RMS due.
+- **Verifiche mirate:** con `LIMITE_SALTA_COLLAUDI_SIMULATI=1` i quattro collaudi simulati da capo a fondo
+  (architetture, RMS, serie 3 e quello del §26) non si eseguono; gli altri test dei file sì, e il log segnala il salto.
+  Senza la variabile i test restano quelli di prima. Il collaudo simulato del §26 (`cmd_collaudo` su CPU con un C3
+  piccolo e un esaurimento di memoria simulato di B32F) è stato eseguito sul Mac: 118 controlli superati.

@@ -501,7 +501,10 @@ if __name__ == "__main__":
     test_regola()
     with tempfile.TemporaryDirectory() as td:
         test_ricarica(Path(td))
-    with tempfile.TemporaryDirectory() as td:
-        test_collaudo_finto(Path(td))
+    if os.environ.get("LIMITE_SALTA_COLLAUDI_SIMULATI") == "1":  # verifiche mirate (scheda §26); il collaudo finto RMS richiama anche quello di base
+        print("collaudo finto saltato (LIMITE_SALTA_COLLAUDI_SIMULATI=1)")
+    else:
+        with tempfile.TemporaryDirectory() as td:
+            test_collaudo_finto(Path(td))
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

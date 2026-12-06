@@ -641,7 +641,10 @@ if __name__ == "__main__":
         test_selezione(Path(td))
     with tempfile.TemporaryDirectory() as td:
         test_punteggio_finto(Path(td))
-    with tempfile.TemporaryDirectory() as td:
-        test_collaudo_finto(Path(td))
+    if os.environ.get("LIMITE_SALTA_COLLAUDI_SIMULATI") == "1":  # verifiche mirate (scheda §26); il collaudo finto della serie 3 richiama quelli RMS e di base
+        print("collaudo finto saltato (LIMITE_SALTA_COLLAUDI_SIMULATI=1)")
+    else:
+        with tempfile.TemporaryDirectory() as td:
+            test_collaudo_finto(Path(td))
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

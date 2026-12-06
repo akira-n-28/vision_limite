@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Precisione mista e batch per i training di C3 (docs/SCHEDA_PILOTA_1.md §26), CPU prima del collaudo GPU: test del
-# protocollo, dei prodotti bf16 dei proiettori con pesi master float32, degli esami degli operatori, dei microbatch e
-# dell'accumulo, più i test dei moduli riusati (lista della verifica 32241); poi scripts/f1_precisione_mista.py verifica:
+# Precisione mista e batch per i training di C3 (docs/SCHEDA_PILOTA_1.md §26), CPU prima del collaudo GPU: verifiche
+# mirate (protocollo, prodotti bf16 dei proiettori con pesi master float32, esami dei dtype degli operatori, microbatch
+# e accumulo 2×16) più i test dei moduli riusati (lista della verifica 32241) senza i collaudi simulati da capo a fondo
+# (LIMITE_SALTA_COLLAUDI_SIMULATI=1, indicazione di Davide: architetture, RMS e serie 3, annidati fra loro, e quello
+# del §26, già superato sul Mac); poi scripts/f1_precisione_mista.py verifica:
 # config di C3, stato del passo 3.500 del run 32194 (sha256 della verifica 32241), minibatch del run uguali a
 # consumati.tsv e passi.jsonl, minibatch 3.500-3.507 uguali a quelli della verifica 32241, gruppi lunghi ricalcolati e
 # uguali ai registrati (gruppi.json, scritto qui prima del job GPU), letture su scenari noti. Esce con 0 solo se tutto è
@@ -13,7 +15,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=24G
-#SBATCH --time=02:30:00
+#SBATCH --time=01:00:00
 #SBATCH --output=/home/lebone/vision_limite/outputs/logs/%x-%j.out
 #SBATCH --error=/home/lebone/vision_limite/outputs/logs/%x-%j.err
 
@@ -21,6 +23,7 @@ set -euo pipefail
 : "${SLURM_JOB_ID:?Submit through SLURM}"
 source /home/lebone/vision_limite/config/paths.env
 export SEED=0 CONFIG_PATH=config/runs/f1-architetture-3-C.json
+export LIMITE_SALTA_COLLAUDI_SIMULATI=1
 cd "$PROJECT_ROOT"
 test -x "$RUN_PYTHON"
 source slurm/prologue.sh
