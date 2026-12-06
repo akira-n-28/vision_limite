@@ -3601,3 +3601,37 @@ Uscite in directory nuove sotto `outputs/f1-precisione-mista/`; durante la caten
   (architetture, RMS, serie 3 e quello del §26) non si eseguono; gli altri test dei file sì, e il log segnala il salto.
   Senza la variabile i test restano quelli di prima. Il collaudo simulato del §26 (`cmd_collaudo` su CPU con un C3
   piccolo e un esaurimento di memoria simulato di B32F) è stato eseguito sul Mac: 118 controlli superati.
+- **Seconda catena** sul commit `e0b4eaa`: verifica 32263, collaudo 32264.
+
+### 26.4 Esito (job 32263-32264)
+
+Verifica 32263 conforme: 11/11 controlli e 754 controlli dei test, 4 collaudi simulati saltati, 19 min 10 s. Collaudo
+32264 conforme: 24/24 controlli, 5 min 36 s, una H100 NVL (`23fa2f27…`, la stessa dei run 32162-32224) in un'unica
+allocazione. Stato del passo 3.500 invariato; passo 3.500 del run riprodotto. Rapporto:
+`rapporti/f1-precisione-mista-32263-32264/` sul Mac.
+
+- **dtype nel percorso eseguito:**
+  - encoder: 151 `addmm` e 25 attenzioni in float32 (RIF) o bf16 (MISTA), TF32 spento, confine float32 esatto;
+  - proiettori in MISTA: due `mm` bf16 × bf16 → float32 e quattro conversioni a bf16 per chiamata; norm e GELU float32;
+  - prodotti contro float64 entro 5,1·10⁻⁶;
+  - reiniezione RMS in float32 con un arrotondamento;
+  - decoder, loss e ottimizzatori uguali fra le condizioni; nel backward differiscono solo le 12 moltiplicazioni dei
+    proiettori;
+  - pesi, gradienti e stati float32.
+- **1. Precisione a batch 16** (minibatch 3.500-3.507):
+  - RIF 902,6 ms per passo, MISTA 341,0 ms: −62,2%, ×2,65, da 17,73 a 46,92 esempi/s, oltre la variabilità (57,4 ms,
+    tutta dal primo giro di MISTA);
+  - picco allocato netto da 39,24 a 38,41 GiB.
+  - Loss e gradienti finiti; loss diversa da 0,25 a 3,3% relativo. Gradienti dei proiettori diversi del 10-37%
+    (rumore fra ripetizioni ≤ 1,1%, coseno 0,981-0,995); aggiornamenti diversi del 7-17% (rumore 2-5%, coseno
+    ≥ 0,985).
+  - Il collaudo non separa l'encoder BF16 dai prodotti bf16 dei proiettori.
+- **2. Batch con la precisione mista** (8 gruppi da 32, esempi/s, mediana dei 5 giri):
+  - B16 44,60, B32F 47,09 (+5,6%, nel rumore), B32A 50,67 (+13,6%, variabilità 0,27);
+  - padding 34.957, 39.501 e 21.901 posizioni; picco allocato 41,77, 78,77 e 41,97 GiB; nessun esaurimento di
+    memoria;
+  - B32F contro B32A: aggiornamenti a 0,96-1,03 volte il rumore fra ripetizioni, coseno ≥ 0,9987.
+- **Lettura registrata:** **batch effettivo 32 (B32A)**, eseguibile su tutti i gruppi entro il margine di memoria,
+  +13,6% di esempi al secondo su B16, oltre la variabilità. Decide Davide.
+- Tempi senza caricamento dei dati: preparazione a parte 0,086 s per 32 esempi; nel run 32194 la preparazione sincrona
+  del trainer ha mediana 0,047 s per 16 esempi, circa il 14% di un passo MISTA.

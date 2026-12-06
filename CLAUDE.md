@@ -180,6 +180,13 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
     due microbatch ordinati per lunghezza su 8 gruppi di 32 esempi reali (4 standard, 4 lunghi). Il trainer non cambia.
     Protocollo in `src/limite_vl/f1_precisione_mista.py`, strumenti in `scripts/f1_precisione_mista.py`, catena
     `slurm/f1_precisione_mista_*.sbatch`, uscite in `outputs/f1-precisione-mista/`.
+    - **Esito** (job 32263-32264, commit `e0b4eaa`, H100 NVL `23fa2f27…`; scheda §26.4;
+      `rapporti/f1-precisione-mista-32263-32264/` sul Mac), conformi (11/11 e 24/24):
+      - precisione a batch 16: 902,6 → 341,0 ms per passo (×2,65), picco netto 39,24 → 38,41 GiB; dtype verificati
+        nel percorso eseguito; gradienti finiti, aggiornamenti dei proiettori diversi del 7-17% (rumore 2-5%);
+      - batch con MISTA: B16 44,60, B32 fisico 47,09 (78,77 GiB), B32 in due microbatch ordinati 50,67 esempi/s
+        (+13,6%, 41,97 GiB), equivalente al fisico entro il rumore. Lettura registrata: batch effettivo 32 (B32A).
+        Decide Davide.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
