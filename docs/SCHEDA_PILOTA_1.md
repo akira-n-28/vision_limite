@@ -3490,3 +3490,105 @@ Catena sul commit `1039e8d`, diagnosi sul commit `418949a`. Tutti i job GPU sull
   - **Batch 1 resta il riferimento scientifico.**
 - **Stime, non misure:** circa 4,2 minuti in meno per run da 3.605 passi con la loss nuova; circa 2,9 minuti invece di
   11,4 per una valutazione completa dello sviluppo a batch 8.
+
+## 26. Precisione mista e batch per i training di C3 (incarico di Davide del 2026-12-06)
+
+Davide ha scelto la precisione mista per i training successivi. Questo collaudo breve su H100 ne misura il guadagno e
+indica il batch da portare alla ricerca degli iperparametri. Training completo, ricerca dei learning rate, loss nuova e
+qualità finale restano per la fase successiva; il riservato resta chiuso e i checkpoint in sola lettura. Condizioni,
+gruppi, misure, tolleranze e letture sono registrati qui e in `src/limite_vl/f1_precisione_mista.py` (`CRITERIO`) prima
+del job; strumenti in `scripts/f1_precisione_mista.py`, test in `tests/test_f1_precisione_mista.py`.
+
+Modifica al codice, circoscritta: in `modeling.py` fc1 e fc2 dei proiettori diventano `ProjectorLinear`, un `nn.Linear`
+con gli stessi tensori, la stessa inizializzazione e, per default, lo stesso forward (uguale bit per bit, anche nei
+gradienti; checkpoint e adapter invariati). `set_projector_matmul("bf16")` attiva i prodotti bf16 con pesi master
+float32 (`MatmulBF16Float32`); è reversibile e non si salva. Il trainer non cambia: l'adozione nei training è il passo
+successivo.
+
+- **Stato:** config registrata di C3 (`config/runs/f1-architetture-3-C.json`, `chunked_ce`), stato del passo 3.500 del
+  run 32194 (adapter, NorMuon e AdamW, schedule; sha256 della verifica 32241), lo stesso del collaudo 32245.
+- **Un'unica allocazione GPU:** un modello, un adapter e un ottimizzatore; le due torri di SigLIP2 (FP32 e BF16 = FP32
+  arrotondata) restano caricate durante il punto 1 e si scambiano fuori dai tempi. Stato (pesi, ottimizzatori,
+  schedule) ripristinato prima di ogni passo, seme fissato prima di ogni forward.
+
+### 26.1 Precisione a batch 16
+
+| Condizione | SigLIP2 | fc1 e fc2 di principale e rami 8, 16 | Violetto | Pesi, stati, norm, GELU, RMS e somma della reiniezione |
+| --- | --- | --- | --- | --- |
+| RIF (riferimento 32194) | FP32 | float32 | bf16 | float32 |
+| MISTA (scelta di Davide) | bf16, congelato | prodotti bf16, accumulo e uscita float32, pesi float32 | bf16 | float32 |
+
+- **Gestione di MISTA** (`M.GESTIONE_MISTA`):
+  - feature dell'encoder in float32 al confine coi proiettori (§24);
+  - in fc1 e fc2 ingresso e matrice float32 convertiti in bf16 a ogni forward, `torch.mm(bf16, bf16,
+    out_dtype=float32)`, bias float32 sommato in float32;
+  - nel backward il gradiente in arrivo si arrotonda a bf16; gradiente dell'ingresso e della matrice con fattori bf16,
+    accumulo e uscita float32;
+  - LayerNorm per patch del principale, LayerNorm affine dopo lo shuffle dei rami 8 e 16 e GELU in float32;
+  - RMS e somma della reiniezione in float32, un arrotondamento al dtype del decoder;
+  - gradienti e stati di NorMuon e AdamW float32; Polar Express di NorMuon in bf16 come nel riferimento.
+- **Minibatch:** i reali 3.500-3.507 del collaudo 32245, ricostruiti come nel trainer e uguali a `consumati.tsv` e
+  `passi.jsonl` (token totali, con label e immagine).
+- **Esame del percorso eseguito**, un passo completo per condizione sul minibatch 3.500 con il registro degli operatori
+  aten per regione (encoder, proiettori, reiniezione, decoder, loss, backward, ottimizzatori):
+  - encoder: moltiplicazioni e attenzione in float32 (RIF) o bf16 (MISTA), TF32 spento, uscita nel dtype della torre,
+    ingresso dei proiettori uguale all'uscita convertita in float32;
+  - proiettori, ogni chiamata: RIF due moltiplicazioni float32 e nessuna uscita bf16; MISTA esattamente due `mm` bf16 ×
+    bf16 → float32 e, fuori dalle viste, quattro sole conversioni float32 → bf16 (due attivazioni e due matrici, con le
+    forme attese); norm e GELU float32 in entrambe;
+  - reiniezione: due somme (blocchi 0 e 1), RMS e somma con soli ingressi e uscite float32, un solo arrotondamento;
+  - decoder, loss e ottimizzatori: stesso multinsieme di operatori e dtype nelle due condizioni;
+  - backward: le sole differenze sono 12 moltiplicazioni per chiamata dei proiettori (4 per proiettore), bf16 × bf16 →
+    float32 in MISTA, float32 in RIF;
+  - pesi: encoder tutto float32 o tutto bf16, decoder ≥ 99% bf16, adapter, gradienti e stati degli ottimizzatori
+    float32, gradienti finiti, `sdpa` nell'encoder e nel decoder;
+  - uscite di fc1 e fc2, gradiente dell'ingresso e della matrice contro il float64 sugli stessi fattori (bf16 in
+    MISTA), entro 10⁻⁴ (scarto relativo L2).
+- **Confronto numerico** per minibatch dallo stesso stato, 3 ripetizioni alternate per condizione: loss, finitezza dei
+  gradienti, norma prima del clip, gradienti e aggiornamento (dopo clip e ottimizzatori) di principale, rami 8 e 16 e
+  delimitatori. Distanze relative fra condizioni col rumore fra ripetizioni della stessa condizione e coseno. RIF
+  riproduce il passo 3.500 del run (loss entro 10⁻³, norma entro 10⁻² relativi).
+- **Tempi** (`M.TEMPI`): passi completi (zero_grad, forward, `chunked_ce`, backward, clip, ottimizzatori, schedule)
+  sincronizzati, minibatch già sulla GPU, quindi senza il caricamento dei dati. 2 passi di riscaldamento per condizione,
+  poi 5 giri sugli 8 minibatch con l'ordine delle condizioni ruotato per giro e minibatch. Mediana dei giri, variabilità
+  (massimo − minimo dei giri), esempi al secondo. Picco di memoria allocata per passo, anche netto della torre inattiva.
+- **Lettura** (`M.LETTURA_PRECISIONE`): guadagno = RIF − MISTA per passo, distinguibile se supera la variabilità
+  maggiore; accelerazione e memoria. Il confronto numerico è descrittivo (la scelta è già di Davide); il collaudo è
+  conforme se i controlli tecnici sono veri, gradienti finiti compresi.
+
+### 26.2 Batch con la precisione mista
+
+- **Gruppi di 32 esempi reali:** le coppie di minibatch consecutivi (2k, 2k + 1) del run, i lotti che vedrebbe un
+  training a batch 32 nello stesso ordine.
+  - standard: (3.500, 3.501), (3.502, 3.503), (3.504, 3.505), (3.506, 3.507);
+  - lunghi (`gruppi_lunghi`): le 4 coppie con la lunghezza riempita massima più alta in `passi.jsonl` del 32194, a
+    parità la somma, poi k: (2.910, 2.911), (2.668, 2.669), (1.772, 1.773), (762, 763); il minibatch più lungo di ciascuna ha
+    469 o 470 posizioni per riga (il massimo del run è 470), contro 413-437 dei gruppi standard.
+- **Configurazioni:**
+  - B16: due passi ordinari da 16 (i minibatch originali), riferimento di velocità;
+  - B32F: un passo sui 32 esempi nell'ordine originale, padding unico;
+  - B32A: due microbatch dentro il gruppo, i 16 più corti e i 16 più lunghi per lunghezza della sequenza multimodale
+    (ordinamento stabile), padding separato. Loss di ciascun microbatch pesata con i suoi token supervisionati sul totale
+    dei 32, gradiente accumulato; clip, ottimizzatori e schedule una volta. La loss pesata è la stessa di B32F.
+- **Misure** (`M.TEMPI_BATCH`), torre FP32 liberata prima:
+  - riscaldamento e prova della memoria per gruppo (B32F, B32A, B16); un esaurimento di memoria di B32F si registra col
+    gruppo e la prova continua con B32A;
+  - B32F contro B32A dallo stesso stato, 3 ripetizioni alternate: loss, gradienti e aggiornamento come nel §26.1;
+  - 5 giri a configurazioni ruotate; esempi al secondo = 32 × gruppi / somma dei tempi del giro, mediana e variabilità;
+    tempo per passo (B16) o per aggiornamento (B32F, B32A); per tutti i gruppi e separatamente standard e lunghi;
+  - posizioni di padding, token processati, picco di memoria allocata e riservata;
+  - a parte, descrittivi: preparazione dei dati (esempi dai PNG, collate, copia sulla GPU) e scomposizione delle fasi.
+- **Lettura** (`M.LETTURA_BATCH`): una configurazione a batch effettivo 32 è eseguibile se completa gli 8 gruppi senza
+  esaurire la memoria con un picco allocato entro il 90% della memoria della GPU. Si propone per il confronto dei
+  learning rate quella eseguibile con più esempi al secondo se il guadagno su B16 è distinguibile (oltre la variabilità
+  maggiore) e almeno del 10%; altrimenti batch 16. B32F contro B32A e padding si riportano senza cambiare la proposta.
+  Decide Davide.
+
+### 26.3 Catena di job
+
+1. Verifica CPU (`slurm/f1_precisione_mista_verifica_cpu.sbatch`): test nuovi e dei moduli riusati (lista del 32241),
+   config, stato del passo 3.500, minibatch del run, 3.500-3.507 uguali alla verifica 32241, gruppi lunghi ricalcolati
+   e scritti in `gruppi.json`, letture su scenari noti.
+2. Collaudo GPU (`slurm/f1_precisione_mista_collaudo.sbatch`, `afterok` sulla verifica, `--kill-on-invalid-dep=yes`).
+
+Uscite in directory nuove sotto `outputs/f1-precisione-mista/`; durante la catena il clone sul cluster non si aggiorna.

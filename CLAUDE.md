@@ -172,6 +172,14 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
         GiB di picco per passo.
       - batching: batch 1 resta il riferimento. Batch 2, 4 e 8 danno ×1,55, ×2,47 e ×4,00 esempi/s sul campione, con
         uscite uguali a batch 1 in 442, 437 e 440 su 448.
+  - **Precisione mista e batch per i training di C3** (incarico di Davide del 2026-12-06, scheda §26): Davide ha scelto
+    la precisione mista per i training successivi (SigLIP2 e Violetto congelati in BF16, prodotti di fc1 e fc2 dei
+    proiettori in bf16 con `set_projector_matmul`, pesi, stati, norm, RMS e somma della reiniezione in FP32). Collaudo
+    GPU breve in un'unica allocazione dallo stato del passo 3.500 di C3: RIF contro MISTA a batch 16 sui minibatch
+    3.500-3.507 (dtype del percorso eseguito, confronto numerico, tempi di passi completi), poi B16, B32 fisico e B32 in
+    due microbatch ordinati per lunghezza su 8 gruppi di 32 esempi reali (4 standard, 4 lunghi). Il trainer non cambia.
+    Protocollo in `src/limite_vl/f1_precisione_mista.py`, strumenti in `scripts/f1_precisione_mista.py`, catena
+    `slurm/f1_precisione_mista_*.sbatch`, uscite in `outputs/f1-precisione-mista/`.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run

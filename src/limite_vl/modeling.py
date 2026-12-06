@@ -60,6 +60,15 @@ Precisione delle matrici dei proiettori in inferenza (set_projector_precision, i
 §25): "fp32", il percorso storico, oppure "bf16", con fc1 e fc2 del principale e dei rami sostituite una volta da
 ProjectorLinearBF16 (matrice bfloat16, bias float32). Solo inferenza: non si salva, e save_adapter, set_trainable e il
 caricamento dell'adapter la rifiutano.
+
+Prodotti dei proiettori in bf16 nel training (set_projector_matmul, precisione mista scelta da Davide per i training
+successivi, collaudo della scheda §26): fc1 e fc2 del principale e dei rami sono ProjectorLinear, un nn.Linear con gli
+stessi tensori, la stessa inizializzazione e, per default ("fp32"), lo stesso forward. Con "bf16" i pesi restano float32
+(pesi master, addestrabili, negli stati degli ottimizzatori) e a ogni forward l'ingresso e la matrice si convertono in
+bf16; il prodotto accumula e restituisce float32 (linear_bf16_float32, gli stessi fattori e la stessa moltiplicazione di
+ProjectorLinearBF16), il bias float32 si somma in float32. Nel backward il gradiente in arrivo si arrotonda a bf16 e i due
+prodotti (gradiente dell'ingresso e della matrice) usano fattori bf16 con accumulo e uscita float32. Norm, GELU, RMS e
+somma della reiniezione non cambiano. Non si salva: è una scelta di calcolo, i pesi dell'adapter restano float32.
 """
 from __future__ import annotations
 
@@ -94,6 +103,7 @@ AUX_NORM_ORDERS = ("pre-shuffle", "post-shuffle")  # ordine della norm nei rami 
 AUX_NORM_ORDER_DEFAULT = "post-shuffle"  # default nuovo dei rami (scheda §23)
 AUX_NORM_ORDER_LEGACY = "pre-shuffle"  # vl_config.json senza aux_norm_order (checkpoint precedenti alla scheda §23)
 PROJECTOR_PRECISIONS = ("fp32", "bf16")  # matrici dei proiettori in inferenza (set_projector_precision, scheda §25)
+PROJECTOR_MATMULS = ("fp32", "bf16")  # prodotti dei proiettori con pesi master float32 (set_projector_matmul, scheda §26)
 
 
 def vision_model_type(path: str) -> str:
@@ -321,6 +331,59 @@ class ProjectorLinearBF16(nn.Module):
         return matmul_bf16_float32(x, self.weight) + self.bias
 
 
+def mm_bf16_float32(a: Tensor, b: Tensor) -> Tensor:
+    """a @ b con fattori bfloat16 2D: accumulo e uscita float32 (torch.mm con out_dtype su CUDA; su CPU, dove mm.dtype
+    non esiste, gli stessi fattori bf16 moltiplicati in float32, prodotti esatti e accumulo float32: solo per i test)."""
+    if a.is_cuda:
+        return torch.mm(a, b, out_dtype=torch.float32)
+    return torch.mm(a.float(), b.float())
+
+
+class MatmulBF16Float32(torch.autograd.Function):
+    """x (..., in) per weight (out, in) float32 con prodotti bf16 (scheda §26). Forward: x e weight convertiti in bf16
+    (una copia per chiamata, salvata per il backward), uscita float32 non arrotondata. Backward: gradiente in arrivo
+    arrotondato a bf16; gradiente dell'ingresso gb @ w e della matrice gbᵀ @ a, fattori bf16, accumulo e uscita float32,
+    restituiti nel dtype di x e di weight."""
+
+    @staticmethod
+    def forward(ctx, x: Tensor, weight: Tensor) -> Tensor:
+        a = x.reshape(-1, x.shape[-1]).to(torch.bfloat16)
+        w = weight.to(torch.bfloat16)
+        ctx.save_for_backward(a, w)
+        ctx.forma_x, ctx.dtype_x, ctx.dtype_w = x.shape, x.dtype, weight.dtype
+        return mm_bf16_float32(a, w.t()).reshape(*x.shape[:-1], weight.shape[0])
+
+    @staticmethod
+    def backward(ctx, grad: Tensor):
+        a, w = ctx.saved_tensors
+        g = grad.reshape(-1, grad.shape[-1]).to(torch.bfloat16)
+        gx = gw = None
+        if ctx.needs_input_grad[0]:
+            gx = mm_bf16_float32(g, w).reshape(ctx.forma_x).to(ctx.dtype_x)
+        if ctx.needs_input_grad[1]:
+            gw = mm_bf16_float32(g.t(), a).to(ctx.dtype_w)
+        return gx, gw
+
+
+def linear_bf16_float32(x: Tensor, weight: Tensor, bias: Tensor | None) -> Tensor:
+    """F.linear con prodotti bf16 e pesi master float32 (MatmulBF16Float32), bias float32 sommato in float32."""
+    out = MatmulBF16Float32.apply(x, weight)
+    return out if bias is None else out + bias
+
+
+class ProjectorLinear(nn.Linear):
+    """fc1 e fc2 dei proiettori: un nn.Linear (stessi tensori weight e bias, stessa inizializzazione, stesso forward con
+    matmul "fp32", il default) che con matmul "bf16" (set_projector_matmul, training in precisione mista, scheda §26)
+    calcola linear_bf16_float32 sui propri pesi float32."""
+
+    matmul = "fp32"
+
+    def forward(self, x: Tensor) -> Tensor:
+        if self.matmul == "bf16":
+            return linear_bf16_float32(x, self.weight, self.bias)
+        return super().forward(x)
+
+
 class PixelShuffleProjector(nn.Module):
     """Pixel shuffle 2x2 (C -> 4C) per immagine, poi MLP 4C -> hidden -> 1280 con GELU: 4608 in ingresso per SigLIP2
     so400m, 3072 per Kanana-2 medium, 2048 per tiny.
@@ -356,8 +419,8 @@ class PixelShuffleProjector(nn.Module):
         # γ e β prima delle matrici: non consumano il generatore casuale, quindi fc1 e fc2 restano quelli di prima
         self.norm = PatchAffine(vision_dim) if input_norm == "layernorm-affine" else None
         self.block_norm = nn.LayerNorm(vision_dim * merge * merge, eps=PROJECTOR_NORM_EPS) if block_norm else None
-        self.fc1 = nn.Linear(vision_dim * merge * merge, hidden)
-        self.fc2 = nn.Linear(hidden, text_dim)
+        self.fc1 = ProjectorLinear(vision_dim * merge * merge, hidden)
+        self.fc2 = ProjectorLinear(hidden, text_dim)
 
     def normalize(self, x: Tensor) -> Tensor:
         """Feature (..., C) di patch, con la norm d'ingresso scelta."""
@@ -467,6 +530,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
         else:
             self.aux_projectors = None
         self.projector_precision = "fp32"  # set_projector_precision (solo inferenza, scheda §25)
+        self.projector_matmul = "fp32"  # set_projector_matmul (prodotti bf16 con pesi master float32, scheda §26)
         self._image_features: Tensor | None = None
         self._aux_residuals: dict[int, Tensor] | None = None  # residui della reiniezione, per blocco del decoder
         self._armed: dict[int, tuple[tuple[Tensor, Tensor], Tensor]] = {}  # armati dall'hook degli embedding
@@ -543,6 +607,21 @@ class LimiteVLForConditionalGeneration(nn.Module):
                 raise ValueError("set_projector_precision: fc1 e fc2 devono essere nn.Linear float32")
             p.fc1, p.fc2 = ProjectorLinearBF16(p.fc1), ProjectorLinearBF16(p.fc2)
         self.projector_precision = precision
+
+    def set_projector_matmul(self, matmul: str) -> None:
+        """Precisione dei prodotti di fc1 e fc2 del principale e dei rami (scheda §26), anche nel training: "fp32" è il
+        percorso storico, "bf16" usa linear_bf16_float32 sui pesi float32, che restano i pesi addestrabili. Reversibile,
+        nessun tensore cambia e nulla si salva. Vale solo coi proiettori ProjectorLinear float32 (non dopo
+        set_projector_precision("bf16"))."""
+        if matmul not in PROJECTOR_MATMULS:
+            raise ValueError(f"prodotti dei proiettori {matmul!r}, ammessi {PROJECTOR_MATMULS}")
+        self._require_fp32_projectors("set_projector_matmul")
+        layers = [m for p in self.projector_modules().values() for m in (p.fc1, p.fc2)]
+        if not all(isinstance(m, ProjectorLinear) and m.weight.dtype == torch.float32 for m in layers):
+            raise ValueError("set_projector_matmul: fc1 e fc2 devono essere ProjectorLinear float32")
+        for m in layers:
+            m.matmul = matmul
+        self.projector_matmul = matmul
 
     def _require_fp32_projectors(self, operation: str) -> None:
         if self.projector_precision != "fp32":
