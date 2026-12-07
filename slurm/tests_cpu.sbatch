@@ -12,12 +12,12 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=8G
 #SBATCH --time=00:20:00
-#SBATCH --output=/home/prignano/vision_limite/outputs/logs/%x-%j.out
-#SBATCH --error=/home/prignano/vision_limite/outputs/logs/%x-%j.err
+#SBATCH --output=/home/lebone/vision_limite/outputs/logs/%x-%j.out
+#SBATCH --error=/home/lebone/vision_limite/outputs/logs/%x-%j.err
 
 set -euo pipefail
 : "${SLURM_JOB_ID:?Submit through SLURM}"
-source /home/prignano/vision_limite/config/paths.env
+source /home/lebone/vision_limite/config/paths.env
 export SEED=0 CONFIG_PATH=-
 cd "$PROJECT_ROOT"
 test -x "$RUN_PYTHON"
@@ -28,6 +28,9 @@ for t in "${tests[@]}"; do
 done
 label=""
 if (( $# )); then label=" (${tests[*]})"; fi
+# LIMITE_SALTA_COLLAUDI_SIMULATI=1 (dall'ambiente di sbatch) salta i collaudi finti annidati delle architetture, della
+# reiniezione RMS, della serie 3 e della precisione mista (indicazione di Davide, scheda §26)
+if [[ ${LIMITE_SALTA_COLLAUDI_SIMULATI:-} == 1 ]]; then label+=" con LIMITE_SALTA_COLLAUDI_SIMULATI=1"; fi
 source slurm/prologue.sh
 lagrange_prologue cpu
 echo "=== file modificati o nuovi rispetto a HEAD: id git del contenuto provato"
@@ -38,6 +41,7 @@ export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 # test_synth.py e test_latex_render.py disegnano con matplotlib: configurazione e cache dentro il progetto
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
 mkdir -p "$MPLCONFIGDIR"
+echo "LIMITE_SALTA_COLLAUDI_SIMULATI=${LIMITE_SALTA_COLLAUDI_SIMULATI:-}"
 failed=()
 for t in "${tests[@]}"; do
   echo "=== $t"
