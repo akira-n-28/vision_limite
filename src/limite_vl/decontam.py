@@ -26,7 +26,7 @@ from dataclasses import dataclass
 
 from PIL import Image
 
-from .processing import to_rgb
+from .processing import RGB_CONVENTION_V1, to_rgb_v1
 
 # parole latine e cifre; ogni ideogramma CJK è una parola (senza, le domande in cinese si riducevano a numeri e
 # lettere delle scelte e si somigliavano tutte: revisione del job 29572)
@@ -36,13 +36,15 @@ _WORD = re.compile(r"[a-z0-9]+|[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 # Convenzioni delle immagini per pHash e sha256 dei pixel. Un indice dichiara la sua nel campo "convenzione_immagini";
 # scansione e revisione usano quella dell'indice, così due hash fatti in modi diversi non si confrontano mai. Un indice
 # che non la dichiara va accompagnato da una convenzione indicata esplicitamente (index_convention): non si deduce.
-# - "rgb-su-bianco/1": processing.to_rgb (trasparenze composte su bianco), poi pHash in scala di grigi; lo sha256 dei
-#   pixel copre dimensioni e valori RGB. È quella di scripts/panel_index.py (anche di pannello-v1 e v2, che non la
-#   dichiaravano) e dei nuovi indici di scripts/decontam.py.
+# - "rgb-su-bianco/1": processing.to_rgb_v1 (trasparenze composte su bianco, la to_rgb fino al commit 0512c18,
+#   congelata), poi pHash in scala di grigi; lo sha256 dei pixel copre dimensioni e valori RGB. È quella di
+#   scripts/panel_index.py (anche di pannello-v1 e v2, che non la dichiaravano) e dei nuovi indici di
+#   scripts/decontam.py. La to_rgb corrente (rgb-su-bianco/2, 16 bit, PA e trasparenza a chiave) non entra negli
+#   indici: due hash fatti con conversioni diverse non si confrontano.
 # - "grigio-diretto/0": pHash su image.convert("L"), che ignora l'alfa (le zone trasparenti prendono il colore dei
 #   pixel sottostanti, di solito nero). È quella degli indici storici p6 e f1eval e delle scansioni fatte prima; non ha
 #   sha256 dei pixel.
-IMAGE_CONVENTION = "rgb-su-bianco/1"
+IMAGE_CONVENTION = RGB_CONVENTION_V1
 LEGACY_CONVENTION = "grigio-diretto/0"
 CONVENTIONS = (IMAGE_CONVENTION, LEGACY_CONVENTION)
 
@@ -56,7 +58,7 @@ def phash(image: Image.Image) -> int:
 
 def normalize_image(image: Image.Image, convention: str = IMAGE_CONVENTION) -> Image.Image:
     if convention == IMAGE_CONVENTION:
-        return to_rgb(image)
+        return to_rgb_v1(image)
     if convention == LEGACY_CONVENTION:
         return image
     raise ValueError(f"convenzione delle immagini sconosciuta: {convention!r}")

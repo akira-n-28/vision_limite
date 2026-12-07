@@ -91,12 +91,76 @@ def exact_patches(height: int, width: int) -> int:
     return (height // PATCH_SIZE) * (width // PATCH_SIZE)
 
 
-def to_rgb(image: Image.Image) -> Image.Image:
-    """RGB; le trasparenze (diagrammi PNG) vanno su fondo bianco invece che nero."""
+# Conversioni in RGB, col nome che manifest e indici registrano. to_rgb è la convenzione corrente; to_rgb_v1 resta
+# congelata per rileggere e verificare quello che è stato fatto con la /1 (indici di decontaminazione, supplemento
+# 32090, shard storici).
+RGB_CONVENTION_V1 = "rgb-su-bianco/1"
+RGB_CONVENTION = "rgb-su-bianco/2"
+GRAY16_MODES = ("I;16", "I;16L", "I;16B", "I;16N")
+
+
+def _on_white(image: Image.Image) -> Image.Image:
+    rgba = image.convert("RGBA")
+    return Image.alpha_composite(Image.new("RGBA", rgba.size, (255, 255, 255, 255)), rgba).convert("RGB")
+
+
+def to_rgb_v1(image: Image.Image) -> Image.Image:
+    """Convenzione rgb-su-bianco/1: la to_rgb fino al commit 0512c18, copiata senza modifiche. Solo per rileggere e
+    verificare indici, manifest e shard fatti con la /1; per i dati nuovi to_rgb. Sbaglia in silenzio i grigi a 16 e
+    32 bit (valori tagliati a 255 invece che scalati), e PA, RGBa, P con palette RGBA e la trasparenza a chiave di 1, L
+    e RGB (le zone trasparenti tengono il colore dei pixel invece del bianco)."""
     if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):
         rgba = image.convert("RGBA")
         return Image.alpha_composite(Image.new("RGBA", rgba.size, (255, 255, 255, 255)), rgba).convert("RGB")
     return image.convert("RGB")
+
+
+def to_rgb(image: Image.Image) -> Image.Image:
+    """RGB a 8 bit con le trasparenze composte su fondo bianco (convenzione rgb-su-bianco/2).
+    - Alfa (RGBA, LA, PA, RGBa, P con palette RGBA) e trasparenza a chiave di 1, L, P e RGB (info["transparency"]):
+      passano da RGBA e vanno su bianco.
+    - Grigi a 16 bit (GRAY16_MODES): byte alto, v >> 8, come Pillow riduce i PNG a 16 bit a colori o con alfa, sulla
+      scala piena 0-65535 prescritta dal PNG (dati a 12 bit in un contenitore a 16 verrebbero scuri); i pixel uguali
+      alla chiave a 16 bit vanno su bianco.
+    - ValueError dove la scala o l'alfa non sono definiti: I (interi a 32 bit), F (virgola mobile), La, chiave oltre
+      gli 8 bit in un'immagine a 8 bit (PNG RGB a 16 bit: Pillow riduce i pixel ma non la chiave).
+    - Gli altri modi (RGB, L, P, 1 senza chiave, CMYK, YCbCr...) come to_rgb_v1, con convert("RGB").
+    Da to_rgb_v1 cambiano solo i 16 bit, PA, RGBa, P con palette RGBA e 1, L, RGB con la chiave; I, F e La danno errore.
+    Limite di Pillow che qui non si vede: nei PNG grigi a 2 e 4 bit la chiave resta nella scala originale, mentre i
+    pixel vengono riportati a 0-255, quindi una chiave intermedia non rende trasparente nessun pixel."""
+    mode = image.mode
+    if mode in ("I", "F"):
+        raise ValueError(f"to_rgb: modo {mode} ({'interi a 32 bit' if mode == 'I' else 'virgola mobile'}) senza una "
+                         "scala definita verso 8 bit: convertire esplicitamente prima di to_rgb")
+    if mode == "La":
+        raise ValueError("to_rgb: modo La (alfa premoltiplicato) non convertibile in modo affidabile con Pillow: "
+                         "convertire prima in LA")
+    key = image.info.get("transparency")
+    if mode in GRAY16_MODES:
+        values = np.asarray(image).astype(np.uint16)
+        gray = (values >> 8).astype(np.uint8)
+        if isinstance(key, int):
+            gray[values == key] = 255
+        return Image.fromarray(np.repeat(gray[:, :, None], 3, axis=2))
+    if mode in ("1", "L", "RGB") and key is not None:
+        if max(key if isinstance(key, tuple) else (key,)) > 255:
+            raise ValueError(f"to_rgb: chiave di trasparenza {key!r} oltre gli 8 bit in un'immagine {mode} (PNG a 16 "
+                             "bit ridotto da Pillow): non si sa quali pixel siano trasparenti")
+        return _on_white(image)
+    palette_alpha = mode == "P" and image.palette is not None and image.palette.mode == "RGBA"
+    if mode in ("RGBA", "LA", "PA", "RGBa") or (mode == "P" and key is not None) or palette_alpha:
+        return _on_white(image)
+    return image.convert("RGB")
+
+
+def rgb_conversion(convention: str | None = None):
+    """Conversione in RGB di una convenzione registrata: RGB_CONVENTION (anche None, la corrente) o RGB_CONVENTION_V1
+    (per rileggere quello che è stato fatto con la /1)."""
+    if convention in (None, RGB_CONVENTION):
+        return to_rgb
+    if convention == RGB_CONVENTION_V1:
+        return to_rgb_v1
+    raise ValueError(f"convenzione RGB sconosciuta: {convention!r}, ammesse {RGB_CONVENTION!r} e {RGB_CONVENTION_V1!r}")
 
 
 def image_to_patches(image: Image.Image, max_patches: int = DEFAULT_MAX_PATCHES,

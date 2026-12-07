@@ -913,8 +913,9 @@ Struttura e provenienza, non qualità: nessuna sorgente è ammessa o gold. Stato
 - Pannello (`pannello-v3`, job 30469, codice `c9765ca`), descritto in `docs/PANNELLO_VALUTAZIONE.md`.
   - **Indice** `data/decontam/pannello-v3`: una voce per immagine, cioè 99.713 voci e 92.658 immagini, nessuna
     illeggibile.
-    - pHash e sha256 dei pixel nella convenzione dichiarata `rgb-su-bianco/1`, con `processing.to_rgb` e le trasparenze
-      su bianco.
+    - pHash e sha256 dei pixel nella convenzione dichiarata `rgb-su-bianco/1`, con le trasparenze su bianco: oggi
+      `processing.to_rgb_v1`, la `to_rgb` fino al commit `0512c18` congelata. La `to_rgb` corrente (`rgb-su-bianco/2`)
+      corregge grigi a 16 bit, palette con alfa e trasparenza a chiave e non entra negli indici.
     - `verifica.json`: tutte le 92.658 voci ritrovano la propria immagine.
     - ChartQA è letto da due file esatti, val e test.
   - **Convenzione delle immagini** (`limite_vl.decontam`):

@@ -184,8 +184,9 @@ Domande per ruolo; fra parentesi il test utilizzabile (`pannello-v3`).
   - il limite operativo (`--max-compare` 50.000) conta i gruppi vicini. Se un'immagine lo supera, il suo gruppo ha
     copertura incompleta ed è inammissibile come un gruppo irrisolto. In v3 nessuna immagine lo supera;
   - il limite dei dettagli salvati per la revisione (`--max-saved` 50 per elemento) non cambia il confronto.
-- **Convenzione delle immagini:** pHash e sha256 dei pixel dopo `processing.to_rgb`, con le trasparenze su bianco
-  (`rgb-su-bianco/1`), dichiarata nell'indice. Scansione e revisione usano quella dell'indice (§5).
+- **Convenzione delle immagini:** pHash e sha256 dei pixel dopo `processing.to_rgb_v1` (la `to_rgb` fino al commit
+  `0512c18`, congelata), con le trasparenze su bianco (`rgb-su-bianco/1`), dichiarata nell'indice. Scansione e
+  revisione usano quella dell'indice (§5). La `to_rgb` corrente (`rgb-su-bianco/2`) non entra negli indici.
 - **Protezione dal training:** ogni elemento del pannello, in qualunque ruolo, sviluppo compreso, resta fuori dal
   training. Un record di training legato a uno di essi è escluso; con un candidato irrisolto va in quarantena (S1 §3).
 - **Esposizione pregressa:** la decontaminazione del nuovo training non toglie quello che SigLIP2 e Violetto possono
@@ -346,8 +347,9 @@ Il progetto è solo di ricerca: le fonti si citano e i dati non si ridistribuisc
 **Indice** `data/decontam/pannello-v3/index.json` (job 30469, sha256 `02fb3cbf…`, schema `panel-index/2`). Ha una
 voce per immagine e una per ogni elemento di solo testo: 99.713 voci, cioè 92.658 immagini e 7.055 testi.
 - Ogni voce ha pHash, sha256 dei pixel, dimensioni, testo e i campi per gruppi e copertura.
-- La convenzione delle immagini è dichiarata nell'indice: `rgb-su-bianco/1`, cioè `processing.to_rgb` con le
-  trasparenze su bianco. È la stessa di v1 e v2, che però non la dichiaravano: i valori di pHash e pixel non cambiano.
+- La convenzione delle immagini è dichiarata nell'indice: `rgb-su-bianco/1`, cioè `processing.to_rgb` di allora (oggi
+  `processing.to_rgb_v1`, congelata) con le trasparenze su bianco. È la stessa di v1 e v2, che però non la
+  dichiaravano: i valori di pHash e pixel non cambiano.
 - Gli elementi con più immagini (MUIRBench, MV-MATH, OlympiadBench) hanno una voce per immagine, con la posizione.
 - ChartQA è letto da due file esatti, val e test. Un train scaricato in futuro nella stessa cache non entra.
 - Copre tutti i 26 repository riservati del catalogo. Nessuna immagine è illeggibile, e nessun percorso di MV-MATH manca.

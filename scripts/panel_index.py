@@ -3,7 +3,7 @@
 pixel normalizzati e testo, più le voci di solo testo. Solo in un job SLURM CPU; snapshot in sola lettura.
 
 Riusa la lettura delle immagini di scripts/decontam.py (struct {bytes, path}, colonne binarie, percorsi in cartelle o
-zip) e la convenzione delle immagini di limite_vl.decontam (IMAGE_CONVENTION: processing.to_rgb, trasparenze su
+zip) e la convenzione delle immagini di limite_vl.decontam (IMAGE_CONVENTION: processing.to_rgb_v1, trasparenze su
 bianco), dichiarata in index.json e in report.json. Ogni voce ha i campi che legge `decontam.py scan` (benchmark,
 file, id, phash, text) e:
 - item: l'elemento (domanda o problema) a cui appartiene l'immagine, unico nel benchmark; pos: posizione

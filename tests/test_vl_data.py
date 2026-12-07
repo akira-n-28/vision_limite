@@ -218,9 +218,11 @@ def test_collator():
     batch = PackedCollator(256)([[a, b], [c]])
     pos = batch["position_ids"]
     check("collate: forme", tuple(batch["input_ids"].shape) == (2, 256) and batch["pixel_values"].shape[0] == 4)
-    check("collate: posizioni ripartono a ogni esempio e nella coda",
+    check("collate: posizioni ripartono a ogni esempio e nella coda di una riga impacchettata",
           pos[0, :100].tolist() == list(range(100)) and pos[0, 100:150].tolist() == list(range(50))
-          and pos[0, 150] == 0 and pos[1, 30] == 0)
+          and pos[0, 150:].tolist() == list(range(106)))
+    check("collate: con un solo esempio la coda prosegue (nessun reset, nessuna maschera a blocchi)",
+          pos[1].tolist() == list(range(256)))
     check("collate: coda con EOS e label ignorate",
           bool((batch["input_ids"][0, 150:] == EOS_ID).all()) and bool((batch["labels"][0, 150:] == IGNORE).all()))
     order = [a.grids[0], b.grids[0], b.grids[1], c.grids[0]]

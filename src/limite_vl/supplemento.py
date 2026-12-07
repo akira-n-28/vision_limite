@@ -403,15 +403,17 @@ def dimensioni_preparate(w: int, h: int, budget: int = BUDGET_TOKEN) -> tuple[fl
         scala *= 0.995
 
 
-def prepara(data: bytes, budget: int = BUDGET_TOKEN) -> tuple[bytes, dict]:
-    """PNG data al modello: RGB su bianco, riduzione LANCZOS se serve, margine bianco centrato fino ai multipli di 32."""
+def prepara(data: bytes, budget: int = BUDGET_TOKEN, convenzione: str | None = None) -> tuple[bytes, dict]:
+    """PNG dato al modello: RGB su bianco nella convenzione data (processing.rgb_conversion; None = la corrente,
+    rgb-su-bianco/2; il supplemento del 32090 è rgb-su-bianco/1), riduzione LANCZOS se serve, margine bianco centrato
+    fino ai multipli di 32."""
     from PIL import Image
 
-    from .processing import to_rgb
+    from .processing import rgb_conversion
 
     with Image.open(io.BytesIO(data)) as im:
         im.load()
-        rgb = to_rgb(im)
+        rgb = rgb_conversion(convenzione)(im)
     originale = [rgb.width, rgb.height]
     scala, rw, rh, pw, ph = dimensioni_preparate(rgb.width, rgb.height, budget)
     if (rw, rh) != rgb.size:
@@ -430,15 +432,16 @@ def pixel_sha(rgb) -> str:
     return hashlib.sha256(f"{rgb.size[0]}x{rgb.size[1]}:".encode() + rgb.convert("RGB").tobytes()).hexdigest()
 
 
-def altezza_inchiostro(data: bytes, soglia: int = 128) -> tuple[int, int]:
-    """(altezza, larghezza) del riquadro dei pixel scuri di una formula."""
+def altezza_inchiostro(data: bytes, soglia: int = 128, convenzione: str | None = None) -> tuple[int, int]:
+    """(altezza, larghezza) del riquadro dei pixel scuri di una formula, dopo la conversione in RGB della convenzione
+    data (come prepara)."""
     import numpy as np
     from PIL import Image
 
-    from .processing import to_rgb
+    from .processing import rgb_conversion
 
     with Image.open(io.BytesIO(data)) as im:
-        a = np.asarray(to_rgb(im).convert("L"))
+        a = np.asarray(rgb_conversion(convenzione)(im).convert("L"))
     righe, colonne = np.where((a < soglia).any(axis=1))[0], np.where((a < soglia).any(axis=0))[0]
     if not len(righe):
         return 0, 0

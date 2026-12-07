@@ -11,6 +11,7 @@ vero (4 blocchi, pesi casuali) e il decoder finto di tests/test_pilota1_minibatc
   nelle posizioni immagine, delimitatori dei pesi iniziali; un delimitatore sbagliato si vede;
 - ricarica: vl_config.json registra il blocco; load_adapter rifiuta un blocco diverso (anche un adapter storico senza
   campo o senza vl_config.json in un ramo non ultimo) prima di toccare i pesi, accetta l'esenzione dei pesi iniziali;
+  senza vl_config.json la norm d'ingresso vale "none" e i modelli "layernorm" rifiutano l'adapter;
 - trainer: formato limite-vl-f1/3 con vision_feature_block solo per SigLIP2 e dentro i 27 blocchi; pesi iniziali col
   blocco nullo accettati da entrambi i rami, con un altro blocco rifiutati;
 - delimitatori casuali: forma, float32, seme e scala riproducibili, scala dalle righe, diversi dalle righe; ordine dei
@@ -223,10 +224,12 @@ def test_ricarica(tmp: Path):
     check("ricarica: B rifiuta A, A con l'ultimo indice, l'adapter storico e quello senza vl_config.json",
           all(raises(lambda d=d: b.load_adapter(str(d)), ValueError) for d in (dirs["a"], dirs["a_last"], legacy, bare)))
     check("ricarica: il rifiuto avviene prima di toccare i pesi", L.adapter_uguali(L.adapter_cpu(b), before))
-    check("ricarica: A rifiuta B; A e A con l'ultimo indice si accettano a vicenda e accettano gli storici",
+    check("ricarica: A rifiuta B; A e A con l'ultimo indice si accettano a vicenda e accettano lo storico senza blocco",
           raises(lambda: a.load_adapter(str(dirs["b"])), ValueError)
           and not any(raises(lambda m=m, d=d: m.load_adapter(str(d))) for m in (a, a_last)
-                      for d in (dirs["a"], dirs["a_last"], legacy, bare)))
+                      for d in (dirs["a"], dirs["a_last"], legacy)))
+    check("ricarica: senza vl_config.json la norm d'ingresso vale \"none\": i modelli \"layernorm\" lo rifiutano",
+          all(raises(lambda m=m: m.load_adapter(str(bare)), ValueError) for m in (a, a_last)))
     check("ricarica: B accetta il proprio e, con l'esenzione, i pesi iniziali comuni",
           not raises(lambda: b.load_adapter(str(dirs["b"]))) and not raises(lambda: b.load_adapter(str(legacy), check_block=False)))
     check("ricarica: valore non intero nel vl_config rifiutato", raises(lambda: a.load_adapter(str(weird)), ValueError))

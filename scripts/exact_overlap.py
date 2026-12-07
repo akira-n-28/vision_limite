@@ -30,7 +30,7 @@ Rappresentazioni (nessun hash ricalcolato):
   una sola riga per record, scelta dalla chiave (data._unimer_line) e uguale per i due compiti; la scansione ha i pixel
   di tutti i ritagli.
 Tipi di identità: `byte` (sha256 dei byte del file; originale e shard) e `pixel` (sha256 di dimensioni e valori RGB dopo
-processing.to_rgb, convenzione rgb-su-bianco/1, senza orientamento EXIF), usato solo se la scansione dichiara quella
+processing.to_rgb_v1, convenzione rgb-su-bianco/1, senza orientamento EXIF), usato solo se la scansione dichiara quella
 convenzione. Il pixel_sha256 del manifest dei sintetici è RGBA diretto (synth_candidate.decode_png): un'altra convenzione,
 mai confrontata. Ogni digest di un tipo si confronta con tutti i digest dello stesso tipo, di ogni sorgente e
 rappresentazione. Un digest mancante (immagine illeggibile, convenzione diversa, problema registrato dalla scansione,

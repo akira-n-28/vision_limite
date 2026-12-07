@@ -18,7 +18,8 @@ record_id di S1 §1 (sorgente pixmo-cap, revisione di 40 caratteri, record = chi
 - originale: sha256 dei byte, sha256 dei pixel e pHash nella convenzione dell'indice, dimensioni, formato, modo,
   orientamento EXIF diverso da 1 e fotogrammi se presenti;
 - shard: sha256 del JSON e del JPEG, sha256 dei pixel, pHash e dimensioni del JPEG decodificato;
-- trasformazione: quella di shard_parquet.convert (processing.to_rgb, target_size a 1024 patch, BILINEAR, JPEG 95)
+- trasformazione: quella di shard_parquet.convert fino al commit 0512c18 (processing.to_rgb_v1, cioè la convenzione
+  dell'indice, target_size a 1024 patch, BILINEAR, JPEG 95)
   rifatta sull'originale e confrontata coi byte dello shard. Il JPEG dello shard è una copia ridimensionata e
   ricodificata: non si chiede che abbia i byte o i pixel dell'originale;
 - testi: didascalia originale e del loader (data.pixmo_caption_sample legge `caption` del JSON, cioè l'originale senza
@@ -251,8 +252,8 @@ def original_check(data: bytes | None) -> tuple[dict, Image.Image | None]:
 
 
 def transform(norm: Image.Image) -> tuple[dict, bytes]:
-    """shard_parquet.convert per --kind pixmo sull'immagine già normalizzata (to_rgb): dimensioni a 1024 patch,
-    BILINEAR, JPEG qualità 95."""
+    """shard_parquet.convert per --kind pixmo sull'immagine già normalizzata (to_rgb_v1, la convenzione dell'indice):
+    dimensioni a 1024 patch, BILINEAR, JPEG qualità 95."""
     h, w = target_size(norm.height, norm.width, DEFAULT_MAX_PATCHES)
     image = norm.resize((w, h), Image.BILINEAR) if (w, h) != norm.size else norm
     buf = io.BytesIO()

@@ -93,6 +93,9 @@ ADAPTER_CONFIG = "vl_config.json"
 # Ordine delle patch in ingresso e in uscita per model_type: del config.json dello snapshot e del config dell'encoder.
 PATCH_ORDER = {"siglip2": "rows", "siglip2_vision_model": "rows", "kanana2_vision_encoder": "blocks"}
 PROJECTOR_NORMS = ("none", "layernorm", "layernorm-affine")
+PROJECTOR_NORM_LEGACY = "none"  # vl_config.json senza projector_input_norm (adapter precedenti al pilota 1, ad71789)
+IMAGE_VALUE_EMBEDS = ("zero", "token")
+IMAGE_VALUE_EMBEDS_LEGACY = "zero"  # vl_config.json senza image_value_embeds (il default di VLConfig da F0)
 AUX_NORMS = ("layernorm", "layernorm-affine")  # i rami ausiliari normalizzano sempre le patch
 PROJECTOR_NORM_EPS = 1e-6
 AUX_INPUT = "ingresso"  # inserimento di un ramo ausiliario sommato all'ingresso (fusione)
@@ -134,7 +137,8 @@ class VLConfig:
     # differenza relativa media 26% sull'ultimo hidden state, 13% dopo il proiettore) e l'output cambia
     # del 5-13% con la composizione del batch (job 29445); TF32 resta entro il 2% (0.7% dopo il
     # proiettore) a circa 4 volte il costo di bf16. "bf16" | "tf32" | "fp32". Riguarda solo l'encoder (compresa la sua
-    # post_layernorm): le feature passano in float32 al confine coi proiettori (_encode_groups, scheda §24).
+    # post_layernorm): le feature passano in float32 al confine coi proiettori (_encode_groups, scheda §24) e i flag
+    # TF32 valgono solo nel forward dell'encoder (_vision_tf32).
     vision_precision: str = "tf32"
     # Norm delle feature di ogni patch prima del 2x2. "none": la baseline storica. "layernorm": LayerNorm sui canali di
     # ogni patch, senza parametri appresi (media 0, varianza 1, eps PROJECTOR_NORM_EPS), scelta sperimentale comune ai
@@ -480,7 +484,7 @@ def aux_projector(vision_dim: int, text_dim: int, hidden: int, order: str,
 class LimiteVLForConditionalGeneration(nn.Module):
     def __init__(self, config: VLConfig, language_model: nn.Module, vision: nn.Module):
         super().__init__()
-        if config.image_value_embeds not in ("zero", "token"):
+        if config.image_value_embeds not in IMAGE_VALUE_EMBEDS:
             raise ValueError(f"image_value_embeds={config.image_value_embeds!r}")
         if config.vision_precision not in ("bf16", "tf32", "fp32"):
             raise ValueError(f"vision_precision={config.vision_precision!r}")
@@ -649,8 +653,11 @@ class LimiteVLForConditionalGeneration(nn.Module):
         essere quella del modello; check_block=False la esenta come il blocco, per i pesi iniziali (seconde matrici dei
         rami a zero, quindi la modalità non conta: verifica_inizializzazione del trainer lo controlla). L'ordine della
         norm nei rami (aux_norm_order, assente = "pre-shuffle") deve essere quello del modello quando il modello ha
-        rami, anche per i pesi iniziali: i tensori della norm hanno nomi e forme diversi nei due ordini. Tutti i
-        controlli precedono il caricamento dei pesi."""
+        rami, anche per i pesi iniziali: i tensori della norm hanno nomi e forme diversi nei due ordini. Anche la norm
+        d'ingresso dei proiettori (projector_input_norm, assente = "none") e i value embeddings delle posizioni immagine
+        (image_value_embeds, assente = "zero") devono essere quelli del modello, sempre: con gli stessi tensori
+        cambiano le feature o lo stato del decoder, e check_block=False non li esenta. Tutti i controlli, compresi nomi
+        e forme dei tensori (load_adapter_state), precedono il caricamento dei pesi."""
         from safetensors.torch import load_file
 
         path = Path(directory) / ADAPTER_CONFIG
@@ -679,21 +686,33 @@ class LimiteVLForConditionalGeneration(nn.Module):
         if self.aux and saved_order != self.config.aux_norm_order:
             raise ValueError(f"{directory}: adapter coi rami aux_norm_order={saved_order!r} (assente = "
                              f"{AUX_NORM_ORDER_LEGACY!r}), modello con {self.config.aux_norm_order!r}")
-        saved_norm = saved_cfg.get("projector_input_norm")
-        if (saved_norm is not None and saved_norm != self.config.projector_input_norm
-                and "layernorm-affine" in (saved_norm, self.config.projector_input_norm)):
-            raise ValueError(f"{directory}: adapter con projector_input_norm={saved_norm!r}, modello con "
-                             f"{self.config.projector_input_norm!r} (γ e β presenti in uno solo dei due)")
+        saved_norm = saved_cfg.get("projector_input_norm", PROJECTOR_NORM_LEGACY)
+        if saved_norm not in PROJECTOR_NORMS:
+            raise ValueError(f"{path}: projector_input_norm={saved_norm!r}")
+        if saved_norm != self.config.projector_input_norm:
+            raise ValueError(f"{directory}: adapter con projector_input_norm={saved_norm!r} (assente = "
+                             f"{PROJECTOR_NORM_LEGACY!r}), modello con {self.config.projector_input_norm!r}")
+        saved_values = saved_cfg.get("image_value_embeds", IMAGE_VALUE_EMBEDS_LEGACY)
+        if saved_values not in IMAGE_VALUE_EMBEDS:
+            raise ValueError(f"{path}: image_value_embeds={saved_values!r}")
+        if saved_values != self.config.image_value_embeds:
+            raise ValueError(f"{directory}: adapter con image_value_embeds={saved_values!r} (assente = "
+                             f"{IMAGE_VALUE_EMBEDS_LEGACY!r}), modello con {self.config.image_value_embeds!r}")
         self.load_adapter_state(load_file(str(Path(directory) / ADAPTER_WEIGHTS)), str(directory))
 
     def load_adapter_state(self, state: dict[str, Tensor], origin: str = "stato") -> None:
-        """Carica tutti e soli i tensori dell'adapter del modello da un dizionario (ValueError per tensori in più o
-        mancanti, prima di toccare i pesi). load_adapter lo usa dopo i controlli di vl_config.json."""
+        """Carica tutti e soli i tensori dell'adapter del modello da un dizionario. ValueError per tensori in più,
+        mancanti o di forma diversa da quella del modello, controllati tutti prima di copiarne uno: un caricamento
+        rifiutato lascia l'adapter com'era. load_adapter lo usa dopo i controlli di vl_config.json."""
         self._require_fp32_projectors("caricamento dell'adapter")
-        expected = set(self.adapter_state_dict())
-        if set(state) != expected:
-            raise ValueError(f"{origin}: tensori in più {sorted(set(state) - expected)[:5]}, mancanti "
-                             f"{sorted(expected - set(state))[:5]}")
+        expected = {k: tuple(v.shape) for k, v in self.adapter_state_dict().items()}
+        if set(state) != set(expected):
+            raise ValueError(f"{origin}: tensori in più {sorted(set(state) - set(expected))[:5]}, mancanti "
+                             f"{sorted(set(expected) - set(state))[:5]}")
+        wrong = [f"{k} {tuple(state[k].shape)} invece di {shape}" for k, shape in sorted(expected.items())
+                 if tuple(state[k].shape) != shape]
+        if wrong:
+            raise ValueError(f"{origin}: {len(wrong)} tensori con forma diversa dal modello: {wrong[:5]}")
         self.projector.load_state_dict({k[len("projector."):]: v for k, v in state.items() if k.startswith("projector.")})
         if self.aux_projectors is not None:
             self.aux_projectors.load_state_dict({k[len("aux_projectors."):]: v for k, v in state.items()
@@ -798,14 +817,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
         groups.append(current)
         pieces: dict[str, list[Tensor | None]] = {"principale": [None] * len(lengths)}
         pieces.update({str(b): [None] * len(lengths) for b, _ in self.aux})
-        # anche le convoluzioni: Kanana-2 proietta le patch con una Conv3d, che con cudnn.allow_tf32 (vero per default)
-        # resterebbe in TF32 pure con vision_precision="fp32"
-        tf32 = (torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32)
-        torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = self.config.vision_precision == "tf32"
-        try:
-            self._encode_groups(groups, lengths, pieces, pixel_values, pixel_attention_mask, spatial_shapes, dtype, frozen)
-        finally:
-            torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = tf32
+        self._encode_groups(groups, lengths, pieces, pixel_values, pixel_attention_mask, spatial_shapes, dtype, frozen)
         features = torch.cat(pieces["principale"])
         residuals = {}
         for block, dest in self.aux:
@@ -831,7 +843,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
             hooks = [self.vision.encoder.layers[b].register_forward_hook(self._capture_hook(b, captured))
                      for b, _ in self.aux]
             try:
-                with torch.no_grad() if frozen else nullcontext():
+                with torch.no_grad() if frozen else nullcontext(), self._vision_tf32():
                     if self.patch_order == "blocks":  # Kanana-2: formato del suo processore, griglie (1, righe, colonne)
                         thw = torch.cat([torch.ones_like(shapes[:, :1]), shapes], dim=1)
                         features = self.vision(pixel_values=kanana_patches(pixels, self.vision.config.temporal_patch_size)
@@ -858,6 +870,19 @@ class LimiteVLForConditionalGeneration(nn.Module):
             for name, out in outputs.items():
                 for i, piece in zip(group, out.split(tokens)):
                     pieces[name][i] = piece
+
+    @contextmanager
+    def _vision_tf32(self):
+        """allow_tf32 di matmul e cuDNN come vuole vision_precision ("tf32" acceso, "fp32" e "bf16" spento), solo
+        attorno al forward dell'encoder: proiettori, decoder e backward restano coi valori del chiamante, che tornano
+        anche dopo un'eccezione. Anche cuDNN: Kanana-2 proietta le patch con una Conv3d, che con cudnn.allow_tf32 (vero
+        per default) resterebbe in TF32 pure con vision_precision="fp32"."""
+        saved = (torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32)
+        torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = self.config.vision_precision == "tf32"
+        try:
+            yield
+        finally:
+            torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = saved
 
     @staticmethod
     def _capture_hook(block: int, captured: dict):

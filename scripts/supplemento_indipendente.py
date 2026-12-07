@@ -328,6 +328,8 @@ def cmd_seleziona(args) -> None:
                                         "sha256": sha256_file(args.unimer_manifest / "manifest.json")},
                            "records": {"file": "unimer-candidato-2/records.jsonl.gz",
                                        "sha256": sha256_file(args.unimer_manifest / "records.jsonl.gz")}}}
+    from limite_vl.processing import RGB_CONVENTION  # to_rgb, prepara e altezza_inchiostro col default corrente
+
     p_scelti, p_scartati, p_rie = seleziona_plotqa(args.plotqa, args.seme, out)
     u_scelti, u_scartati, u_rie = seleziona_unimer(args.unimer_zip, args.unimer_manifest, args.seme, out)
     from limite_vl.provenance import code_identity
@@ -337,7 +339,8 @@ def cmd_seleziona(args) -> None:
     riepilogo = {"schema": "supplemento-selezione/1", "seme": args.seme, "codice": code_identity(), "versioni": versioni(),
                  "sorgenti": sorgenti, "piano": {"plotqa": S.PIANO_PLOTQA, "unimer": S.PIANO_UNIMER, "riserva": S.RISERVA},
                  "regole": {"budget_token": S.BUDGET_TOKEN, "margine_px": S.MARGINE_PX, "tolleranza": S.TOLLERANZA,
-                            "altezza_testo_min_px": S.ALTEZZA_TESTO_MIN, "altezza_inchiostro_min_px": S.ALTEZZA_INCHIOSTRO_MIN},
+                            "altezza_testo_min_px": S.ALTEZZA_TESTO_MIN, "altezza_inchiostro_min_px": S.ALTEZZA_INCHIOSTRO_MIN,
+                            "convenzione_rgb": RGB_CONVENTION},
                  "plotqa": p_rie, "unimer": u_rie, "candidati": {"plotqa": len(p_scelti), "unimer": len(u_scelti)},
                  "scartati_ai_controlli": {"plotqa": len(p_scartati), "unimer": len(u_scartati)}}
     (out / "riepilogo.json").write_text(json.dumps(riepilogo, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
@@ -541,10 +544,12 @@ def cmd_verifica(args) -> None:
 def cmd_recupera(args) -> None:
     from PIL import Image
 
-    from limite_vl.processing import to_rgb
+    from limite_vl.processing import RGB_CONVENTION_V1, rgb_conversion
 
     righe = [json.loads(x) for x in args.manifest.read_text(encoding="utf-8").splitlines() if x.strip()]
     meta = json.loads((args.manifest.parent / "manifest.json").read_text(encoding="utf-8"))
+    # conversione con cui il manifest è stato fatto: senza il campo è la /1 (supplemento del 32090)
+    convenzione = meta["selezione"].get("regole", {}).get("convenzione_rgb", RGB_CONVENTION_V1)
     out = args.uscita
     out.mkdir(parents=True, exist_ok=False)
     errori = []
@@ -585,8 +590,8 @@ def cmd_recupera(args) -> None:
         if hashlib.sha256(orig).hexdigest() != r["originale"]["sha256"]:
             errori.append(f"{r['sigla']}: originale diverso")
             continue
-        prep, info = S.prepara(orig)
-        rgb = to_rgb(Image.open(io.BytesIO(prep)))
+        prep, info = S.prepara(orig, convenzione=convenzione)
+        rgb = rgb_conversion(convenzione)(Image.open(io.BytesIO(prep)))
         if S.pixel_sha(rgb) != r["immagine"]["pixel_sha256"]:
             errori.append(f"{r['sigla']}: pixel preparati diversi dal manifest")
             continue

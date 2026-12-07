@@ -104,7 +104,7 @@ from limite_vl.decontam import (IMAGE_CONVENTION, HashIndex, TextIndex, hash_ima
                                 normalize_words, pixel_sha256, word_ngrams)
 from limite_vl.f1_mavis import describe, mavis_questions, mavis_truth  # noqa: E402
 from limite_vl.latex import despace, effective_label, visible_tokens  # noqa: E402
-from limite_vl.processing import capped_size, to_rgb  # noqa: E402
+from limite_vl.processing import capped_size, to_rgb_v1  # noqa: E402
 from limite_vl.provenance import code_identity, file_entry, sha256_file, write_new_json  # noqa: E402
 
 Image.MAX_IMAGE_PIXELS = None  # diagrammi di MAVIS fino a ~12k px di lato, file del dataset verificati
@@ -601,7 +601,7 @@ def examine(task: tuple) -> dict:
                 try:
                     image = open_image(png)
                     for k in range(len(lines)):
-                        rgb = to_rgb(line_crop(image, lines, k))
+                        rgb = to_rgb_v1(line_crop(image, lines, k))  # convenzione dell'indice (rgb-su-bianco/1)
                         px = pixel_sha256(rgb)
                         crops.append({"riga": k, "fascia": lines[k], "pixel_sha256": px, "dimensioni": list(rgb.size)})
                         found += [{"tipo": "pixel", "immagine": f"ritaglio {k}", **entry_ref(j)}

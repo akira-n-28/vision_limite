@@ -81,7 +81,9 @@ def iter_packed_rows(examples: Iterable[Example], max_len: int, buffer_size: int
 
 class PackedCollator:
     """Righe di esempi -> tensori: input_ids, labels, position_ids (B, max_len) e, se ci sono immagini,
-    pixel_values uint8 (N, P, 768), pixel_attention_mask (N, P), spatial_shapes (N, 2)."""
+    pixel_values uint8 (N, P, 768), pixel_attention_mask (N, P), spatial_shapes (N, 2). Le posizioni ripartono da 0 a
+    ogni esempio (packing isolato dalla maschera a blocchi di transformers); nella coda di padding proseguono se la riga
+    ha un solo esempio, altrimenti ripartono da 0."""
 
     def __init__(self, max_len: int, pad_id: int = EOS_ID):
         self.max_len = max_len
@@ -106,7 +108,11 @@ class PackedCollator:
                 grids.extend(example.grids)
                 pos += n
                 n_examples += 1
-            position_ids[r, pos:] = np.arange(self.max_len - pos)  # coda: documento a sé
+            # coda di padding: con un solo esempio le posizioni proseguono, così con attention_mask=None transformers
+            # non vede documenti impacchettati e usa la sola maschera causale (con sdpa nessuna maschera densa); con più
+            # esempi la coda resta un documento a sé, isolato come gli esempi fra loro dalla maschera a blocchi
+            start = pos if len(row) == 1 else 0
+            position_ids[r, pos:] = np.arange(start, start + self.max_len - pos)
         batch = {"input_ids": torch.from_numpy(input_ids), "labels": torch.from_numpy(labels),
                  "position_ids": torch.from_numpy(position_ids), "num_examples": torch.tensor(n_examples)}
         if patches:

@@ -250,8 +250,8 @@ di revisione.
   - I JSON sono coerenti con la riga: id, didascalia, URL, dimensioni originali e finali, `max_patches`, formato,
     sorgente.
 - **Trasformazione.**
-  - `shard_parquet.convert` (`to_rgb`, 1024 patch, BILINEAR, JPEG 95) rifatta sugli originali dà gli stessi byte in
-    235.896 record su 235.896.
+  - `shard_parquet.convert` (`to_rgb` di allora, oggi `to_rgb_v1`; 1024 patch, BILINEAR, JPEG 95) rifatta sugli
+    originali dà gli stessi byte in 235.896 record su 235.896.
   - L'immagine dello shard è ridimensionata e ricodificata, quindi non ha i pixel dell'originale. La distanza pHash fra
     originale e shard è di 0-2 bit in 235.490 righe, 4 bit in 264, 6 o più in 142.
 - **Difetti strutturali dimostrati.** Uno solo: `pixmo-00024-007342`, con l'immagine originale illeggibile

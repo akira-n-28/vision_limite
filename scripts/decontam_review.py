@@ -15,7 +15,7 @@ misura e scrive esempi, per scegliere le soglie.
   regola --propose-* escluderebbe; le liste di decontam.py restano com'erano).
 - Convenzione delle immagini: quella dichiarata dall'indice, oppure --convention per un indice che non la dichiara.
   Ogni scansione deve avere la stessa, altrimenti la revisione si ferma. pHash e somiglianza normalizzano le immagini
-  con processing.to_rgb (limite_vl.decontam), come l'indice e la scansione.
+  con processing.to_rgb_v1 (rgb-su-bianco/1, limite_vl.decontam), come l'indice e la scansione.
 - Immagini dei benchmark:
   - con un indice di scripts/decontam.py index, dalle cartelle --benchmark nello stesso ordine dell'indice;
   - con un indice del pannello (voci con `item` e `pos`, scripts/panel_index.py), dagli snapshot fissati in
@@ -51,7 +51,7 @@ from decontam import ID_COLUMNS, IMAGE_COLUMNS, LooseFiles, image_from, texts_of
 from limite_vl.data import iter_shard  # noqa: E402
 from limite_vl.decontam import (  # noqa: E402
     CONVENTIONS, HashIndex, TextIndex, image_phash, index_convention, normalize_words, word_ngrams)
-from limite_vl.processing import to_rgb  # noqa: E402
+from limite_vl.processing import to_rgb_v1  # noqa: E402
 
 Image.MAX_IMAGE_PIXELS = None
 SIM_BINS = [(0.95, 1.01), (0.9, 0.95), (0.8, 0.9), (0.5, 0.8), (-1.01, 0.5)]
@@ -59,8 +59,8 @@ COV_BINS = [(0.8, 1.01), (0.5, 0.8), (0.3, 0.5), (0.0, 0.3)]
 
 
 def on_white(im: Image.Image) -> Image.Image:
-    """Scala di grigi dopo processing.to_rgb (trasparenze su bianco), la stessa normalizzazione dell'indice."""
-    return to_rgb(im).convert("L")
+    """Scala di grigi dopo processing.to_rgb_v1 (trasparenze su bianco), la stessa normalizzazione dell'indice."""
+    return to_rgb_v1(im).convert("L")
 
 
 def small(data: bytes) -> tuple[np.ndarray, float] | None:
