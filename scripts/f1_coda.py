@@ -9,6 +9,8 @@ Sottocomandi (launcher slurm/f1_coda_*.sbatch):
   delle code contro il PackedCollator corrente, letture su scenari noti; scrive lotti.json.
 - collaudo (GPU, un'unica allocazione): esame di maschere e kernel, confronto numerico fra le code per precisione,
   controllo a parità di kernel, tempi; letture registrate e TABELLA.md.
+- diagnosi (GPU, §27.2): strade cuDNN STORICA e NUOVA contro il riferimento con l'attenzione del decoder in float32
+  (kernel MATH), per precisione e minibatch; kernel efficient come contesto; lettura registrata e TABELLA.md.
 """
 from __future__ import annotations
 
@@ -32,7 +34,7 @@ import f1_precisione_mista as PM  # noqa: E402
 from limite_vl import f1_coda as M  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 
-FORMATO = {k: f"{M.SERIE}-{k}/1" for k in ("verifica", "lotti", "collaudo")}
+FORMATO = {k: f"{M.SERIE}-{k}/1" for k in ("verifica", "lotti", "collaudo", "diagnosi")}
 FILE_STATO = PM.FILE_STATO
 DISPOSITIVO = "cuda"  # "cpu" solo nel collaudo finto dei test (tests/test_f1_coda.py)
 PARZIALE: dict = {}  # risultati e controlli del collaudo in corso, scritti da main se un'eccezione lo interrompe
@@ -98,7 +100,26 @@ def scenari_letture() -> dict:
     except ValueError:
         oltre = True
     casi["nuova_oltre_la_finestra_rifiutata"] = (oltre, True)
-    return {k: {"scelta": s, "attesa": a, "ok": s == a} for k, (s, a) in casi.items()}
+    d = lambda ls, ln, gs, gn: {"loss": v(ls, ln), "gradienti": v(gs, gn)}  # noqa: E731
+    vicina_n = {p: {3500: d(0.02, 0.01, 0.10, 0.05), 3501: d(0.03, 0.01, 0.08, 0.04)} for p in M.PRECISIONI}
+    vicina_s = {p: {3500: d(0.01, 0.02, 0.05, 0.10), 3501: d(0.01, 0.03, 0.04, 0.08)} for p in M.PRECISIONI}
+    misto = {p: {3500: d(0.02, 0.01, 0.05, 0.10), 3501: d(0.03, 0.01, 0.04, 0.08)} for p in M.PRECISIONI}
+    discordi = {M.RIF: vicina_n[M.RIF], M.MISTA: vicina_s[M.MISTA]}
+    casi["diagnosi_nuova_piu_vicina"] = (M.lettura_diagnosi(vicina_n)["verdetto"], M.NUOVA)
+    casi["diagnosi_storica_piu_vicina"] = (M.lettura_diagnosi(vicina_s)["verdetto"], M.STORICA)
+    casi["diagnosi_loss_e_gradienti_discordi"] = (M.lettura_diagnosi(misto)["verdetto"], "nessuna")
+    casi["diagnosi_precisioni_discordi"] = (M.lettura_diagnosi(discordi)["verdetto"], "nessuna")
+    casi["diagnosi_conteggio_dei_minibatch"] = (
+        M.lettura_diagnosi(vicina_n)["per_precisione"][M.RIF]["minibatch_con_la_nuova_piu_vicina"],
+        {"loss": 2, "gradienti": 2})
+    casi["distanza_loss_mediana_relativa_al_riferimento"] = (M.distanza_loss([1.01, 1.03], [1.0, 1.0]), 0.02 / 1.0)
+    casi["proposta_storica"] = (M.proposta_diagnosi(M.STORICA, True, True).startswith("coda STORICA"), True)
+    casi["proposta_nuova"] = (M.proposta_diagnosi(M.NUOVA, True, True).startswith("coda NUOVA"), True)
+    casi["proposta_nessuna"] = (M.proposta_diagnosi("nessuna", True, True).startswith("coda NUOVA"), True)
+    casi["proposta_riferimento_incoerente"] = (M.proposta_diagnosi(M.NUOVA, False, True).startswith("diagnosi non"), True)
+    casi["proposta_non_finiti"] = (M.proposta_diagnosi(M.NUOVA, True, False).startswith("diagnosi non"), True)
+    return {k: {"scelta": s, "attesa": a, "ok": (abs(s - a) < 1e-12 if isinstance(a, float) else s == a)}
+            for k, (s, a) in casi.items()}
 
 
 def cmd_verifica(args) -> int:
@@ -229,6 +250,60 @@ def crea_registro(torch, decoder):
     return Registro
 
 
+def crea_attenzione_f32(torch, decoder):
+    """Riferimento della diagnosi (§27.2, M.RIFERIMENTO): dentro il forward del decoder ogni chiamata di
+    scaled_dot_product_attention riceve q, k e v in float32 e gira col kernel MATH; l'uscita torna nel dtype di q.
+    use_gqa_in_sdpa → True solo nel decoder: transformers non ripete K e V e la GQA si fa dentro il kernel, in float32,
+    in entrambe le code. Fuori dal decoder (encoder) nulla cambia. Si entra dentro un eventuale Registro."""
+    import transformers.integrations.sdpa_attention as TS
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    class AttenzioneF32:
+        def __init__(self):
+            self.nel_decoder = False
+            self.chiamate: list[dict] = []
+            self._orig = self._orig_gqa = None
+            self._hooks = []
+
+        def _sdpa(self, q, k, v, *a, **kw):
+            if not self.nel_decoder:
+                return self._orig(q, k, v, *a, **kw)
+            self.chiamate.append({"dtype_ingresso": str(q.dtype), "teste_q_k": (q.shape[1], k.shape[1]),
+                                  "enable_gqa": bool(kw.get("enable_gqa", False)),
+                                  "tf32": bool(torch.backends.cuda.matmul.allow_tf32)})
+            with sdpa_kernel([SDPBackend.MATH]):
+                out = self._orig(q.float(), k.float(), v.float(), *a, **kw)
+            return out.to(q.dtype)
+
+        def _gqa(self, attention_mask, key):
+            return True if self.nel_decoder else self._orig_gqa(attention_mask, key)
+
+        def __enter__(self):
+            self._orig = torch.nn.functional.scaled_dot_product_attention
+            self._orig_gqa = TS.use_gqa_in_sdpa
+            torch.nn.functional.scaled_dot_product_attention = self._sdpa
+            TS.use_gqa_in_sdpa = self._gqa
+            self._hooks = [decoder.register_forward_pre_hook(lambda m, a: setattr(self, "nel_decoder", True)),
+                           decoder.register_forward_hook(lambda m, a, o: setattr(self, "nel_decoder", False))]
+            return self
+
+        def __exit__(self, *exc):
+            torch.nn.functional.scaled_dot_product_attention = self._orig
+            TS.use_gqa_in_sdpa = self._orig_gqa
+            for h in self._hooks:
+                h.remove()
+            self.nel_decoder = False
+            return False
+
+    return AttenzioneF32
+
+
+def riassunto_f32(chiamate: list[dict]) -> dict:
+    return {"chiamate": len(chiamate), "dtype_ingresso": sorted({x["dtype_ingresso"] for x in chiamate}),
+            "teste_q_k": sorted({tuple(x["teste_q_k"]) for x in chiamate}),
+            "enable_gqa": sum(x["enable_gqa"] for x in chiamate), "tf32": sum(x["tf32"] for x in chiamate)}
+
+
 def riassunto_chiamate(chiamate: list[dict]) -> dict:
     """Chiamate del decoder in un forward: quante, quante con maschera, maschere distinte e loro byte, is_causal."""
     con = [x for x in chiamate if x["maschera"] is not None]
@@ -277,9 +352,14 @@ def tabella(res: dict) -> str:
     return "\n".join(righe) + "\n"
 
 
-# ---------------------------------------------------------------- collaudo (GPU)
+# ---------------------------------------------------------------- preparazione comune (GPU)
 
-def cmd_collaudo(args) -> int:  # noqa: C901 (un'unica allocazione, tutte le misure in ordine)
+def prepara(args, cmd: str, criterio: dict):  # noqa: C901 (un'unica allocazione)
+    """Preparazione comune a collaudo e diagnosi: controlli d'ingresso, modello reale con lo stato del passo 3.500,
+    ottimizzatori e schedule, torri dell'encoder, lotti delle due code e funzioni del passo. Restituisce un
+    SimpleNamespace, oppure il codice d'uscita se un controllo d'ingresso fallisce (JSON già scritto)."""
+    from types import SimpleNamespace
+
     import torch
 
     import pilota1_addestramento as trainer
@@ -287,7 +367,7 @@ def cmd_collaudo(args) -> int:  # noqa: C901 (un'unica allocazione, tutte le mis
     from limite_vl import pilota1_dati as D
     from limite_vl import train_utils
 
-    nel_job("collaudo")
+    nel_job(cmd)
     if DISPOSITIVO == "cuda" and not torch.cuda.is_available():
         sys.exit("serve una GPU")
     t0 = time.time()
@@ -295,16 +375,17 @@ def cmd_collaudo(args) -> int:  # noqa: C901 (un'unica allocazione, tutte le mis
     cu = PM.Dispositivo(device)
     provenance.refuse_existing(args.out)
     args.out.mkdir(parents=True)
-    res: dict = {"formato": FORMATO["collaudo"], "job_id": os.environ.get("SLURM_JOB_ID"), "criterio": M.CRITERIO}
+    nome_json = f"{cmd}.json"
+    res: dict = {"formato": FORMATO[cmd], "job_id": os.environ.get("SLURM_JOB_ID"), "criterio": criterio}
     FES.identita(res)
     res["memoria_totale_gpu"] = cu.totale()
     c: dict[str, bool] = {}
-    PARZIALE.update(res=res, controlli=c, out=args.out, t0=t0)
+    PARZIALE.update(res=res, controlli=c, out=args.out, t0=t0, nome=nome_json)
 
     def scrivi_e_esci() -> int:
         res["controlli"], res["esito"], res["durata_s"] = c, esito(c), round(time.time() - t0, 1)
-        provenance.write_new_json(args.out / "collaudo.json", res)
-        return EB.stampa_esito(c, res["esito"], args.out / "collaudo.json")
+        provenance.write_new_json(args.out / nome_json, res)
+        return EB.stampa_esito(c, res["esito"], args.out / nome_json)
 
     ver = json.loads((args.verifica / "verifica.json").read_text(encoding="utf-8"))
     lj = json.loads((args.verifica / "lotti.json").read_text(encoding="utf-8"))
@@ -416,6 +497,33 @@ def cmd_collaudo(args) -> int:  # noqa: C901 (un'unica allocazione, tutte le mis
     c["code_diverse_solo_nelle_posizioni_della_coda"] = ok_reali
     if not all(c.values()):
         return scrivi_e_esci()
+    return SimpleNamespace(
+        torch=torch, trainer=trainer, res=res, c=c, cu=cu, passi=passi, mb=mb, model=model, n_layer=n_layer,
+        trainable=trainable, nomi=nomi, opt=opt, lr0=lr0, decoder=decoder, Registro=Registro, lotti=lotti,
+        ripristina=ripristina, usa=usa, passo=passo, ripetizione=ripetizione, scrivi_e_esci=scrivi_e_esci)
+
+
+def riproduzione_run(x, numeri_rif: dict, nome_storica: str) -> dict:
+    """Loss e norma del passo 3.500 in RIF con la coda STORICA (prima ripetizione) contro passi.jsonl del run."""
+    rec = x.mb["passi"][M.PASSO_RIPRODUZIONE]
+    l0 = numeri_rif["loss"][nome_storica][0]
+    n0 = numeri_rif["norma_prima_del_clip"][nome_storica][0]
+    return {"loss_run": rec["loss"], "norma_run": rec["norma_gradiente"], "loss": l0, "norma": n0,
+            "loss_relativa": abs(l0 - rec["loss"]) / abs(rec["loss"]),
+            "norma_relativa": abs(n0 - rec["norma_gradiente"]) / abs(rec["norma_gradiente"])}
+
+
+# ---------------------------------------------------------------- collaudo (GPU)
+
+def cmd_collaudo(args) -> int:  # noqa: C901 (un'unica allocazione, tutte le misure in ordine)
+    x = prepara(args, "collaudo", M.CRITERIO)
+    if isinstance(x, int):
+        return x
+    torch, trainer, res, c, cu, passi, mb = x.torch, x.trainer, x.res, x.c, x.cu, x.passi, x.mb
+    n_layer, trainable, nomi, opt, lr0 = x.n_layer, x.trainable, x.nomi, x.opt, x.lr0
+    Registro, lotti, ripristina, usa, passo, ripetizione = (x.Registro, x.lotti, x.ripristina, x.usa, x.passo,
+                                                            x.ripetizione)
+    scrivi_e_esci = x.scrivi_e_esci
 
     # ======================================================== 1. esame di maschere e kernel (passo 3.500)
     esami: dict = {}
@@ -602,6 +710,188 @@ def cmd_collaudo(args) -> int:  # noqa: C901 (un'unica allocazione, tutte le mis
     return scrivi_e_esci()
 
 
+# ---------------------------------------------------------------- diagnosi (GPU, §27.2)
+
+KERNEL_FUSI = ("flash", "efficient", "cudnn")
+
+
+def tabella_diagnosi(res: dict) -> str:
+    righe = ["# Diagnosi della coda: strade cuDNN contro l'attenzione del decoder in float32 (C3, passo 3.500)", "",
+             "| Precisione | Loss STORICA | Loss NUOVA | Gradienti STORICA | Gradienti NUOVA | NUOVA più vicina (loss, "
+             "gradienti) | Verdetto |", "| --- | --- | --- | --- | --- | --- | --- |"]
+    for p in M.PRECISIONI:
+        x = res["lettura"]["per_precisione"][p]
+        md, n = x["mediane"], x["minibatch_con_la_nuova_piu_vicina"]
+        righe.append(f"| {p} | {md['loss'][M.STORICA]:.2e} | {md['loss'][M.NUOVA]:.2e} | "
+                     f"{md['gradienti'][M.STORICA]:.2e} | {md['gradienti'][M.NUOVA]:.2e} | "
+                     f"{n['loss']}/{x['minibatch']}, {n['gradienti']}/{x['minibatch']} | {x['verdetto']} |")
+    n_mb = res["lettura"]["per_precisione"][M.PRECISIONI[0]]["minibatch"]
+    righe += ["", f"Mediane sui {n_mb} minibatch delle distanze dal riferimento float32 della stessa coda (loss "
+                  "relativa; gradienti dei proiettori, norma relativa).", ""]
+    s = res["sintesi"]
+    righe += [f"- Riferimento fra le code: differenza relativa massima della loss {s['riferimento_fra_le_code_max']:.2e} "
+              f"(tolleranza {M.TOLLERANZA_RIFERIMENTO:.0e}); gradienti {s['riferimento_gradienti_fra_le_code_max']:.2e}.",
+              f"- Rumore dei gradienti fra ripetizioni: massimo {s['rumore_gradienti_max']:.2e}.",
+              f"- Loss uguali al collaudo 32325: {s['uguali_al_32325']['uguali']}/{s['uguali_al_32325']['totale']}."]
+    e = res["contesto_eff"]
+    if e.get("eseguito"):
+        righe.append(f"- Kernel efficient (coda STORICA) contro il riferimento, mediane: loss "
+                     + ", ".join(f"{p} {e['mediane'][p]['loss']:.2e}" for p in M.PRECISIONI) + "; gradienti "
+                     + ", ".join(f"{p} {e['mediane'][p]['gradienti']:.2e}" for p in M.PRECISIONI) + ".")
+    else:
+        righe.append(f"- Kernel efficient non eseguito: {e.get('errore', '')[:120]}")
+    righe += ["", f"Verdetto: {res['lettura']['verdetto']}. Proposta per la lettura registrata: {res['proposta']}."]
+    return "\n".join(righe) + "\n"
+
+
+def cmd_diagnosi(args) -> int:  # noqa: C901 (un'unica allocazione, tutte le misure in ordine)
+    import contextlib
+
+    x = prepara(args, "diagnosi", M.CRITERIO_DIAGNOSI)
+    if isinstance(x, int):
+        return x
+    torch, res, c, passi = x.torch, x.res, x.c, x.passi
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    coll_json = args.collaudo / "collaudo.json"
+    c["collaudo_32325_registrato"] = provenance.sha256_file(coll_json) == M.COLLAUDO_SHA256
+    if not c["collaudo_32325_registrato"]:
+        return x.scrivi_e_esci()
+    coll = json.loads(coll_json.read_text(encoding="utf-8"))
+    AttenzioneF32 = crea_attenzione_f32(torch, x.decoder)
+
+    def contesto(attenzione: str):
+        if attenzione == M.F32:
+            return AttenzioneF32()
+        if attenzione == M.DEFAULT:
+            return contextlib.nullcontext()
+        return sdpa_kernel([getattr(SDPBackend, attenzione)])
+
+    strade = tuple(M.STRADE)
+    nome_e, coda_e, kern_e = M.STRADA_EFF
+    esami: dict = {p: {} for p in M.PRECISIONI}
+    numeri: dict = {p: {} for p in M.PRECISIONI}
+    distanze: dict = {p: {} for p in M.PRECISIONI}
+    eff: dict = {"eseguito": True, "distanze": {p: {} for p in M.PRECISIONI}}
+    finiti = True
+    uguali = totale = 0
+    for prec in M.PRECISIONI:
+        x.usa(prec)
+        for s in passi:
+            rip: dict = {k: [] for k in strade}
+            for r_i in range(M.RIPETIZIONI_DIAGNOSI):
+                for nome in FES.ruota(strade, r_i):
+                    coda, att = M.STRADE[nome]
+                    x.ripristina()
+                    esame = s == M.PASSO_ESAME and r_i == 0
+                    with (x.Registro(operatori=True) if esame else contextlib.nullcontext()) as reg:
+                        with contesto(att) as f32:
+                            rip[nome].append(x.ripetizione(x.lotti[s][coda], reg))
+                    if esame:
+                        esami[prec][nome] = {"sdpa": riassunto_chiamate(reg.chiamate),
+                                             "operatori": dict(sorted(reg.operatori.items())),
+                                             "f32": riassunto_f32(f32.chiamate) if att == M.F32 else None}
+            finiti = finiti and all(r["finiti"] for v in rip.values() for r in v)
+            verso = {cd: PM.confronto_rip(rip, (M.RIFERIMENTO_DI[cd], cd), x.nomi) for cd in M.CODE}
+            numeri[prec][s] = {
+                "verso_il_riferimento": verso,
+                "riferimento_fra_le_code": PM.confronto_rip(rip, ("STORICA_F32", "NUOVA_F32"), x.nomi),
+                "fra_le_code": PM.confronto_rip(rip, ("STORICA", "NUOVA"), x.nomi),
+                "finiti": {k: [r["finiti"] for r in v] for k, v in rip.items()}}
+            distanze[prec][s] = {
+                "loss": {cd: M.distanza_loss([r["loss"] for r in rip[cd]],
+                                             [r["loss"] for r in rip[M.RIFERIMENTO_DI[cd]]]) for cd in M.CODE},
+                "gradienti": {cd: verso[cd]["gradienti"][M.GRUPPO_GRADIENTI]["fra_mediana"] for cd in M.CODE}}
+            for cd in M.CODE:
+                totale += 1
+                uguali += rip[cd][0]["loss"] == coll["numeri"][prec][str(s)]["loss"][cd][0]
+            if eff["eseguito"]:
+                rip[nome_e] = []
+                try:
+                    for _ in range(M.RIPETIZIONI_EFF):
+                        x.ripristina()
+                        with contesto(kern_e):
+                            rip[nome_e].append(x.ripetizione(x.lotti[s][coda_e]))
+                    q = PM.confronto_rip(rip, ("STORICA_F32", nome_e), x.nomi)
+                    numeri[prec][s]["contesto_eff"] = q
+                    eff["distanze"][prec][s] = {
+                        "loss": M.distanza_loss([r["loss"] for r in rip[nome_e]], [r["loss"] for r in rip["STORICA_F32"]]),
+                        "gradienti": q["gradienti"][M.GRUPPO_GRADIENTI]["fra_mediana"]}
+                except (RuntimeError, AttributeError) as e:  # backend non disponibile: si registra e si continua
+                    eff.update(eseguito=False, errore=f"{type(e).__name__}: {e}"[:2000])
+                    print(f"kernel efficient non eseguibile: {eff['errore'][:300]}", flush=True)
+            del rip
+            x.cu.svuota()
+            d = distanze[prec][s]
+            print(f"{prec} passo {s}: distanza dal riferimento, loss STORICA {d['loss'][M.STORICA]:.2e} NUOVA "
+                  f"{d['loss'][M.NUOVA]:.2e}; gradienti STORICA {d['gradienti'][M.STORICA]:.2e} NUOVA "
+                  f"{d['gradienti'][M.NUOVA]:.2e}", flush=True)
+    x.usa(M.RIF)
+    x.ripristina()
+    c["lr_invariati_dopo_il_ripristino"] = x.trainer.lr_per_tensore(x.opt, x.trainable) == x.lr0
+    res["esami"] = esami
+    res["numeri"] = {p: {str(s): v for s, v in d.items()} for p, d in numeri.items()}
+    res["distanze"] = {p: {str(s): v for s, v in d.items()} for p, d in distanze.items()}
+
+    # ---- controlli tecnici
+    n = x.n_layer
+    dec = lambda ops: {k: v for k, v in ops.items() if not k.startswith("forward_fuori")}  # noqa: E731
+    fuori = lambda ops: {k: v for k, v in ops.items() if k.startswith("forward_fuori")}  # noqa: E731
+    c["esame_kernel_del_decoder_come_nel_collaudo"] = all(
+        dec(esami[p][cd]["operatori"]) == dec(coll["esami"][p][cd]["operatori"]) for p in M.PRECISIONI for cd in M.CODE)
+    c["esame_maschere_come_nel_collaudo"] = all(
+        esami[p][M.STORICA]["sdpa"]["con_maschera"] == n and esami[p][M.NUOVA]["sdpa"]["con_maschera"] == 0
+        and esami[p][M.NUOVA]["sdpa"]["is_causal"] == n for p in M.PRECISIONI)
+    c["esame_riferimento_in_float32_col_kernel_math"] = all(
+        esami[p][k]["f32"]["chiamate"] == n and esami[p][k]["f32"]["tf32"] == 0
+        and esami[p][k]["sdpa"]["chiamate"] == n and esami[p][k]["sdpa"]["dtype_q"] == ["torch.float32"]
+        and esami[p][k]["sdpa"]["enable_gqa"] == n
+        and all(q_ > k_ for q_, k_ in esami[p][k]["sdpa"]["teste_q_k"])
+        and not any(f in op for op in dec(esami[p][k]["operatori"]) for f in KERNEL_FUSI)
+        for p in M.PRECISIONI for k in M.RIFERIMENTO_DI.values())
+    c["esame_encoder_invariato_nel_riferimento"] = all(
+        fuori(esami[p][k]["operatori"]) == fuori(esami[p][M.STORICA]["operatori"])
+        for p in M.PRECISIONI for k in M.RIFERIMENTO_DI.values())
+    rif_fra = [M.distanza_loss(numeri[p][s]["riferimento_fra_le_code"]["loss"]["NUOVA_F32"],
+                               numeri[p][s]["riferimento_fra_le_code"]["loss"]["STORICA_F32"])
+               for p in M.PRECISIONI for s in passi]
+    c["riferimento_coerente_fra_le_code"] = max(rif_fra) <= M.TOLLERANZA_RIFERIMENTO
+    c["loss_e_gradienti_finiti"] = finiti
+    res["riproduzione_passo_3500"] = riproduzione_run(x, numeri[M.RIF][M.PASSO_RIPRODUZIONE]["fra_le_code"], M.STORICA)
+    c["riproduzione_del_passo_3500_con_la_coda_storica"] = (
+        res["riproduzione_passo_3500"]["loss_relativa"] <= M.TOLLERANZE["riproduzione_loss_relativa"]
+        and res["riproduzione_passo_3500"]["norma_relativa"] <= M.TOLLERANZE["riproduzione_norma_gradiente_relativa"])
+
+    # ---- lettura registrata e descrittivi
+    g = M.GRUPPO_GRADIENTI
+    res["sintesi"] = {
+        "riferimento_fra_le_code_max": max(rif_fra),
+        "riferimento_gradienti_fra_le_code_max": max(numeri[p][s]["riferimento_fra_le_code"]["gradienti"][g]
+                                                     ["fra_mediana"] for p in M.PRECISIONI for s in passi),
+        "rumore_gradienti_max": max(max(v[k_] for k_ in v if k_.startswith("entro_"))
+                                    for p in M.PRECISIONI for s in passi
+                                    for v in (numeri[p][s]["verso_il_riferimento"][cd]["gradienti"][g]
+                                              for cd in M.CODE)),
+        "fra_le_code_loss": {p: [M.distanza_loss(numeri[p][s]["fra_le_code"]["loss"][M.NUOVA],
+                                                 numeri[p][s]["fra_le_code"]["loss"][M.STORICA]) for s in passi]
+                             for p in M.PRECISIONI},
+        "uguali_al_32325": {"uguali": int(uguali), "totale": totale}}
+    if eff["eseguito"]:
+        eff["mediane"] = {p: {m: M.mediana([v[m] for v in eff["distanze"][p].values()]) for m in ("loss", "gradienti")}
+                          for p in M.PRECISIONI}
+    eff["distanze"] = {p: {str(s): v for s, v in d.items()} for p, d in eff["distanze"].items()}
+    res["contesto_eff"] = eff
+    res["lettura"] = M.lettura_diagnosi(distanze)
+    res["proposta"] = M.proposta_diagnosi(res["lettura"]["verdetto"], c["riferimento_coerente_fra_le_code"], finiti)
+    for p in M.PRECISIONI:
+        lp = res["lettura"]["per_precisione"][p]
+        print(f"lettura {p}: mediane loss {lp['mediane']['loss']}, gradienti {lp['mediane']['gradienti']}; "
+              f"verdetto {lp['verdetto']}", flush=True)
+    print(f"verdetto: {res['lettura']['verdetto']}; proposta: {res['proposta']}", flush=True)
+    (args.out / "TABELLA.md").write_text(tabella_diagnosi(res), encoding="utf-8")
+    return x.scrivi_e_esci()
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -617,17 +907,24 @@ def main(argv=None) -> int:
     k.add_argument("--dati", type=Path, required=True)
     k.add_argument("--run", type=Path, required=True)
     k.add_argument("--out", type=Path, required=True)
+    d = sub.add_parser("diagnosi")
+    d.add_argument("--verifica", type=Path, required=True)
+    d.add_argument("--checkpoint", type=Path, required=True)
+    d.add_argument("--dati", type=Path, required=True)
+    d.add_argument("--run", type=Path, required=True)
+    d.add_argument("--collaudo", type=Path, required=True)
+    d.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
     if args.cmd == "verifica":
         return cmd_verifica(args)
     try:
-        return cmd_collaudo(args)
+        return cmd_collaudo(args) if args.cmd == "collaudo" else cmd_diagnosi(args)
     except BaseException as e:  # risultati parziali per la diagnosi, poi l'eccezione originale
-        if PARZIALE.get("out") is not None and not (PARZIALE["out"] / "collaudo.json").exists():
+        if PARZIALE.get("out") is not None and not (PARZIALE["out"] / PARZIALE["nome"]).exists():
             res = PARZIALE["res"]
             res.update(controlli=PARZIALE["controlli"], esito="non conforme", interrotto=f"{type(e).__name__}: {e}"[:2000],
                        durata_s=round(time.time() - PARZIALE["t0"], 1))
-            provenance.write_new_json(PARZIALE["out"] / "collaudo.json", res)
+            provenance.write_new_json(PARZIALE["out"] / PARZIALE["nome"], res)
         raise
 
 

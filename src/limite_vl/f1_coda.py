@@ -4,7 +4,8 @@ un solo esempio (PackedCollator, quindi `collate` del trainer F1). Prima la coda
 documento in più e, con `sdpa`, costruiva in ogni lotto con righe di lunghezza diversa due maschere dense (globale e a
 finestra) passate a tutti i 48 layer del decoder. Su CPU le due code danno la stessa loss (differenza 0; rapporto
 `correzioni-revisione-0512c18-50b1afa`, prova 7). Il collaudo misura su H100 quello che la CPU non dice: kernel di
-attenzione scelto, tempo del passo, memoria e differenze numeriche sui minibatch reali.
+attenzione scelto, tempo del passo, memoria e differenze numeriche sui minibatch reali. La diagnosi del §27.2 (sezione
+in fondo, `CRITERIO_DIAGNOSI`) confronta le due strade cuDNN con l'attenzione del decoder in float32.
 
 **Stato e dati.** Quelli del §26: config registrata di C3, stato del passo 3.500 del run 32194 (adapter, NorMuon/AdamW e
 schedule, in sola lettura), minibatch reali 3.500-3.507 da 16 esempi, uguali a quelli della verifica 32263.
@@ -188,4 +189,101 @@ CRITERIO = {
     "teste_violetto": TESTE_VIOLETTO,
     "tolleranze": TOLLERANZE, "tempi": TEMPI, "strumenti": STRUMENTI_DISATTIVI_NEI_TEMPI, "lettura": LETTURA,
     "solo_addestramento": "minibatch del training del run 32194; nessuna valutazione, il riservato resta chiuso",
+}
+
+
+# ---------------------------------------------------------------- diagnosi (§27.2, via libera di Davide del 2026-12-08)
+# Il collaudo 32325 ha trovato la loss diversa fra le code fino a 3,65e-2 relativo, dal kernel cuDNN con e senza maschera.
+# La diagnosi misura quale delle due strade cuDNN sta più vicina a un riferimento con l'attenzione del decoder in float32,
+# dallo stesso stato e sugli stessi minibatch. Registrata prima del job.
+JOB_COLLAUDO = 32325
+COLLAUDO = "outputs/f1-coda/collaudo-32325"
+COLLAUDO_SHA256 = "ccd5567e7a65c41889f54e64ff62f73599593eb204f45d296babbe5146b01939"  # collaudo.json
+DEFAULT, F32, EFF = "default", "f32", "EFFICIENT_ATTENTION"
+STRADE = {"STORICA": (STORICA, DEFAULT), "NUOVA": (NUOVA, DEFAULT),  # nome -> (coda, attenzione del decoder)
+          "STORICA_F32": (STORICA, F32), "NUOVA_F32": (NUOVA, F32)}
+RIFERIMENTO_DI = {"STORICA": "STORICA_F32", "NUOVA": "NUOVA_F32"}  # strada cuDNN -> riferimento della stessa coda
+STRADA_EFF = ("STORICA_EFF", STORICA, EFF)  # contesto: kernel efficient imposto, coda STORICA (K e V ripetuti)
+RIPETIZIONI_DIAGNOSI = 3
+RIPETIZIONI_EFF = 2
+RIFERIMENTO = ("attenzione del decoder in float32: in ogni chiamata di scaled_dot_product_attention dentro il forward del "
+               "decoder q, k e v passano da bf16 a float32 e il calcolo usa il kernel MATH; la GQA si fa dentro il kernel "
+               "(use_gqa_in_sdpa → True nel decoder) in entrambe le code; l'uscita torna in bf16; TF32 spento; encoder, "
+               "proiettori, resto del decoder, loss e ottimizzatori invariati")
+TOLLERANZA_RIFERIMENTO = 1e-5  # loss STORICA_F32 contro NUOVA_F32, relativa: il riferimento non dipende dalla coda
+GRUPPO_GRADIENTI = "proiettori"
+LETTURA_DIAGNOSI = [
+    "distanza dal riferimento, per precisione e minibatch, di ciascuna strada cuDNN (STORICA, NUOVA) dal riferimento "
+    "float32 della stessa coda: loss = |l − l_rif| / |l_rif| (mediana sulle coppie di ripetizioni); gradienti dei "
+    "proiettori = norma della differenza relativa alla norma del riferimento (mediana sulle coppie)",
+    "per precisione: mediane sugli 8 minibatch delle distanze; NUOVA più vicina se la sua mediana è minore per la loss "
+    "e per i gradienti, STORICA più vicina se è minore la sua per entrambe, altrimenti nessuna più vicina",
+    "complessiva: lo stesso verdetto nelle due precisioni, altrimenti nessuna più vicina",
+    "proposta: STORICA più vicina → coda STORICA per i training successivi; NUOVA più vicina o nessuna più vicina → coda "
+    "NUOVA per i training successivi, con la STORICA per i confronti con i run storici; con il riferimento incoerente o "
+    "valori non finiti la diagnosi non conclude e resta la STORICA; decide Davide",
+    "descrittivi: conteggio dei minibatch in cui la NUOVA è più vicina, rumore fra ripetizioni, aggiornamenti, kernel "
+    "efficient contro il riferimento, uguaglianza con le loss del collaudo 32325"]
+
+
+def mediana(xs: list[float]) -> float:
+    s = sorted(xs)
+    k = len(s)
+    if not k:
+        raise ValueError("mediana di un elenco vuoto")
+    return s[k // 2] if k % 2 else (s[k // 2 - 1] + s[k // 2]) / 2
+
+
+def distanza_loss(loss: list[float], loss_rif: list[float]) -> float:
+    """Mediana di |l − l_rif| sulle coppie di ripetizioni, relativa a |prima loss del riferimento|."""
+    if not loss_rif[0]:
+        return float("inf")
+    return mediana([abs(a - b) for a in loss for b in loss_rif]) / abs(loss_rif[0])
+
+
+def lettura_diagnosi(dist: dict[str, dict[int, dict[str, dict[str, float]]]]) -> dict:
+    """dist[precisione][passo] = {"loss": {STORICA: d, NUOVA: d}, "gradienti": {STORICA: d, NUOVA: d}}."""
+    per, verdetti = {}, {}
+    for prec, passi in dist.items():
+        med = {m: {cd: mediana([v[m][cd] for v in passi.values()]) for cd in CODE} for m in ("loss", "gradienti")}
+        nuova_piu_vicina = {m: sum(v[m][NUOVA] < v[m][STORICA] for v in passi.values()) for m in ("loss", "gradienti")}
+        if all(med[m][NUOVA] < med[m][STORICA] for m in med):
+            verdetto = NUOVA
+        elif all(med[m][STORICA] < med[m][NUOVA] for m in med):
+            verdetto = STORICA
+        else:
+            verdetto = "nessuna"
+        per[prec] = {"mediane": med, "minibatch_con_la_nuova_piu_vicina": nuova_piu_vicina, "minibatch": len(passi),
+                     "verdetto": verdetto}
+        verdetti[prec] = verdetto
+    vs = set(verdetti.values())
+    return {"per_precisione": per, "verdetto": vs.pop() if len(vs) == 1 else "nessuna"}
+
+
+def proposta_diagnosi(verdetto: str, riferimento_coerente: bool, finiti: bool) -> str:
+    if not (riferimento_coerente and finiti):
+        return ("diagnosi non conclusiva (" + ("riferimento incoerente fra le code" if not riferimento_coerente
+                                               else "valori non finiti") + "): resta la coda STORICA")
+    if verdetto == STORICA:
+        return ("coda STORICA per i training successivi: più vicina al riferimento float32 per loss e gradienti in "
+                "entrambe le precisioni")
+    motivo = ("più vicina al riferimento float32 per loss e gradienti in entrambe le precisioni" if verdetto == NUOVA
+              else "nessuna delle due strade più vicina al riferimento float32 in modo coerente")
+    return f"coda NUOVA per i training successivi ({motivo}); la STORICA resta per i confronti con i run storici"
+
+
+CRITERIO_DIAGNOSI = {
+    "collaudo": {"job": JOB_COLLAUDO, "cartella": COLLAUDO, "collaudo_json_sha256": COLLAUDO_SHA256},
+    "stato": CRITERIO["stato"], "config": CRITERIO["config"], "code": CRITERIO["code"],
+    "precisioni": CRITERIO["precisioni"], "passi": list(PASSI), "passo_esame": PASSO_ESAME, "seme": SEME_PASSO,
+    "strade": {k: {"coda": c, "attenzione_del_decoder": a} for k, (c, a) in STRADE.items()},
+    "riferimento_di": RIFERIMENTO_DI, "riferimento": RIFERIMENTO,
+    "contesto": {"strada": STRADA_EFF[0], "coda": STRADA_EFF[1], "kernel": STRADA_EFF[2], "ripetizioni": RIPETIZIONI_EFF},
+    "ripetizioni": RIPETIZIONI_DIAGNOSI, "ordine": "per precisione e minibatch, strade ruotate di una posizione per "
+                                                    "ripetizione; stato ripristinato prima di ogni passo",
+    "tolleranza_riferimento": TOLLERANZA_RIFERIMENTO, "gruppo_gradienti": GRUPPO_GRADIENTI,
+    "riproduzione": {"passo": PASSO_RIPRODUZIONE, "tolleranze": {k: TOLLERANZE[k] for k in (
+        "riproduzione_loss_relativa", "riproduzione_norma_gradiente_relativa")}},
+    "lettura": LETTURA_DIAGNOSI,
+    "solo_addestramento": CRITERIO["solo_addestramento"],
 }

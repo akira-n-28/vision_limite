@@ -3718,3 +3718,44 @@ identica, norma entro 6,9·10⁻⁵). Rapporto: `rapporti/f1-coda-32324-32325/` 
   Dal `50b1afa` il collator usa già la NUOVA. Proposte del rapporto: seguire la lettura (STORICA, anche come opzione di
   default), una diagnosi breve contro l'attenzione in float32, oppure la NUOVA per i training da zero con la precisione
   mista. Decide Davide.
+
+### 27.2 Diagnosi: quale strada cuDNN è più accurata (via libera di Davide del 2026-12-08)
+
+Il collaudo 32325 ha trovato la loss diversa fra le code fino a 3,65·10⁻² relativo. La differenza viene dalla strada del
+kernel cuDNN con e senza maschera, ma dal collaudo non si sa quale delle due sia più accurata. La diagnosi lo misura
+contro un riferimento più preciso, dallo stesso stato e sugli stessi minibatch. Protocollo, regola e proposta sono
+registrati qui e in `src/limite_vl/f1_coda.py` (`CRITERIO_DIAGNOSI`) prima del job; il trainer non cambia.
+
+- **Stato, minibatch e lotti:** quelli del §27 (passo 3.500 del run 32194, minibatch 3.500-3.507 da 16 esempi, coda
+  STORICA e NUOVA sugli stessi tensori). Precisioni RIF e MISTA, cioè anche la precisione mista dei training successivi.
+- **Strade**, per precisione e minibatch, 3 ripetizioni con l'ordine ruotato:
+  - STORICA e NUOVA col kernel scelto da PyTorch (cuDNN nel collaudo 32325);
+  - STORICA_F32 e NUOVA_F32, riferimento della stessa coda: in ogni chiamata di attenzione del decoder q, k e v passano
+    da bf16 a float32, il calcolo usa il kernel MATH e la GQA si fa dentro il kernel (anche con la maschera), poi
+    l'uscita torna in bf16. TF32 spento; encoder, proiettori, resto del decoder, loss e ottimizzatori invariati;
+  - contesto: STORICA col kernel `EFFICIENT_ATTENTION` imposto, 2 ripetizioni; un errore si registra senza fermare la
+    diagnosi.
+- **Sul Mac**, col C3 piccolo: il riferimento dà loss e gradienti identici nelle due code; le strade bf16 se ne
+  discostano (gradienti 3,8·10⁻² e 4,3·10⁻²).
+- **Distanze dal riferimento della stessa coda:** loss |l − l_rif| / |l_rif|, gradienti dei proiettori come norma della
+  differenza relativa alla norma del riferimento; mediane sulle coppie di ripetizioni.
+- **Controlli tecnici:**
+  - collaudo 32325 registrato (sha256 di `collaudo.json`);
+  - kernel del decoder e maschere delle strade di default uguali al collaudo;
+  - riferimento in float32 col kernel MATH: 48 chiamate per forward con q in float32, GQA nel kernel, nessun kernel fuso
+    nel decoder né nel backward, TF32 spento;
+  - operatori dell'encoder invariati nel riferimento;
+  - riferimento coerente fra le code (loss entro 10⁻⁵ relativo in ogni minibatch e precisione);
+  - loss e gradienti finiti, learning rate invariati, passo 3.500 del run riprodotto in RIF con la coda STORICA.
+- **Lettura registrata:**
+  - per precisione, mediane sugli 8 minibatch delle distanze: NUOVA più vicina se la sua mediana è minore per la loss e
+    per i gradienti, STORICA più vicina se è minore la sua per entrambe, altrimenti nessuna;
+  - complessiva: lo stesso verdetto nelle due precisioni, altrimenti nessuna;
+  - proposta: STORICA più vicina → coda STORICA per i training successivi; NUOVA più vicina o nessuna → coda NUOVA per i
+    training successivi, con la STORICA per i confronti con i run storici; riferimento incoerente o valori non finiti →
+    diagnosi non conclusiva e resta la STORICA. Decide Davide;
+  - descrittivi: minibatch con la NUOVA più vicina, rumore fra ripetizioni, aggiornamenti, kernel efficient contro il
+    riferimento, loss uguali al collaudo 32325.
+- **Catena:** verifica CPU (`slurm/f1_coda_verifica_cpu.sbatch`, ora con la diagnosi finta nei test), poi diagnosi GPU
+  (`slurm/f1_coda_diagnosi.sbatch`, `afterok`, `--kill-on-invalid-dep=yes`). Uscite in `outputs/f1-coda/`; durante la
+  catena il clone sul cluster non si aggiorna.

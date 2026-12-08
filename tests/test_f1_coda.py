@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Test della coda di padding su H100 (docs/SCHEDA_PILOTA_1.md §27): protocollo registrato (limite_vl.f1_coda), regola
 delle code contro il PackedCollator corrente, letture su scenari noti, registro dell'attenzione su un C3 piccolo (maschere
-dense con la coda STORICA, causale implicita con la NUOVA, stessa loss) e collaudo finto (cmd_collaudo per intero su CPU).
+dense con la coda STORICA, causale implicita con la NUOVA, stessa loss), riferimento float32 della diagnosi (§27.2) e
+collaudo e diagnosi finti (cmd_collaudo e cmd_diagnosi per intero su CPU).
 
 Importa torch e transformers: in un job CPU o sul portatile."""
 from __future__ import annotations
@@ -172,7 +173,70 @@ def gradienti_stessa_gqa(m, b, lung) -> float:
     return float((g[M.STORICA] - g[M.NUOVA]).norm() / g[M.STORICA].norm())
 
 
-# ---------------------------------------------------------------- collaudo finto (cmd_collaudo per intero su CPU)
+def test_riferimento_f32_c3_piccolo():
+    """Riferimento della diagnosi: attenzione del decoder in float32 col kernel MATH e GQA nel kernel, encoder invariato."""
+    import transformers.integrations.sdpa_attention as TS
+
+    proc, esempi = TPM.esempi_finti(n=4)
+    m = TPM.c3_piccolo()
+    m.set_trainable("f1")
+    m.train()
+    m.vision.eval()
+    b = {k: v for k, v in trainer.collate(esempi).items() if torch.is_tensor(v)}
+    lung = [len(e) for e in esempi]
+    dec = m.language_model.model
+    Reg, F32 = FC.crea_registro(torch, dec), FC.crea_attenzione_f32(torch, dec)
+    n_layer = m.language_model.config.num_hidden_layers
+    gqa_orig = TS.use_gqa_in_sdpa
+    perdite, grad, reg_, f32_ = {}, {}, {}, {}
+    for cd in M.CODE:
+        for att in ("default", "f32"):
+            bb = FC.con_coda(b, lung, cd)
+            m.zero_grad(set_to_none=True)
+            with Reg(operatori=True) as reg:
+                with (F32() if att == "f32" else contextlib.nullcontext()) as f32:
+                    torch.manual_seed(0)
+                    reg.fase = "forward"
+                    o = m(**{k: v for k, v in bb.items() if k != "labels"})
+                    loss = train_utils.chunked_ce(m.language_model, o.hidden_states, bb["labels"])
+                    reg.fase = "backward"
+                    loss.backward()
+            perdite[cd, att] = float(loss.detach())
+            grad[cd, att] = torch.cat([p.grad.detach().double().flatten() for p in m.parameters() if p.grad is not None])
+            reg_[cd, att] = (FC.riassunto_chiamate(reg.chiamate), dict(reg.operatori))
+            if att == "f32":
+                f32_[cd] = FC.riassunto_f32(f32.chiamate)
+    rel = lambda a, b: float((a - b).norm() / b.norm())  # noqa: E731
+    d_loss = abs(perdite["STORICA", "f32"] - perdite["NUOVA", "f32"]) / abs(perdite["NUOVA", "f32"])
+    d_grad = rel(grad["STORICA", "f32"], grad["NUOVA", "f32"])
+    print(f"     riferimento f32 sul C3 piccolo: loss {perdite['STORICA', 'f32']:.6f} contro {perdite['STORICA', 'default']:.6f}"
+          f" di default; fra le code loss {d_loss:.2e}, gradienti {d_grad:.2e}; distanza dei gradienti dal riferimento"
+          f" STORICA {rel(grad['STORICA', 'default'], grad['STORICA', 'f32']):.2e}, NUOVA "
+          f"{rel(grad['NUOVA', 'default'], grad['NUOVA', 'f32']):.2e}")
+    check("riferimento f32: stessa loss nelle due code entro la tolleranza registrata",
+          d_loss <= M.TOLLERANZA_RIFERIMENTO, d_loss)
+    check("riferimento f32: stessi gradienti nelle due code (CPU)", d_grad <= 1e-6, d_grad)
+    check("riferimento f32: diverso dalla strada di default (il riferimento è attivo)",
+          perdite["STORICA", "f32"] != perdite["STORICA", "default"])
+    ok_f32 = all(f32_[cd]["chiamate"] == n_layer and f32_[cd]["dtype_ingresso"] == ["torch.bfloat16"]
+                 and f32_[cd]["tf32"] == 0 and reg_[cd, "f32"][0]["dtype_q"] == ["torch.float32"]
+                 and reg_[cd, "f32"][0]["enable_gqa"] == n_layer and reg_[cd, "f32"][0]["teste_q_k"] == [(2, 1)]
+                 for cd in M.CODE)
+    check("riferimento f32: 48 chiamate in float32 con la GQA nel kernel in entrambe le code", ok_f32,
+          {cd: (f32_[cd], reg_[cd, "f32"][0]) for cd in M.CODE})
+    dec_ops = lambda ops: [k for k in ops if not k.startswith("forward_fuori")]  # noqa: E731
+    check("riferimento f32: nessun kernel fuso nel forward del decoder né nel backward",
+          not any(f in k for cd in M.CODE for k in dec_ops(reg_[cd, "f32"][1]) for f in FC.KERNEL_FUSI),
+          {cd: reg_[cd, "f32"][1] for cd in M.CODE})
+    fuori = lambda ops: {k: v for k, v in ops.items() if k.startswith("forward_fuori")}  # noqa: E731
+    check("riferimento f32: operatori dell'encoder invariati",
+          all(fuori(reg_[cd, "f32"][1]) == fuori(reg_["STORICA", "default"][1]) for cd in M.CODE))
+    check("riferimento f32: dopo l'uscita sdpa e use_gqa_in_sdpa ripristinate, nessun hook",
+          torch.nn.functional.scaled_dot_product_attention is torch.nn.functional.__dict__["scaled_dot_product_attention"]
+          and TS.use_gqa_in_sdpa is gqa_orig and not dec._forward_pre_hooks and not dec._forward_hooks)
+
+
+# ---------------------------------------------------------------- collaudo e diagnosi finti (per intero su CPU)
 
 CONTROLLI_SOLO_GPU = {"riproduzione_del_passo_3500_con_la_coda_storica":
                       "loss e norma del run 32194 non si riproducono col modello piccolo"}
@@ -187,6 +251,8 @@ def test_collaudo_finto(tmp: Path):
         sub(M, "PASSI", (3500, 3501))
         sub(M, "RIPETIZIONI", 2)
         sub(M, "RIPETIZIONI_CONTROLLO", 1)
+        sub(M, "RIPETIZIONI_DIAGNOSI", 2)
+        sub(M, "RIPETIZIONI_EFF", 1)
         sub(M, "TEMPI", {**M.TEMPI, "riscaldamento": 1, "giri": 2})
         sub(FC, "DISPOSITIVO", "cpu")
         lotto, _, _ = TA.lotto_diagnostico()  # prima di sostituire dati.esempio
@@ -250,6 +316,11 @@ def test_collaudo_finto(tmp: Path):
         args = Namespace(verifica=verifica, checkpoint=ck, dati=tmp / "dati", run=tmp / "run", out=tmp / "collaudo")
         with open(tmp / "collaudo-finto.log", "w", encoding="utf-8") as fh, contextlib.redirect_stdout(fh):
             code = FC.cmd_collaudo(args)
+        sub(M, "COLLAUDO_SHA256", provenance.sha256_file(tmp / "collaudo" / "collaudo.json"))
+        args_d = Namespace(verifica=verifica, checkpoint=ck, dati=tmp / "dati", run=tmp / "run",
+                           collaudo=tmp / "collaudo", out=tmp / "diagnosi")
+        with open(tmp / "diagnosi-finta.log", "w", encoding="utf-8") as fh, contextlib.redirect_stdout(fh):
+            code_d = FC.cmd_diagnosi(args_d)
     finally:
         sub.ripristina()
     res = json.loads((tmp / "collaudo" / "collaudo.json").read_text())
@@ -280,12 +351,35 @@ def test_collaudo_finto(tmp: Path):
     check("collaudo finto: riproduzione registrata per le due code",
           set(res["riproduzione_passo_3500"]) >= {"loss_run", "STORICA", "NUOVA"})
 
+    rd = json.loads((tmp / "diagnosi" / "diagnosi.json").read_text())
+    falliti_d = sorted(k for k, v in rd["controlli"].items() if not v)
+    check("diagnosi finta: arriva in fondo, fallisce solo la riproduzione del run", code_d == 1
+          and set(falliti_d) == set(CONTROLLI_SOLO_GPU), falliti_d)
+    check("diagnosi finta: controlli tecnici attesi presenti", {
+        "collaudo_32325_registrato", "esame_kernel_del_decoder_come_nel_collaudo", "esame_maschere_come_nel_collaudo",
+        "esame_riferimento_in_float32_col_kernel_math", "esame_encoder_invariato_nel_riferimento",
+        "riferimento_coerente_fra_le_code", "loss_e_gradienti_finiti", "lr_invariati_dopo_il_ripristino"}
+        <= set(rd["controlli"]), sorted(rd["controlli"]))
+    check("diagnosi finta: uscite scritte", all((tmp / "diagnosi" / f).exists() for f in ("diagnosi.json", "TABELLA.md")))
+    check("diagnosi finta: distanze per precisione, minibatch, loss e gradienti", all(
+        set(rd["distanze"][p][str(s)][m]) == set(M.CODE) for p in M.PRECISIONI for s in passi
+        for m in ("loss", "gradienti")))
+    check("diagnosi finta: loss di default uguali a quelle del collaudo",
+          rd["sintesi"]["uguali_al_32325"]["uguali"] == rd["sintesi"]["uguali_al_32325"]["totale"] == 8,
+          rd["sintesi"]["uguali_al_32325"])
+    check("diagnosi finta: kernel efficient registrato come non eseguibile su CPU",
+          rd["contesto_eff"]["eseguito"] is False and "RuntimeError" in rd["contesto_eff"].get("errore", ""),
+          rd["contesto_eff"])
+    check("diagnosi finta: verdetto e proposta scritti", rd["lettura"]["verdetto"] in (M.STORICA, M.NUOVA, "nessuna")
+          and rd["proposta"].startswith("coda "), (rd["lettura"]["verdetto"], rd["proposta"]))
+
 
 def main() -> int:
     test_protocollo()
     test_regola()
     test_letture()
     test_registro_c3_piccolo()
+    test_riferimento_f32_c3_piccolo()
     if os.environ.get("LIMITE_SALTA_COLLAUDI_SIMULATI") == "1":
         print("collaudo finto saltato (LIMITE_SALTA_COLLAUDI_SIMULATI=1)")
     else:
