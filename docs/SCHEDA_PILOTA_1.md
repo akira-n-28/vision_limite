@@ -3635,3 +3635,61 @@ allocazione. Stato del passo 3.500 invariato; passo 3.500 del run riprodotto. Ra
   +13,6% di esempi al secondo su B16, oltre la variabilità. Decide Davide.
 - Tempi senza caricamento dei dati: preparazione a parte 0,086 s per 32 esempi; nel run 32194 la preparazione sincrona
   del trainer ha mediana 0,047 s per 16 esempi, circa il 14% di un passo MISTA.
+
+## 27. Coda di padding del collator su H100 (via libera di Davide del 2026-12-07)
+
+Il commit `50b1afa` (correzioni della revisione `0512c18`) fa proseguire le posizioni nella coda di padding delle righe
+con un solo esempio (`PackedCollator`, quindi la `collate` del trainer F1). Prima la coda ripartiva da 0: transformers
+la vedeva come un documento in più e, con `sdpa`, costruiva in ogni lotto con righe di lunghezza diversa due maschere
+dense, globale e a finestra, passate a tutti i 48 layer del decoder. Nel collaudo 32264 il decoder usava infatti
+`_scaled_dot_product_cudnn_attention` con la maschera in tutti i 48 layer, in RIF e in MISTA. Su CPU le due code danno
+la stessa loss (differenza 0; rapporto `correzioni-revisione-0512c18-50b1afa`, prova 7). Questo collaudo breve misura su
+H100 kernel, tempo, memoria e differenze numeriche. Code, misure, tolleranze e letture sono registrati qui e in
+`src/limite_vl/f1_coda.py` (`CRITERIO`) prima del job; strumenti in `scripts/f1_coda.py`, test in
+`tests/test_f1_coda.py`. Il trainer non cambia; il riservato resta chiuso e i checkpoint in sola lettura.
+
+- **Stato e minibatch:** quelli del §26, cioè config registrata di C3, stato del passo 3.500 del run 32194 e minibatch
+  reali 3.500-3.507 da 16 esempi, uguali alla verifica 32263.
+- **Code:** STORICA, posizioni della coda da 0 (collator fino al `0512c18`: run 32162-32224 e collaudi dei §25-26);
+  NUOVA, posizioni che proseguono (dal `50b1afa`). I lotti si costruiscono una volta con la `collate` del trainer; la
+  STORICA cambia le sole `position_ids` della coda (`posizioni_riga`). `input_ids`, label, pixel e posizioni dei token
+  reali sono gli stessi tensori.
+- **Precisioni:** RIF (quella dei run storici) e MISTA (§26). Violetto è in BF16 in entrambe.
+- **GQA.** Violetto ha 10 teste di query e 2 di chiave e valore (copia MLX locale; il collaudo le rilegge dalle forme).
+  Con una maschera esplicita transformers 5.6.2 non usa la GQA nativa di `sdpa` (`use_gqa_in_sdpa` richiede
+  `attention_mask is None`): ripete K e V su tutte le teste (`repeat_kv`) e nel backward somma i gradienti del gruppo in
+  bf16 fuori dal kernel. Con la coda NUOVA il kernel riceve `enable_gqa=True`. Sul Mac, col C3 piccolo (2 teste di query,
+  1 di chiave e valore), il forward è identico bit per bit fra le code e i gradienti dell'adapter differiscono di
+  1,46·10⁻² relativo, in modo deterministico (0 fra ripetizioni della stessa coda, con 1 e con 4 thread). Con la stessa
+  gestione della GQA nelle due code la differenza è 0. Sulla sola `sdpa` in bf16, contro il float64, i due backward
+  hanno errori dello stesso ordine (dk 4,8·10⁻³ e 5,3·10⁻³, dv 3,9·10⁻³ e 4,6·10⁻³).
+- **Misure**, in un'unica allocazione GPU:
+  1. esame su un passo completo per precisione e coda (minibatch 3.500): chiamate di `scaled_dot_product_attention` nel
+     decoder (maschera, forma, dtype e byte; `is_causal`) e operatori aten di attenzione nel forward del decoder e nel
+     backward;
+  2. confronto numerico per minibatch dallo stesso stato, 3 ripetizioni alternate per coda: loss, norma prima del clip,
+     gradienti e aggiornamenti dei proiettori col rumore fra ripetizioni; maschere di ogni minibatch;
+  3. due controlli in MISTA con la stessa gestione della GQA nelle due code (K e V ripetuti, come la STORICA), 2
+     ripetizioni: col kernel di default (`stessa_gqa`) e con `EFFICIENT_ATTENTION` imposto (`stessa_gqa_stesso_kernel`);
+     separano la parte della differenza che viene dalla GQA da quella che viene dal kernel; un errore si registra senza
+     fermare il collaudo;
+  4. tempi di passi completi come nel §26 (2 passi di riscaldamento, 5 giri sugli 8 minibatch, code ruotate per giro e
+     minibatch), per precisione, e picco di memoria allocata.
+- **Controlli tecnici:** stato, config e minibatch registrati; lotti uguali al run; coda NUOVA uguale alla `collate`
+  del trainer; code diverse solo nelle posizioni della coda; una chiamata di attenzione per layer; maschere dense con la
+  STORICA dove una riga ha la coda e nessuna con la NUOVA (righe entro la finestra di 1.024), con la causale implicita;
+  RIF con la coda STORICA riproduce il passo 3.500 del run (loss entro 10⁻³, norma entro 10⁻² relativi); loss e
+  gradienti finiti; tempi completi.
+- **Lettura registrata:**
+  - guadagno per precisione = tempo per passo STORICA − NUOVA (mediane dei giri), distinguibile se supera la
+    variabilità maggiore delle due code;
+  - loss equivalente se in ogni minibatch e precisione la differenza fra le code (mediana sulle coppie di ripetizioni) è
+    ≤ 10⁻³ della loss, la tolleranza con cui un job riproduce la loss del run;
+  - gradienti, aggiornamenti, kernel, GQA e controlli descrittivi, con il rumore fra ripetizioni e la differenza
+    RIF − MISTA del §26 come scala;
+  - proposta: la coda nuova resta per i training successivi se la loss è equivalente in entrambe le precisioni e i
+    gradienti sono finiti, altrimenti si torna alla storica in attesa di una diagnosi. Decide Davide.
+- **Catena:** verifica CPU (`slurm/f1_coda_verifica_cpu.sbatch`: `tests/test_f1_coda.py` col suo collaudo finto, test
+  di coda, adapter e TF32, del §26 e del trainer senza i collaudi simulati storici; poi `scripts/f1_coda.py verifica`,
+  che scrive `lotti.json`), poi collaudo GPU (`slurm/f1_coda_collaudo.sbatch`, `afterok`, `--kill-on-invalid-dep=yes`).
+  Uscite in `outputs/f1-coda/`; durante la catena il clone sul cluster non si aggiorna.
