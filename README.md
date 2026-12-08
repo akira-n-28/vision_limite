@@ -14,7 +14,7 @@ Limite-VL studia quanto un’interfaccia visiva addestrabile permetta a Violetto
 
 Il launcher del 32194 documenta ambiente, dati e adapter iniziale necessari per il training. Gli snapshot, gli shard e i checkpoint utilizzati dai job si trovano su Lagrange. Per replicare una misura storica, la scheda e il registro indicano la revisione del codice effettivamente eseguita.
 
-L’8 dicembre 2026 la configurazione di riferimento per le valutazioni scientifiche usa SigLIP2 in BF16, proiettori in FP32 e batch 1. Davide ha scelto la precisione mista per i prossimi training. Nel collaudo H100 32325 la nuova coda di padding ha ridotto tempo e memoria per passo, ma la differenza di loss supera la soglia prevista. La scelta del padding per il prossimo training è aperta. [Scheda, §27.1](docs/SCHEDA_PILOTA_1.md)
+L’8 dicembre 2026 la configurazione di riferimento per le valutazioni scientifiche usa SigLIP2 in BF16, proiettori in FP32 e batch 1. Davide ha scelto la precisione mista per i prossimi training. Nel collaudo H100 32325 la nuova coda di padding ha ridotto tempo e memoria per passo, ma la differenza di loss supera la soglia prevista. La diagnosi 32327 non trova una coda più accurata dell'altra rispetto all'attenzione in float32, e la lettura registrata propone la nuova coda per i prossimi training. La scelta del padding resta a Davide. [Scheda, §27.1-27.3](docs/SCHEDA_PILOTA_1.md)
 
 ## Materiale storico
 

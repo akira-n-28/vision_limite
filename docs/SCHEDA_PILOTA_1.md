@@ -3759,3 +3759,28 @@ registrati qui e in `src/limite_vl/f1_coda.py` (`CRITERIO_DIAGNOSI`) prima del j
 - **Catena:** verifica CPU (`slurm/f1_coda_verifica_cpu.sbatch`, ora con la diagnosi finta nei test), poi diagnosi GPU
   (`slurm/f1_coda_diagnosi.sbatch`, `afterok`, `--kill-on-invalid-dep=yes`). Uscite in `outputs/f1-coda/`; durante la
   catena il clone sul cluster non si aggiorna.
+
+### 27.3 Esito della diagnosi (job 32326-32327)
+
+Verifica 32326 conforme: 10/10 controlli e 244 controlli dei test, 10 min 27 s. Diagnosi 32327 conforme: 19/19
+controlli, 4 min 11 s, H100 NVL `23fa2f27…`. Commit `c325e45`, albero sporco solo per le righe del ledger (diff
+riprodotti sul Mac). Loss di default uguali al collaudo 32325 in 32/32 casi; passo 3.500 del run riprodotto (loss
+identica, norma entro 4,2·10⁻⁵). Rapporto: `rapporti/f1-coda-diagnosi-32326-32327/` sul Mac.
+
+- **Riferimento:** 48 chiamate per forward in float32 col kernel MATH, GQA nel kernel, nessun kernel fuso, TF32 spento,
+  encoder invariato; loss e gradienti identici nelle due code e fra ripetizioni.
+- **Distanze dal riferimento** (mediane sugli 8 minibatch; loss relativa, gradienti dei proiettori):
+
+  | Precisione | Loss S | Loss N | Gradienti S | Gradienti N | N più vicina (loss; gradienti) | Verdetto |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | RIF | 0,65% | 0,42% | 4,56% | 5,03% | 5/8; 2/8 | nessuna |
+  | MISTA | 0,73% | 0,29% | 5,65% | 4,22% | 6/8; 7/8 | NUOVA |
+
+  Il kernel efficient sta a distanze dello stesso ordine (loss 0,46% e 0,80%, gradienti 4,2% e 6,3%). La differenza di
+  3,65·10⁻² fra le code del minibatch 3.502 in MISTA viene soprattutto dalla STORICA (4,06% dal riferimento, contro lo
+  0,56% della NUOVA).
+- **Lettura registrata:** verdetto complessivo **nessuna**, quindi **coda NUOVA per i training successivi**, con la
+  STORICA per i confronti coi run storici. Il collator la usa già dal `50b1afa`. Decide Davide.
+- **Descrittivo, non previsto dal protocollo:** con la NUOVA i gradienti sono identici fra ripetizioni in 30 casi su 32
+  (collaudo e diagnosi; negli altri ≤ 1,8·10⁻⁴), con la STORICA variano dello 0,05-1,2%. Anche il kernel efficient con
+  la maschera è deterministico: il rumore viene dal backward cuDNN con la maschera esplicita.
