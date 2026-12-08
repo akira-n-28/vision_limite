@@ -82,7 +82,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from . import limite_code
-from .processing import IMAGE_PAD_ID, MERGE, PATCH_SIZE, VISION_END_ID, VISION_START_ID
+from .processing import IMAGE_PAD_ID, MERGE, PATCH_DIM, PATCH_SIZE, VISION_END_ID, VISION_START_ID, image_pad_runs
 from .train_utils import chunked_ce
 
 # Normalizzazione (preprocessor_config.json), uguale per SigLIP2 e Kanana-2: rescale 1/255, media e deviazione 0.5.
@@ -481,6 +481,15 @@ def aux_projector(vision_dim: int, text_dim: int, hidden: int, order: str,
     return projector
 
 
+def vl_embed_hook_owners(embed: nn.Module) -> list:
+    """Modelli VL con l'hook degli embedding registrato su `embed`, anche di un'altra copia di questo modulo (i
+    riferimenti storici caricati dai collaudi). Con due modelli attivi l'ultimo sovrascrive i delimitatori del primo e
+    gli hook dell'uno toccano il forward dell'altro: forward e generate lo rifiutano (_check_shared_decoder). Costruire
+    più modelli sullo stesso decoder resta possibile, per esempio per confrontarne i parametri."""
+    return [h.__self__ for h in embed._forward_hooks.values()
+            if getattr(h, "__name__", None) == "_embed_hook" and getattr(h, "__self__", None) is not None]
+
+
 class LimiteVLForConditionalGeneration(nn.Module):
     def __init__(self, config: VLConfig, language_model: nn.Module, vision: nn.Module):
         super().__init__()
@@ -737,7 +746,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
 
     def remove_hooks(self) -> None:
         """Toglie gli hook del modello da embedding, value embedding e blocchi del decoder: serve quando più modelli
-        condividono encoder e decoder (collaudo), uno alla volta."""
+        condividono encoder e decoder (collaudo), uno alla volta. Dopo, il modello non accetta più immagini e sullo
+        stesso decoder se ne può costruire un altro."""
         for hook in self._hooks:
             hook.remove()
         self._hooks = []
@@ -779,10 +789,28 @@ class LimiteVLForConditionalGeneration(nn.Module):
         return hook
 
     def _check_consumed(self) -> None:
+        """Dopo la chiamata al decoder: feature delle immagini inserite dall'hook degli embedding e residui dei rami
+        sommati dopo i blocchi previsti. Se l'hook degli embedding non è entrato, feature e residui sono ancora qui."""
+        problems = []
+        if self._image_features is not None:
+            problems.append("feature delle immagini non inserite (l'hook degli embedding non è entrato)")
+        if self._aux_residuals is not None:
+            problems.append(f"residui dei rami per i blocchi {sorted(self._aux_residuals)} mai armati")
         if self._armed:
-            pending = sorted(self._armed)
-            self._armed = {}
-            raise RuntimeError(f"residui dei rami ausiliari non sommati dopo i blocchi {pending}")
+            problems.append(f"residui dei rami ausiliari non sommati dopo i blocchi {sorted(self._armed)}")
+        if problems:
+            self._clear_staged()
+            raise RuntimeError("; ".join(problems))
+
+    def _check_shared_decoder(self) -> None:
+        """All'inizio di forward e generate: nessun altro modello VL con l'hook degli embedding sullo stesso decoder.
+        Vale per entrambi: il primo si vedrebbe sostituire i delimitatori, il secondo subirebbe gli hook del primo (per
+        esempio i value embedding azzerati sulle immagini)."""
+        others = [m for m in vl_embed_hook_owners(self.language_model.get_input_embeddings()) if m is not self]
+        if others:
+            chi = "un altro modello VL" if len(others) == 1 else f"altri {len(others)} modelli VL"
+            raise RuntimeError(f"sul decoder ci sono anche gli hook di {chi}: i delimitatori e gli hook dell'uno "
+                               "entrerebbero nel forward dell'altro. Chiamare remove_hooks() sul modello che non si usa")
 
     # ---- forward ----
     def encode_images(self, pixel_values: Tensor, pixel_attention_mask: Tensor, spatial_shapes: Tensor,
@@ -803,10 +831,56 @@ class LimiteVLForConditionalGeneration(nn.Module):
                       max_group_patches: int | None = 32768) -> tuple[Tensor, dict[int, Tensor]]:
         """(embedding dei token <|image_pad|>, {blocco del decoder: residuo}) da una passata dell'encoder per gruppo.
         Il primo è il principale più i rami con inserimento "ingresso", sommati in float32 in ordine di blocco; i
-        residui sono le uscite dei rami da reiniettare, con le stesse righe (token totali, 1280)."""
+        residui sono le uscite dei rami da reiniettare, con le stesse righe (token totali, 1280). Gli ingressi passano da
+        _check_visual_tensors."""
+        lengths, grids = self._check_visual_tensors(pixel_values, pixel_attention_mask, spatial_shapes)
+        return self._encode_checked(lengths, grids, pixel_values, pixel_attention_mask, spatial_shapes, max_group_patches)
+
+    def _check_visual_tensors(self, pixel_values: Tensor, pixel_attention_mask: Tensor,
+                              spatial_shapes: Tensor) -> tuple[list[int], list[tuple[int, int]]]:
+        """Contratto degli ingressi tensoriali dell'encoder: pixel_values (immagini, patch, 768) uint8 oppure float già
+        normalizzati, pixel_attention_mask (immagini, patch) con le patch valide all'inizio, spatial_shapes (immagini, 2)
+        con righe e colonne positive e pari, e per ogni immagine tante patch valide quante righe·colonne. Maschera e
+        griglie arrivano sulla CPU con una sola lettura, che sostituisce quelle che l'encoder faceva comunque. Restituisce
+        (patch valide, griglie) per immagine."""
+        if pixel_values.ndim != 3 or pixel_values.shape[-1] != PATCH_DIM:
+            raise ValueError(f"pixel_values di forma {tuple(pixel_values.shape)}, attesa (immagini, patch, {PATCH_DIM})")
+        if pixel_values.dtype != torch.uint8 and not pixel_values.dtype.is_floating_point:
+            raise ValueError(f"pixel_values {pixel_values.dtype}: attesi uint8 (0-255) oppure float già normalizzati")
+        n, p = pixel_values.shape[:2]
+        if n == 0:
+            raise ValueError("pixel_values senza immagini")
+        if pixel_attention_mask is None or tuple(pixel_attention_mask.shape) != (n, p):
+            got = None if pixel_attention_mask is None else tuple(pixel_attention_mask.shape)
+            raise ValueError(f"pixel_attention_mask di forma {got}, attesa {(n, p)}")
+        if spatial_shapes is None or tuple(spatial_shapes.shape) != (n, 2):
+            got = None if spatial_shapes is None else tuple(spatial_shapes.shape)
+            raise ValueError(f"spatial_shapes di forma {got}, attesa {(n, 2)}")
+        valid = pixel_attention_mask != 0
+        holes = valid[:, 1:] & ~valid[:, :-1]  # una patch valida dopo una di padding
+        values = torch.cat([valid.sum(dim=1), holes.any(dim=1).long(),
+                            spatial_shapes.reshape(-1).to(valid.device, torch.long)]).tolist()
+        lengths, gaps, flat = values[:n], values[n:2 * n], values[2 * n:]
+        grids = list(zip(flat[0::2], flat[1::2]))
+        merge = self.projector.merge
+        for i, ((rows, cols), length, gap) in enumerate(zip(grids, lengths, gaps)):
+            if rows <= 0 or cols <= 0 or rows % merge or cols % merge:
+                raise ValueError(f"immagine {i}: griglia ({rows}, {cols}), attese righe e colonne positive e divisibili "
+                                 f"per {merge}")
+            if gap:
+                raise ValueError(f"immagine {i}: pixel_attention_mask con patch valide dopo il padding, attese tutte "
+                                 "all'inizio")
+            if length != rows * cols:
+                raise ValueError(f"immagine {i}: {length} patch valide in pixel_attention_mask, attese {rows * cols} per "
+                                 f"la griglia ({rows}, {cols})")
+        return lengths, grids
+
+    def _encode_checked(self, lengths: list[int], grids: list[tuple[int, int]], pixel_values: Tensor,
+                        pixel_attention_mask: Tensor, spatial_shapes: Tensor,
+                        max_group_patches: int | None = 32768) -> tuple[Tensor, dict[int, Tensor]]:
+        """encode_visual su ingressi già controllati (_check_visual_tensors)."""
         dtype = next(self.vision.parameters()).dtype
         frozen = not any(p.requires_grad for p in self.vision.parameters())
-        lengths = pixel_attention_mask.sum(dim=1).tolist()
         order = sorted(range(len(lengths)), key=lambda i: lengths[i])
         groups, current = [], []
         for i in order:  # in ordine crescente: l'immagine corrente è la più lunga del gruppo
@@ -817,7 +891,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
         groups.append(current)
         pieces: dict[str, list[Tensor | None]] = {"principale": [None] * len(lengths)}
         pieces.update({str(b): [None] * len(lengths) for b, _ in self.aux})
-        self._encode_groups(groups, lengths, pieces, pixel_values, pixel_attention_mask, spatial_shapes, dtype, frozen)
+        self._encode_groups(groups, lengths, grids, pieces, pixel_values, pixel_attention_mask, spatial_shapes, dtype,
+                            frozen)
         features = torch.cat(pieces["principale"])
         residuals = {}
         for block, dest in self.aux:
@@ -828,7 +903,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
                 residuals[dest] = out
         return features, residuals
 
-    def _encode_groups(self, groups, lengths, pieces, pixel_values, pixel_attention_mask, spatial_shapes,
+    def _encode_groups(self, groups, lengths, grids, pieces, pixel_values, pixel_attention_mask, spatial_shapes,
                        dtype, frozen) -> None:
         """Una passata dell'encoder per gruppo; le uscite dei blocchi dei rami ausiliari si catturano con un forward
         hook sui blocchi (gli stessi moduli di encoder.layers), una per gruppo."""
@@ -864,7 +939,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
             # BF16 la norm del principale non si calcola più in bf16. La post_layernorm di SigLIP2 resta nell'encoder.
             features = features.float()
             captured = {b: t.float() for b, t in captured.items()}
-            tokens = [(r // self.projector.merge) * (c // self.projector.merge) for r, c in shapes.tolist()]
+            tokens = [(grids[i][0] // self.projector.merge) * (grids[i][1] // self.projector.merge) for i in group]
             outputs = {"principale": self.projector(features, shapes)}
             outputs.update({str(b): self.aux_projectors[str(b)](captured[b], shapes) for b, _ in self.aux})
             for name, out in outputs.items():
@@ -907,15 +982,51 @@ class LimiteVLForConditionalGeneration(nn.Module):
         finally:
             self.vision.encoder.layers = layers
 
+    def _check_placeholders(self, input_ids: Tensor, grids: list[tuple[int, int]], spatial_shapes: Tensor) -> None:
+        """Le serie di <|image_pad|> di input_ids (B, L), riga per riga come le riempie masked_scatter, una per immagine
+        e lunghe quanto i token della sua griglia: il confronto è immagine per immagine, quindi due errori opposti non si
+        compensano. Sul dispositivo degli ingressi, con una sola lettura (quella del conteggio dei token che c'era già);
+        solo in caso di errore si rilegge input_ids per il messaggio."""
+        merge = self.projector.merge
+        tokens = [(r // merge) * (c // merge) for r, c in grids]
+        total = sum(tokens)
+        mask = input_ids == IMAGE_PAD_ID
+        starts = mask.clone()
+        starts[:, 1:] &= ~mask[:, :-1]
+        run = starts.reshape(-1).cumsum(0) - 1  # indice della serie in ogni posizione
+        flat = mask.reshape(-1)
+        position = (flat.cumsum(0) - 1).clamp(0, total - 1)  # indice del token <|image_pad|> nell'ordine di masked_scatter
+        per_image = ((spatial_shapes[:, 0] // merge) * (spatial_shapes[:, 1] // merge)).to(input_ids.device)
+        image = torch.repeat_interleave(torch.arange(len(tokens), device=input_ids.device), per_image, output_size=total)
+        wrong = flat & (run != image[position])
+        n_pad, bad = torch.stack([flat.sum(), wrong.any().long()]).tolist()
+        if n_pad == total and not bad:
+            return
+        k = 0
+        for b, row in enumerate(input_ids.detach().cpu().numpy()):
+            for j, n in enumerate(image_pad_runs(row)):
+                if k == len(tokens):
+                    raise ValueError(f"riga {b}, serie {j} di <|image_pad|>: {n} token oltre le {len(tokens)} immagini")
+                if n != tokens[k]:
+                    raise ValueError(f"riga {b}, immagine {j} della riga ({k} del lotto): {n} token <|image_pad|>, attesi "
+                                     f"{tokens[k]} per la griglia {tuple(grids[k])}")
+                k += 1
+        raise ValueError(f"{k} serie di <|image_pad|> per {len(tokens)} immagini ({n_pad} token, attesi {total})")
+
     def _stage_images(self, input_ids: Tensor, pixel_values, pixel_attention_mask, spatial_shapes) -> None:
-        n_pad = int((input_ids == IMAGE_PAD_ID).sum())
         if pixel_values is None:
+            n_pad = int((input_ids == IMAGE_PAD_ID).sum())
             if n_pad:
                 raise ValueError(f"{n_pad} token <|image_pad|> senza immagini")
             return
-        features, residuals = self.encode_visual(pixel_values, pixel_attention_mask, spatial_shapes)
-        if features.shape[0] != n_pad or any(r.shape[0] != n_pad for r in residuals.values()):
-            raise ValueError(f"{n_pad} token <|image_pad|> per {features.shape[0]} feature delle immagini")
+        if not self._hooks:
+            raise RuntimeError("immagini dopo remove_hooks(): senza l'hook degli embedding il decoder le ignorerebbe")
+        lengths, grids = self._check_visual_tensors(pixel_values, pixel_attention_mask, spatial_shapes)
+        self._check_placeholders(input_ids, grids, spatial_shapes)
+        features, residuals = self._encode_checked(lengths, grids, pixel_values, pixel_attention_mask, spatial_shapes)
+        total = sum((r // self.projector.merge) * (c // self.projector.merge) for r, c in grids)
+        if features.shape[0] != total or any(r.shape[0] != total for r in residuals.values()):
+            raise RuntimeError(f"{features.shape[0]} feature delle immagini per {total} token <|image_pad|>")
         self._image_features = features
         self._aux_residuals = residuals or None
         self._armed = {}
@@ -929,6 +1040,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
         kwargs.pop("num_examples", None)
         if kwargs:
             raise TypeError(f"argomenti inattesi: {sorted(kwargs)}")
+        self._check_shared_decoder()
         self._stage_images(input_ids, pixel_values, pixel_attention_mask, spatial_shapes)
         try:
             out = self.language_model.model(input_ids=input_ids, attention_mask=attention_mask,
@@ -948,6 +1060,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
     def generate(self, input_ids: Tensor, pixel_values: Tensor | None = None,
                  pixel_attention_mask: Tensor | None = None, spatial_shapes: Tensor | None = None, **kwargs):
         """generate() di Limite; le feature delle immagini e i residui dei rami ausiliari entrano al prefill."""
+        self._check_shared_decoder()
         self._stage_images(input_ids, pixel_values, pixel_attention_mask, spatial_shapes)
         try:
             out = self.language_model.generate(input_ids=input_ids, **kwargs)

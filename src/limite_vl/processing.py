@@ -29,6 +29,7 @@ from PIL import Image
 PATCH_SIZE = 16
 MERGE = 2
 UNIT = PATCH_SIZE * MERGE  # pixel per lato di un token
+PATCH_DIM = PATCH_SIZE * PATCH_SIZE * 3  # valori di una patch (16·16 pixel RGB), per SigLIP2 e Kanana-2
 DEFAULT_MAX_PATCHES = 1024  # 256 token
 DIAGRAM_MAX_PATCHES = 2304  # 576 token, diagrammi con testo piccolo
 MAX_IMAGE_TOKENS = 768  # tetto rigido: 36 layer su 48 vedono solo 1024 token
@@ -186,6 +187,50 @@ def image_tokens(grid: tuple[int, int]) -> int:
     return (grid[0] // MERGE) * (grid[1] // MERGE)
 
 
+def check_patches(patches, grid, where: str) -> tuple[int, int]:
+    """Contratto delle patch di un'immagine sulla CPU (processore, collator, generazione): griglia di due interi
+    positivi e pari (righe, colonne di patch), patch numpy uint8 di forma (righe·colonne, PATCH_DIM). Restituisce la
+    griglia come coppia di int; `where` (esempio, immagine) apre il messaggio d'errore."""
+    ok = (isinstance(grid, (tuple, list)) and len(grid) == 2
+          and all(isinstance(x, (int, np.integer)) and not isinstance(x, (bool, np.bool_)) for x in grid))
+    if not ok:
+        raise ValueError(f"{where}: griglia {grid!r}, attese due interi (righe, colonne)")
+    rows, cols = int(grid[0]), int(grid[1])
+    if rows <= 0 or cols <= 0 or rows % MERGE or cols % MERGE:
+        raise ValueError(f"{where}: griglia ({rows}, {cols}), attese righe e colonne positive e divisibili per {MERGE}")
+    if not isinstance(patches, np.ndarray) or patches.dtype != np.uint8:
+        got = f"{type(patches).__name__} {getattr(patches, 'dtype', '')}".strip()
+        raise ValueError(f"{where}: patch {got}, attese numpy uint8 (pixel 0-255)")
+    if patches.shape != (rows * cols, PATCH_DIM):
+        raise ValueError(f"{where}: patch di forma {tuple(patches.shape)}, attesa ({rows * cols}, {PATCH_DIM}) per la "
+                         f"griglia ({rows}, {cols})")
+    return rows, cols
+
+
+def image_pad_runs(input_ids) -> list[int]:
+    """Lunghezze delle serie consecutive di <|image_pad|>, nell'ordine in cui compaiono."""
+    mask = np.concatenate([[False], np.asarray(input_ids) == IMAGE_PAD_ID, [False]]).astype(np.int8)
+    edges = np.diff(mask)
+    return (np.flatnonzero(edges == -1) - np.flatnonzero(edges == 1)).tolist()
+
+
+def check_example_images(example: "Example", where: str = "esempio") -> None:
+    """Prima di unire esempi in un lotto (PackedCollator, generation.left_pad): per ogni immagine, nell'ordine, patch e
+    griglia (check_patches) e una serie di <|image_pad|> lunga quanto i token della griglia. Il confronto è immagine per
+    immagine, quindi un errore non si compensa con quello opposto di un'altra immagine. Vale anche per gli Example
+    costruiti senza il processore."""
+    if len(example.patches) != len(example.grids):
+        raise ValueError(f"{where}: {len(example.patches)} insiemi di patch per {len(example.grids)} griglie")
+    runs = image_pad_runs(example.input_ids)
+    if len(runs) != len(example.grids):
+        raise ValueError(f"{where}: {len(runs)} serie di <|image_pad|> {runs} per {len(example.grids)} immagini")
+    for k, (patches, grid, n) in enumerate(zip(example.patches, example.grids, runs)):
+        rows, cols = check_patches(patches, grid, f"{where}, immagine {k}")
+        if n != image_tokens((rows, cols)):
+            raise ValueError(f"{where}, immagine {k}: {n} token <|image_pad|>, attesi {image_tokens((rows, cols))} per la "
+                             f"griglia ({rows}, {cols})")
+
+
 @dataclass
 class Example:
     """Un esempio tokenizzato: label = IGNORE fuori dai turni dell'assistente."""
@@ -283,7 +328,8 @@ class LimiteVLProcessor:
 
     def encode(self, messages: list[dict], images: list = (), max_patches: int | None = None,
                add_generation_prompt: bool = False, prefill: str = "") -> Example:
-        """Tokenizza una conversazione. `images`: PIL.Image oppure coppie (patch, griglia) già calcolate.
+        """Tokenizza una conversazione. `images`: PIL.Image oppure coppie (patch, griglia) già calcolate, con il contratto
+        di check_patches (uint8, forma (righe·colonne, 768), griglia positiva e pari) e l'ordine delle patch del processore.
 
         L'ultimo turno dell'assistente si costruisce come in generazione: il prompt del template fino a
         `<|im_start|>assistant\\n`, poi l'eventuale `prefill` del messaggio (dato al modello, senza label,
@@ -327,9 +373,13 @@ class LimiteVLProcessor:
             labels += content
 
         patches, grids = [], []
-        for image in images:
-            p, g = (image if isinstance(image, tuple)
-                    else image_to_patches(image, max_patches or self.max_patches, self.patch_order))
+        for k, image in enumerate(images):
+            if isinstance(image, tuple):
+                if len(image) != 2:
+                    raise ValueError(f"immagine {k}: attesa la coppia (patch, griglia), ricevuta una tupla di {len(image)}")
+                p, g = image[0], check_patches(image[0], image[1], f"immagine {k}")
+            else:
+                p, g = image_to_patches(image, max_patches or self.max_patches, self.patch_order)
             patches.append(p)
             grids.append(g)
         if ids.count(IMAGE_PAD_ID) != len(grids) or ids.count(VISION_START_ID) != len(grids):

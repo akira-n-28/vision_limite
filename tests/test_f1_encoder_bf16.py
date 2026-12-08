@@ -122,13 +122,14 @@ def test_confronti():
 # ---------------------------------------------------------------- confine e percorso su modelli piccoli
 
 def coppia_piccola():
-    """C3 piccolo con encoder FP32 e con encoder BF16 (stessi pesi arrotondati), stesso decoder e stesso adapter, γ e β
-    casuali nella norm per patch del principale e in block_norm dei rami."""
-    lm, vis = TA.componenti()
+    """C3 piccolo con encoder FP32 e con encoder BF16 (stessi pesi arrotondati), stessi pesi del decoder e stesso adapter,
+    γ e β casuali nella norm per patch del principale e in block_norm dei rami. Ogni modello ha il suo decoder
+    (TA.decoder_nuovo), come nel job: due modelli VL attivi sullo stesso decoder sono rifiutati."""
+    _, vis = TA.componenti()
     vis16 = copy.deepcopy(vis).to(torch.bfloat16)
     kw = dict(projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
-    m32 = TA.variante("C", lm, vis, vision_precision="fp32", **kw)
-    m16 = TA.variante("C", lm, vis16, vision_precision="bf16", **kw)
+    m32 = TA.variante("C", TA.decoder_nuovo(), vis, vision_precision="fp32", **kw)
+    m16 = TA.variante("C", TA.decoder_nuovo(), vis16, vision_precision="bf16", **kw)
     m32.projector = FA3.gamma_beta_casuali(m32.projector)
     g = torch.Generator().manual_seed(7)
     for i, (b, _) in enumerate(m32.aux):

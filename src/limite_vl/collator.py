@@ -21,7 +21,7 @@ from typing import Iterable, Iterator
 import numpy as np
 import torch
 
-from .processing import EOS_ID, IGNORE, Example
+from .processing import EOS_ID, IGNORE, Example, check_example_images
 
 CODA_NUOVA, CODA_STORICA = "nuova", "storica"
 CODE = (CODA_NUOVA, CODA_STORICA)
@@ -92,7 +92,9 @@ class PackedCollator:
     """Righe di esempi -> tensori: input_ids, labels, position_ids (B, max_len) e, se ci sono immagini,
     pixel_values uint8 (N, P, 768), pixel_attention_mask (N, P), spatial_shapes (N, 2). Le posizioni ripartono da 0 a
     ogni esempio (packing isolato dalla maschera a blocchi di transformers). Nella coda di padding, con coda=CODA_NUOVA
-    proseguono se la riga ha un solo esempio e ripartono da 0 altrimenti; con coda=CODA_STORICA ripartono sempre da 0."""
+    proseguono se la riga ha un solo esempio e ripartono da 0 altrimenti; con coda=CODA_STORICA ripartono sempre da 0.
+    Ogni esempio passa da processing.check_example_images prima di entrare nel lotto: patch uint8 della forma della
+    griglia e una serie di <|image_pad|> della lunghezza giusta per ciascuna immagine."""
 
     def __init__(self, max_len: int, pad_id: int = EOS_ID, coda: str = CODA_NUOVA):
         if coda not in CODE:
@@ -109,7 +111,8 @@ class PackedCollator:
         patches, grids, n_examples = [], [], 0
         for r, row in enumerate(rows):
             pos = 0
-            for example in row:
+            for j, example in enumerate(row):
+                check_example_images(example, f"riga {r}, esempio {j}")
                 n = len(example)
                 if pos + n > self.max_len:
                     raise ValueError(f"riga {r}: {pos + n} token oltre max_len={self.max_len}")

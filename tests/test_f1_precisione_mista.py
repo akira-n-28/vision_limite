@@ -193,8 +193,9 @@ def test_projector_linear():
 
 
 def c3_piccolo(vision_precision="fp32"):
-    """C3 piccolo con γ e β casuali e fc2 dei rami non nulle (come in test_f1_efficienza), encoder FP32 o BF16."""
-    lm, vis = TA.componenti()
+    """C3 piccolo con γ e β casuali e fc2 dei rami non nulle (come in test_f1_efficienza), encoder FP32 o BF16, col suo
+    decoder (TA.decoder_nuovo), come ogni modello caricato nei job."""
+    lm, vis = TA.decoder_nuovo(), TA.componenti()[1]
     v = copy.deepcopy(vis).to(torch.bfloat16 if vision_precision == "bf16" else torch.float32)
     kw = dict(projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
     m = TA.variante("C", lm, v, vision_precision=vision_precision, **kw)

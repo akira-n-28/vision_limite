@@ -111,7 +111,17 @@ def componenti():
     """Violetto e SigLIP2 piccoli condivisi da tutte le varianti di un test (come nel collaudo GPU)."""
     if not BASE:
         BASE["lm"], BASE["vision"] = violetto_piccolo(), siglip_piccolo()
+        BASE["lm_intatto"] = copy.deepcopy(BASE["lm"])  # prima di qualsiasi hook
     return BASE["lm"], BASE["vision"]
+
+
+def decoder_nuovo():
+    """Un decoder per modello, uguale a quello condiviso, per i test che usano più modelli o li costruiscono in più
+    funzioni: nei job ogni modello carica il suo (trainer.modello_reale, from_pretrained), mentre due modelli VL attivi
+    sullo stesso decoder sono rifiutati da forward e generate. Copia della versione intatta presa alla creazione:
+    copy.deepcopy del decoder condiviso copierebbe anche gli hook dei modelli già costruiti, e con essi i modelli."""
+    componenti()
+    return copy.deepcopy(BASE["lm_intatto"])
 
 
 def rami(x):

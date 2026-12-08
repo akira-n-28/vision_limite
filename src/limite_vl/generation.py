@@ -10,17 +10,19 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from .processing import EOS_ID, Example
+from .processing import EOS_ID, Example, check_example_images
 
 
 def left_pad(examples: list[Example], pad_id: int = EOS_ID) -> dict[str, torch.Tensor]:
     """Prompt allineati a destra: input_ids e attention_mask (B, L) e, se ci sono immagini, pixel_values uint8
-    (N, P, 768), pixel_attention_mask (N, P), spatial_shapes (N, 2) nell'ordine degli esempi."""
+    (N, P, 768), pixel_attention_mask (N, P), spatial_shapes (N, 2) nell'ordine degli esempi. Ogni esempio passa prima
+    da processing.check_example_images, come nel PackedCollator."""
     width = max(len(e) for e in examples)
     input_ids = np.full((len(examples), width), pad_id, dtype=np.int64)
     mask = np.zeros((len(examples), width), dtype=np.int64)
     patches, grids = [], []
     for i, e in enumerate(examples):
+        check_example_images(e, f"esempio {i}")
         n = len(e)
         input_ids[i, width - n:] = e.input_ids
         mask[i, width - n:] = 1

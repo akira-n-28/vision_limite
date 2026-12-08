@@ -118,8 +118,9 @@ def test_linear_bf16():
 
 
 def c3_piccolo_bf16():
-    """C3 piccolo con l'encoder BF16, γ e β casuali, fc2 dei rami non nulle (come in test_f1_encoder_bf16)."""
-    lm, vis = TA.componenti()
+    """C3 piccolo con l'encoder BF16, γ e β casuali, fc2 dei rami non nulle (come in test_f1_encoder_bf16), col suo
+    decoder (TA.decoder_nuovo), come ogni modello caricato nei job."""
+    lm, vis = TA.decoder_nuovo(), TA.componenti()[1]
     vis16 = copy.deepcopy(vis).to(torch.bfloat16)
     kw = dict(projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
     m = TA.variante("C", lm, vis16, vision_precision="bf16", **kw)
@@ -137,7 +138,7 @@ def test_precisione_proiettori():
     from limite_vl.generation import left_pad
 
     m32 = c3_piccolo_bf16()
-    m16 = c3_piccolo_bf16()  # un modello per condizione, come nel job (copy.deepcopy duplicherebbe gli hook)
+    m16 = c3_piccolo_bf16()  # un modello per condizione, ciascuno col suo decoder, come nel job
     m16.load_state_dict(m32.adapter_state_dict(), strict=False)
     check("projector_modules: principale e rami 8, 16", sorted(m32.projector_modules()) == sorted(["principale", "8", "16"]))
     _, ex1, ex2 = TA.lotto_diagnostico()
