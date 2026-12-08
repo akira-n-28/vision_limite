@@ -2,6 +2,9 @@
 
 La [configurazione C3](f1-architetture-3-C.json) identifica la ricetta del run 32194. La cartella conserva anche le configurazioni dei confronti precedenti. Gli esiti sono nella [scheda del pilota](../../docs/SCHEDA_PILOTA_1.md). Per le ricette precedenti alla migrazione del 28 ottobre, l’elenco con gli hash si consulta con `git show 081d761:archive/pipeline-precedente/MOVES.tsv`.
 
+Le config registrate usano formati precedenti a `limite-vl-f1/7` e quindi la coda di padding STORICA del collator,
+quella dei loro run; una ricetta nuova dichiara `coda` col formato `limite-vl-f1/7` (scheda §27.4).
+
 Una config entra qui solo quando sono implementati e collaudati il manifest dei dati, il trainer e i contratti che
 usa (`docs/F0_IMPLEMENTATION_PLAN.md`) e l'utente ha approvato dati, architettura e budget del run. Una config di
 prova di un collaudo F0 dichiara nel campo `notes` che non è una ricetta di training.

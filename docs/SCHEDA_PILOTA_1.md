@@ -3784,3 +3784,22 @@ identica, norma entro 4,2·10⁻⁵). Rapporto: `rapporti/f1-coda-diagnosi-32326
 - **Descrittivo, non previsto dal protocollo:** con la NUOVA i gradienti sono identici fra ripetizioni in 30 casi su 32
   (collaudo e diagnosi; negli altri ≤ 1,8·10⁻⁴), con la STORICA variano dello 0,05-1,2%. Anche il kernel efficient con
   la maschera è deterministico: il rumore viene dal backward cuDNN con la maschera esplicita.
+
+### 27.4 Decisione: coda NUOVA, con la STORICA come opzione (Davide, 2026-12-08)
+
+Dopo il §27.3 Davide adotta la coda NUOVA per i training successivi e chiede un'opzione per la STORICA, per i confronti
+coi run storici.
+- **Collator:** `PackedCollator(max_len, coda=...)`, con `CODA_NUOVA` ("nuova", il default) e `CODA_STORICA`
+  ("storica"). Con la STORICA la coda riparte da 0 anche nelle righe con un solo esempio, come nel collator fino al
+  `50b1afa`. Le righe con più esempi impacchettati sono uguali con le due code. Una coda sconosciuta è un errore.
+- **Trainer:** formato `limite-vl-f1/7`, uguale a F1/6 più il campo obbligatorio `coda` ("nuova" o "storica"). Il
+  manifest del run registra la coda effettiva in `coda_collator`.
+- **Formati precedenti:** usano sempre la STORICA (`coda_del_collator`), come gli altri campi assenti che valgono il
+  comportamento originale. È la coda con cui sono stati eseguiti i loro run: dal `50b1afa` a questa modifica il ledger
+  non registra training. Le 28 config registrate, compresa la ricetta di C3, restano quindi nelle condizioni dei
+  loro run.
+- **Nuove ricette:** dichiarano `"coda": "nuova"` col formato `limite-vl-f1/7`; `"storica"` serve solo per un confronto
+  stretto con un run storico, per esempio un secondo seme di C3.
+- **Altri chiamanti:** il default resta la NUOVA, come dal `50b1afa`: `collate` del trainer chiamata senza coda, flusso
+  impacchettato di `stream.py`, valutazioni e collaudi. La generazione delle predizioni nel trainer non passa dal
+  `PackedCollator`.

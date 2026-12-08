@@ -12,7 +12,10 @@ finti nei due ordini delle patch, processore finto con la stessa interfaccia di 
   allineati all'ultimo checkpoint, passo rifatto in passi-scartati.jsonl, tempi del tentativo interrotto distinti dal
   costo dei passi del run;
 - predizioni con soli immagine e domanda, file con ID opaco e testo, punteggio dopo l'inferenza con la chiave;
-- config con tutte e sole le chiavi previste.
+- config con tutte e sole le chiavi previste;
+- coda del collator (scheda §27.4): limite-vl-f1/7 con `coda` obbligatoria fra "nuova" e "storica", formati precedenti
+  (tutte le config registrate) con la storica, collate col default nuovo; il ciclo di training passa al collator la
+  coda della config.
 Importa torch: solo in un job (slurm/pilota1_percorso_cpu.sbatch) o sul portatile."""
 from __future__ import annotations
 
@@ -470,6 +473,68 @@ def test_config():
     check("schedule costante", all(g(i) == 1.0 for i in range(10)))
 
 
+def test_coda(scenes, pngs, tmp: Path):
+    from limite_vl.collator import CODA_NUOVA, CODA_STORICA
+
+    registrate = {}
+    for f in sorted((ROOT / "config/runs").glob("*.json")):
+        c = json.loads(f.read_text(encoding="utf-8"))
+        if c.get("formato") in trainer.SCHEMI:
+            registrate[f.name] = trainer.coda_del_collator(trainer.valida_config(c))
+    check("coda: tutte le config registrate con la storica (nessuna in limite-vl-f1/7)",
+          len(registrate) >= 28 and set(registrate.values()) == {CODA_STORICA}, len(registrate))
+    c6 = json.loads((ROOT / "config/runs/f1-architetture-3-C.json").read_text(encoding="utf-8"))
+
+    def f17(**over):
+        return {**c6, "formato": trainer.FORMATO_F1_7, "coda": CODA_NUOVA, **over}
+
+    check("coda: limite-vl-f1/7 accetta nuova e storica e le usa",
+          [trainer.coda_del_collator(trainer.valida_config(f17(coda=x))) for x in (CODA_NUOVA, CODA_STORICA)]
+          == [CODA_NUOVA, CODA_STORICA])
+    check("coda: limite-vl-f1/7 è un formato F1 con pesi iniziali, blocco, rami, reiniezione e norma_rami",
+          all(trainer.FORMATO_F1_7 in g for g in (trainer.FORMATI_F1, trainer.FORMATI_INIZIALIZZAZIONE,
+                                                  trainer.FORMATI_BLOCCO, trainer.FORMATI_RAMI,
+                                                  trainer.FORMATI_REINIEZIONE, trainer.FORMATI_NORMA_RAMI)))
+    check("coda: rifiutate una coda sconosciuta, la coda assente in F1/7 e la coda in F1/6",
+          all(raises(lambda c=c: trainer.valida_config(c), ValueError) for c in (
+              f17(coda="Nuova"), f17(coda=1), {k: v for k, v in f17().items() if k != "coda"}, {**c6, "coda": CODA_NUOVA})))
+    check("coda: limite-vl-f1/7 controlla ancora norma_rami", raises(lambda: trainer.valida_config(f17(norma_rami="x")),
+                                                                    ValueError))
+    usate, visti = [], []
+    originale, coda_originale = trainer.collate, trainer.coda_del_collator
+
+    def registra(examples, coda=CODA_NUOVA):
+        batch = originale(examples, coda)
+        n = [len(e) for e in examples]
+        usate.append((coda, [batch["position_ids"][i, k:].tolist() for i, k in enumerate(n)], max(n)))
+        visti.append(examples)
+        return batch
+
+    trainer.collate = registra
+    try:
+        cfg, proc = config(), FakeProcessor("rows")
+        trainer.addestra(stub_model("siglip2_vision_model"), proc, scenes, pngs, cfg, run_dir(tmp, "coda-storica"), CPU,
+                         log=lambda s: None, max_passi=2)
+        storiche, usate[:] = list(usate), []
+        trainer.coda_del_collator = lambda c: CODA_NUOVA
+        trainer.addestra(stub_model("siglip2_vision_model"), proc, scenes, pngs, cfg, run_dir(tmp, "coda-nuova"), CPU,
+                         log=lambda s: None, max_passi=2)
+        nuove = list(usate)
+    finally:
+        trainer.collate, trainer.coda_del_collator = originale, coda_originale
+    check("coda: nei passi registrati almeno una riga ha la coda", any(r for _, rs, _ in storiche for r in rs))
+    check("coda: il ciclo di training usa la coda della config (pilota1-addestramento/1: storica, code da 0)",
+          len(storiche) == 2 and all(c == CODA_STORICA and all(r == list(range(len(r))) for r in rs) for c, rs, _ in storiche),
+          [c for c, _, _ in storiche])
+    check("coda: e la passa al collator (nuova: code che proseguono)",
+          len(nuove) == 2 and all(c == CODA_NUOVA and all(r == list(range(L - len(r), L)) for r in rs) for c, rs, L in nuove),
+          [c for c, _, _ in nuove])
+    b = originale(visti[0])
+    n = [len(e) for e in visti[0]]
+    check("coda: collate senza coda usa la nuova (code che proseguono)",
+          all(b["position_ids"][i].tolist() == list(range(max(n))) for i in range(len(n))))
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
@@ -482,5 +547,6 @@ if __name__ == "__main__":
         test_fingerprint()
         test_flagged(tmp)
         test_config()
+        test_coda(scenes, pngs, tmp)
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

@@ -14,7 +14,10 @@ float32, modalità train) e un SigLIP2 piccolo vero di 27 blocchi, nella configu
   loro coda ripartono; con un esempio per riga create_causal_mask e create_sliding_window_causal_mask non costruiscono
   maschere (con la coda storica sì), le perdite dei token supervisionati restano entro 1e-5, e la maschera a blocchi
   isola due esempi impacchettati (perdite uguali a quelle da soli entro 1e-5; con le posizioni continue
-  cambiano oltre 1e-4).
+  cambiano oltre 1e-4);
+- PackedCollator con coda="storica" (scheda §27.4): coda che riparte da 0 anche con un solo esempio, posizioni uguali
+  alla coda del collator fino al 0512c18 e maschere dense come quella; righe impacchettate uguali alla nuova; una coda
+  sconosciuta rifiutata.
 Importa torch e transformers: sul portatile o in un job CPU."""
 from __future__ import annotations
 
@@ -30,7 +33,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from limite_vl import limite_code, modeling  # noqa: E402
-from limite_vl.collator import PackedCollator  # noqa: E402
+from limite_vl.collator import CODA_NUOVA, CODA_STORICA, CODE, PackedCollator  # noqa: E402
 from limite_vl.processing import (EOS_ID, IGNORE, IMAGE_PAD_ID, VISION_END_ID, VISION_START_ID, Example,  # noqa: E402
                                   exact_patches, image_to_patches, image_tokens)
 
@@ -287,6 +290,19 @@ def test_posizioni():
           and pos[0, n_a + n_b:].tolist() == list(range(L - n_a - n_b)))
     check("posizioni: un solo esempio, la coda prosegue senza reset", pos[1].tolist() == list(range(L)))
     check("posizioni: riga vuota continua da 0", pos[2].tolist() == list(range(L)))
+    check("coda: default nuova, valori ammessi nuova e storica",
+          PackedCollator(L).coda == CODA_NUOVA and CODE == ("nuova", "storica"))
+    st = PackedCollator(L, coda=CODA_STORICA)([[a, b], [c], []])["position_ids"]
+    check("coda storica: con un solo esempio la coda riparte da 0",
+          st[1].tolist() == list(range(n_c)) + list(range(L - n_c)), st[1, n_c - 2:n_c + 3].tolist())
+    check("coda storica: righe impacchettate e riga vuota uguali alla nuova",
+          torch.equal(st[0], pos[0]) and torch.equal(st[2], pos[2]))
+    try:
+        PackedCollator(L, coda="Nuova")
+        ok, msg = False, "nessun errore"
+    except ValueError as e:
+        ok, msg = "nuova" in str(e) and "storica" in str(e), str(e)
+    check("coda sconosciuta: ValueError con le code ammesse", ok, msg)
 
 
 def perdite(m, batch):
@@ -312,6 +328,9 @@ def test_maschere_e_perdite():
     storico["position_ids"] = nuovo["position_ids"].clone()
     for r, e in enumerate(esempi):  # coda come documento a sé (collator fino a 0512c18)
         storico["position_ids"][r, len(e):] = torch.arange(L - len(e))
+    opzione = PackedCollator(L, coda=CODA_STORICA)([[e] for e in esempi])
+    check("coda storica: stessi tensori della coda del collator fino a 0512c18",
+          set(opzione) == set(storico) and all(torch.equal(opzione[k], storico[k]) for k in storico))
 
     def maschere(pos):
         emb = torch.zeros(*pos.shape, cfg.hidden_size)

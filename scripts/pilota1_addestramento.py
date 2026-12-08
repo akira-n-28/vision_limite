@@ -82,6 +82,11 @@ block_norm.bias, in AdamW senza weight decay come le altre norm apprese) oppure 
 2×2, come i rami dei formati precedenti). I formati precedenti sono sempre "pre-shuffle". I checkpoint registrano
 l'ordine in vl_config.json e load_adapter rifiuta un ordine diverso; i pesi iniziali devono avere lo stesso ordine della
 config (verifica_inizializzazione), senza esenzioni.
+**Formato F1/7** (`limite-vl-f1/7`, coda del collator, scheda §27.4): come F1/6, più `coda`, le posizioni della coda di
+padding (PackedCollator): "nuova" (il default dal 2026-12-08: con un esempio per riga proseguono, nessuna maschera
+densa) oppure "storica" (ripartono da 0, come in tutti i run registrati; per i confronti stretti con quelli). I formati
+precedenti usano sempre la coda storica, l'unica del collator fino al 50b1afa (coda_del_collator). Il manifest registra
+la coda effettiva in `coda_collator`.
 In ogni formato i gruppi effettivi dell'ottimizzatore si controllano dopo la costruzione: ogni tensore addestrabile
 compare in esattamente un gruppo, nessun altro tensore vi compare e γ e β stanno in AdamW con weight decay zero
 (gruppi_effettivi).
@@ -111,7 +116,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from limite_vl import f1_dati  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl import provenance  # noqa: E402
-from limite_vl.collator import PackedCollator  # noqa: E402
+from limite_vl.collator import CODA_NUOVA, CODA_STORICA, CODE, PackedCollator  # noqa: E402
 from limite_vl.processing import IGNORE, IMAGE_PAD_ID  # noqa: E402
 
 FORMATO_CONFIG = "pilota1-addestramento/1"
@@ -121,6 +126,7 @@ FORMATO_F1_3 = "limite-vl-f1/3"
 FORMATO_F1_4 = "limite-vl-f1/4"
 FORMATO_F1_5 = "limite-vl-f1/5"
 FORMATO_F1_6 = "limite-vl-f1/6"
+FORMATO_F1_7 = "limite-vl-f1/7"
 CONFIG = {  # chiave -> tipo; tutte obbligatorie, nessuna in più
     "formato": str, "encoder": str, "seme": int, "epoche": int, "esempi_per_passo": int, "lr": float,
     "warmup_passi": int, "schedule": str, "betas": list, "eps": float, "weight_decay": float, "grad_clip": float,
@@ -139,14 +145,19 @@ CONFIG_F1_4 = {**CONFIG_F1_3, "rami_ausiliari": list}
 CONFIG_F1_5 = {**CONFIG_F1_4, "reiniezione": str}
 # limite-vl-f1/6: come F1/5, più l'ordine della norm nei rami ausiliari (scheda §23).
 CONFIG_F1_6 = {**CONFIG_F1_5, "norma_rami": str}
+# limite-vl-f1/7: come F1/6, più la coda del collator (scheda §27.4).
+CONFIG_F1_7 = {**CONFIG_F1_6, "coda": str}
 SCHEMI = {FORMATO_CONFIG: CONFIG, FORMATO_F1: CONFIG_F1, FORMATO_F1_2: CONFIG_F1_2, FORMATO_F1_3: CONFIG_F1_3,
-          FORMATO_F1_4: CONFIG_F1_4, FORMATO_F1_5: CONFIG_F1_5, FORMATO_F1_6: CONFIG_F1_6}
-FORMATI_F1 = (FORMATO_F1, FORMATO_F1_2, FORMATO_F1_3, FORMATO_F1_4, FORMATO_F1_5, FORMATO_F1_6)
+          FORMATO_F1_4: CONFIG_F1_4, FORMATO_F1_5: CONFIG_F1_5, FORMATO_F1_6: CONFIG_F1_6, FORMATO_F1_7: CONFIG_F1_7}
+FORMATI_F1 = (FORMATO_F1, FORMATO_F1_2, FORMATO_F1_3, FORMATO_F1_4, FORMATO_F1_5, FORMATO_F1_6, FORMATO_F1_7)
 FORMATI_INIZIALIZZAZIONE = (FORMATO_F1_2, FORMATO_F1_3, FORMATO_F1_4, FORMATO_F1_5,
-                            FORMATO_F1_6)  # ottimizzatore, pesi iniziali, ordine
-FORMATI_BLOCCO = (FORMATO_F1_3, FORMATO_F1_4, FORMATO_F1_5, FORMATO_F1_6)  # vision_feature_block nella config
-FORMATI_RAMI = (FORMATO_F1_4, FORMATO_F1_5, FORMATO_F1_6)  # rami_ausiliari nella config
-FORMATI_REINIEZIONE = (FORMATO_F1_5, FORMATO_F1_6)  # reiniezione nella config
+                            FORMATO_F1_6, FORMATO_F1_7)  # ottimizzatore, pesi iniziali, ordine
+FORMATI_BLOCCO = (FORMATO_F1_3, FORMATO_F1_4, FORMATO_F1_5, FORMATO_F1_6,
+                  FORMATO_F1_7)  # vision_feature_block nella config
+FORMATI_RAMI = (FORMATO_F1_4, FORMATO_F1_5, FORMATO_F1_6, FORMATO_F1_7)  # rami_ausiliari nella config
+FORMATI_REINIEZIONE = (FORMATO_F1_5, FORMATO_F1_6, FORMATO_F1_7)  # reiniezione nella config
+FORMATI_NORMA_RAMI = (FORMATO_F1_6, FORMATO_F1_7)  # norma_rami nella config
+FORMATI_CODA = (FORMATO_F1_7,)  # coda nella config; negli altri formati la storica (coda_del_collator)
 # Blocchi dell'encoder per vision_feature_block (num_hidden_layers dello snapshot, ricontrollato sul modello costruito).
 BLOCCHI_ENCODER = {"siglip2": 27}
 BLOCCHI_DECODER = 48  # Violetto (num_hidden_layers), per gli inserimenti dei rami; ricontrollato sul modello costruito
@@ -214,10 +225,12 @@ def valida_config(cfg: dict) -> dict:
         reiniettati = checks["rami_ausiliari"] and any(
             r.get("inserimento") != AUX_INPUT for r in cfg["rami_ausiliari"] if isinstance(r, dict))
         checks["reiniezione"] = cfg["reiniezione"] in AUX_REINJECTION and (cfg["reiniezione"] == "diretta" or reiniettati)
-    if cfg["formato"] == FORMATO_F1_6:
+    if cfg["formato"] in FORMATI_NORMA_RAMI:
         from limite_vl.modeling import AUX_NORM_ORDERS
 
         checks["norma_rami"] = cfg["norma_rami"] in AUX_NORM_ORDERS
+    if cfg["formato"] in FORMATI_CODA:
+        checks["coda"] = cfg["coda"] in CODE
     bad = [k for k, ok in checks.items() if not ok]
     if bad:
         raise ValueError(f"config: valori non ammessi per {bad}")
@@ -473,9 +486,16 @@ def descrivi_gruppi(opt, trainable: list[tuple[str, torch.nn.Parameter]], groups
              "dtype": str(p.dtype), "iperparametri": by_id[id(p)]} for n, p in trainable]
 
 
-def collate(examples: list) -> dict:
-    """Un esempio per riga, come il passo del job 31878."""
-    return PackedCollator(max(len(e) for e in examples))([[e] for e in examples])
+def coda_del_collator(cfg: dict) -> str:
+    """Coda del collator per la config: quella dichiarata nei formati con `coda` (limite-vl-f1/7); negli altri la
+    storica, l'unica del collator fino al 50b1afa e quindi quella dei run registrati con quei formati (scheda §27.4)."""
+    return cfg["coda"] if cfg["formato"] in FORMATI_CODA else CODA_STORICA
+
+
+def collate(examples: list, coda: str = CODA_NUOVA) -> dict:
+    """Un esempio per riga, come il passo del job 31878; `coda` del PackedCollator (il default, la nuova, vale per i
+    chiamanti senza config; il training usa coda_del_collator)."""
+    return PackedCollator(max(len(e) for e in examples), coda=coda)([[e] for e in examples])
 
 
 def tensori_di_stato(module: torch.nn.Module, completa: bool = False) -> list[tuple[str, torch.Tensor]]:
@@ -656,13 +676,14 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
         evaluate(start)  # ripresa da un checkpoint di valutazione: completa le predizioni mancanti
     t_run = time.time()
     step_seconds = 0.0
+    coda = coda_del_collator(cfg)
     with open(consumed_path, "a", encoding="utf-8") as cons, open(run / "passi.jsonl", "a", encoding="utf-8") as steps_log:
         for step in range(start, end):
             t0 = time.time()
             names = batches[step]
             examples = [dati.esempio(processor, pngs[n], by_name[n]["domanda"], by_name[n]["risposta"], cfg["contratto"])
                         for n in names]
-            batch = {k: v.to(device) for k, v in collate(examples).items() if torch.is_tensor(v)}
+            batch = {k: v.to(device) for k, v in collate(examples, coda).items() if torch.is_tensor(v)}
             data_seconds = time.time() - t0  # esempi, patch e collate sul processo principale
             if torch.device(device).type == "cuda":
                 torch.cuda.reset_peak_memory_stats(device)
@@ -1095,6 +1116,7 @@ def main() -> int:
         else:
             provenance.write_new_json(args.out / "config.json", cfg)
         report = identita(args, cfg)
+        report["coda_collator"] = coda_del_collator(cfg)
         f1 = cfg["formato"] in FORMATI_F1
         if f1 != bool(args.dati):
             sys.exit("--dati serve con il formato F1 e solo con quello")
