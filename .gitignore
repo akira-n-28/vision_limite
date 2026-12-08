@@ -16,3 +16,8 @@ __pycache__/
 *.part
 # Materiale del trasferimento del backup (staging, stato, credenziali del client): mai in git né nel backup
 /trasferimento/
+# Esportazioni delle due revisioni storiche. Moduli, giudizi e impronte restano tracciati.
+/revisioni/mavis-c9-campione-1/immagini/
+/revisioni/mavis-c9-campione-1/dati/
+/revisioni/synth-v4-campione-2/immagini/
+/revisioni/synth-v4-campione-2/dati/

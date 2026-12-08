@@ -1,7 +1,6 @@
 # Config dei run
 
-Vuota di proposito dal 2026-10-28. Le config della strategia precedente sono in
-`archive/pipeline-precedente/config/runs/` (elenco e hash in `archive/pipeline-precedente/MOVES.tsv`).
+La [configurazione C3](f1-architetture-3-C.json) identifica la ricetta del run 32194. La cartella conserva anche le configurazioni dei confronti precedenti. Gli esiti sono nella [scheda del pilota](../../docs/SCHEDA_PILOTA_1.md). Per le ricette precedenti alla migrazione del 28 ottobre, l’elenco con gli hash si consulta con `git show 081d761:archive/pipeline-precedente/MOVES.tsv`.
 
 Una config entra qui solo quando sono implementati e collaudati il manifest dei dati, il trainer e i contratti che
 usa (`docs/F0_IMPLEMENTATION_PLAN.md`) e l'utente ha approvato dati, architettura e budget del run. Una config di

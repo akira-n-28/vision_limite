@@ -381,8 +381,7 @@ trasferimenti solo su richiesta esplicita dell'utente.
 
 ## Backup e ripristino (incarico del 2026-11-12)
 
-Procedura, contenuto, verifiche e ripartenza su un altro server: [`docs/BACKUP_RIPRISTINO.md`](docs/BACKUP_RIPRISTINO.md);
-elenchi generati in `docs/backup/`.
+Nel ramo tesi, la procedura originale si consulta con `git show 081d761:docs/BACKUP_RIPRISTINO.md`. Anche gli elenchi di `docs/backup/` e gli strumenti di ripristino si trovano a quella revisione.
 - **Destinazione.** Generazione `g1-20261112`, backup **selezionato** nel Drive istituzionale, cartella privata
   `LimiteVL-backup/`. È il nucleo: 43 volumi, 138 GiB, più il codice salvato per ultimo (decisione dell'utente del
   2026-11-13). Il resto è documentato per il recupero in `docs/backup/`.

@@ -1,7 +1,7 @@
 # Rapporto della migrazione alla pipeline v1.4
 
 Eseguita il 2026-10-28 da Claude Code sul frontend `lagrangectl` (utente `prignano`, cartella
-`/home/prignano/vision_limite`), secondo [`ISTRUZIONI_MIGRAZIONE_LAGRANGE.md`](../ISTRUZIONI_MIGRAZIONE_LAGRANGE.md).
+`/home/prignano/vision_limite`), secondo le istruzioni conservate in Git (`git show 081d761:ISTRUZIONI_MIGRAZIONE_LAGRANGE.md`).
 
 ## 1. Base Git e stato iniziale
 

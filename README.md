@@ -1,64 +1,27 @@
-# vision_limite — Limite-VL su Lagrange
+# Limite-VL · C3
 
-Aggiungere la visione a Limite 1B - Violetto (`paradigma-inc/limite-1b-violetto` @ b1f3d572): leggere immagini,
-documenti e formule, collegare più immagini e risolvere problemi di matematica e scienze. Il lavoro gira sul cluster
-Lagrange (frontend `lagrangectl`, nodo `lagrange0` con H100 NVL) con Claude Code sul frontend.
+Limite-VL studia quanto un’interfaccia visiva addestrabile permetta a Violetto 1B di leggere e confrontare figure matematiche, grafici, formule e pagine. In C3 l’encoder SigLIP2 SO400M NaFlex e Violetto restano congelati. Il proiettore principale legge il blocco visivo 24. Due proiettori ausiliari leggono i blocchi 8 e 16 e reiniettano le feature dopo i primi due blocchi del decoder.
 
-## Documenti di riferimento
+## Dove iniziare
 
-| Documento | Ruolo |
+| Per lavorare su | Riferimenti |
 | --- | --- |
-| [`PIPELINE_ADDESTRAMENTO_LIMITE_VL.md`](PIPELINE_ADDESTRAMENTO_LIMITE_VL.md) | **Riferimento corrente** (v1.5, 2026-10-30; perimetro della prima versione): fasi F0-F4, protocollo dei dati, decisioni aperte. Progetto, non ricetta eseguibile |
-| [`CLAUDE.md`](CLAUDE.md) | Regole operative per Claude Code sul cluster |
-| [`LAGRANGE.md`](LAGRANGE.md) | Guida del cluster (frontend, storage, SLURM, download) |
-| [`docs/F0_IMPLEMENTATION_PLAN.md`](docs/F0_IMPLEMENTATION_PLAN.md) | Stato reale del codice rispetto alla pipeline e interventi F0 in ordine |
-| [`docs/PANNELLO_VALUTAZIONE.md`](docs/PANNELLO_VALUTAZIONE.md), [`docs/F0_CAMPIONE_CANDIDATO.md`](docs/F0_CAMPIONE_CANDIDATO.md) | Pannello di valutazione e decontaminazione (D6, ruoli in `pannello-v3`); campione candidato di F0, lacune e prossimo lotto |
-| [`docs/REPOSITORY_STATUS.md`](docs/REPOSITORY_STATUS.md), [`docs/REVIEW_ACTIONS.md`](docs/REVIEW_ACTIONS.md) | Stato e tracciabilità dei rilievi delle revisioni indipendenti (`docs/reviews/`, immutati) |
-| [`docs/MIGRATION_REPORT.md`](docs/MIGRATION_REPORT.md) | Migrazione del 2026-10-28: base git, spostamenti, controlli e limiti |
-| [`docs/ARTIFACT_INVENTORY.tsv`](docs/ARTIFACT_INVENTORY.tsv), [`docs/REPOSITORY_INDEX.tsv`](docs/REPOSITORY_INDEX.tsv) | Artefatti fuori da git e stato di ogni file versionato |
-| [`archive/pipeline-precedente/`](archive/pipeline-precedente/README.md) | Ricette, launcher e istruzioni della strategia precedente: storia, non comandi |
+| Modello e ingresso visivo | [Modello](src/limite_vl/modeling.py), [preparazione delle immagini](src/limite_vl/processing.py), [collator](src/limite_vl/collator.py) |
+| Training C3 | [Trainer](scripts/pilota1_addestramento.py), [ricetta del run 32194](config/runs/f1-architetture-3-C.json), [launcher della serie 3](slurm/f1_architetture_3_run.sbatch), variante `C` |
+| Dati e valutazione | [Preparazione del mix](scripts/f1_mm.py), [supplemento esterno](scripts/supplemento_indipendente.py), [punteggio della serie 3](slurm/f1_architetture_3_punteggio_cpu.sbatch), [specifiche dei dati](docs/specs/README.md) |
+| Risultati e decisioni | [Scheda del pilota](docs/SCHEDA_PILOTA_1.md), §§23–27 per C3, e [registro dei job](runs/ledger.tsv) per risalire al run e agli artefatti |
+| Ambiente e controlli | [Ambiente Python](env/README.md), [percorsi su Lagrange](config/paths.env), [test](tests), [launcher dei test mirati](slurm/tests_cpu.sbatch) |
 
-## Dove si lavora
+Il launcher del 32194 documenta ambiente, dati e adapter iniziale necessari per il training. Gli snapshot, gli shard e i checkpoint utilizzati dai job si trovano su Lagrange. Per replicare una misura storica, la scheda e il registro indicano la revisione del codice effettivamente eseguita.
 
-- **Portatile dell'utente:** pipeline e revisioni, consegnate tramite GitHub; eventuale `uv lock`.
-- **Frontend `lagrangectl`:** editing, git, invio e controllo dei job, download con `scripts/fetch.sh`. Niente calcolo,
-  test, import di torch o parsing di dati grandi (3.8 GiB di RAM condivisi).
-- **Job SLURM:** tutto il calcolo, offline, con le risorse della QoS `castelnuovo_qos` (1 GPU, 12 CPU, 150 GB in totale).
+L’8 dicembre 2026 la configurazione di riferimento per le valutazioni scientifiche usa SigLIP2 in BF16, proiettori in FP32 e batch 1. Davide ha scelto la precisione mista per i prossimi training. Nel collaudo H100 32325 la nuova coda di padding ha ridotto tempo e memoria per passo, ma la differenza di loss supera la soglia prevista. La scelta del padding per il prossimo training è aperta. [Scheda, §27.1](docs/SCHEDA_PILOTA_1.md)
 
-## Stato (2026-10-28)
+## Materiale storico
 
-- **Fase:** F0 preparatorio. Nessun training, pilota GPU, audit con agenti o download è approvato.
-- **Codice presente:** modello VL baseline (SigLIP2 so400m NaFlex, pixel shuffle 2x2 + MLP verso i 1280 canali di
-  Limite, hook sugli embedding), processor con liste di immagini, packing, flusso dati riprendibile con esclusioni e
-  rietichettature, controlli deterministici di MAVIS, UniMER, PixMo e sintetici, decontaminazione, valutatore testuale
-  ufficiale, NorMuon. I trainer (`scripts/train_f1.py`, `scripts/train_f2.py`) sono della strategia precedente: encoder
-  sempre congelato, adapter salvato senza ViT, conteggi di parametri fissi.
-- **Manca rispetto alla pipeline:** contratto di risposta versionato, manifest per compito/variante con split
-  globali, caricatori con più immagini, encoder Qwen, gruppi e checkpoint per il ViT addestrabile, pannelli di
-  valutazione visivi. Dettagli e ordine in `docs/F0_IMPLEMENTATION_PLAN.md`.
-- **Dati:** tutti i download verificati per hash (`outputs/verify/`), circa 540 GiB in tutto (cache HF 274 GiB, `data/` 172 GiB, `outputs/` 68 GiB, ambienti e cache 24 GiB).
-  Nessuna sorgente è ammessa alla nuova pipeline: `downloads/catalog_status.tsv`.
+Il ramo `tesi/c3-essenziale` parte dal commit completo `081d7617dc1dfa1753b8230dd68c1411078934ba`. Conserva gli esiti umani originali dei [sintetici](revisioni/synth-v4-campione-2/risultati) e di [MAVIS](revisioni/mavis-c9-campione-1/risultati), i moduli e i rispettivi `SHA256SUMS`. Le immagini e i file JavaScript generati per alimentare le due interfacce sono nel commit di partenza. Per riaprire entrambe le revisioni offline, esportare le cartelle complete, estrarre lo ZIP e aprire il rispettivo `index.html`.
 
-## Contenuto
+```sh
+git archive --format=zip --output=../revisioni-081d761.zip 081d761 -- revisioni
+```
 
-| Percorso | A cosa serve |
-| --- | --- |
-| `scripts/setup_env.sh`, `scripts/guarded_run.sh` | Ambiente in `venvs/` per fasi senza lavoro pesante sul frontend; `uv lock` con le soglie della guida |
-| `scripts/fetch.sh`, `scripts/fetch_manifest.sh`, `scripts/hf_manifest.py`, `scripts/link_hf_snapshot.py` | Download controllati (1 GiB per partire, stop sotto 768 MiB o sopra 128 MiB di RSS, 10 MiB/s) e cache HF offline |
-| `scripts/verify_manifest.py`, `slurm/verify_hashes.sbatch` | Verifica SHA-256 e hash git in un job CPU |
-| `scripts/f0_checks.py`, `scripts/f0_vl_checks.py` | Verifiche F0 di Violetto e del modello VL baseline |
-| `scripts/*_check.py`, `scripts/decontam*.py`, `scripts/split_duplicates.py` | Controlli dei dati senza LLM e decontaminazione |
-| `scripts/shard_*.py` | Conversione delle sorgenti in shard tar da circa 1 GB |
-| `src/limite_vl/` | Modello, processor, dati, flusso, controlli, ottimizzatori |
-| `slurm/*.sbatch` | Launcher correnti; `slurm/prologue.sh` per la provenienza |
-| `downloads/` | Catalogo delle sorgenti con revisioni fissate e stato |
-| `env/`, `env-evals/` | pyproject e lock dell'ambiente (torch 2.11.0+cu129, transformers 5.6.2, vLLM 0.26.0) e del client del valutatore |
-| `runs/ledger.tsv` | Registro dei job |
-
-## Ricostruire la cartella da zero
-
-La cartella del cluster esiste già. Per ricrearla: clonare il repository in `/home/prignano/vision_limite`, creare
-`data/logs hf wheels tools venvs cache outputs/logs secrets third_party` (con `secrets/` a 700 e il token in
-`secrets/hf_token` a 600), clonare `paradigma-inc/limite-violetto` @ 7ddad34f e `verifiers` @ d30a3f48 in
-`third_party/`, poi seguire `CLAUDE.md` (Ambiente, Download). I passi originali del kit sono in
-`archive/pipeline-precedente/README.pre-migrazione.md`.
+La stessa revisione conserva i comandi storici F1c, F2 e replay, i launcher del vecchio account e gli strumenti di backup e migrazione. Per consultare un singolo file si può usare, ad esempio, `git show 081d761:docs/BACKUP_RIPRISTINO.md`. Il [protocollo scientifico](PIPELINE_ADDESTRAMENTO_LIMITE_VL.md) e la [scheda del pilota](docs/SCHEDA_PILOTA_1.md) documentano l’evoluzione delle scelte.
