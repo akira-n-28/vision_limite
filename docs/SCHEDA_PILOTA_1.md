@@ -3693,3 +3693,28 @@ H100 kernel, tempo, memoria e differenze numeriche. Code, misure, tolleranze e l
   di coda, adapter e TF32, del §26 e del trainer senza i collaudi simulati storici; poi `scripts/f1_coda.py verifica`,
   che scrive `lotti.json`), poi collaudo GPU (`slurm/f1_coda_collaudo.sbatch`, `afterok`, `--kill-on-invalid-dep=yes`).
   Uscite in `outputs/f1-coda/`; durante la catena il clone sul cluster non si aggiorna.
+
+### 27.1 Esito (job 32324-32325)
+
+Verifica 32324 conforme: 10/10 controlli e 230 controlli dei test, 7 min 58 s. Collaudo 32325 conforme: 18/18 controlli,
+5 min 9 s, H100 NVL `23fa2f27…` (quella dei run 32162-32224 e del collaudo 32264). Commit `4a5ab8a`, albero sporco solo
+per le righe del ledger (diff riprodotti sul Mac). RIF con la coda STORICA riproduce il passo 3.500 del run 32194 (loss
+identica, norma entro 6,9·10⁻⁵). Rapporto: `rapporti/f1-coda-32324-32325/` sul Mac.
+
+- **Maschere e kernel:** STORICA con 2 maschere bool `[16, 1, 414, 414]` in 48 chiamate su 48 e K e V ripetuti su 10
+  teste; NUOVA senza maschera, `is_causal` ed `enable_gqa` con 2 teste. In tutte e quattro le combinazioni il decoder
+  usa `_scaled_dot_product_cudnn_attention` in forward e backward.
+- **Tempi e memoria** (mediane di 5 giri, batch 16): RIF 920,1 → 903,9 ms per passo (−1,76%, variabilità 8,9 ms),
+  MISTA 351,9 → 336,6 ms (−4,36%, variabilità 6,3 ms), picco −1,67 GiB in entrambe. Ogni giro della NUOVA è più breve
+  di ogni giro della STORICA.
+- **Numeri dallo stesso stato:** loss diversa fra le code dello 0,017-0,85% (RIF) e dello 0,29-3,65% (MISTA), identica
+  fra ripetizioni della stessa coda. Gradienti dei proiettori diversi del 2,9-8,1% e del 3,5-17,4% (rumore ≤ 1,1%);
+  aggiornamenti del 4,9-8,5% (rumore 2,1-5,0%). Sono differenze più piccole di quelle fra RIF e MISTA del §26.4.
+- **Controlli (MISTA):** con la stessa GQA le differenze restano quelle normali, quindi su H100 la GQA non conta. Con la
+  stessa GQA ed `EFFICIENT_ATTENTION` imposto la loss coincide bit per bit in tutti gli 8 minibatch e i gradienti
+  differiscono al livello del rumore. La differenza viene dalla strada del kernel cuDNN con e senza maschera. La loss
+  del kernel efficient non è più vicina a nessuna delle due strade cuDNN (4 minibatch su 8 ciascuna).
+- **Lettura registrata:** loss non equivalente (3,65·10⁻² > 10⁻³), quindi **coda STORICA in attesa di una diagnosi**.
+  Dal `50b1afa` il collator usa già la NUOVA. Proposte del rapporto: seguire la lettura (STORICA, anche come opzione di
+  default), una diagnosi breve contro l'attenzione in float32, oppure la NUOVA per i training da zero con la precisione
+  mista. Decide Davide.

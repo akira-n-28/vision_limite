@@ -187,6 +187,15 @@ documenti e formule, collegare più immagini e risolvere problemi di matematica 
       - batch con MISTA: B16 44,60, B32 fisico 47,09 (78,77 GiB), B32 in due microbatch ordinati 50,67 esempi/s
         (+13,6%, 41,97 GiB), equivalente al fisico entro il rumore. Lettura registrata: batch effettivo 32 (B32A).
         Decide Davide.
+  - **Coda di padding del collator su H100** (via libera di Davide del 2026-12-07, scheda §27): coda STORICA (posizioni
+    da 0, maschere dense nel decoder) contro NUOVA (posizioni che proseguono, dal `50b1afa`) dallo stato del passo
+    3.500 di C3, in RIF e MISTA. Protocollo in `src/limite_vl/f1_coda.py`, strumenti in `scripts/f1_coda.py`, catena
+    `slurm/f1_coda_*.sbatch`, uscite in `outputs/f1-coda/`.
+    - **Esito** (job 32324-32325, conformi, commit `4a5ab8a`, H100 NVL `23fa2f27…`; scheda §27.1;
+      `rapporti/f1-coda-32324-32325/` sul Mac): NUOVA −1,76% di tempo per passo in RIF, −4,36% in MISTA, −1,67 GiB.
+      Loss diversa fino a 3,65·10⁻² relativo, oltre la tolleranza di 10⁻³: per la lettura registrata coda STORICA in
+      attesa di una diagnosi. La differenza viene dal kernel cuDNN con e senza maschera (con `EFFICIENT_ATTENTION`
+      imposto le code coincidono bit per bit nella loss). Dal `50b1afa` il collator usa la NUOVA. Decide Davide.
 - **Decisione di Davide del 2026-11-30.** Il primo esperimento confronta tre encoder preaddestrati con lo stesso Limite
   1B Violetto: SigLIP2 SO400M NaFlex (`google/siglip2-so400m-patch16-naflex`), Kanana-2 Medium e Kanana-2 Tiny
   (`kakaocorp/kanana-2-vision-encoder-medium`, `-tiny`). Nel primo confronto encoder e decoder sono congelati e ogni run
