@@ -89,7 +89,10 @@ def costruisci(scenes: list[dict], seme: int, epoche: int, esempi_per_passo: int
 
 
 def leggi_tsv(path: Path) -> list[tuple[int, str]]:
-    """Coppie (passo, scena) di un file nel formato di consumati.tsv e piano.tsv."""
+    """Coppie (passo, scena) di un file nel formato di consumati.tsv e piano.tsv, con la numerazione dei passi di un
+    run: il primo passo è 0 e ogni riga successiva appartiene allo stesso passo o al successivo. I lotti possono avere
+    lunghezze diverse, l'ultimo compreso. Un passo iniziale diverso da 0, un salto o un ritorno a un passo precedente
+    rendono il file malformato: ValueError con la prima riga incoerente e il passo osservato."""
     text = Path(path).read_text(encoding="utf-8")
     if not text.startswith(INTESTAZIONE):
         raise ValueError(f"{path}: intestazione diversa da {INTESTAZIONE!r}")
@@ -98,7 +101,15 @@ def leggi_tsv(path: Path) -> list[tuple[int, str]]:
         parts = line.split("\t")
         if len(parts) != 2 or not parts[0].isdigit() or not parts[1]:
             raise ValueError(f"{path}: riga {n} non è «passo<TAB>scena»: {line!r}")
-        rows.append((int(parts[0]), parts[1]))
+        step = int(parts[0])
+        prev = rows[-1][0] if rows else None
+        if prev is None and step != 0:
+            raise ValueError(f"{path}: riga {n}: primo passo {step}, atteso 0 (numerazione dei passi malformata)")
+        if prev is not None and step not in (prev, prev + 1):
+            what = "salto" if step > prev else "ritorno"
+            raise ValueError(f"{path}: riga {n}: passo {step} dopo il passo {prev}, attesi {prev} o {prev + 1} ({what}; "
+                             "numerazione dei passi malformata)")
+        rows.append((step, parts[1]))
     return rows
 
 
@@ -122,7 +133,8 @@ def rispetta_criterio(confronto: dict, criterio: str) -> bool:
 def confronta_consumati(piano: Piano, path: Path, criterio: str | None = None) -> dict:
     """Il piano contro consumati.tsv di un run: coppie (passo, scena) uguali una per una, sequenza delle scene uguale
     (non dipende dai passi), conteggi del riferimento e prima coppia diversa. Con `criterio` (CRITERI) anche il criterio
-    richiesto, la sua definizione e se è rispettato."""
+    richiesto, la sua definizione e se è rispettato. Il riferimento si legge con leggi_tsv: con una numerazione dei passi
+    malformata non si confronta (ValueError), così passi traslati con gli stessi confini non sembrano confini diversi."""
     if criterio is not None and criterio not in CRITERI:
         raise ValueError(f"criterio {criterio!r}, ammessi {sorted(CRITERI)}")
     raw = Path(path).read_bytes()

@@ -1221,10 +1221,12 @@ def verifica_ricetta(path: Path, job: str, out: Path, riferimento: Path | None =
     dispositivo, nessun modello, nessuna scrittura nella destinazione). Il rapporto tiene distinti:
     - `preparazione`: valida, oppure non valida con l'errore (un controllo fallito o CUDA inizializzata);
     - `confronto_consumati`: con un riferimento, il confronto col piano e il criterio richiesto (piano.CRITERI) con
-      `rispettato`; null senza riferimento. `coppie` serve a riprodurre un run, `sequenza` a un piano con gli stessi ID
-      e confini dei lotti diversi;
+      `esito` (rispettato, non rispettato, fallito con `errore` se il riferimento non si legge o è malformato, non
+      eseguito se la preparazione non è valida) e `rispettato`; null senza riferimento. `coppie` serve a riprodurre un
+      run, `sequenza` a un piano con gli stessi ID e confini dei lotti diversi;
     - `esito`: conforme solo con la preparazione valida e, se richiesto, il criterio rispettato.
-    Uscita 0 conforme, 1 preparazione non valida, 3 preparazione valida e criterio non rispettato."""
+    Uscita 0 conforme, 1 preparazione non valida, 3 preparazione valida e confronto non superato (criterio non
+    rispettato o riferimento malformato); la causa compare nel rapporto e nella riga CONFRONTO dell'output."""
     t0 = time.time()
     if (riferimento is None) != (criterio is None):
         raise ValueError("--riferimento-consumati e --criterio vanno dati insieme")
@@ -1250,20 +1252,23 @@ def verifica_ricetta(path: Path, job: str, out: Path, riferimento: Path | None =
         rep["confronto_consumati"] = None
     elif not valida:
         rep["confronto_consumati"] = {"file": str(riferimento), "criterio": criterio,
-                                      "definizione": piani.CRITERI[criterio], "rispettato": None,
-                                      "motivo": "confronto non eseguito: preparazione non valida"}
+                                      "definizione": piani.CRITERI[criterio], "esito": "non eseguito",
+                                      "rispettato": None, "motivo": "confronto non eseguito: preparazione non valida"}
     else:
         try:
-            rep["confronto_consumati"] = piani.confronta_consumati(prep["piano"], riferimento, criterio)
-        except Exception as exc:
+            conf = piani.confronta_consumati(prep["piano"], riferimento, criterio)
+            rep["confronto_consumati"] = {**conf, "esito": "rispettato" if conf["rispettato"] else "non rispettato"}
+        except Exception as exc:  # riferimento illeggibile o malformato: il confronto fallisce con la causa
             rep["confronto_consumati"] = {"file": str(riferimento), "criterio": criterio,
-                                          "definizione": piani.CRITERI[criterio], "rispettato": False,
-                                          "errore": f"{type(exc).__name__}: {exc}"}
+                                          "definizione": piani.CRITERI[criterio], "esito": "fallito",
+                                          "rispettato": False, "errore": f"{type(exc).__name__}: {exc}"}
     conf = rep["confronto_consumati"]
     rispettato = conf is None or conf["rispettato"] is True
     rep["esito"] = "conforme" if valida and rispettato else "non conforme"
     if not valida:
         rep["errore"] = rep["preparazione"]["errore"]
+    elif conf is not None and conf["esito"] == "fallito":
+        rep["errore"] = f"confronto col criterio {criterio} fallito: {conf['errore']}"
     elif not rispettato:
         rep["errore"] = f"criterio {criterio} non rispettato: {piani.CRITERI[criterio]}"
     code = USCITA_CONFORME if rep["esito"] == "conforme" else USCITA_NON_CONFORME if not valida else USCITA_CRITERIO
@@ -1273,7 +1278,8 @@ def verifica_ricetta(path: Path, job: str, out: Path, riferimento: Path | None =
     provenance.write_new_json(target, rep)
     print("PREPARAZIONE: " + ("valida" if valida else f"non valida ({rep['preparazione']['errore']})"), flush=True)
     if conf is not None:
-        stato = {True: "rispettato", False: "NON rispettato", None: "non eseguito"}[conf["rispettato"]]
+        stato = {"rispettato": "rispettato", "non rispettato": "NON rispettato", "non eseguito": "non eseguito",
+                 "fallito": f"FALLITO ({conf.get('errore')})"}[conf["esito"]]
         print(f"CONFRONTO con {riferimento}, criterio {criterio} ({piani.CRITERI[criterio]}): {stato}", flush=True)
     print(f"ESITO: {rep['esito']}, uscita {code} ({rep['durata_s']} s) -> {target}", flush=True)
     return code

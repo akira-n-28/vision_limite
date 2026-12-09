@@ -15,6 +15,12 @@ scripts/pilota1_addestramento.py). Controlla:
   sui piani già consumati o verificati (consumati.tsv del 32194, piano.tsv a batch 8 dell'accettazione 32360: copie sul
   Mac o originali in $OUTPUT_ROOT sul cluster) le coppie a batch 16, la sequenza a batch 8, i due criteri e il registro
   del 32194 alterato (passo 10 -> 9, che il vecchio confronto dei soli ID accettava);
+- numerazione dei passi del riferimento (piano.leggi_tsv): 0:A, 0:B, 1:C contro 1:A, 1:B, 2:C (stessi confini, passi
+  traslati: rifiutato alla riga 2, mentre il vecchio criterio sequenza lo accettava), salto, ritorno, confini cambiati
+  validi, lotti di lunghezza variabile; piani a batch 16 e 8 dell'accettazione 32365 letti e confrontati, e la loro
+  versione traslata rifiutata;
+- launcher slurm/train_verifica_cpu.sbatch (bash con un srun finto): invocazioni incomplete, fra cui RICETTA "" coppie e
+  il criterio vuoto, rifiutate con 2 prima di srun e del ledger; la sola ricetta e le forme a tre argomenti accettate;
 - piano passato ad addestra: parametri della config e scene note, altrimenti rifiutato;
 - destinazione: nuova, registrata, ripresa compatibile; rifiutate ricetta e piano diversi, piano.tsv alterato,
   cartella estranea o incompleta; registrazione pubblicata con un rename, preparazione interrotta rimossa e rifatta,
@@ -23,7 +29,8 @@ scripts/pilota1_addestramento.py). Controlla:
 - ingresso ordinario fino ad addestra con il collaudo ridotto dei modelli piccoli veri (Violetto e SigLIP2 di
   tests/test_f1_architetture.py, architettura C3) su un corpus mm-1 finto: verifica CPU senza modello, senza CUDA e
   senza scritture nella destinazione; avvio che passa ad addestra la config validata e il piano registrato, con
-  consumati.tsv identico a piano.tsv; verifiche coi due criteri (uscite 0 e 3, preparazione e criterio distinti);
+  consumati.tsv identico a piano.tsv; verifiche coi due criteri (uscite 0 e 3, preparazione e criterio distinti) e
+  con un riferimento a passi traslati (preparazione valida, confronto fallito con la causa anche nell'output, uscita 3);
   nuovo avvio di un run completo; batch cambiato nella sola ricetta (stessa destinazione rifiutata, destinazione nuova
   accettata), con interruzione e ripresa; ripresa con la scena giusta nel passo sbagliato rifiutata a registri intatti;
   registro alterato durante l'ultimo passo rilevato a fine run; ripresa rifiutata con una ricetta diversa; digest del
@@ -40,6 +47,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import dataclasses
+import io
 import json
 import os
 import signal
@@ -82,10 +90,14 @@ def copia(mac: Path, cluster: str) -> Path | None:
     return None
 
 
-# Piani già consumati o verificati: consumati.tsv del run 32194 (batch 16) e piano.tsv a batch 8 dell'accettazione 32360.
+# Piani già consumati o verificati: consumati.tsv del run 32194 (batch 16) e piano.tsv a batch 8 dell'accettazione 32360;
+# piani a batch 16 e 8 dell'accettazione 32365.
 CONSUMATI_32194 = copia(RUN_32194 / "consumati.tsv", "f1-architetture-3/run/C/consumati.tsv")
 PIANO_B8_32360 = copia(RAPPORTI / "ingresso-ricetta-92b9b5c-32360-32361/accettazione-32360/batch-8/piano.tsv",
                        "ricette-verifica/accettazione-32360/batch-8/piano.tsv")
+_ACC_32365 = RAPPORTI / "esclusiva-registro-criteri-7c7b5c1-32363-32367/accettazione-32365"
+PIANO_B16_32365 = copia(_ACC_32365 / "riferimento/piano.tsv", "ricette-verifica/accettazione-32365/riferimento/piano.tsv")
+PIANO_B8_32365 = copia(_ACC_32365 / "batch-8/piano.tsv", "ricette-verifica/accettazione-32365/batch-8/piano.tsv")
 ATTESO = {"manifest_mm1": "4f3de5861898a85136b2d2b5fbacb409e7216a26f4f5d243fd5fd69f9b47e750",
           "adapter": "3fe9a1ae9ca74a28ec52511cfc73e00642f1e7cb6c06d26f6a7a5ccd7ac76e0e",
           "sha256_flusso": "19c2d850c6a09e1b01728962ca4e8b1faa2a201430fd3f5c04c3b39968df4ea6",
@@ -341,6 +353,59 @@ def test_piano(tmp: Path):
     check("registro del 32194 alterato solo dopo il checkpoint: accettato a 2000 (righe scartate), rifiutato a fine run",
           piani.verifica_registro(coda, r16, 2000)["scartate"] == 57676 - 32000
           and raises(lambda: piani.verifica_registro(coda, r16, 3605), ValueError))
+
+
+def test_numerazione(tmp: Path):
+    """Numerazione dei passi del riferimento (piano.leggi_tsv) e criteri: piano 0:A, 0:B, 1:C con pochi ID, poi i piani
+    a batch 16 e 8 dell'accettazione 32365 sugli ID del 32194."""
+    pn = piani.Piano(seme=0, epoche=1, esempi_per_passo=2, esempi_per_riga=1, lotti=(("A", "B"), ("C",)))
+
+    def tsv(nome, *righe):
+        path = tmp / f"{nome}.tsv"
+        path.write_text(piani.INTESTAZIONE + "".join(f"{r}\n" for r in righe), encoding="utf-8")
+        return path
+
+    traslato = tsv("traslato", "1\tA", "1\tB", "2\tC")
+    # il vecchio criterio, senza controllo della numerazione: stessi ID, coppie diverse, quindi "confini diversi"
+    vecchio = piani.rispetta_criterio({"coppie_uguali": False, "sequenza_uguale": True}, "sequenza")
+    check("numerazione: passi traslati di uno con gli stessi confini (1:A, 1:B, 2:C) rifiutati alla riga 2 col passo "
+          "osservato, in lettura e in entrambi i criteri; il vecchio criterio sequenza li accettava",
+          vecchio and raises(lambda: piani.leggi_tsv(traslato), ValueError, "riga 2: primo passo 1, atteso 0")
+          and raises(lambda: piani.confronta_consumati(pn, traslato, "sequenza"), ValueError, "riga 2: primo passo 1")
+          and raises(lambda: piani.confronta_consumati(pn, traslato, "coppie"), ValueError, "riga 2: primo passo 1"))
+    salto, ritorno = tsv("salto", "0\tA", "0\tB", "2\tC"), tsv("ritorno", "0\tA", "1\tB", "0\tC")
+    check("numerazione: salto (0, 0, 2) e ritorno (0, 1, 0) rifiutati con la riga e il passo osservato",
+          raises(lambda: piani.leggi_tsv(salto), ValueError, "riga 4: passo 2 dopo il passo 0, attesi 0 o 1 (salto")
+          and raises(lambda: piani.leggi_tsv(ritorno), ValueError, "riga 4: passo 0 dopo il passo 1, attesi 1 o 2 (ritorno")
+          and raises(lambda: piani.confronta_consumati(pn, salto, "sequenza"), ValueError, "riga 4"))
+    uguale, cambiato = tsv("uguale", "0\tA", "0\tB", "1\tC"), tsv("cambiato", "0\tA", "1\tB", "1\tC")
+    variabile = tsv("variabile", "0\tA", "1\tB", "1\tC", "1\tD", "2\tE")
+    check("numerazione: stesso piano (0:A, 0:B, 1:C) rispetta coppie e non sequenza; confini cambiati (0:A, 1:B, 1:C) "
+          "rispettano sequenza e non coppie; lotti di lunghezza variabile letti",
+          [piani.confronta_consumati(pn, f, c)["rispettato"] for f, c in
+           ((uguale, "coppie"), (uguale, "sequenza"), (cambiato, "sequenza"), (cambiato, "coppie"))]
+          == [True, False, True, False]
+          and piani.leggi_tsv(variabile) == [(0, "A"), (1, "B"), (1, "C"), (1, "D"), (2, "E")]
+          and piani.leggi_tsv(tsv("vuoto")) == [])
+    if CONSUMATI_32194 is None or PIANO_B16_32365 is None or PIANO_B8_32365 is None:
+        print("salto i piani del 32365: copie assenti")
+        return
+    ids = [s for _, s in piani.leggi_tsv(CONSUMATI_32194)]
+    r16, r8 = (piani.costruisci([{"scena": s} for s in ids], 0, 1, b) for b in (16, 8))
+    b16, b8 = piani.leggi_tsv(PIANO_B16_32365), piani.leggi_tsv(PIANO_B8_32365)
+    check("numerazione sui piani del 32365: batch 16 (3.605 lotti, ultimo da 12) e batch 8 (7.210, ultimo da 4) letti; "
+          "coppie col proprio batch, sequenza con l'altro",
+          (len(b16), b16[-1][0], sum(p == 3604 for p, _ in b16)) == (57676, 3604, 12)
+          and (len(b8), b8[-1][0], sum(p == 7209 for p, _ in b8)) == (57676, 7209, 4)
+          and [piani.confronta_consumati(r, f, c)["rispettato"] for r, f, c in
+               ((r16, PIANO_B16_32365, "coppie"), (r8, PIANO_B8_32365, "coppie"), (r8, PIANO_B16_32365, "sequenza"),
+                (r16, PIANO_B8_32365, "sequenza"), (r16, PIANO_B16_32365, "sequenza"))] == [True, True, True, True, False])
+    righe = PIANO_B16_32365.read_text(encoding="utf-8").splitlines(True)
+    tr = tmp / "piano-32365-traslato.tsv"
+    tr.write_text(righe[0] + "".join(f"{int(p) + 1}\t{x}" for p, x in (r.split("\t", 1) for r in righe[1:])), encoding="utf-8")
+    check("numerazione: il piano a batch 16 del 32365 coi passi traslati di uno rifiutato alla riga 2, col batch 8 e col "
+          "batch 16", raises(lambda: piani.confronta_consumati(r8, tr, "sequenza"), ValueError, "riga 2: primo passo 1")
+          and raises(lambda: piani.confronta_consumati(r16, tr, "coppie"), ValueError, "riga 2: primo passo 1"))
 
 
 def test_registro(tmp: Path, pn: piani.Piano):
@@ -727,6 +792,7 @@ def test_ingresso(amb: dict):
         check("verifica dopo il run, criterio coppie: rispettato, uscita 0; destinazione ripresa all'ultimo checkpoint",
               c2 == 0 and r2["esito"] == "conforme" and r2["preparazione"]["esito"] == "valida"
               and r2["confronto_consumati"]["criterio"] == "coppie" and r2["confronto_consumati"]["rispettato"] is True
+              and r2["confronto_consumati"]["esito"] == "rispettato" and r3["confronto_consumati"]["esito"] == "non rispettato"
               and r2["confronto_consumati"]["file_uguale_al_piano_tsv"]
               and r2["destinazione"] == {"cartella": str(dest), "stato": "ripresa", "ultimo_checkpoint": "passo-000004"})
         check("verifica, stesso piano col criterio sequenza: preparazione valida, criterio non rispettato (confini uguali), "
@@ -740,6 +806,24 @@ def test_ingresso(amb: dict):
               and r5["confronto_consumati"]["rispettato"] is False and r5["confronto_consumati"]["sequenza_uguale"]
               and r4["preparazione"]["esito"] == r5["preparazione"]["esito"] == "valida"
               and r4["piano"]["passi"] == r5["piano"]["passi"] == 7)
+        traslato = tmp / "consumati-traslati.tsv"
+        rr = cons.read_text(encoding="utf-8").splitlines(True)
+        traslato.write_text(rr[0] + "".join(f"{int(a) + 1}\t{b}" for a, b in (x.split("\t", 1) for x in rr[1:])),
+                            encoding="utf-8")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            c7 = trainer.esegui_ricetta(percorso, "v7", verifica=True, out=tmp / "verifiche/v7", env=env, log=SILENZIO,
+                                        riferimento=traslato, criterio="sequenza")
+        r7 = json.loads((tmp / "verifiche/v7/verifica-v7.json").read_text())
+        k7 = r7["confronto_consumati"]
+        riga = next((x for x in buf.getvalue().splitlines() if x.startswith("CONFRONTO")), "")
+        check("verifica col riferimento a passi traslati di uno (stessi confini), criterio sequenza: preparazione valida, "
+              "confronto fallito con la causa, uscita 3; la causa è nel rapporto e nella riga CONFRONTO dell'output",
+              c7 == 3 and r7["uscita"] == 3 and r7["esito"] == "non conforme" and r7["preparazione"] == {"esito": "valida"}
+              and k7["esito"] == "fallito" and k7["rispettato"] is False and "riga 2: primo passo 1" in k7["errore"]
+              and r7["errore"].startswith("confronto col criterio sequenza fallito:") and "primo passo 1" in r7["errore"]
+              and "FALLITO" in riga and "riga 2: primo passo 1" in riga and "PREPARAZIONE: valida" in buf.getvalue(),
+              (c7, k7.get("errore"), riga))
         check("verifica: riferimento senza criterio, criterio senza riferimento o criterio ignoto rifiutati",
               all(raises(lambda kw=kw: trainer.esegui_ricetta(percorso, "vx", verifica=True, out=tmp / "verifiche/vx",
                                                              env=env, log=SILENZIO, **kw), ValueError)
@@ -1012,6 +1096,58 @@ def test_processi(amb: dict):
                 f.wait()
 
 
+# ---------------------------------------------------------------- launcher della verifica CPU
+
+def test_launcher_verifica(tmp: Path):
+    """slurm/train_verifica_cpu.sbatch eseguito con bash, con un srun finto che lascia un segno: argomenti incompleti
+    rifiutati con 2 prima di paths.env, srun e ledger; le due forme valide passano il controllo degli argomenti e qui si
+    fermano prima di srun (ricetta o riferimento assenti: sul cluster «file non trovato» con 2, sul Mac paths.env
+    assente). Nessuna riga del job finto nel ledger."""
+    launcher = ROOT / "slurm/train_verifica_cpu.sbatch"
+    bin_ = tmp / "bin"
+    bin_.mkdir(parents=True)
+    segno = tmp / "srun-chiamato"
+    (bin_ / "srun").write_text(f"#!/bin/sh\ntouch {segno}\nexit 97\n")
+    (bin_ / "srun").chmod(0o755)
+    job = "test-launcher-verifica"
+    env = {**os.environ, "SLURM_JOB_ID": job, "PATH": f"{bin_}{os.pathsep}{os.environ.get('PATH', '')}"}
+    ric, cons = "config/runs/c3-mm1-riferimento-32194.json", str(tmp / "assente.tsv")
+    assente = str(tmp / "assente.json")
+
+    def lancia(*argomenti):
+        r = subprocess.run(["bash", str(launcher), *argomenti], env=env, cwd=tmp, capture_output=True, text=True,
+                           timeout=60)
+        return r.returncode, r.stderr
+
+    rifiuti = {"RICETTA \"\" coppie": ((ric, "", "coppie"), "consumati.tsv di riferimento vuoto"),
+               "RICETTA TSV \"\" (criterio vuoto)": ((ric, cons, ""), "criterio '', ammessi coppie e sequenza"),
+               "RICETTA TSV Coppie": ((ric, cons, "Coppie"), "criterio 'Coppie'"),
+               "RICETTA \"\" \"\"": ((ric, "", ""), "riferimento vuoto"),
+               "RICETTA TSV (due argomenti)": ((ric, cons), "2 argomenti"),
+               "nessun argomento": ((), "0 argomenti"),
+               "quattro argomenti": ((ric, cons, "coppie", "x"), "4 argomenti"),
+               "ricetta vuota": (("",), "ricetta vuota")}
+    esiti = {k: lancia(*a) for k, (a, _) in rifiuti.items()}
+    sbagliati = {k: e for k, e in esiti.items()
+                 if e[0] != 2 or "argomenti non validi" not in e[1] or rifiuti[k][1] not in e[1]}
+    check(f"launcher della verifica: {len(rifiuti)} invocazioni incomplete (fra cui RICETTA \"\" coppie e il criterio "
+          "vuoto) rifiutate con 2 e il motivo, prima di srun", not sbagliati and not segno.exists(), sbagliati)
+    cluster = Path("/home/lebone/vision_limite/config/paths.env").is_file()
+    valide = {"sola ricetta": (assente,), "ricetta, consumati.tsv, coppie": (assente, cons, "coppie"),
+              "ricetta, consumati.tsv, sequenza": (ric, cons, "sequenza")}
+    attesi = {"sola ricetta": "file non trovato: ricetta", "ricetta, consumati.tsv, coppie": "file non trovato: ricetta",
+              "ricetta, consumati.tsv, sequenza": "file non trovato: consumati.tsv"}
+    esiti = {k: lancia(*a) for k, a in valide.items()}
+    if cluster:
+        ok = all(c == 2 and attesi[k] in e and "argomenti non validi" not in e for k, (c, e) in esiti.items())
+    else:
+        ok = all(c == 1 and "paths.env" in e and "argomenti non validi" not in e for k, (c, e) in esiti.items())
+    ledger = (ROOT / "runs/ledger.tsv").read_text(encoding="utf-8")
+    check("launcher della verifica: la sola ricetta e le forme a tre argomenti passano il controllo degli argomenti e si "
+          "fermano prima di srun (" + ("ricetta o riferimento assenti" if cluster else "paths.env assente sul Mac") + "); "
+          "nessuna riga del job finto nel ledger", ok and not segno.exists() and f"\t{job}\t" not in ledger, esiti)
+
+
 def filesystem(path: Path) -> str:
     """Tipo del filesystem della cartella (da /proc/mounts su Linux), per il log: il lock dipende dal filesystem."""
     try:
@@ -1036,6 +1172,9 @@ if __name__ == "__main__":
         test_validazione()
         (tmp / "piano").mkdir()
         test_piano(tmp / "piano")
+        (tmp / "numerazione").mkdir()
+        test_numerazione(tmp / "numerazione")
+        test_launcher_verifica(tmp / "launcher")
         test_piano_in_addestra()
         test_destinazione(tmp)
         (tmp / "ingresso").mkdir()
