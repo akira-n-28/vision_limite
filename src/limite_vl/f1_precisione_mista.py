@@ -32,6 +32,17 @@ Esempi al secondo, tempo per passo o aggiornamento, variabilità fra giri, posiz
 allocata; per B32F contro B32A anche loss e aggiornamento dallo stesso stato. Un esaurimento di memoria di B32F si
 registra col gruppo e la prova continua con B32A.
 
+**3. Integrazione nel trainer operativo** (scheda §26.5, dopo la decisione di Davide sulla precisione mista): la
+ricetta RICETTA_INTEGRAZIONE è quella del 32194 con `vision_precision` e `prodotti_proiettori` "bf16" (DIFFERENZE_AMMESSE:
+stesso piano, coda STORICA, ottimizzatori, adapter iniziale e cadenza diagnostica a ogni passo). La sua destinazione
+riparte dallo stato del passo 3.500 del 32194 (adapter, ottimizzatori e schedule, con consumati.tsv e passi.jsonl fino
+al passo 3.500), copiato in sola lettura e verificato (integrazione-prepara); poi il normale slurm/train.sbatch, con
+un'interruzione durante la valutazione dopo il primo passo e la ripresa. Il passo 3.500 del trainer si confronta con la
+MISTA del collaudo 32264 sullo stesso stato, minibatch e coda (TOLLERANZE_INTEGRAZIONE): loss, norma del gradiente
+prima del clip, norme per gruppo dei gradienti e dell'aggiornamento; più la precisione effettiva di torre, proiettori,
+adapter e stati degli ottimizzatori, la sonda dei prodotti in ogni passo e in ogni valutazione e l'aggiornamento del
+passo 3.500 riletto dai checkpoint 3.500 e 3.501. I passi successivi si riportano accanto al 32194, senza criterio.
+
 Solo libreria standard; il riservato resta chiuso.
 """
 from __future__ import annotations
@@ -363,4 +374,95 @@ CRITERIO = {
               "ripetizioni": RIPETIZIONI_BATCH, "tempi": TEMPI_BATCH, "margine_memoria": MARGINE_MEMORIA,
               "guadagno_minimo": GUADAGNO_MINIMO, "lettura": LETTURA_BATCH},
     "solo_addestramento": "minibatch del training del run 32194; nessuna valutazione, il riservato resta chiuso",
+}
+
+
+# ---------------------------------------------------------------- 3. integrazione nel trainer operativo (§26.5)
+
+RICETTA_INTEGRAZIONE = "config/runs/c3-mm1-mista-collaudo.json"
+RICETTA_RIFERIMENTO = "config/runs/c3-mm1-riferimento-32194.json"
+# Campi della ricetta del collaudo che possono differire da quella del 32194 (percorsi puntati di ricetta.differenze, o
+# loro prefissi): i due campi della precisione, nome, scopo, valutazioni e destinazione. Devono differire almeno i due
+# campi della precisione.
+DIFFERENZE_AMMESSE = ("nome", "scopo", "modello.vision_precision", "modello.prodotti_proiettori", "valutazione.insiemi",
+                      "valutazione.valuta_ai_passi", "valutazione.intermedie", "valutazione.finali", "destinazione")
+DIFFERENZE_NECESSARIE = ("modello.vision_precision", "modello.prodotti_proiettori")
+COLLAUDO_32264 = "outputs/f1-precisione-mista/collaudo-32264/collaudo.json"
+COLLAUDO_32264_SHA256 = "fb953f3c368ea40d6efd2aa401a25f9f5afabad4e3d3c08009577b026a00cac2"
+PASSO_INTEGRAZIONE = PASSO_STATO  # primo passo del trainer dallo stato copiato, l'unico con lo stato del 32264
+GRUPPI_INTEGRAZIONE = ("principale", "8", "16", "delimitatori", "proiettori")
+STRATI_PROIETTORI = ("principale.fc1", "principale.fc2", "8.fc1", "8.fc2", "16.fc1", "16.fc2")
+TOLLERANZE_INTEGRAZIONE = {
+    # loss e norma del gradiente prima del clip contro la MISTA del 32264: le tolleranze di riproduzione del collaudo
+    "loss_relativa": TOLLERANZE["riproduzione_loss_relativa"],  # 1e-3, contro la prima ripetizione
+    "norma_gradiente_relativa": TOLLERANZE["riproduzione_norma_gradiente_relativa"],  # 1e-2, contro la media delle tre
+    # norma per gruppo del gradiente: 1e-2, o il rumore fra le ripetizioni MISTA del 32264 per quel gruppo se è maggiore
+    "gradiente_gruppo_relativa": TOLLERANZE["riproduzione_norma_gradiente_relativa"],
+    # norma per gruppo dell'aggiornamento: entro il rumore fra le ripetizioni MISTA del 32264 (entro_MISTA_max)
+    "aggiornamento_gruppo": "entro_MISTA_max",
+    # aggiornamento del passo 3.500 riletto dai checkpoint 3.500 e 3.501 contro le norme di passi.jsonl
+    "aggiornamento_checkpoint_relativa": 1e-4,
+}
+
+
+def ammessa(diff: str) -> bool:
+    """Differenza della ricetta del collaudo da quella del 32194 fra le DIFFERENZE_AMMESSE (o dentro una di esse)."""
+    return any(diff == a or diff.startswith((a + ".", a + "[")) for a in DIFFERENZE_AMMESSE)
+
+
+def norme_gruppi(norme: dict[str, float]) -> dict[str, float]:
+    """Norme per tensore -> norme per gruppo (GRUPPI_INTEGRAZIONE; "proiettori" = principale, 8 e 16)."""
+    quad: dict[str, float] = dict.fromkeys(GRUPPI_INTEGRAZIONE, 0.0)
+    for nome, v in norme.items():
+        g = gruppo_tensore(nome)
+        if g is None:
+            raise ValueError(f"tensore {nome!r} fuori dai gruppi")
+        quad[g] += v * v
+        if g in PROIETTORI:
+            quad["proiettori"] += v * v
+    return {g: q ** 0.5 for g, q in quad.items()}
+
+
+def confronto_integrazione(passo: dict, numeri_32264: dict) -> dict:
+    """Riga del passo 3.500 di passi.jsonl del trainer contro numeri_precisione["3500"] del collaudo 32264: loss, norma
+    prima del clip, norme per gruppo di gradienti e aggiornamenti, coi criteri di TOLLERANZE_INTEGRAZIONE."""
+    t = TOLLERANZE_INTEGRAZIONE
+    q = numeri_32264
+    loss_m, loss_r = q["loss"]["MISTA"][0], q["loss"]["RIF"][0]
+    norme_m = q["norma_prima_del_clip"]["MISTA"]
+    media = statistics.fmean(norme_m)
+    out = {"loss": {"trainer": passo["loss"], "MISTA_32264": q["loss"]["MISTA"], "RIF_32264": q["loss"]["RIF"],
+                    "scarto_relativo_MISTA": abs(passo["loss"] - loss_m) / abs(loss_m),
+                    "scarto_relativo_RIF": abs(passo["loss"] - loss_r) / abs(loss_r)},
+           "norma_prima_del_clip": {"trainer": passo["norma_gradiente"], "MISTA_32264": norme_m,
+                                    "scarto_relativo": abs(passo["norma_gradiente"] - media) / media,
+                                    "ampiezza_relativa_32264": (max(norme_m) - min(norme_m)) / media},
+           "gradienti": {}, "aggiornamento": {}}
+    for chiave, dest, nome_32264 in (("norme_gradiente_tensori", "gradienti", "gradienti"),
+                                     ("norma_aggiornamento_tensori", "aggiornamento", "aggiornamento")):
+        gruppi = norme_gruppi(passo[chiave])
+        for g in GRUPPI_INTEGRAZIONE:
+            rif = q[nome_32264][g]
+            scarto = abs(gruppi[g] - rif["norma_MISTA"]) / rif["norma_MISTA"]
+            soglia = (max(t["gradiente_gruppo_relativa"], rif["entro_MISTA_max"]) if dest == "gradienti"
+                      else rif["entro_MISTA_max"])
+            out[dest][g] = {"trainer": gruppi[g], "MISTA_32264": rif["norma_MISTA"], "scarto_relativo": scarto,
+                            "rumore_MISTA_32264": rif["entro_MISTA_max"], "soglia": soglia, "ok": scarto <= soglia}
+    out["controlli"] = {
+        "loss_entro_1e-3_dalla_MISTA_32264": out["loss"]["scarto_relativo_MISTA"] <= t["loss_relativa"],
+        "loss_piu_vicina_alla_MISTA_che_al_RIF": abs(passo["loss"] - loss_m) < abs(passo["loss"] - loss_r),
+        "norma_prima_del_clip_entro_1e-2": out["norma_prima_del_clip"]["scarto_relativo"] <= t["norma_gradiente_relativa"],
+        "gradienti_per_gruppo": all(x["ok"] for x in out["gradienti"].values()),
+        "aggiornamento_per_gruppo_entro_il_rumore_32264": all(x["ok"] for x in out["aggiornamento"].values())}
+    return out
+
+
+CRITERIO_INTEGRAZIONE = {
+    "ricetta": RICETTA_INTEGRAZIONE, "riferimento": RICETTA_RIFERIMENTO, "differenze_ammesse": list(DIFFERENZE_AMMESSE),
+    "differenze_necessarie": list(DIFFERENZE_NECESSARIE),
+    "stato": {"run": RUN, "job": JOB_RUN, "passo": PASSO_STATO, "cartella": CHECKPOINT_STATO, "sha256": STATO_SHA256,
+              "passi_run_sha256": PASSI_RUN_SHA256, "consumati_run_sha256": CONSUMATI_RUN_SHA256},
+    "collaudo_32264": {"file": COLLAUDO_32264, "sha256": COLLAUDO_32264_SHA256, "passo": PASSO_INTEGRAZIONE},
+    "gruppi": list(GRUPPI_INTEGRAZIONE), "strati": list(STRATI_PROIETTORI), "tolleranze": TOLLERANZE_INTEGRAZIONE,
+    "valutazioni": "encoder BF16 (la torre del run), prodotti dei proiettori fp32, generazione_batch 1",
 }

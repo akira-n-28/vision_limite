@@ -15,10 +15,19 @@ uguale), `... sequenza` per gli stessi ID con un altro batch (confini dei lotti 
 `addestramento.diagnostica_tensori_ogni_passi` fissa la cadenza delle statistiche per tensore di `passi.jsonl` (norme dei
 gradienti e degli aggiornamenti): assente o 1 a ogni passo, come nei run registrati, 0 mai, N ogni N passi completati
 del piano, anche dopo una ripresa; nei passi senza misura i quattro campi valgono null. Il risultato dell'addestramento
-non cambia; il campo dichiarato entra nella ricetta e nella config registrate.
+non cambia; il campo dichiarato entra nella ricetta e nella config registrate. La precisione mista del collaudo 32264
+(scheda §26) si sceglie con i due campi del modello, `"vision_precision": "bf16"` e `"prodotti_proiettori": "bf16"`:
+SigLIP2 congelato in BF16 e prodotti bf16 di fc1 e fc2 del proiettore principale e dei rami, con pesi master, bias,
+accumulo e uscita float32. Richiede `"generazione_batch": 1`: le valutazioni del run usano l'encoder BF16, i prodotti
+fp32 dei proiettori e batch 1, poi il training riprende coi prodotti bf16. `"prodotti_proiettori": "fp32"` resta il
+percorso storico e non entra nella config del trainer, quindi le ricette storiche e le loro destinazioni non cambiano.
 - `c3-mm1-riferimento-32194.json`: la ricetta effettiva del run 32194 (C3 su mm-1) per il confronto stretto col trainer
   storico, con la coda STORICA esplicita; la sua config del trainer è quella registrata qui sotto salvo formato e coda.
   Non è la ricetta del training principale F1 (batch, learning rate, warmup e mix da decidere; coda NUOVA).
+- `c3-mm1-mista-collaudo.json`: collaudo dell'integrazione della precisione mista (scheda §26.5), la ricetta del 32194
+  con i due campi in bf16, valutazioni ridotte e una destinazione propria, che riparte dallo stato del passo 3.500 del
+  32194 (`sbatch slurm/f1_precisione_mista_integrazione_cpu.sbatch prepara`, poi `slurm/train.sbatch`). Non è una
+  ricetta di training.
 
 **Config registrate** (formati del trainer, lanciate dai launcher storici). La [configurazione C3](f1-architetture-3-C.json)
 identifica la ricetta del run 32194. La cartella conserva anche le configurazioni dei confronti precedenti. Gli esiti sono nella [scheda del pilota](../../docs/SCHEDA_PILOTA_1.md). Per le ricette precedenti alla migrazione del 28 ottobre, l’elenco con gli hash si consulta con `git show 081d761:archive/pipeline-precedente/MOVES.tsv`.

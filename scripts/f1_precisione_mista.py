@@ -11,6 +11,17 @@ Sottocomandi (launcher slurm/f1_precisione_mista_*.sbatch):
 - collaudo (GPU, un'unica allocazione): 1. RIF contro MISTA a batch 16 sui minibatch 3.500-3.507 (dtype del percorso,
   prodotti contro float64, confronto numerico, tempi); 2. B16, B32F e B32A con la precisione mista sui gruppi di 32
   esempi (tempi, padding, memoria, esaurimenti di memoria, B32F contro B32A); letture registrate e TABELLA.md.
+- integrazione-prepara (CPU, §26.5): ricetta del collaudo d'integrazione uguale a quella del 32194 salvo i campi di
+  M.DIFFERENZE_AMMESSE, preparazione ordinaria del trainer (corpus, piano, pesi iniziali, pesi), stato del passo 3.500
+  e registri del 32194 verificati; poi, con l'esclusiva della destinazione, registrazione ordinaria (ricetta, config,
+  piano) e copia dello stato del passo 3.500 come ultimo checkpoint, con consumati.tsv (le coppie del piano, uguali al
+  32194 byte per byte) e passi.jsonl (le righe del 32194) fino al passo 3.500 e la provenienza in
+  origine-passo-003500.json. Ricontrolla la copia con le funzioni di ripresa del trainer. Il run 32194 resta in sola
+  lettura; il rapporto va in --out, una cartella nuova.
+- integrazione-confronto (CPU, §26.5): destinazione del collaudo dopo slurm/train.sbatch contro il collaudo 32264
+  (M.confronto_integrazione sul passo 3.500), precisione effettiva nei manifest, sonda dei prodotti nei passi e nelle
+  valutazioni, dtype di adapter e stati degli ottimizzatori nei checkpoint, aggiornamento del passo 3.500 riletto dai
+  checkpoint 3.500 e 3.501, tentativi e riprese; passi successivi accanto al 32194, senza criterio.
 """
 from __future__ import annotations
 
@@ -35,7 +46,8 @@ import f1_encoder_bf16 as EB  # noqa: E402
 from limite_vl import f1_precisione_mista as M  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 
-FORMATO = {k: f"{M.SERIE}-{k}/1" for k in ("verifica", "gruppi", "collaudo")}
+FORMATO = {k: f"{M.SERIE}-{k}/1" for k in ("verifica", "gruppi", "collaudo", "integrazione-prepara",
+                                            "integrazione-confronto")}
 FILE_STATO = ("vl_adapter.safetensors", "stato.pt", "vl_config.json")
 GIB = M.GIB
 DISPOSITIVO = "cuda"  # "cpu" solo nel collaudo finto dei test (tests/test_f1_precisione_mista.py)
@@ -1100,13 +1112,240 @@ def tabella(res: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+# ---------------------------------------------------------------- integrazione nel trainer operativo (CPU, §26.5)
+
+def cmd_integrazione_prepara(args) -> int:
+    """Destinazione del collaudo d'integrazione dallo stato del passo 3.500 del 32194 (vedi il docstring del modulo)."""
+    nel_job("integrazione-prepara")
+    import shutil
+
+    import pilota1_addestramento as trainer
+    import torch
+    from limite_vl import piano as piani
+    from limite_vl import ricetta as ricette
+
+    t0 = time.time()
+    job = os.environ["SLURM_JOB_ID"]
+    c: dict[str, bool] = {}
+    res: dict = {"formato": FORMATO["integrazione-prepara"], "job_id": job, "nodo": platform.node(),
+                 "codice": provenance.code_identity(ROOT), "criterio": M.CRITERIO_INTEGRAZIONE}
+    provenance.refuse_existing(args.out)
+    args.out.mkdir(parents=True)
+    ric, cfg, sha = trainer.carica_ricetta(args.ricetta)
+    diff = ricette.differenze(ric, ricette.carica(ROOT / M.RICETTA_RIFERIMENTO))
+    res["ricetta"] = {"file": str(args.ricetta), "sha256": sha, "differenze_dal_32194": diff}
+    c["ricetta_del_32194_salvo_precisione_valutazioni_e_destinazione"] = (
+        all(M.ammessa(d) for d in diff) and set(M.DIFFERENZE_NECESSARIE) <= set(diff))
+    c["precisione_mista_coda_storica_diagnostica_a_ogni_passo"] = (
+        trainer.prodotti_proiettori(cfg) == "bf16" and cfg["vision_precision"] == "bf16"
+        and trainer.coda_del_collator(cfg) == "storica" and trainer.diagnostica_tensori(cfg) == 1)
+    prep = trainer.prepara_ricetta(args.ricetta, log=lambda m: print(m, flush=True), caricata=(ric, cfg, sha))
+    pn, dest = prep["piano"], prep["percorsi"]["destinazione"]
+    res["preparazione"] = {k: prep["rapporto"][k] for k in ("piano", "inizializzazione", "pesi_ricetta", "destinazione",
+                                                            "coda_collator", "diagnostica_tensori_ogni_passi")}
+    c["destinazione_nuova"] = prep["rapporto"]["destinazione"]["stato"] == "nuova"
+    c["piano_del_run_32194"] = len(pn.lotti) == M.PASSI_TOTALI_RUN and all(len(b) == M.ESEMPI_MICRO for b in pn.lotti[:-1])
+    c["pesi_iniziali_C3_con_la_differenza_di_precisione_registrata"] = (
+        prep["rapporto"]["inizializzazione"]["precisione_encoder"]
+        == {"pesi_iniziali": "fp32", "config": "bf16", "prodotti_proiettori": "bf16", "differenza_ammessa": True})
+    ck, passo = args.checkpoint, M.PASSO_STATO
+    res["stato"] = {"cartella": str(ck), "sha256": {f: provenance.sha256_file(ck / f) for f in FILE_STATO}}
+    c["stato_del_passo_3500_registrato"] = (ck.as_posix().endswith(M.CHECKPOINT_STATO)
+                                            and res["stato"]["sha256"] == M.STATO_SHA256)
+    res["run"] = {f: provenance.sha256_file(args.run / f) for f in ("passi.jsonl", "consumati.tsv")}
+    c["passi_e_consumati_del_run_registrati"] = (res["run"]["passi.jsonl"] == M.PASSI_RUN_SHA256
+                                                 and res["run"]["consumati.tsv"] == M.CONSUMATI_RUN_SHA256)
+    res["registro_32194"] = piani.verifica_registro(args.run / "consumati.tsv", pn, passo)  # ValueError se diverso
+    consumati = piani.INTESTAZIONE + "".join(f"{a}\t{b}\n" for a, b in pn.coppie()[:res["registro_32194"]["tenute"]])
+    c["consumati_del_32194_uguali_al_piano_fino_al_passo_3500"] = (
+        res["registro_32194"]["tenute"] == passo * M.ESEMPI_MICRO
+        and (args.run / "consumati.tsv").read_bytes().startswith(consumati.encode("utf-8")))
+    righe = (args.run / "passi.jsonl").read_bytes().splitlines(keepends=True)[:passo]
+    rec = [json.loads(r) for r in righe]
+    c["passi_del_32194_fino_al_passo_3500"] = ([r["passo"] for r in rec] == list(range(passo))
+                                               and all(r["esempi"] == len(pn.lotti[r["passo"]]) for r in rec))
+    stato = torch.load(ck / "stato.pt", map_location="cpu", weights_only=True)
+    c["stato_pt_al_passo_3500"] = int(stato["passo"]) == passo
+    if all(c.values()):
+        with ricette.esclusiva(dest, job, ruolo="integrazione-prepara"):
+            res["registrazione"] = ricette.registra_destinazione(dest, ric, cfg, pn)
+            cd = dest / trainer.CHECKPOINT_DIR / f"passo-{passo:06d}"
+            cd.mkdir(parents=True)
+            for f in FILE_STATO:
+                shutil.copyfile(ck / f, cd / f)
+            (dest / trainer.CHECKPOINT_DIR / trainer.ULTIMO).write_text(cd.name + "\n")
+            (dest / "consumati.tsv").write_text(consumati, encoding="utf-8")
+            (dest / "passi.jsonl").write_bytes(b"".join(righe))
+            origine = {"formato": FORMATO["integrazione-prepara"], "job_id": job, "ricetta": str(args.ricetta),
+                       "ricetta_sha256": sha, "run": str(args.run), "job_run": M.JOB_RUN, "passo": passo,
+                       "checkpoint": {"origine": str(ck), "copia": str(cd), "sha256": res["stato"]["sha256"]},
+                       "consumati": {"righe": res["registro_32194"]["tenute"], "uguali_al_32194": True,
+                                     "sha256": provenance.sha256_file(dest / "consumati.tsv")},
+                       "passi": {"righe": len(righe), "dal_32194": True,
+                                 "sha256": provenance.sha256_file(dest / "passi.jsonl")},
+                       "nota": "storia dei passi 0-3.499 del run 32194 (encoder FP32, prodotti fp32); dal passo 3.500 "
+                               "il trainer con la ricetta di questa destinazione"}
+            provenance.write_new_json(dest / f"origine-passo-{passo:06d}.json", origine)
+        res["destinazione"] = {"cartella": str(dest), "origine": origine}
+        c["copia_dello_stato_uguale"] = {f: provenance.sha256_file(cd / f) for f in FILE_STATO} == M.STATO_SHA256
+        c["ultimo_checkpoint_3500"] = trainer.ultimo_checkpoint(dest) == cd
+        c["destinazione_si_riprende"] = ricette.stato_destinazione(dest, ric, cfg, pn)["stato"] == "ripresa"
+        reg = piani.verifica_registro(dest / "consumati.tsv", pn, passo)
+        c["registro_della_destinazione_uguale_al_piano"] = reg == {"tenute": passo * M.ESEMPI_MICRO, "scartate": 0,
+                                                                   "troncata": False}
+        c["passi_della_destinazione_uguali_al_32194"] = (dest / "passi.jsonl").read_bytes() == b"".join(righe)
+    res["controlli"] = c
+    res["esito"] = esito(c)
+    res["durata_s"] = round(time.time() - t0, 1)
+    provenance.write_new_json(args.out / "integrazione-prepara.json", res)
+    return EB.stampa_esito(c, res["esito"], args.out / "integrazione-prepara.json")
+
+
+def dtype_stato(st) -> list[str]:
+    """dtype dei tensori in virgola mobile di uno stato annidato (stato.pt)."""
+    import torch
+
+    if torch.is_tensor(st):
+        return [str(st.dtype)] if st.is_floating_point() else []
+    if isinstance(st, dict):
+        return [d for v in st.values() for d in dtype_stato(v)]
+    if isinstance(st, (list, tuple)):
+        return [d for v in st for d in dtype_stato(v)]
+    return []
+
+
+def cmd_integrazione_confronto(args) -> int:
+    """Destinazione del collaudo d'integrazione contro il collaudo 32264 (vedi il docstring del modulo)."""
+    nel_job("integrazione-confronto")
+    import pilota1_addestramento as trainer
+    import torch
+    from limite_vl import pilota1_dati as D
+    from safetensors.torch import load_file
+
+    t0 = time.time()
+    c: dict[str, bool] = {}
+    res: dict = {"formato": FORMATO["integrazione-confronto"], "job_id": os.environ["SLURM_JOB_ID"],
+                 "nodo": platform.node(), "codice": provenance.code_identity(ROOT), "criterio": M.CRITERIO_INTEGRAZIONE}
+    provenance.refuse_existing(args.out)
+    args.out.mkdir(parents=True)
+    dest, passo = args.dest, M.PASSO_INTEGRAZIONE
+    col = json.loads(args.collaudo.read_text(encoding="utf-8"))
+    c["collaudo_32264_registrato_e_conforme"] = (provenance.sha256_file(args.collaudo) == M.COLLAUDO_32264_SHA256
+                                                 and col["esito"] == "conforme")
+    righe = D.leggi_jsonl(dest / "passi.jsonl")
+    nuove = [r for r in righe if r["passo"] >= passo]
+    run = {r["passo"]: r for r in D.leggi_jsonl(args.run / "passi.jsonl") if r["passo"] >= passo}
+    c["passi_dal_3500_alla_fine_una_volta"] = [r["passo"] for r in nuove] == list(range(passo, M.PASSI_TOTALI_RUN))
+    r0 = nuove[0]
+    res["passo_3500"] = M.confronto_integrazione(r0, col["numeri_precisione"][str(passo)])
+    c.update({f"passo_3500_{k}": v for k, v in res["passo_3500"]["controlli"].items()})
+    # precisione effettiva: manifest di ogni job, sonda dei prodotti in ogni passo e in ogni valutazione
+    manifest = {p.name: json.loads(p.read_text(encoding="utf-8")) for p in sorted(dest.glob("manifest-*.json"))}
+    esiti = {p.name: json.loads(p.read_text(encoding="utf-8")) for p in sorted(dest.glob("esito-*.json"))}
+    attesa = {"encoder_pesi": ["torch.bfloat16"], "encoder_calcolo": "bf16", "prodotti_proiettori": "bf16",
+              "prodotti_strati": dict.fromkeys(M.STRATI_PROIETTORI, "bf16"), "adapter": ["torch.float32"]}
+    res["precisione_nei_manifest"] = {k: m["precisione"] for k, m in manifest.items()}
+    c["manifest_torre_bf16_prodotti_bf16_adapter_float32"] = bool(manifest) and all(
+        m["precisione"]["addestramento"] == m["precisione"]["attesa"] == attesa
+        and m["precisione"]["valutazione"] == {"encoder_pesi": ["torch.bfloat16"], "prodotti_proiettori": "fp32",
+                                               "generazione_batch": 1} for m in manifest.values())
+    sonda = [r.get("prodotti_proiettori") for r in nuove]
+    res["sonda_passi"] = {"distinte": sorted({json.dumps(v, sort_keys=True) for v in sonda}),
+                          "primo_di_ogni_tentativo": {r["tentativo"]: r["prodotti_proiettori"]
+                                                      for r in reversed(nuove)}}
+    c["ogni_passo_coi_prodotti_bf16_in_tutti_gli_strati"] = all(
+        isinstance(v, dict) and set(v) == {"bf16"} and v["bf16"] >= len(M.STRATI_PROIETTORI) for v in sonda)
+    val = D.leggi_jsonl(dest / "valutazioni.jsonl") if (dest / "valutazioni.jsonl").is_file() else []
+    fatte = [v for v in val if not v.get("gia_presenti")]
+    res["valutazioni"] = [{k: v.get(k) for k in ("passo", "pacchetto", "righe", "secondi", "gia_presenti",
+                                                 "prodotti_proiettori", "encoder_pesi", "generazione_batch", "ora")}
+                          for v in val]
+    c["valutazioni_coi_prodotti_fp32_torre_bf16_batch_1"] = bool(fatte) and all(
+        set(v["prodotti_proiettori"]) == {"fp32"} and v["encoder_pesi"] == ["torch.bfloat16"]
+        and v["generazione_batch"] == 1 for v in fatte)
+    cfg = json.loads((dest / "config.json").read_text(encoding="utf-8"))
+    attese = {(s, n) for s in cfg["valuta_ai_passi"] for n in cfg["valutazioni_intermedie"]}
+    attese |= {(M.PASSI_TOTALI_RUN, n) for n in cfg["valutazioni_finali"]}
+    c["valutazioni_complete"] = {(v["passo"], v["pacchetto"]) for v in val} == attese and all(
+        len(D.leggi_jsonl(dest / "predizioni" / f"{n}-passo-{s:06d}.jsonl")) > 0 for s, n in attese)
+    # checkpoint: dtype di adapter e stati, aggiornamento del passo 3.500 riletto dai pesi
+    cartelle = sorted(x for x in (dest / trainer.CHECKPOINT_DIR).iterdir() if x.is_dir())
+    pesi, dtype = {}, {}
+    for cd in cartelle:
+        w = load_file(str(cd / "vl_adapter.safetensors"))
+        st = torch.load(cd / "stato.pt", map_location="cpu", weights_only=True)
+        pesi[cd.name] = w
+        dtype[cd.name] = {"adapter": sorted({str(v.dtype) for v in w.values()}),
+                          "ottimizzatore": sorted(set(dtype_stato(st["ottimizzatore"]))), "passo": int(st["passo"]),
+                          "vision_precision": json.loads((cd / "vl_config.json").read_text())["vision_precision"]}
+    res["checkpoint"] = dtype
+    c["adapter_e_stati_float32_in_ogni_checkpoint"] = bool(dtype) and all(
+        d["adapter"] == d["ottimizzatore"] == ["torch.float32"] for d in dtype.values())
+    a, b = (f"passo-{passo:06d}", f"passo-{passo + 1:06d}")
+    if a in pesi and b in pesi:
+        delta = {n: float((pesi[b][n].double() - pesi[a][n].double()).norm()) for n in pesi[a]}
+        dg, pg = M.norme_gruppi(delta), M.norme_gruppi(r0["norma_aggiornamento_tensori"])
+        res["aggiornamento_dai_checkpoint"] = {g: {"checkpoint": dg[g], "passi_jsonl": pg[g],
+                                                   "scarto_relativo": (abs(dg[g] - pg[g]) / pg[g] if pg[g]
+                                                                       else 0.0 if dg[g] == 0 else math.inf)}
+                                               for g in dg}
+        c["aggiornamento_dai_checkpoint_uguale_a_passi_jsonl"] = all(
+            x["scarto_relativo"] <= M.TOLLERANZE_INTEGRAZIONE["aggiornamento_checkpoint_relativa"]
+            for x in res["aggiornamento_dai_checkpoint"].values())
+    else:
+        c["aggiornamento_dai_checkpoint_uguale_a_passi_jsonl"] = False
+    # tentativi, riprese ed esiti
+    tent = D.leggi_jsonl(dest / "tentativi.jsonl")
+    res["tentativi"] = [{k: e.get(k) for k in ("tentativo", "evento", "passo_iniziale", "passo_finale", "ora")}
+                        for e in tent]
+    res["esiti"] = {k: {"esito": e.get("esito"), "errore": e.get("errore"),
+                        "prodotti_proiettori": e.get("addestramento", {}).get("prodotti_proiettori"),
+                        "passo_iniziale": e.get("addestramento", {}).get("passo_iniziale"),
+                        "valutazioni": [(v["passo"], v["pacchetto"], bool(v.get("gia_presenti")))
+                                        for v in e.get("valutazioni", [])]} for k, e in esiti.items()}
+    ultimo = esiti[max(esiti, key=lambda k: (dest / k).stat().st_mtime_ns)] if esiti else {}  # l'ultimo job
+    c["ultimo_esito_conforme_e_completo"] = (ultimo.get("esito") == "conforme"
+                                             and ultimo["addestramento"]["completo"]
+                                             and ultimo["addestramento"]["consumati"]["ok"])
+    inizi = [e["passo_iniziale"] for e in tent if e["evento"] == "inizio"]
+    res["ripresa"] = {"passi_iniziali": inizi,
+                      "valutazione_completata_alla_ripresa": any(
+                          s == passo + 1 and not g for e in res["esiti"].values() if e["passo_iniziale"] == passo + 1
+                          for s, _, g in e["valutazioni"])}
+    c["primo_tentativo_dal_passo_3500"] = bool(inizi) and inizi[0] == passo
+    # passi successivi accanto al 32194 (RIF sequenziale), senza criterio
+    rel = [abs(r["loss"] - run[r["passo"]]["loss"]) / abs(run[r["passo"]]["loss"]) for r in nuove]
+    res["passi_successivi_contro_32194"] = {
+        "loss_scarto_relativo_mediana": statistics.median(rel), "loss_scarto_relativo_max": max(rel),
+        "norma_trainer_mediana": statistics.median(r["norma_gradiente"] for r in nuove),
+        "norma_32194_mediana": statistics.median(run[r["passo"]]["norma_gradiente"] for r in nuove),
+        "loss_trainer_media": statistics.fmean(r["loss"] for r in nuove),
+        "loss_32194_media": statistics.fmean(run[r["passo"]]["loss"] for r in nuove),
+        "secondi_passo_mediana": statistics.median(r["secondi"] for r in nuove[1:]),
+        "memoria_picco_byte_max": max(r.get("memoria_picco_byte", 0) for r in nuove)}
+    res["controlli"] = c
+    res["esito"] = esito(c)
+    res["durata_s"] = round(time.time() - t0, 1)
+    provenance.write_new_json(args.out / "integrazione.json", res)
+    p3 = res["passo_3500"]
+    print(f"passo 3500: loss {p3['loss']['trainer']:.10g} (MISTA 32264 {p3['loss']['MISTA_32264'][0]:.10g}, scarto "
+          f"{p3['loss']['scarto_relativo_MISTA']:.3g}); norma {p3['norma_prima_del_clip']['trainer']:.6g} (scarto "
+          f"{p3['norma_prima_del_clip']['scarto_relativo']:.3g})", flush=True)
+    for g, x in p3["aggiornamento"].items():
+        print(f"  aggiornamento {g}: {x['trainer']:.6g} contro {x['MISTA_32264']:.6g}, scarto {x['scarto_relativo']:.4f} "
+              f"(soglia {x['soglia']:.4f})", flush=True)
+    return EB.stampa_esito(c, res["esito"], args.out / "integrazione.json")
+
+
 # ---------------------------------------------------------------- main
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     spec = {"verifica": ("--checkpoint", "--verifica-32241", "--dati", "--run", "--out"),
-            "collaudo": ("--verifica", "--checkpoint", "--dati", "--run", "--out")}
+            "collaudo": ("--verifica", "--checkpoint", "--dati", "--run", "--out"),
+            "integrazione-prepara": ("--ricetta", "--checkpoint", "--run", "--out"),
+            "integrazione-confronto": ("--dest", "--collaudo", "--run", "--out")}
     for nome, opzioni in spec.items():
         p = sub.add_parser(nome)
         for o in opzioni:
@@ -1114,6 +1353,10 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "verifica":
         return cmd_verifica(args)
+    if args.cmd == "integrazione-prepara":
+        return cmd_integrazione_prepara(args)
+    if args.cmd == "integrazione-confronto":
+        return cmd_integrazione_confronto(args)
     try:
         return cmd_collaudo(args)
     except BaseException:  # risultati parziali e traceback su disco, poi l'errore com'è

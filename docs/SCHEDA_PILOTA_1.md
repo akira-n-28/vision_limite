@@ -3636,6 +3636,34 @@ allocazione. Stato del passo 3.500 invariato; passo 3.500 del run riprodotto. Ra
 - Tempi senza caricamento dei dati: preparazione a parte 0,086 s per 32 esempi; nel run 32194 la preparazione sincrona
   del trainer ha mediana 0,047 s per 16 esempi, circa il 14% di un passo MISTA.
 
+### 26.5 Integrazione nel trainer operativo (incarico di Davide del 2026-12-09)
+
+La precisione mista del §26.1 si sceglie dalla ricetta e passa per l'ingresso ordinario (`slurm/train.sbatch` →
+ricetta → `addestra`), con checkpoint, ripresa e valutazioni. Batch 16, un microbatch, `chunked_ce` e ottimizzatori
+invariati; batch, learning rate, warmup e mix del training principale restano aperti.
+- **Ricetta:** `modello.vision_precision: "bf16"` e `modello.prodotti_proiettori: "bf16"`. Nella config del trainer
+  entra `prodotti_proiettori` solo se "bf16"; la ricetta del 32194 risolve la config di prima e le destinazioni già
+  registrate si riprendono. `valida_config` vuole l'encoder BF16 e `generazione_batch` 1.
+- **Training:** `modello_reale` carica la torre BF16 (`from_pretrained`) e applica `set_projector_matmul("bf16")` dopo la
+  costruzione, quindi anche dopo ogni riavvio. `addestra` controlla il modo prima del primo passo, dopo ogni valutazione
+  e in ogni passo dai forward di fc1 e fc2 (sonda scritta in `passi.jsonl`). Niente autocast, adapter float32.
+- **Valutazioni:** convenzione delle valutazioni scientifiche, encoder BF16, prodotti fp32, batch 1
+  (`prodotti_in_valutazione` in `predici`); all'uscita torna il modo del training, prima del backward successivo.
+  `valutazioni.jsonl` registra i forward fp32 e il dtype della torre. Le valutazioni dei run storici non cambiano.
+- **Pesi iniziali:** `verifica_inizializzazione` ammette i pesi C3 registrati con l'encoder FP32 solo nel run misto e
+  registra la differenza; sha256, impronta, norm, larghezze, blocco, rami, reiniezione e ordine restano controllati.
+- **Manifest ed esito:** precisione richiesta, effettiva (dtype della torre, modo di ogni fc1 e fc2, dtype dell'adapter)
+  e attesa; modo del training e delle valutazioni e passi sondati.
+- **Collaudo H100** (`config/runs/c3-mm1-mista-collaudo.json`): la ricetta del 32194 con i due campi in bf16, coda
+  STORICA, valutazione dopo il primo passo (`lettere-sviluppo`, `elenco-sviluppo`) e alla fine. La destinazione riparte
+  dallo stato del passo 3.500 del 32194, copiato in sola lettura (`slurm/f1_precisione_mista_integrazione_cpu.sbatch
+  prepara`); il training si interrompe durante la valutazione del passo 3.501 e riprende. Il passo 3.500 si confronta
+  con la MISTA del 32264 sullo stesso stato, minibatch e coda (`... confronto`): loss entro 1e-3, norma prima del clip
+  entro 1e-2, norme per gruppo dei gradienti entro 1e-2 (o il rumore del 32264, se maggiore) e degli aggiornamenti entro
+  il rumore fra ripetizioni del 32264; più precisione effettiva, sonda, dtype nei checkpoint e aggiornamento riletto
+  dai checkpoint 3.500 e 3.501. Solo il passo 3.500 ha lo stato del 32264: il 32264 misura ogni minibatch dallo stato
+  del passo 3.500, il trainer prosegue in sequenza.
+
 ## 27. Coda di padding del collator su H100 (via libera di Davide del 2026-12-07)
 
 Il commit `50b1afa` (correzioni della revisione `0512c18`) fa proseguire le posizioni nella coda di padding delle righe

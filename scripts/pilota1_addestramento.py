@@ -111,6 +111,15 @@ copia dei pesi prima di opt.step() e norme dell'aggiornamento dopo. Assente o 1 
 precedenti; 0 mai; N > 1 ai passi assoluti con (passo + 1) % N == 0, anche dopo una ripresa (diagnostica_al_passo). Nei
 passi senza misura le quattro chiavi restano nella riga con valore null; loss, clipping, ottimizzatore, schedule,
 registri, checkpoint e valutazioni non cambiano. Il manifest della ricetta e l'esito registrano la cadenza effettiva.
+Facoltativo `prodotti_proiettori` (solo "bf16", presente solo se la ricetta chiede la precisione mista; assente = "fp32",
+il percorso storico): con `vision_precision` "bf16" è la precisione mista del collaudo 32264 (scheda §26), cioè SigLIP2
+congelato in BF16 e prodotti bf16 di fc1 e fc2 del principale e dei rami con pesi master, bias, accumulo e uscita float32
+(modeling.set_projector_matmul, applicato da modello_reale alla costruzione). Le valutazioni del run seguono la
+convenzione delle valutazioni scientifiche: encoder BF16 (la torre del run), prodotti dei proiettori fp32 e
+`generazione_batch` 1 (prodotti_in_valutazione); il modo del training torna all'uscita della generazione, prima del
+backward successivo. addestra verifica il modo prima del primo passo, dopo ogni valutazione e in ogni passo, dai forward
+di fc1 e fc2 (sonda_prodotti), e lo scrive nella riga di passi.jsonl; le valutazioni registrano i forward fp32. Senza il
+campo nulla cambia: niente sonda, nessuna chiave in più in passi.jsonl e valutazioni.jsonl.
 In ogni formato i gruppi effettivi dell'ottimizzatore si controllano dopo la costruzione: ogni tensore addestrabile
 compare in esattamente un gruppo, nessun altro tensore vi compare e γ e β stanno in AdamW con weight decay zero
 (gruppi_effettivi).
@@ -191,6 +200,15 @@ DIAGNOSTICA_TENSORI = "diagnostica_tensori_ogni_passi"
 FORMATI_DIAGNOSTICA = (FORMATO_F1_7,)
 CHIAVI_DIAGNOSTICA = ("norme_gradiente_tensori", "norma_aggiornamento_tensori", "norma_pesi_prima_tensori",
                       "aggiornamento_relativo_tensori")  # in passi.jsonl: null nei passi senza misura
+# Campo facoltativo di limite-vl-f1/7: prodotti dei proiettori nel training (precisione mista, scheda §26, job 32264).
+PRODOTTI_PROIETTORI = "prodotti_proiettori"
+FORMATI_PRODOTTI = (FORMATO_F1_7,)
+PRODOTTI_STORICI = "fp32"  # campo assente: set_projector_matmul non chiamato, come in tutti i run registrati
+PRODOTTI_MISTI = ("bf16",)  # valori ammessi del campo
+# Convenzione delle valutazioni scientifiche del run misto: encoder BF16 (la torre del run), prodotti dei proiettori
+# fp32, generazione_batch 1 (controllato da valida_config).
+PRODOTTI_VALUTAZIONE = "fp32"
+PRECISIONI_ENCODER = ("fp32", "tf32", "bf16")  # vision_precision ammesse
 # Blocchi dell'encoder per vision_feature_block (num_hidden_layers dello snapshot, ricontrollato sul modello costruito).
 BLOCCHI_ENCODER = {"siglip2": 27}
 BLOCCHI_DECODER = 48  # Violetto (num_hidden_layers), per gli inserimenti dei rami; ricontrollato sul modello costruito
@@ -216,7 +234,8 @@ def valida_config(cfg: dict) -> dict:
     schema = SCHEMI.get(cfg.get("formato"))
     if schema is None:
         raise ValueError(f"config: formato {cfg.get('formato')!r}, atteso uno di {sorted(SCHEMI)}")
-    opzionali = {DIAGNOSTICA_TENSORI: int} if cfg["formato"] in FORMATI_DIAGNOSTICA else {}
+    opzionali = {**({DIAGNOSTICA_TENSORI: int} if cfg["formato"] in FORMATI_DIAGNOSTICA else {}),
+                 **({PRODOTTI_PROIETTORI: str} if cfg["formato"] in FORMATI_PRODOTTI else {})}
     missing, extra = sorted(set(schema) - set(cfg)), sorted(set(cfg) - set(schema) - set(opzionali))
     if missing or extra:
         raise ValueError(f"config: mancano {missing}, in più {extra}")
@@ -231,7 +250,7 @@ def valida_config(cfg: dict) -> dict:
 
     checks = {"formato": cfg["formato"] in SCHEMI, "encoder": cfg["encoder"] in ENCODER,
               "schedule": cfg["schedule"] in SCHEDULE, "contratto": cfg["contratto"] in dati.CONTRATTI,
-              "risoluzione": cfg["risoluzione"] == "nativa", "vision_precision": cfg["vision_precision"] in ("fp32", "tf32", "bf16"),
+              "risoluzione": cfg["risoluzione"] == "nativa", "vision_precision": cfg["vision_precision"] in PRECISIONI_ENCODER,
               "projector_input_norm": cfg["projector_input_norm"] in PROJECTOR_NORMS,
               "betas": len(cfg["betas"]) == 2, "epoche": cfg["epoche"] >= 1, "esempi_per_passo": cfg["esempi_per_passo"] >= 1,
               "checkpoint_ogni_passi": cfg["checkpoint_ogni_passi"] >= 1, "lr": cfg["lr"] > 0}
@@ -268,6 +287,9 @@ def valida_config(cfg: dict) -> dict:
         checks["coda"] = cfg["coda"] in CODE
     if DIAGNOSTICA_TENSORI in cfg:
         checks[DIAGNOSTICA_TENSORI] = cfg[DIAGNOSTICA_TENSORI] >= 0
+    if PRODOTTI_PROIETTORI in cfg:  # precisione mista: encoder BF16 e valutazioni a batch 1
+        checks[PRODOTTI_PROIETTORI] = (cfg[PRODOTTI_PROIETTORI] in PRODOTTI_MISTI and cfg["vision_precision"] == "bf16"
+                                       and cfg["generazione_batch"] == 1)
     bad = [k for k, ok in checks.items() if not ok]
     if bad:
         raise ValueError(f"config: valori non ammessi per {bad}")
@@ -542,6 +564,76 @@ def diagnostica_al_passo(ogni: int, passo: int) -> bool:
     return ogni > 0 and (passo + 1) % ogni == 0
 
 
+def prodotti_proiettori(cfg: dict) -> str:
+    """Prodotti dei proiettori nel training: il campo facoltativo di limite-vl-f1/7 se c'è ("bf16"), altrimenti "fp32",
+    il percorso storico di tutti i run registrati."""
+    return cfg.get(PRODOTTI_PROIETTORI, PRODOTTI_STORICI)
+
+
+def applica_prodotti(cfg: dict, model) -> str:
+    """Modo dei prodotti del training sul modello appena costruito (modello_reale): set_projector_matmul("bf16") per la
+    precisione mista, niente per il percorso storico. Restituisce il modo effettivo del modello."""
+    modo = prodotti_proiettori(cfg)
+    if modo != PRODOTTI_STORICI:
+        model.set_projector_matmul(modo)
+    return model.projector_matmul
+
+
+@contextlib.contextmanager
+def sonda_prodotti(model):
+    """Forward di fc1 e fc2 dei proiettori (principale e rami) contati per modo dei prodotti (ProjectorLinear.matmul)
+    letto al momento del forward: la precisione usata dal modello, non quella dichiarata. Hook tolti all'uscita."""
+    visti: dict[str, int] = {}
+
+    def conta(module, args) -> None:
+        visti[module.matmul] = visti.get(module.matmul, 0) + 1
+
+    hooks = [m.register_forward_pre_hook(conta) for p in model.projector_modules().values() for m in (p.fc1, p.fc2)]
+    try:
+        yield visti
+    finally:
+        for h in hooks:
+            h.remove()
+
+
+@contextlib.contextmanager
+def prodotti_in_valutazione(model, cfg: dict):
+    """Generazione di un run in precisione mista con la convenzione delle valutazioni scientifiche: la torre BF16 del run,
+    prodotti dei proiettori PRODOTTI_VALUTAZIONE (fp32), batch 1 (valida_config). All'uscita, anche dopo un'eccezione,
+    torna il modo precedente (quello del training), prima del backward successivo. Restituisce i forward di fc1 e fc2
+    per modo (sonda_prodotti). Per i run storici non tocca il modello e restituisce None."""
+    if prodotti_proiettori(cfg) == PRODOTTI_STORICI:
+        yield None
+        return
+    prima = model.projector_matmul
+    model.set_projector_matmul(PRODOTTI_VALUTAZIONE)
+    try:
+        with sonda_prodotti(model) as visti:
+            yield visti
+    finally:
+        model.set_projector_matmul(prima)
+
+
+def precisione_effettiva(model) -> dict:
+    """Precisione del modello costruito: dtype dei pesi dell'encoder e suo calcolo, modo dei prodotti del modello e di
+    ciascuna fc1 e fc2 dei proiettori, dtype dei tensori dell'adapter."""
+    adapter = model.adapter_parameter_names()
+    return {"encoder_pesi": sorted({str(p.dtype) for p in model.vision.parameters()}),
+            "encoder_calcolo": model.config.vision_precision, "prodotti_proiettori": model.projector_matmul,
+            "prodotti_strati": {f"{k}.{s}": getattr(p, s).matmul for k, p in model.projector_modules().items()
+                                for s in ("fc1", "fc2")},
+            "adapter": sorted({str(p.dtype) for n, p in model.named_parameters() if n in adapter})}
+
+
+def precisione_attesa(cfg: dict, strati) -> dict:
+    """precisione_effettiva attesa dalla config: torre BF16 solo con vision_precision "bf16", prodotti della config in
+    ogni strato, adapter float32."""
+    modo = prodotti_proiettori(cfg)
+    return {"encoder_pesi": ["torch.bfloat16" if cfg["vision_precision"] == "bf16" else "torch.float32"],
+            "encoder_calcolo": cfg["vision_precision"], "prodotti_proiettori": modo,
+            "prodotti_strati": dict.fromkeys(strati, modo), "adapter": ["torch.float32"]}
+
+
 def collate(examples: list, coda: str = CODA_NUOVA) -> dict:
     """Un esempio per riga, come il passo del job 31878; `coda` del PackedCollator (il default, la nuova, vale per i
     chiamanti senza config; il training usa coda_del_collator)."""
@@ -689,7 +781,10 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     `valuta_ai_passi` e di quello finale; in una ripresa da uno di quei checkpoint, prima di ripartire. Deve saltare
     i pacchetti già completi; dopo la chiamata il modello torna in addestramento con l'encoder in eval.
     Statistiche per tensore (norme dei gradienti, copia dei pesi prima del passo, norme dell'aggiornamento) solo ai
-    passi di diagnostica_al_passo con la cadenza della config; negli altri passi le CHIAVI_DIAGNOSTICA valgono null."""
+    passi di diagnostica_al_passo con la cadenza della config; negli altri passi le CHIAVI_DIAGNOSTICA valgono null.
+    Precisione mista (prodotti_proiettori "bf16"): il modello arriva col modo del training (modello_reale), verificato
+    prima del primo passo, dopo ogni valutazione (che genera coi prodotti fp32, prodotti_in_valutazione) e in ogni passo
+    dai forward di fc1 e fc2 (sonda_prodotti, scritti nella riga di passi.jsonl); un modo diverso ferma il tentativo."""
     model.set_trainable("f1")
     trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
     expected = model.adapter_parameter_names()
@@ -734,11 +829,18 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     model.vision.eval()
     end = total if max_passi is None else min(total, start + max_passi)
     eval_steps = set(cfg.get("valuta_ai_passi", ()))
+    modo = prodotti_proiettori(cfg)
+    mista = modo != PRODOTTI_STORICI
+    if mista and model.projector_matmul != modo:  # anche dopo una ripresa: il modello è nuovo
+        raise RuntimeError(f"prodotti dei proiettori {model.projector_matmul!r} prima del passo {start}, attesi {modo!r}")
 
     def evaluate(step_done: int) -> None:
         valuta(step_done)
         model.train()
         model.vision.eval()
+        if mista and model.projector_matmul != modo:  # la generazione deve aver ripristinato il modo del training
+            raise RuntimeError(f"prodotti dei proiettori {model.projector_matmul!r} dopo la valutazione del passo "
+                               f"{step_done}, attesi {modo!r}")
 
     adapter_start = impronta_sintetica({n: hashlib.sha256(p.detach().to("cpu").contiguous().reshape(-1).view(torch.uint8)
                                                           .numpy().tobytes()).hexdigest() for n, p in trainable})
@@ -757,6 +859,7 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     coda = coda_del_collator(cfg)
     ogni_diagnostica = diagnostica_tensori(cfg)
     misurati = 0
+    sondati = 0
     with open(consumed_path, "a", encoding="utf-8") as cons, open(run / "passi.jsonl", "a", encoding="utf-8") as steps_log:
         for step in range(start, end):
             t0 = time.time()
@@ -767,7 +870,12 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
             data_seconds = time.time() - t0  # esempi, patch e collate sul processo principale
             if torch.device(device).type == "cuda":
                 torch.cuda.reset_peak_memory_stats(device)
-            loss = model(**batch).loss
+            with sonda_prodotti(model) if mista else contextlib.nullcontext() as visti:
+                loss = model(**batch).loss
+            if mista:  # modo dei prodotti visto da ogni fc1 e fc2 nel forward del passo (il backward lo segue)
+                if set(visti) != {modo}:
+                    raise RuntimeError(f"passo {step}: prodotti dei proiettori {visti}, attesi {modo!r}")
+                sondati += 1
             if not torch.isfinite(loss.detach()):
                 raise FloatingPointError(f"passo {step}: loss non finita")
             loss.backward()
@@ -817,6 +925,8 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
                    "token_immagine": int((batch["input_ids"] == IMAGE_PAD_ID).sum()),
                    "token_totali": int(batch["input_ids"].numel()), "secondi": round(time.time() - t0, 3),
                    "secondi_dati": round(data_seconds, 3)}
+            if mista:
+                rec["prodotti_proiettori"] = visti
             if torch.device(device).type == "cuda":
                 rec["memoria_picco_byte"] = torch.cuda.max_memory_allocated(device)
                 rec["memoria_riservata_picco_byte"] = torch.cuda.max_memory_reserved(device)
@@ -856,6 +966,8 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
            "parametri_addestrabili": sum(p.numel() for p in params),
            "impronta_addestrabili_iniziale": adapter_start, "gruppi": gruppi, "gruppi_effettivi": effettivi,
            "diagnostica_tensori": {"ogni_passi": ogni_diagnostica, "passi_misurati": misurati},
+           "prodotti_proiettori": {"addestramento": modo, "valutazione": PRODOTTI_VALUTAZIONE if mista else modo,
+                                   "passi_sondati": sondati},
            "sha256_flusso_completo": dati.sha256_bytes("\n".join(s for b in batches for s in b).encode()),
            "piano": piano.identita()}
     if end == total:
@@ -882,14 +994,24 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
 
 # ---------------------------------------------------------------- predizioni
 
-def predici(model, processor, righe: list[dict], immagini: dict[str, bytes], cfg: dict, device, generate=None) -> list[dict]:
-    """Predizioni con soli immagine e domanda: [{id, testo, eos, token_generati}] nell'ordine delle righe."""
+def predici(model, processor, righe: list[dict], immagini: dict[str, bytes], cfg: dict, device, generate=None,
+            registro: dict | None = None) -> list[dict]:
+    """Predizioni con soli immagine e domanda: [{id, testo, eos, token_generati}] nell'ordine delle righe. Per un run in
+    precisione mista la generazione usa i prodotti fp32 dei proiettori e poi ripristina il modo del training
+    (prodotti_in_valutazione); `registro` riceve allora i forward di fc1 e fc2 per modo e il dtype della torre."""
     if generate is None:
         from limite_vl.generation import generate_all as generate
     model.eval()
     examples = [dati.esempio(processor, immagini[r["immagine"]], r["domanda"], None, cfg["contratto"]) for r in righe]
-    results = generate(model, processor.tokenizer, examples, cfg["max_nuovi_token"], batch_size=cfg["generazione_batch"],
-                       device=device)
+    with prodotti_in_valutazione(model, cfg) as visti:
+        results = generate(model, processor.tokenizer, examples, cfg["max_nuovi_token"],
+                           batch_size=cfg["generazione_batch"], device=device)
+    if visti is not None:
+        if set(visti) - {PRODOTTI_VALUTAZIONE}:
+            raise RuntimeError(f"valutazione con prodotti dei proiettori {visti}, attesi {PRODOTTI_VALUTAZIONE!r}")
+        if registro is not None:
+            registro.update({"prodotti_proiettori": visti,
+                             "encoder_pesi": sorted({str(p.dtype) for p in model.vision.parameters()})})
     return [{"id": r["id"], "testo": res["text"], "eos": bool(res["eos"]), "token_generati": int(res["new_tokens"])}
             for r, res in zip(righe, results)]
 
@@ -900,12 +1022,13 @@ def predici_misurato(model, processor, righe: list[dict], immagini: dict[str, by
         torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
     t0 = time.time()
-    preds = predici(model, processor, righe, immagini, cfg, device)
+    precisione: dict = {}  # solo per un run in precisione mista
+    preds = predici(model, processor, righe, immagini, cfg, device, registro=precisione)
     if torch.device(device).type == "cuda":
         torch.cuda.synchronize(device)
     info = {"righe": len(preds), "secondi": round(time.time() - t0, 1), "generazione_batch": cfg["generazione_batch"],
             "max_nuovi_token": cfg["max_nuovi_token"], "senza_eos": sum(not p["eos"] for p in preds),
-            "token_generati_totali": sum(p["token_generati"] for p in preds)}
+            "token_generati_totali": sum(p["token_generati"] for p in preds), **precisione}
     if torch.device(device).type == "cuda":
         info["memoria_picco_byte"] = torch.cuda.max_memory_allocated(device)
         info["memoria_riservata_picco_byte"] = torch.cuda.max_memory_reserved(device)
@@ -1034,7 +1157,9 @@ def modello_reale(cfg: dict, device, adapter: Path | None = None, controlla_bloc
     """Modello della config (encoder, precisione, norm del proiettore e, nei formati F1/3 e F1/4, blocco di SigLIP2 e
     rami ausiliari) con l'adapter dato. controlla_blocco=False solo per i pesi iniziali comuni ai rami (--parti-da),
     verificati da verifica_inizializzazione; checkpoint di ripresa e di `predici` devono avere il blocco della config.
-    I rami ausiliari dell'adapter devono essere sempre quelli della config (load_adapter)."""
+    I rami ausiliari dell'adapter devono essere sempre quelli della config (load_adapter). Con prodotti_proiettori "bf16"
+    (precisione mista) il modello esce col modo dei prodotti del training (applica_prodotti); la torre BF16 la carica
+    from_pretrained da vision_precision."""
     import pilota1_minibatch as mb  # snapshot e revisioni del job 31878
     from limite_vl.modeling import LimiteVLForConditionalGeneration
     from limite_vl.processing import LimiteVLProcessor
@@ -1046,6 +1171,7 @@ def modello_reale(cfg: dict, device, adapter: Path | None = None, controlla_bloc
                                                              adapter_dir=str(adapter) if adapter else None,
                                                              check_block=controlla_blocco)
     controlla_modello(cfg, model)
+    applica_prodotti(cfg, model)
     processor = LimiteVLProcessor.from_pretrained(str(mb.VIOLETTO), patch_order=model.patch_order)
     return model, processor, info_modello(model, snap, mb.VIOLETTO)
 
@@ -1123,7 +1249,12 @@ def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int |
     uguale a quella della config (reiniezione, assente = "diretta"), oppure diversa soltanto se la seconda matrice e il
     bias d'uscita di ogni ramo reiniettato sono a zero nel file, così il forward iniziale non dipende dalla modalità.
     Con i rami, ordine della norm nei rami (aux_norm_order del vl_config.json, assente = "pre-shuffle") uguale a quello
-    della config (norma_rami, assente = "pre-shuffle"), senza esenzioni: i tensori della norm cambiano."""
+    della config (norma_rami, assente = "pre-shuffle"), senza esenzioni: i tensori della norm cambiano. Precisione
+    dell'encoder (vision_precision del vl_config.json) uguale a quella della config, oppure diversa soltanto nel run in
+    precisione mista (prodotti_proiettori "bf16", encoder BF16): l'encoder congelato non è nei pesi dell'adapter, che si
+    verificano comunque con sha256, impronta dei tensori, norm, larghezze, blocco, rami, reiniezione e ordine; così il
+    run misto parte dagli stessi pesi iniziali del riferimento, registrati con l'encoder FP32. Il risultato riporta le due
+    precisioni e se la differenza è stata ammessa."""
     from limite_vl.modeling import (ADAPTER_CONFIG, ADAPTER_WEIGHTS, AUX_INPUT, AUX_NORM_ORDER_LEGACY,
                                     AUX_REINJECTION_LEGACY, VLConfig, aux_json, aux_spec)
 
@@ -1139,6 +1270,13 @@ def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int |
     vl = json.loads((cartella / ADAPTER_CONFIG).read_text(encoding="utf-8"))
     want = {"projector_input_norm": cfg["projector_input_norm"], "vision_precision": cfg["vision_precision"],
             "projector_hidden": projector_hidden}
+    precisione = {"pesi_iniziali": vl.get("vision_precision"), "config": cfg["vision_precision"],
+                  "prodotti_proiettori": prodotti_proiettori(cfg)}
+    precisione["differenza_ammessa"] = (precisione["pesi_iniziali"] != precisione["config"]
+                                        and precisione["prodotti_proiettori"] != PRODOTTI_STORICI
+                                        and precisione["pesi_iniziali"] in PRECISIONI_ENCODER)
+    if precisione["differenza_ammessa"]:
+        del want["vision_precision"]
     if any(vl.get(k) != v for k, v in want.items()):
         raise ValueError(f"{cartella / ADAPTER_CONFIG}: {({k: vl.get(k) for k in want})} invece di {want}")
     blocco = vl.get("vision_feature_block")
@@ -1167,7 +1305,7 @@ def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int |
             "vl_config": vl, "blocco_iniziale": blocco, "impronta_tensori": impronta_file_adapter(path),
             "reiniezione": {"pesi_iniziali": modo_file, "config": modo_cfg,
                             "uscite_dei_rami_reiniettati_nulle": nulle},
-            "norma_rami": {"pesi_iniziali": ordine_file, "config": ordine_cfg}}
+            "norma_rami": {"pesi_iniziali": ordine_file, "config": ordine_cfg}, "precisione_encoder": precisione}
 
 
 def gpu() -> dict | None:
@@ -1375,12 +1513,23 @@ def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, de
     model, processor, report["modello"] = modello_reale(cfg, device, adapter=paths["adapter_iniziale"],
                                                         controlla_blocco=False)
     report["modello"]["prodotti_proiettori"] = model.projector_matmul
+    effettiva = precisione_effettiva(model)
+    report["precisione"] = {"richiesta": {"vision_precision": ric["modello"]["vision_precision"],
+                                          "prodotti_proiettori": ric["modello"]["prodotti_proiettori"]},
+                            "addestramento": effettiva,
+                            "attesa": precisione_attesa(cfg, effettiva["prodotti_strati"]),
+                            "valutazione": {"encoder_pesi": effettiva["encoder_pesi"],
+                                            "prodotti_proiettori": (PRODOTTI_VALUTAZIONE if prodotti_proiettori(cfg)
+                                                                    != PRODOTTI_STORICI else effettiva["prodotti_proiettori"]),
+                                            "generazione_batch": cfg["generazione_batch"]}}
     provenance.write_new_json(dest / f"manifest-{job}.json", report)
     esito: dict = {"job_id": job, "ricetta": ric["nome"], "destinazione": str(dest)}
     try:
         if model.projector_matmul != ric["modello"]["prodotti_proiettori"]:
             raise RuntimeError(f"prodotti dei proiettori {model.projector_matmul!r}, ricetta "
                                f"{ric['modello']['prodotti_proiettori']!r}")
+        if effettiva != report["precisione"]["attesa"]:
+            raise RuntimeError(f"precisione del modello {effettiva}, attesa {report['precisione']['attesa']}")
         valuta = valutatore(model, processor, cfg, dest, paths["corpus"], paths["insiemi"], len(pn.lotti), device,
                             esito, log=log)
         a = addestra(model, processor, prep["scene"], prep["png"], cfg, dest, device, log=log, riprendi=not nuova,
