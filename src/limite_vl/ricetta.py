@@ -1,7 +1,7 @@
 """Ricetta di un run per l'ingresso unico del training: `sbatch slurm/train.sbatch config/runs/<run>.json`, formato
 `limite-vl-ricetta/1`. Un solo JSON identifica tutto il run; Slurm aggiunge risorse, ambiente e provenienza.
 
-Sezioni, tutte obbligatorie e senza chiavi in più:
+Sezioni, tutte obbligatorie e senza chiavi in più salvo i campi facoltativi di OPZIONALI:
 - `formato`, `nome` (minuscole, cifre, `.`, `_`, `-`), `scopo` (testo libero);
 - `modello`: `encoder`; `pesi_sha256` di Violetto e dell'encoder; `vision_precision` (calcolo dell'encoder congelato);
   `prodotti_proiettori` (calcolo delle matrici dei proiettori); `projector_input_norm`, `vision_feature_block`,
@@ -14,6 +14,8 @@ Sezioni, tutte obbligatorie e senza chiavi in più:
   config storiche;
 - `addestramento`: `contratto`, `risoluzione`, `coda` del collator, `loss`, `lr`, `warmup_passi`, `schedule`, `betas`,
   `eps`, `weight_decay` e `grad_clip` di AdamW, `ottimizzatore` (blocco di limite-vl-f1/2), `checkpoint_ogni_passi`;
+  facoltativa `diagnostica_tensori_ogni_passi` (OPZIONALI), la cadenza delle statistiche per tensore di passi.jsonl:
+  assente o 1 a ogni passo (il comportamento storico), 0 mai, N > 1 ai passi assoluti con (passo + 1) % N == 0;
 - `valutazione`: `insiemi` (percorso e sha256 del manifest degli insiemi del job 31880, obbligatori con i pacchetti
   `pilota-*`, altrimenti null), `valuta_ai_passi`, pacchetti `intermedie` e `finali`, `max_nuovi_token`,
   `generazione_batch`;
@@ -26,7 +28,10 @@ ricetta vale su ogni macchina che le definisce. Non sono ammessi percorsi assolu
 coda esplicita, che pilota1_addestramento.valida_config controlla: ciclo di training, ottimizzatori e controlli restano
 quelli di scripts/pilota1_addestramento.py. In questo intervento alcuni campi ammettono solo il valore storico:
 `esempi_per_riga` 1, `loss` "chunked_ce" e `prodotti_proiettori` "fp32". Impacchettamento, loss sulle sole posizioni
-supervisionate e precisione mista appartengono agli interventi successivi.
+supervisionate e precisione mista appartengono agli interventi successivi. Un campo facoltativo passa alla config solo
+se la ricetta lo dichiara, senza default scritto: la config di una ricetta senza il campo resta quella registrata nelle
+destinazioni esistenti, che quindi si riprendono, e una ricetta che lo dichiara lo registra in ricetta.json e
+config.json. Dichiararlo, toglierlo o cambiarlo rende la ricetta diversa, quindi non si riprende con l'altra forma.
 
 **Destinazione.** Ogni segmento sotto `${OUTPUT_ROOT}/runs/` segue le regole del nome, quindi non comincia con un
 punto: accanto alla destinazione `<nome>` stanno solo i file nascosti del run, `.<nome>.lock` e `.<nome>.registrazione`.
@@ -82,6 +87,8 @@ SEZIONI = {
     "valutazione": {"insiemi": (dict, type(None)), "valuta_ai_passi": list, "intermedie": list, "finali": list,
                     "max_nuovi_token": int, "generazione_batch": int},
 }
+# Campi facoltativi per sezione, col loro tipo. Assenti, il trainer usa il valore storico (diagnostica a ogni passo).
+OPZIONALI = {"addestramento": {"diagnostica_tensori_ogni_passi": int}}
 ADAPTER = {"percorso": str, "sha256": str, "origine": str}
 INSIEMI = {"percorso": str, "manifest_sha256": str}
 _NOME = re.compile(r"[a-z0-9][a-z0-9._-]*")
@@ -97,13 +104,16 @@ def _tipo_ok(valore, tipo) -> bool:
     return isinstance(valore, tipo)
 
 
-def _controlla_chiavi(dove: str, obj, schema: dict) -> None:
+def _controlla_chiavi(dove: str, obj, schema: dict, opzionali: dict | None = None) -> None:
+    """Tutte le chiavi di schema, più quelle di opzionali presenti, nessun'altra; tipi di entrambe."""
+    opzionali = opzionali or {}
     if not isinstance(obj, dict):
         raise ValueError(f"ricetta: {dove} non è un oggetto")
-    missing, extra = sorted(set(schema) - set(obj)), sorted(set(obj) - set(schema))
+    missing, extra = sorted(set(schema) - set(obj)), sorted(set(obj) - set(schema) - set(opzionali))
     if missing or extra:
         raise ValueError(f"ricetta: in {dove} mancano {missing}, in più {extra}")
-    bad = [k for k, t in schema.items() if not _tipo_ok(obj[k], t)]
+    tipi = {**schema, **{k: t for k, t in opzionali.items() if k in obj}}
+    bad = [k for k, t in tipi.items() if not _tipo_ok(obj[k], t)]
     if bad:
         raise ValueError(f"ricetta: in {dove} tipo non ammesso per {bad}")
 
@@ -120,8 +130,8 @@ def valida_ricetta(ric: dict) -> dict:
     if ric["formato"] != FORMATO:
         raise ValueError(f"ricetta: formato {ric['formato']!r}, atteso {FORMATO!r}")
     for k, schema in SEZIONI.items():
-        _controlla_chiavi(k, ric[k], schema)
-    m, v = ric["modello"], ric["valutazione"]
+        _controlla_chiavi(k, ric[k], schema, OPZIONALI.get(k))
+    m, a, v = ric["modello"], ric["addestramento"], ric["valutazione"]
     _controlla_chiavi("modello.adapter_iniziale", m["adapter_iniziale"], ADAPTER)
     if v["insiemi"] is not None:
         _controlla_chiavi("valutazione.insiemi", v["insiemi"], INSIEMI)
@@ -138,6 +148,7 @@ def valida_ricetta(ric: dict) -> dict:
         "piano.seme": ric["piano"]["seme"] >= 0,
         "piano.esempi_per_riga": ric["piano"]["esempi_per_riga"] in piani.ESEMPI_PER_RIGA,
         "addestramento.loss": ric["addestramento"]["loss"] in LOSS,
+        "addestramento.diagnostica_tensori_ogni_passi": a.get("diagnostica_tensori_ogni_passi", 1) >= 0,
         "destinazione": (_percorso_ok(ric["destinazione"]) and ric["destinazione"].startswith(RADICE_RUN)
                          and all(_NOME.fullmatch(x) for x in ric["destinazione"][len(RADICE_RUN):].split("/"))),
     }
@@ -158,8 +169,11 @@ def carica(path: Path) -> dict:
 
 def config_trainer(ric: dict) -> dict:
     """Config piatta del trainer (limite-vl-f1/7) equivalente alla ricetta, nell'ordine delle chiavi delle config
-    registrate e con la coda in fondo. Da validare con pilota1_addestramento.valida_config."""
+    registrate, con la coda e poi i campi facoltativi dichiarati in fondo. Un campo facoltativo assente nella ricetta
+    manca anche nella config, così il confronto con config.json di una destinazione registrata prima del campo non
+    cambia. Da validare con pilota1_addestramento.valida_config."""
     m, p, a, v = (copy.deepcopy(ric[k]) for k in ("modello", "piano", "addestramento", "valutazione"))
+    facoltativi = {k: a[k] for k in OPZIONALI["addestramento"] if k in a}
     return {"formato": FORMATO_TRAINER, "encoder": m["encoder"], "seme": p["seme"], "epoche": p["epoche"],
             "esempi_per_passo": p["esempi_per_passo"], "lr": a["lr"], "warmup_passi": a["warmup_passi"],
             "schedule": a["schedule"], "betas": a["betas"], "eps": a["eps"], "weight_decay": a["weight_decay"],
@@ -172,7 +186,7 @@ def config_trainer(ric: dict) -> dict:
             "inizializzazione": {"adapter_sha256": m["adapter_iniziale"]["sha256"],
                                  "origine": m["adapter_iniziale"]["origine"]},
             "vision_feature_block": m["vision_feature_block"], "rami_ausiliari": m["rami_ausiliari"],
-            "reiniezione": m["reiniezione"], "norma_rami": m["norma_rami"], "coda": a["coda"]}
+            "reiniezione": m["reiniezione"], "norma_rami": m["norma_rami"], "coda": a["coda"], **facoltativi}
 
 
 def risolvi(valore: str, env) -> Path:

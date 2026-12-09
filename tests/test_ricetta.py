@@ -35,6 +35,14 @@ scripts/pilota1_addestramento.py). Controlla:
   accettata), con interruzione e ripresa; ripresa con la scena giusta nel passo sbagliato rifiutata a registri intatti;
   registro alterato durante l'ultimo passo rilevato a fine run; ripresa rifiutata con una ricetta diversa; digest del
   corpus errato rifiutato in verifica e nell'avvio; main() con --verifica e il criterio, senza CUDA e senza criterio;
+- diagnostica per tensore (addestramento.diagnostica_tensori_ogni_passi): campo facoltativo, 0, 1 e 3 accettati, valori
+  negativi, booleani, decimali, stringhe e null rifiutati dalla ricetta e da valida_config; nella config solo se
+  dichiarato, quindi la ricetta del 32194 risolve la config di prima e una destinazione registrata con quella si
+  riprende, mentre dichiarare il campo (anche 1) la rende un'altra ricetta; sul collaudo ridotto, a batch 4 (13 passi),
+  modalità storica, 1, 0 e 3 con loss, coppie (passo, ID), checkpoint (adapter, ottimizzatore, schedule), predizioni e
+  campi non diagnostici di passi.jsonl uguali esattamente, misure campionate uguali alle storiche ai passi 2, 5, 8, 11 e
+  null negli altri; interruzione dopo il checkpoint del passo 4 e ripresa con la cadenza assoluta (5, 8, 11, non 6, 9,
+  12), uguale al run continuo; cadenza nella ricetta, nella config, nel manifest e nell'esito;
 - processi veri (questo file con --figlio, come un job): due avvii sulla stessa destinazione (il secondo e il padre
   escono con 4 senza toccare nulla), SIGKILL del proprietario e rilancio che riprende dal suo checkpoint, SIGKILL durante
   la registrazione (destinazione assente, rilancio che la rifà) e durante il modello (destinazione completa, ripresa dal
@@ -66,6 +74,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import pilota1_addestramento as trainer  # noqa: E402
 import test_f1_architetture as TA  # noqa: E402
+import test_f1_ottimizzatore as TO  # noqa: E402
 import test_pilota1_addestramento as tpa  # noqa: E402
 from limite_vl import modeling, provenance  # noqa: E402
 from limite_vl import piano as piani  # noqa: E402
@@ -241,9 +250,27 @@ def test_validazione():
         "NorMuon senza una matrice": con(ric, addestramento__ottimizzatore__normuon__tensori=[
             "projector.fc1.weight", "projector.fc2.weight"]),
         "lr stringa": con(ric, addestramento__lr="0.001"),
+        "diagnostica negativa": con(ric, addestramento__diagnostica_tensori_ogni_passi=-1),
+        "diagnostica booleana": con(ric, addestramento__diagnostica_tensori_ogni_passi=True),
+        "diagnostica decimale": con(ric, addestramento__diagnostica_tensori_ogni_passi=2.0),
+        "diagnostica stringa": con(ric, addestramento__diagnostica_tensori_ogni_passi="3"),
+        "diagnostica null": con(ric, addestramento__diagnostica_tensori_ogni_passi=None),
+        "diagnostica fuori da addestramento": con(ric, piano__diagnostica_tensori_ogni_passi=1),
     }
     accettati = [k for k, r in casi.items() if not rifiutata(r)]
     check(f"validazione: {len(casi)} ricette non valide rifiutate", not accettati, accettati)
+    diag = trainer.DIAGNOSTICA_TENSORI
+    dich = {n: trainer.valida_config(ricette.config_trainer(con(ric, **{f"addestramento__{diag}": n}))) for n in (0, 1, 3)}
+    check("diagnostica: assente nella ricetta del 32194 e nella sua config (nessun default scritto), cadenza 1",
+          diag not in ric["addestramento"] and diag not in cfg16 and trainer.diagnostica_tensori(cfg16) == 1)
+    check("diagnostica: 0, 1 e 3 accettati, in fondo alla config dopo la coda, unica differenza dalla config del 32194",
+          all(list(c) == list(cfg16) + [diag] and c[diag] == n and ricette.differenze(c, cfg16) == [diag]
+              for n, c in dich.items()) and all(trainer.diagnostica_tensori(c) == n for n, c in dich.items()))
+    cattive = [{**cfg16, diag: v} for v in (-1, True, 2.0, "3", None)]
+    f1_6 = {**senza(cfg16, "coda"), "formato": trainer.FORMATO_F1_6}
+    check("diagnostica: valida_config rifiuta negativi, booleani, decimali, stringhe e null, e il campo fuori da f1/7",
+          all(raises(lambda c=c: trainer.valida_config(c), ValueError, diag) for c in cattive)
+          and trainer.valida_config(f1_6) == f1_6 and raises(lambda: trainer.valida_config({**f1_6, diag: 1}), ValueError))
     env = {"DATA_ROOT": "/r/data", "OUTPUT_ROOT": "/r/outputs"}
     check("percorsi: radici di config/paths.env, radice assente o relativa rifiutata",
           ricette.risolvi("${DATA_ROOT}/f1/mm-1", env) == Path("/r/data/f1/mm-1")
@@ -483,6 +510,19 @@ def test_destinazione(tmp: Path):
           raises(lambda: ricette.stato_destinazione(dest, lr, ricette.config_trainer(lr), pn), ValueError, "addestramento.lr")
           and raises(lambda: ricette.stato_destinazione(dest, b8, ricette.config_trainer(b8), piani.costruisci(scenes, 0, 1, 8)),
                      ValueError, "piano.esempi_per_passo"))
+    diag = trainer.DIAGNOSTICA_TENSORI
+    uno = con(ric, **{f"addestramento__{diag}": 1})
+    check("destinazione registrata senza diagnostica: con il campo dichiarato, anche 1, la ricetta è diversa e la ripresa "
+          "è rifiutata", raises(lambda: ricette.stato_destinazione(dest, uno, ricette.config_trainer(uno), pn), ValueError,
+                                f"addestramento.{diag}"))
+    # destinazione registrata prima del campo: config.json come la risolveva il codice precedente, cioè la config
+    # registrata del 32194 col formato f1/7 e la coda storica (test_riferimento), ricetta.json identica
+    prima = tmp / "outputs/runs/prima-del-campo"
+    vecchia = {**json.loads(STORICA.read_text(encoding="utf-8")), "formato": trainer.FORMATO_F1_7, "coda": "storica"}
+    ricette.registra_destinazione(prima, ric, vecchia, pn)
+    check("destinazione registrata dal codice precedente (config senza il campo): ripresa con la ricetta del 32194 invariata",
+          ricette.stato_destinazione(prima, ric, cfg, pn)["stato"] == "ripresa" and diag not in cfg
+          and json.loads((prima / "config.json").read_text()) == cfg)
     check("destinazione: ripresa rifiutata con un piano diverso (una scena in meno)",
           raises(lambda: ricette.stato_destinazione(dest, ric, cfg, piani.costruisci(scenes[1:], 0, 1, 16)), ValueError,
                  "piano diverso"))
@@ -956,6 +996,126 @@ def test_ingresso(amb: dict):
               and out_senza_verifica and senza_criterio and not (tmp / "verifiche/m3").exists())
 
 
+# ---------------------------------------------------------------- cadenza della diagnostica per tensore
+
+TEMPI = ("ora", "secondi", "secondi_dati", "secondi_ottimizzatore", "tentativo")  # esclusi dai confronti
+
+
+def senza_tempi(righe: list[dict], *altre) -> list[dict]:
+    return [{k: v for k, v in r.items() if k not in TEMPI + altre} for r in righe]
+
+
+def checkpoint_uguali(a: Path, b: Path) -> tuple[bool, list[str]]:
+    """Stessi checkpoint nei due run: per ciascuno tensori dell'adapter (torch.equal), vl_config.json e stato.pt
+    (passo, ottimizzatore, schedule) uguali esattamente."""
+    from safetensors.torch import load_file
+
+    nomi = sorted(x.name for x in (a / trainer.CHECKPOINT_DIR).iterdir() if x.is_dir())
+    if nomi != sorted(x.name for x in (b / trainer.CHECKPOINT_DIR).iterdir() if x.is_dir()):
+        return False, nomi
+    for n in nomi:
+        ca, cb = a / trainer.CHECKPOINT_DIR / n, b / trainer.CHECKPOINT_DIR / n
+        wa, wb = (load_file(str(c / modeling.ADAPTER_WEIGHTS)) for c in (ca, cb))
+        sa, sb = (torch.load(c / "stato.pt", weights_only=True) for c in (ca, cb))
+        if not (set(wa) == set(wb) and all(torch.equal(wa[k], wb[k]) for k in wa) and TO.stati_uguali(sa, sb)
+                and (ca / modeling.ADAPTER_CONFIG).read_bytes() == (cb / modeling.ADAPTER_CONFIG).read_bytes()):
+            return False, [n]
+    return True, nomi
+
+
+def predizioni(run: Path) -> dict[str, bytes]:
+    return {x.name: x.read_bytes() for x in sorted((run / "predizioni").glob("*.jsonl"))}
+
+
+def test_diagnostica(amb: dict):
+    """Stessa ricetta di prova a batch 4 (13 passi, l'ultimo da 2; checkpoint ogni 2, valutazione al passo 2) con la
+    diagnostica storica (campo assente), 1, 0 e 3, e con 3 interrotta dopo il passo 4 e ripresa dal checkpoint del passo
+    4: la cadenza assoluta misura i passi 5, 8, 11, una cadenza ripartita da zero misurerebbe 6, 9, 12."""
+    tmp, env, out_root = amb["tmp"], amb["env"], amb["out_root"]
+    diag = trainer.DIAGNOSTICA_TENSORI
+    base = con(amb["ric"], piano__esempi_per_passo=4)
+    attesi = [2, 5, 8, 11]
+    runs = {}
+    with finti():
+        for nome, ogni in (("storica", None), ("uno", 1), ("spenta", 0), ("campionata", 3), ("ripresa", 3)):
+            r = con(base, destinazione=f"${{OUTPUT_ROOT}}/runs/diagnostica-{nome}")
+            if ogni is not None:
+                r = con(r, **{f"addestramento__{diag}": ogni})
+            path = scrivi(tmp / f"ricette/diagnostica-{nome}.json", r)
+            dest = out_root / f"runs/diagnostica-{nome}"
+            codici = []
+            if nome == "ripresa":
+                DOPO_PASSO[4] = interrompi  # passo 4 scritto, checkpoint del passo 4 (4 passi completati) già salvato
+                codici.append(trainer.esegui_ricetta(path, f"d-{nome}-1", env=env, device="cpu", log=SILENZIO))
+            codici.append(trainer.esegui_ricetta(path, f"d-{nome}", env=env, device="cpu", log=SILENZIO))
+            runs[nome] = {"ric": r, "dest": dest, "codici": codici, "passi": dati.leggi_jsonl(dest / "passi.jsonl"),
+                          "esito": json.loads((dest / f"esito-d-{nome}.json").read_text()),
+                          "manifest": json.loads((dest / f"manifest-d-{nome}.json").read_text())}
+    st, uno, sp, ca, ri = (runs[k] for k in ("storica", "uno", "spenta", "campionata", "ripresa"))
+    ps = st["passi"]
+    check("diagnostica: cinque run conformi a batch 4, 13 passi; la ripresa dopo un'interruzione (uscite 1 e 0)",
+          all(x["codici"][-1] == 0 and x["esito"]["esito"] == "conforme" for x in runs.values())
+          and ri["codici"] == [1, 0] and [r["passo"] for r in ps] == list(range(13))
+          and ri["esito"]["addestramento"]["passo_iniziale"] == 4,
+          {k: (x["codici"], x["esito"].get("errore")) for k, x in runs.items()})
+    check("diagnostica storica: misure a ogni passo per tutti i tensori addestrabili, nessuna null",
+          all(isinstance(r[k], dict) and r[k] and set(r[k]) == set(r["lr_tensori"])
+              for r in ps for k in trainer.CHIAVI_DIAGNOSTICA)
+          and all(v is not None for r in ps for v in r["norme_gradiente_tensori"].values()))
+    check("diagnostica 1: passi.jsonl uguale alla modalità storica (stesse chiavi nello stesso ordine e stessi valori)",
+          senza_tempi(uno["passi"]) == senza_tempi(ps) and all(list(a) == list(b) for a, b in zip(uno["passi"], ps)))
+    for nome, x in (("1", uno), ("0", sp), ("3", ca), ("3 con ripresa", ri)):
+        ok, nomi = checkpoint_uguali(x["dest"], st["dest"])
+        check(f"diagnostica {nome} contro la storica: loss per passo, coppie (passo, ID), campi non diagnostici di "
+              "passi.jsonl, checkpoint (adapter, ottimizzatore, schedule) e predizioni uguali esattamente",
+              [r["loss"] for r in x["passi"]] == [r["loss"] for r in ps]
+              and (x["dest"] / "consumati.tsv").read_bytes() == (st["dest"] / "consumati.tsv").read_bytes()
+              == (st["dest"] / "piano.tsv").read_bytes()
+              and senza_tempi(x["passi"], *trainer.CHIAVI_DIAGNOSTICA) == senza_tempi(ps, *trainer.CHIAVI_DIAGNOSTICA)
+              and all(list(a) == list(b) for a, b in zip(x["passi"], ps))
+              and ok and len(nomi) == 7 and predizioni(x["dest"]) == predizioni(st["dest"])
+              and len(predizioni(st["dest"])) == 3, nomi)
+    misurati = lambda righe: [r["passo"] for r in righe if r["norme_gradiente_tensori"] is not None]  # noqa: E731
+    null = lambda r: all(r[k] is None for k in trainer.CHIAVI_DIAGNOSTICA)  # noqa: E731
+    check("diagnostica 0: le quattro misure per tensore null a ogni passo (assenti, non zero), lr per tensore presenti",
+          all(null(r) for r in sp["passi"]) and all(r["lr_tensori"] == q["lr_tensori"] for r, q in zip(sp["passi"], ps)))
+    check("diagnostica 3: misure ai passi 2, 5, 8, 11, uguali esattamente a quelle storiche; null negli altri passi",
+          misurati(ca["passi"]) == attesi and all(null(r) for r in ca["passi"] if r["passo"] not in attesi)
+          and all(ca["passi"][k][c] == ps[k][c] for k in attesi for c in trainer.CHIAVI_DIAGNOSTICA),
+          misurati(ca["passi"]))
+    scartati = dati.leggi_jsonl(ri["dest"] / "passi-scartati.jsonl")
+    check("diagnostica 3 con ripresa dal passo 4: cadenza assoluta (5, 8, 11 nel secondo tentativo, non 6, 9, 12), "
+          "passi.jsonl uguale al run continuo salvo i tempi, passo 4 del primo tentativo scartato senza misure",
+          misurati(ri["passi"]) == attesi and senza_tempi(ri["passi"]) == senza_tempi(ca["passi"])
+          and [r["tentativo"] for r in ri["passi"]] == [0] * 4 + [1] * 9
+          and [r["passo"] for r in scartati] == [4] and null(scartati[0])
+          and ri["esito"]["addestramento"]["diagnostica_tensori"] == {"ogni_passi": 3, "passi_misurati": 3},
+          (misurati(ri["passi"]), [r["passo"] for r in scartati]))
+    reg = {k: (json.loads((x["dest"] / "ricetta.json").read_text()), json.loads((x["dest"] / "config.json").read_text()))
+           for k, x in runs.items()}
+    check("diagnostica: provenienza (cadenza dichiarata in ricetta.json e config.json, cadenza effettiva nel manifest e "
+          "nell'esito; assente nei file registrati della modalità storica)",
+          diag not in reg["storica"][0]["addestramento"] and diag not in reg["storica"][1]
+          and reg["campionata"][0]["addestramento"][diag] == reg["campionata"][1][diag] == 3
+          and reg["spenta"][1][diag] == 0 and reg["uno"][1][diag] == 1
+          and [runs[k]["manifest"]["diagnostica_tensori_ogni_passi"] for k in ("storica", "uno", "spenta", "campionata")]
+          == [1, 1, 0, 3]
+          and [runs[k]["esito"]["addestramento"]["diagnostica_tensori"] for k in ("storica", "spenta", "campionata")]
+          == [{"ogni_passi": 1, "passi_misurati": 13}, {"ogni_passi": 0, "passi_misurati": 0},
+              {"ogni_passi": 3, "passi_misurati": 4}])
+    pn = piani.costruisci(amb["scenes"], 0, 1, 4)
+
+    def ripresa(x: dict, r: dict):  # la destinazione di x con la ricetta r (stessa destinazione)
+        r = {**r, "destinazione": x["ric"]["destinazione"]}
+        return ricette.stato_destinazione(x["dest"], r, ricette.config_trainer(r), pn)["stato"]
+
+    check("diagnostica: la destinazione storica si riprende solo senza il campo (con 1 dichiarato è un'altra ricetta), "
+          "la campionata non si riprende senza il campo",
+          ripresa(st, st["ric"]) == "ripresa" and ripresa(ca, ca["ric"]) == "ripresa"
+          and raises(lambda: ripresa(st, uno["ric"]), ValueError, f"addestramento.{diag}")
+          and raises(lambda: ripresa(ca, st["ric"]), ValueError, f"addestramento.{diag}"))
+
+
 # ---------------------------------------------------------------- processi concorrenti e interruzioni vere
 
 def figlio(spec_path: str) -> None:
@@ -1180,6 +1340,7 @@ if __name__ == "__main__":
         (tmp / "ingresso").mkdir()
         amb = ambiente(tmp / "ingresso")
         test_ingresso(amb)
+        test_diagnostica(amb)
         test_processi(amb)
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

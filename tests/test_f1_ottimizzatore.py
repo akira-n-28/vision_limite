@@ -10,7 +10,11 @@ e gli insiemi finti di tests/test_pilota1_addestramento.py. Controlla:
 - ripresa: stesso adapter e stessi stati di NorMuon e AdamW del run senza interruzioni, bit per bit su CPU;
 - inizializzazione da un checkpoint: pesi uguali al file, ottimizzatore e schedule nuovi (passo 1 dopo il primo
   aggiornamento), distinta dalla ripresa che recupera gli stati;
-- selezione nel formato 2 e ordine registrato dalla preparazione.
+- selezione nel formato 2 e ordine registrato dalla preparazione;
+- cadenza delle statistiche per tensore (diagnostica_al_passo, esito noto): campo assente o 1 a ogni passo, 0 mai,
+  3 ai passi assoluti 2, 5, 8, …, anche da un passo di ripresa che non è multiplo; il campo vale solo in limite-vl-f1/7.
+  Il confronto delle tre modalità sul percorso della ricetta è in tests/test_ricetta.py (test_diagnostica), che usa
+  stati_uguali di questo file.
 Importa torch: in un job CPU o sul portatile."""
 from __future__ import annotations
 
@@ -34,6 +38,17 @@ from limite_vl import f1_dati, modeling, pilota1_dati as dati  # noqa: E402
 FAILS: list[str] = []
 CPU = torch.device("cpu")
 MATRICI = ["projector.fc1.weight", "projector.fc2.weight"]
+
+
+def stati_uguali(a, b) -> bool:
+    """Uguaglianza esatta di stati annidati (ottimizzatore, schedule): tensori con torch.equal, il resto con ==."""
+    if isinstance(a, torch.Tensor):
+        return isinstance(b, torch.Tensor) and torch.equal(a, b)
+    if isinstance(a, dict):
+        return isinstance(b, dict) and set(a) == set(b) and all(stati_uguali(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)):
+        return isinstance(b, (list, tuple)) and len(a) == len(b) and all(stati_uguali(x, y) for x, y in zip(a, b))
+    return type(a) is type(b) and a == b
 
 
 def check(name, cond, detail=""):
@@ -195,16 +210,7 @@ def test_ripresa(scenes, pngs, tmp: Path, ref: dict):
                  for k in ref["model"].adapter_state_dict())
     s1 = torch.load(trainer.ultimo_checkpoint(run) / "stato.pt", weights_only=True)["ottimizzatore"]["composto"]
     s0 = torch.load(trainer.ultimo_checkpoint(ref["dir"]) / "stato.pt", weights_only=True)["ottimizzatore"]["composto"]
-
-    def eq(a, b):
-        if isinstance(a, torch.Tensor):
-            return torch.equal(a, b)
-        if isinstance(a, dict):
-            return set(a) == set(b) and all(eq(a[k], b[k]) for k in a)
-        if isinstance(a, (list, tuple)):
-            return len(a) == len(b) and all(eq(x, y) for x, y in zip(a, b))
-        return a == b
-
+    eq = stati_uguali
     check("ripresa NorMuon: dal passo 2, stesso adapter del run senza interruzioni (bit per bit)",
           interrupted and out["passo_iniziale"] == 2 and out["ok"] and same_w)
     check("ripresa NorMuon: stessi stati finali di NorMuon (B, nu, passo) e di AdamW",
@@ -279,6 +285,19 @@ def test_selezione_e_ordine(tmp: Path):
     check("ordine con un altro seme rifiutato", raises(lambda: f1_dati.verifica_ordine(d, scenes, {**cfg, "seme": 1}), ValueError))
 
 
+def test_cadenza():
+    passi = range(12)
+    al = lambda ogni, da=0: [k for k in range(da, 12) if trainer.diagnostica_al_passo(ogni, k)]  # noqa: E731
+    check("cadenza: campo assente = 1, a ogni passo come nei run registrati",
+          trainer.diagnostica_tensori(config_f1_2()) == 1 and al(1) == list(passi))
+    check("cadenza: 0 mai", al(0) == [] and trainer.diagnostica_tensori({trainer.DIAGNOSTICA_TENSORI: 0}) == 0)
+    check("cadenza: 3 dopo 3, 6, 9, 12 passi completati (passi 2, 5, 8, 11)", al(3) == [2, 5, 8, 11], al(3))
+    check("cadenza: da una ripresa al passo 4 restano i passi assoluti 5, 8, 11 (non 6, 9 di una cadenza da zero)",
+          al(3, 4) == [5, 8, 11], al(3, 4))
+    check("cadenza: il campo vale solo in limite-vl-f1/7 (rifiutato in una config f1/2)",
+          raises(lambda: trainer.valida_config({**config_f1_2(), trainer.DIAGNOSTICA_TENSORI: 3}), ValueError))
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as dd:
         tmp = Path(dd)
@@ -286,6 +305,7 @@ if __name__ == "__main__":
         scenes, _ = dati.scene_addestramento(sets / "coppie.jsonl", coppie_per_compito=tpa.PAIRS)
         pngs = dati.carica_png(sets / "png/addestramento.tar", scenes)
         test_config()
+        test_cadenza()
         test_gruppi()
         runs = test_rami(scenes, pngs, tmp)
         test_ripresa(scenes, pngs, tmp, runs["normuon"])

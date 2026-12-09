@@ -11,7 +11,11 @@ esistente si riprende solo con ricetta, config e piano uguali e con `consumati.t
 fino all'ultimo checkpoint. Un solo job scrive in una destinazione (lock `.<nome>.lock` accanto alla destinazione): un
 secondo job esce con 4 prima di scrivere. Per confrontare il piano con un run già eseguito la verifica vuole il criterio:
 `sbatch slurm/train_verifica_cpu.sbatch config/runs/<run>.json <consumati.tsv> coppie` per riprodurlo (ogni coppia
-uguale), `... sequenza` per gli stessi ID con un altro batch (confini dei lotti diversi).
+uguale), `... sequenza` per gli stessi ID con un altro batch (confini dei lotti diversi). Il campo facoltativo
+`addestramento.diagnostica_tensori_ogni_passi` fissa la cadenza delle statistiche per tensore di `passi.jsonl` (norme dei
+gradienti e degli aggiornamenti): assente o 1 a ogni passo, come nei run registrati, 0 mai, N ogni N passi completati
+del piano, anche dopo una ripresa; nei passi senza misura i quattro campi valgono null. Il risultato dell'addestramento
+non cambia; il campo dichiarato entra nella ricetta e nella config registrate.
 - `c3-mm1-riferimento-32194.json`: la ricetta effettiva del run 32194 (C3 su mm-1) per il confronto stretto col trainer
   storico, con la coda STORICA esplicita; la sua config del trainer è quella registrata qui sotto salvo formato e coda.
   Non è la ricetta del training principale F1 (batch, learning rate, warmup e mix da decidere; coda NUOVA).

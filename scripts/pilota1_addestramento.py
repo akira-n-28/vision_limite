@@ -70,7 +70,8 @@ pilota; ordine, lotti, parametri addestrabili, congelamento e registri sono gli 
   con gli stati salvati. La selezione è nel formato 2 (limite_vl.f1_dati) e il flusso dei lotti deve essere quello
   registrato dalla preparazione (`ordine` nel manifest dei dati).
 Per ogni passo passi.jsonl registra anche, per tensore, il learning rate del suo gruppo, ||ΔW||_F, ||W||_F prima del
-passo e il loro rapporto, e il tempo di clipping e ottimizzatore.
+passo e il loro rapporto, e il tempo di clipping e ottimizzatore. Norme dei gradienti, ||ΔW||_F, ||W||_F e rapporto si
+misurano ai passi della cadenza della config (diagnostica_tensori, a ogni passo salvo F1/7 con il campo facoltativo).
 
 **Formato F1/3** (`limite-vl-f1/3`, confronto fra livelli di SigLIP2, scheda §15): come F1/2, più `vision_feature_block`,
 l'indice da zero del blocco di SigLIP2 la cui uscita, dopo la post_layernorm congelata, alimenta il proiettore
@@ -104,7 +105,12 @@ config (verifica_inizializzazione), senza esenzioni.
 padding (PackedCollator): "nuova" (il default dal 2026-12-08: con un esempio per riga proseguono, nessuna maschera
 densa) oppure "storica" (ripartono da 0, come in tutti i run registrati; per i confronti stretti con quelli). I formati
 precedenti usano sempre la coda storica, l'unica del collator fino al 50b1afa (coda_del_collator). Il manifest registra
-la coda effettiva in `coda_collator`.
+la coda effettiva in `coda_collator`. Facoltativo `diagnostica_tensori_ogni_passi` (intero >= 0, presente solo se la
+ricetta lo dichiara): cadenza delle statistiche per tensore di passi.jsonl, cioè norme dei gradienti prima del clipping,
+copia dei pesi prima di opt.step() e norme dell'aggiornamento dopo. Assente o 1 a ogni passo, come nei formati
+precedenti; 0 mai; N > 1 ai passi assoluti con (passo + 1) % N == 0, anche dopo una ripresa (diagnostica_al_passo). Nei
+passi senza misura le quattro chiavi restano nella riga con valore null; loss, clipping, ottimizzatore, schedule,
+registri, checkpoint e valutazioni non cambiano. Il manifest della ricetta e l'esito registrano la cadenza effettiva.
 In ogni formato i gruppi effettivi dell'ottimizzatore si controllano dopo la costruzione: ogni tensore addestrabile
 compare in esattamente un gruppo, nessun altro tensore vi compare e γ e β stanno in AdamW con weight decay zero
 (gruppi_effettivi).
@@ -180,6 +186,11 @@ FORMATI_RAMI = (FORMATO_F1_4, FORMATO_F1_5, FORMATO_F1_6, FORMATO_F1_7)  # rami_
 FORMATI_REINIEZIONE = (FORMATO_F1_5, FORMATO_F1_6, FORMATO_F1_7)  # reiniezione nella config
 FORMATI_NORMA_RAMI = (FORMATO_F1_6, FORMATO_F1_7)  # norma_rami nella config
 FORMATI_CODA = (FORMATO_F1_7,)  # coda nella config; negli altri formati la storica (coda_del_collator)
+# Campo facoltativo di limite-vl-f1/7: cadenza delle statistiche per tensore di passi.jsonl (diagnostica_tensori).
+DIAGNOSTICA_TENSORI = "diagnostica_tensori_ogni_passi"
+FORMATI_DIAGNOSTICA = (FORMATO_F1_7,)
+CHIAVI_DIAGNOSTICA = ("norme_gradiente_tensori", "norma_aggiornamento_tensori", "norma_pesi_prima_tensori",
+                      "aggiornamento_relativo_tensori")  # in passi.jsonl: null nei passi senza misura
 # Blocchi dell'encoder per vision_feature_block (num_hidden_layers dello snapshot, ricontrollato sul modello costruito).
 BLOCCHI_ENCODER = {"siglip2": 27}
 BLOCCHI_DECODER = 48  # Violetto (num_hidden_layers), per gli inserimenti dei rami; ricontrollato sul modello costruito
@@ -205,9 +216,11 @@ def valida_config(cfg: dict) -> dict:
     schema = SCHEMI.get(cfg.get("formato"))
     if schema is None:
         raise ValueError(f"config: formato {cfg.get('formato')!r}, atteso uno di {sorted(SCHEMI)}")
-    missing, extra = sorted(set(schema) - set(cfg)), sorted(set(cfg) - set(schema))
+    opzionali = {DIAGNOSTICA_TENSORI: int} if cfg["formato"] in FORMATI_DIAGNOSTICA else {}
+    missing, extra = sorted(set(schema) - set(cfg)), sorted(set(cfg) - set(schema) - set(opzionali))
     if missing or extra:
         raise ValueError(f"config: mancano {missing}, in più {extra}")
+    schema = {**schema, **{k: t for k, t in opzionali.items() if k in cfg}}
     for k, t in schema.items():
         ok = isinstance(cfg[k], (int, float)) and not isinstance(cfg[k], bool) if t is float else isinstance(cfg[k], t)
         if t is int and isinstance(cfg[k], bool):
@@ -253,6 +266,8 @@ def valida_config(cfg: dict) -> dict:
         checks["norma_rami"] = cfg["norma_rami"] in AUX_NORM_ORDERS
     if cfg["formato"] in FORMATI_CODA:
         checks["coda"] = cfg["coda"] in CODE
+    if DIAGNOSTICA_TENSORI in cfg:
+        checks[DIAGNOSTICA_TENSORI] = cfg[DIAGNOSTICA_TENSORI] >= 0
     bad = [k for k, ok in checks.items() if not ok]
     if bad:
         raise ValueError(f"config: valori non ammessi per {bad}")
@@ -514,6 +529,19 @@ def coda_del_collator(cfg: dict) -> str:
     return cfg["coda"] if cfg["formato"] in FORMATI_CODA else CODA_STORICA
 
 
+def diagnostica_tensori(cfg: dict) -> int:
+    """Cadenza delle statistiche per tensore: il campo facoltativo di limite-vl-f1/7 se c'è, altrimenti 1 (a ogni passo,
+    come in tutti i run registrati)."""
+    return cfg.get(DIAGNOSTICA_TENSORI, 1)
+
+
+def diagnostica_al_passo(ogni: int, passo: int) -> bool:
+    """Statistiche per tensore al passo assoluto `passo` (da zero, quindi dopo passo + 1 passi completati): mai con
+    ogni == 0, altrimenti quando (passo + 1) % ogni == 0; con ogni == 1 a ogni passo. Il passo è quello del piano,
+    quindi una ripresa conserva la cadenza del run continuo."""
+    return ogni > 0 and (passo + 1) % ogni == 0
+
+
 def collate(examples: list, coda: str = CODA_NUOVA) -> dict:
     """Un esempio per riga, come il passo del job 31878; `coda` del PackedCollator (il default, la nuova, vale per i
     chiamanti senza config; il training usa coda_del_collator)."""
@@ -659,7 +687,9 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     un tentativo interrotto, si scartano. A fine tentativo l'intero registro si confronta allo stesso modo col piano.
     valuta(passo): valutazione intermedia o finale (formato F1), chiamata dopo il checkpoint dei passi di
     `valuta_ai_passi` e di quello finale; in una ripresa da uno di quei checkpoint, prima di ripartire. Deve saltare
-    i pacchetti già completi; dopo la chiamata il modello torna in addestramento con l'encoder in eval."""
+    i pacchetti già completi; dopo la chiamata il modello torna in addestramento con l'encoder in eval.
+    Statistiche per tensore (norme dei gradienti, copia dei pesi prima del passo, norme dell'aggiornamento) solo ai
+    passi di diagnostica_al_passo con la cadenza della config; negli altri passi le CHIAVI_DIAGNOSTICA valgono null."""
     model.set_trainable("f1")
     trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
     expected = model.adapter_parameter_names()
@@ -725,6 +755,8 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     t_run = time.time()
     step_seconds = 0.0
     coda = coda_del_collator(cfg)
+    ogni_diagnostica = diagnostica_tensori(cfg)
+    misurati = 0
     with open(consumed_path, "a", encoding="utf-8") as cons, open(run / "passi.jsonl", "a", encoding="utf-8") as steps_log:
         for step in range(start, end):
             t0 = time.time()
@@ -739,7 +771,10 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
             if not torch.isfinite(loss.detach()):
                 raise FloatingPointError(f"passo {step}: loss non finita")
             loss.backward()
-            tensor_norms = {n: float(p.grad.norm()) if p.grad is not None else None for n, p in trainable}
+            misura = diagnostica_al_passo(ogni_diagnostica, step)  # passo assoluto: la cadenza sopravvive alla ripresa
+            # gradienti per tensore prima del clipping, solo ai passi misurati
+            tensor_norms = ({n: float(p.grad.norm()) if p.grad is not None else None for n, p in trainable}
+                            if misura else None)
             if torch.device(device).type == "cuda":
                 torch.cuda.synchronize(device)
             t_opt = time.time()
@@ -748,16 +783,27 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
                 raise FloatingPointError(f"passo {step}: gradiente non finito")
             lrs = lr_per_tensore(opt, trainable)
             lr = next(lrs[n] for n, _ in trainable if groups[n] == "adamw") if "adamw" in groups.values() else None
-            before = [p.detach().clone() for _, p in trainable]
+            # copia dei pesi prima di opt.step() solo ai passi misurati: negli altri nessun clone dei parametri
+            before = [p.detach().clone() for _, p in trainable] if misura else None
             opt.step()
             if torch.device(device).type == "cuda":
                 torch.cuda.synchronize(device)
             opt_seconds = time.time() - t_opt
-            with torch.no_grad():
-                upd_w = torch.stack([torch.linalg.vector_norm((p.detach() - b).float()) for (_, p), b in zip(trainable, before)]
-                                    + [torch.linalg.vector_norm(b.float()) for b in before]).tolist()
-            del before
-            k = len(trainable)
+            if misura:  # aggiornamento misurato dopo il passo, una sola copia verso la CPU
+                with torch.no_grad():
+                    upd_w = torch.stack([torch.linalg.vector_norm((p.detach() - b).float())
+                                         for (_, p), b in zip(trainable, before)]
+                                        + [torch.linalg.vector_norm(b.float()) for b in before]).tolist()
+                del before
+                k = len(trainable)
+                aggiornamento = {
+                    "norma_aggiornamento_tensori": {n: upd_w[i] for i, (n, _) in enumerate(trainable)},
+                    "norma_pesi_prima_tensori": {n: upd_w[k + i] for i, (n, _) in enumerate(trainable)},
+                    "aggiornamento_relativo_tensori": {n: (upd_w[i] / upd_w[k + i] if upd_w[k + i] else None)
+                                                       for i, (n, _) in enumerate(trainable)}}
+                misurati += 1
+            else:  # misure assenti: null, mai zero
+                aggiornamento = dict.fromkeys(CHIAVI_DIAGNOSTICA[1:])
             sched.step()
             opt.zero_grad(set_to_none=True)
             cons.writelines(f"{step}\t{n}\n" for n in names)
@@ -766,11 +812,7 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
                 torch.cuda.synchronize(device)
             rec = {"passo": step, "tentativo": attempt, "ora": ora(), "esempi": len(names), "loss": float(loss.detach()),
                    "lr": lr, "lr_tensori": lrs, "norma_gradiente": float(norm), "norme_gradiente_tensori": tensor_norms,
-                   "norma_aggiornamento_tensori": {n: upd_w[i] for i, (n, _) in enumerate(trainable)},
-                   "norma_pesi_prima_tensori": {n: upd_w[k + i] for i, (n, _) in enumerate(trainable)},
-                   "aggiornamento_relativo_tensori": {n: (upd_w[i] / upd_w[k + i] if upd_w[k + i] else None)
-                                                      for i, (n, _) in enumerate(trainable)},
-                   "secondi_ottimizzatore": round(opt_seconds, 4),
+                   **aggiornamento, "secondi_ottimizzatore": round(opt_seconds, 4),
                    "token_con_label": int((batch["labels"] != IGNORE).sum()),
                    "token_immagine": int((batch["input_ids"] == IMAGE_PAD_ID).sum()),
                    "token_totali": int(batch["input_ids"].numel()), "secondi": round(time.time() - t0, 3),
@@ -813,6 +855,7 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
                                   for k in frozen_modules},
            "parametri_addestrabili": sum(p.numel() for p in params),
            "impronta_addestrabili_iniziale": adapter_start, "gruppi": gruppi, "gruppi_effettivi": effettivi,
+           "diagnostica_tensori": {"ogni_passi": ogni_diagnostica, "passi_misurati": misurati},
            "sha256_flusso_completo": dati.sha256_bytes("\n".join(s for b in batches for s in b).encode()),
            "piano": piano.identita()}
     if end == total:
@@ -1188,7 +1231,7 @@ def prepara_ricetta(path: Path, env=None, log=stampa, caricata: tuple | None = N
     paths = ricette.percorsi(ric, env)
     report = {"ricetta": {"file": str(path), "sha256": sha, "nome": ric["nome"], "contenuto": ric},
               "percorsi": {k: (None if v is None else str(v)) for k, v in paths.items()},
-              "coda_collator": coda_del_collator(cfg)}
+              "coda_collator": coda_del_collator(cfg), "diagnostica_tensori_ogni_passi": diagnostica_tensori(cfg)}
     ricette.controlla_manifest(paths["corpus"], ric["corpus"]["manifest_sha256"], "corpus.manifest_sha256")
     if paths["insiemi"] is not None:
         ricette.controlla_manifest(paths["insiemi"], ric["valutazione"]["insiemi"]["manifest_sha256"],
