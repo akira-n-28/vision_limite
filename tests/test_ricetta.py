@@ -500,13 +500,16 @@ def test_ingresso(tmp: Path):
               and atteso8.identita()["sha256_flusso"] == atteso.identita()["sha256_flusso"]
               and (d8 / "consumati.tsv").read_bytes() == (d8 / "piano.tsv").read_bytes() == atteso8.tsv().encode())
         # 6. digest del corpus errato: rifiutato in verifica e nell'avvio, prima del piano
-        errato = scrivi(tmp / "ricette/errato.json", con(ric, corpus__manifest_sha256="0" * 64,
+        vero = ric["corpus"]["manifest_sha256"]
+        sbagliato = vero[:-1] + ("1" if vero[-1] == "0" else "0")  # come nell'accettazione: solo l'ultima cifra
+        errato = scrivi(tmp / "ricette/errato.json", con(ric, corpus__manifest_sha256=sbagliato,
                                                           destinazione="${OUTPUT_ROOT}/runs/prova-errato"))
         n = len(costruiti)
         ce = trainer.esegui_ricetta(errato, "v3", verifica=True, out=tmp / "verifiche/v3", env=env, log=SILENZIO)
         r3 = json.loads((tmp / "verifiche/v3/verifica-v3.json").read_text())
-        check("digest del corpus errato: verifica non conforme, errore sul manifest, nessun piano scritto",
+        check("digest del corpus errato: verifica non conforme, errore sul manifest coi due sha256 completi, nessun piano",
               ce == 1 and r3["esito"] == "non conforme" and "corpus.manifest_sha256" in r3["errore"]
+              and vero in r3["errore"] and sbagliato in r3["errore"]
               and not (tmp / "verifiche/v3/piano.tsv").exists() and "piano" not in r3, r3.get("errore"))
         check("digest del corpus errato: avvio rifiutato prima del modello, destinazione non creata",
               raises(lambda: trainer.esegui_ricetta(errato, "j7", env=env, device="cpu", log=SILENZIO), ValueError,

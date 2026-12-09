@@ -141,9 +141,10 @@ def main() -> int:
         "batch 8: coppie (passo, ID) diverse dai consumati del batch 16": bc.get("coppie_uguali") is False,
         "digest errato: copia diversa dalla ricetta solo in corpus.manifest_sha256": ricette.differenze(errato, ric) == [
             "corpus.manifest_sha256"],
-        "digest errato: uscita 1, esito non conforme, errore sul manifest del corpus": (
+        "digest errato: uscita 1, esito non conforme, errore sul manifest del corpus coi due sha256 completi": (
             prove["digest-errato"]["uscita"] == 1 and e.get("esito") == "non conforme"
-            and "corpus.manifest_sha256" in (e.get("errore") or "")),
+            and all(x in (e.get("errore") or "") for x in ("corpus.manifest_sha256", sha,
+                                                          errato["corpus"]["manifest_sha256"]))),
         "digest errato: rifiutato prima del piano (nessun piano nel rapporto, nessun piano.tsv)": (
             bool(e) and "piano" not in e and not (args.out / "digest-errato/piano.tsv").exists()),
     }

@@ -129,7 +129,7 @@ def confronta_preparazione(ordine: dict | None, piano: Piano) -> dict:
         return {**out, "confrontabile": False}
     got = piano.identita()["sha256_flusso"]
     if ordine.get("sha256_flusso") != got:
-        raise ValueError(f"piano: flusso {got[:16]} diverso da quello registrato dalla preparazione "
-                         f"({str(ordine.get('sha256_flusso'))[:16]}) con lo stesso seme e le stesse epoche")
+        raise ValueError(f"piano: flusso {got} diverso da quello registrato dalla preparazione, "
+                         f"{ordine.get('sha256_flusso')}, con lo stesso seme e le stesse epoche")
     return {**out, "confrontabile": True, "stesso_flusso": True,
             "stessi_esempi_per_passo": ordine.get("esempi_per_passo") == piano.esempi_per_passo}

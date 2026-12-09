@@ -208,7 +208,7 @@ def controlla_manifest(cartella: Path, atteso: str, dove: str) -> str:
     """sha256 di <cartella>/manifest.json uguale a quello della ricetta, prima di leggerne il contenuto."""
     got = provenance.sha256_file(Path(cartella) / "manifest.json")
     if got != atteso:
-        raise ValueError(f"{cartella}/manifest.json: sha256 {got[:16]} diverso da {dove} della ricetta ({atteso[:16]})")
+        raise ValueError(f"{cartella}/manifest.json: sha256 {got} diverso da {dove} della ricetta, {atteso}")
     return got
 
 
