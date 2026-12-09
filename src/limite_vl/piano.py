@@ -14,8 +14,13 @@ storico. Il piano è immutabile: il trainer consuma i lotti del piano che riceve
 
 **Confronti.** `confronta_preparazione` lega il piano al flusso registrato dalla preparazione del corpus (campo `ordine`
 del manifest) solo quando seme ed epoche coincidono: allora le scene e il loro ordine devono essere gli stessi,
-qualunque sia il numero di esempi per passo. `confronta_consumati` confronta il piano con consumati.tsv di un run, coppia
-(passo, scena) per coppia.
+qualunque sia il numero di esempi per passo. `confronta_consumati` confronta il piano con consumati.tsv di un run e
+valuta il criterio richiesto (`CRITERI`): `coppie`, ogni coppia (passo, scena) uguale, per riprodurre un run; `sequenza`,
+stesse scene nello stesso ordine con confini dei lotti diversi, per un piano con un altro numero di esempi per passo.
+
+**Registro di un run.** `verifica_registro` controlla consumati.tsv contro il piano senza scriverlo: le righe fino
+all'ultimo checkpoint completato devono essere, nella stessa posizione, le coppie del piano per quei passi; le righe
+successive, scritte da un tentativo interrotto dopo quel checkpoint, si scartano (il trainer le rifà).
 
 Solo libreria standard."""
 from __future__ import annotations
@@ -97,9 +102,29 @@ def leggi_tsv(path: Path) -> list[tuple[int, str]]:
     return rows
 
 
-def confronta_consumati(piano: Piano, path: Path) -> dict:
+# Criteri del confronto con i consumati di un run di riferimento (`ricetta --verifica --riferimento-consumati TSV
+# --criterio C`): il criterio si sceglie in base a ciò che il confronto deve dimostrare.
+CRITERI = {
+    "coppie": "ogni coppia (passo, ID) uguale al riferimento: stessi ID, stesso ordine, stessi confini dei lotti",
+    "sequenza": "stessi ID del riferimento nello stesso ordine, con confini dei lotti diversi",
+}
+
+
+def rispetta_criterio(confronto: dict, criterio: str) -> bool:
+    """Il criterio di CRITERI sul risultato di confronta_consumati."""
+    if criterio == "coppie":
+        return confronto["coppie_uguali"] is True
+    if criterio == "sequenza":
+        return confronto["sequenza_uguale"] is True and confronto["coppie_uguali"] is False
+    raise ValueError(f"criterio {criterio!r}, ammessi {sorted(CRITERI)}")
+
+
+def confronta_consumati(piano: Piano, path: Path, criterio: str | None = None) -> dict:
     """Il piano contro consumati.tsv di un run: coppie (passo, scena) uguali una per una, sequenza delle scene uguale
-    (non dipende dai passi), conteggi del riferimento e prima coppia diversa."""
+    (non dipende dai passi), conteggi del riferimento e prima coppia diversa. Con `criterio` (CRITERI) anche il criterio
+    richiesto, la sua definizione e se è rispettato."""
+    if criterio is not None and criterio not in CRITERI:
+        raise ValueError(f"criterio {criterio!r}, ammessi {sorted(CRITERI)}")
     raw = Path(path).read_bytes()
     ref = leggi_tsv(path)
     mine = piano.coppie()
@@ -108,14 +133,56 @@ def confronta_consumati(piano: Piano, path: Path) -> dict:
     first = next((i for i, (a, b) in enumerate(zip(mine, ref)) if a != b), None)
     if first is None and len(mine) != len(ref):
         first = min(len(mine), len(ref))
-    return {"file": str(path), "sha256": hashlib.sha256(raw).hexdigest(), "esposizioni": len(ref),
-            "lotti": len(per_step), "ultimo_lotto": per_step[max(per_step)] if per_step else 0,
-            "sha256_sequenza": sha256_testo("\n".join(seq)), "sequenza_uguale": seq == piano.flusso(),
-            "coppie_uguali": mine == ref,
-            "file_uguale_al_piano_tsv": hashlib.sha256(raw).hexdigest() == piano.identita()["sha256_piano_tsv"],
-            "prima_coppia_diversa": None if first is None else {
-                "indice": first, "piano": list(mine[first]) if first < len(mine) else None,
-                "riferimento": list(ref[first]) if first < len(ref) else None}}
+    out = {"file": str(path), "sha256": hashlib.sha256(raw).hexdigest(), "esposizioni": len(ref),
+           "lotti": len(per_step), "ultimo_lotto": per_step[max(per_step)] if per_step else 0,
+           "sha256_sequenza": sha256_testo("\n".join(seq)), "sequenza_uguale": seq == piano.flusso(),
+           "coppie_uguali": mine == ref,
+           "file_uguale_al_piano_tsv": hashlib.sha256(raw).hexdigest() == piano.identita()["sha256_piano_tsv"],
+           "prima_coppia_diversa": None if first is None else {
+               "indice": first, "piano": list(mine[first]) if first < len(mine) else None,
+               "riferimento": list(ref[first]) if first < len(ref) else None}}
+    if criterio is not None:
+        out.update(criterio=criterio, definizione=CRITERI[criterio], rispettato=rispetta_criterio(out, criterio))
+    return out
+
+
+def _riga(coppia: tuple[int, str]) -> str:
+    return f"{coppia[0]}\t{coppia[1]}"
+
+
+def verifica_registro(path: Path, piano: Piano, fino_a: int) -> dict:
+    """consumati.tsv di un run contro il piano fino al passo `fino_a` escluso (l'ultimo checkpoint completato), senza
+    scrivere. Dopo l'intestazione, le prime righe devono essere, nella stessa posizione, le coppie (passo, scena) del
+    piano dei passi < fino_a: una scena giusta in un passo sbagliato è una differenza. Le righe successive sono quelle
+    scritte dopo il checkpoint da un tentativo interrotto e si scartano: devono dichiarare un passo >= fino_a, e l'ultima,
+    se manca l'a capo finale, può essere troncata. ValueError alla prima differenza, con la riga, la coppia attesa e
+    quella trovata. {"tenute", "scartate", "troncata"}: righe del prefisso, righe complete dopo il checkpoint, riga
+    finale incompleta."""
+    if not isinstance(fino_a, int) or isinstance(fino_a, bool) or not 0 <= fino_a <= len(piano.lotti):
+        raise ValueError(f"registro: passo {fino_a!r} fuori dal piano di {len(piano.lotti)} passi")
+    expected = piano.coppie()
+    n = sum(len(b) for b in piano.lotti[:fino_a])
+    path = Path(path)
+    if not path.is_file():
+        if n:
+            raise ValueError(f"{path}: assente, attese {n} coppie del piano fino al passo {fino_a}")
+        return {"tenute": 0, "scartate": 0, "troncata": False}
+    text = path.read_text(encoding="utf-8")
+    if not text.startswith(INTESTAZIONE):
+        raise ValueError(f"{path}: intestazione diversa da {INTESTAZIONE!r}")
+    *complete, partial = text[len(INTESTAZIONE):].split("\n")
+    if len(complete) < n:
+        raise ValueError(f"{path}: {len(complete)} righe complete, attese le {n} coppie del piano fino al passo {fino_a}")
+    for i in range(n):
+        if complete[i] != _riga(expected[i]):
+            raise ValueError(f"{path}: riga {i + 2} {complete[i]!r} diversa dalla coppia del piano {_riga(expected[i])!r} "
+                             f"(prima dell'ultimo checkpoint, passo {fino_a})")
+    for i in range(n, len(complete)):
+        parts = complete[i].split("\t")
+        if len(parts) != 2 or not parts[0].isdigit() or not parts[1] or int(parts[0]) < fino_a:
+            raise ValueError(f"{path}: riga {i + 2} {complete[i]!r} dopo le coppie dei passi < {fino_a} non dichiara un "
+                             f"passo successivo all'ultimo checkpoint")
+    return {"tenute": n, "scartate": len(complete) - n, "troncata": partial != ""}
 
 
 def confronta_preparazione(ordine: dict | None, piano: Piano) -> dict:

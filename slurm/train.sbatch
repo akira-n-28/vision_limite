@@ -5,7 +5,10 @@
 # ambiente (config/paths.env, venvs/current, offline) e provenienza (slurm/prologue.sh, ledger). Il trainer verifica
 # corpus, piano, adapter iniziale e pesi, registra ricetta, config e piano nella destinazione e addestra consumando il
 # piano registrato. Se la destinazione esiste riprende dall'ultimo checkpoint valido, solo con ricetta, config e piano
-# uguali; altrimenti si ferma. Un cambio di batch o seme si fa nella sola ricetta (con una destinazione nuova).
+# uguali e con consumati.tsv uguale al piano coppia per coppia fino a quel checkpoint; altrimenti si ferma. Un solo job
+# scrive in una destinazione: se un altro la tiene (lock .<nome>.lock accanto alla destinazione) il trainer esce con 4
+# prima di scrivere; dopo la fine o la cancellazione di quel job lo stesso comando riprende. Un cambio di batch o seme si
+# fa nella sola ricetta (con una destinazione nuova).
 # Prima del lancio: sbatch slurm/train_verifica_cpu.sbatch con la stessa ricetta.
 # Uso: sbatch slurm/train.sbatch config/runs/<run>.json   (tempo diverso: sbatch --time=HH:MM:SS ...)
 #SBATCH --job-name=lvl-train
@@ -41,9 +44,14 @@ echo "venvs/current -> $(readlink "$VENVS_DIR/current")"
 nvidia-smi --query-gpu=pci.bus_id,name,uuid --format=csv,noheader || true
 echo "destinazione: $dest"
 
-if srun "$RUN_PYTHON" -u -B scripts/pilota1_addestramento.py ricetta "$ricetta"; then
-  ledger_note ok "training dalla ricetta $ricetta (sha256 $(sha256sum "$ricetta" | cut -c1-16)): conforme -> $dest"
-else
-  ledger_note failed "training dalla ricetta $ricetta: non conforme, rifiutato o interrotto -> $dest (stesso comando per riprendere)"
-  exit 1
-fi
+set +e
+srun "$RUN_PYTHON" -u -B scripts/pilota1_addestramento.py ricetta "$ricetta"
+code=$?
+set -e
+case $code in
+  0) ledger_note ok "training dalla ricetta $ricetta (sha256 $(sha256sum "$ricetta" | cut -c1-16)): conforme -> $dest" ;;
+  4) ledger_note failed "training dalla ricetta $ricetta: destinazione occupata da un altro job, nessuna scrittura -> $dest"
+     exit 4 ;;
+  *) ledger_note failed "training dalla ricetta $ricetta: non conforme, rifiutato o interrotto (uscita $code) -> $dest (stesso comando per riprendere)"
+     exit 1 ;;
+esac

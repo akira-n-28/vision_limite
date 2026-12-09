@@ -42,6 +42,11 @@ export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
 mkdir -p "$MPLCONFIGDIR"
 echo "LIMITE_SALTA_COLLAUDI_SIMULATI=${LIMITE_SALTA_COLLAUDI_SIMULATI:-}"
+# File temporanei dei test che lo leggono (test_ricetta: esclusiva e registrazione) sul filesystem condiviso del progetto
+# invece che nel /tmp del nodo: il lock della destinazione passa da quel filesystem.
+export LIMITE_TEST_DIR="${LIMITE_TEST_DIR:-$OUTPUT_ROOT/tmp-test}"
+mkdir -p "$LIMITE_TEST_DIR"
+echo "LIMITE_TEST_DIR=$LIMITE_TEST_DIR"
 failed=()
 for t in "${tests[@]}"; do
   echo "=== $t"

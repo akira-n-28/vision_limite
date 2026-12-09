@@ -28,17 +28,32 @@ quelli di scripts/pilota1_addestramento.py. In questo intervento alcuni campi am
 `esempi_per_riga` 1, `loss` "chunked_ce" e `prodotti_proiettori` "fp32". Impacchettamento, loss sulle sole posizioni
 supervisionate e precisione mista appartengono agli interventi successivi.
 
-**Destinazione.** Un avvio nuovo registra ricetta.json, config.json (la config del trainer), piano.tsv e piano.json
-(`registra_destinazione`). Una cartella esistente si riprende solo se contiene quei quattro file e ricetta, config e
-piano coincidono con quelli ricalcolati (`stato_destinazione`); altrimenti la ripresa è rifiutata.
+**Destinazione.** Ogni segmento sotto `${OUTPUT_ROOT}/runs/` segue le regole del nome, quindi non comincia con un
+punto: accanto alla destinazione `<nome>` stanno solo i file nascosti del run, `.<nome>.lock` e `.<nome>.registrazione`.
+- *Un solo scrittore* (`esclusiva`): l'avvio ordinario prende l'esclusiva della destinazione prima di decidere fra
+  creazione e ripresa e la tiene fino all'ultima scrittura. È un lock POSIX (fcntl) su `.<nome>.lock`, che il kernel
+  rilascia quando il processo termina, anche per un kill o la fine del tempo del job: il job successivo può rilanciare
+  subito. Un secondo processo che la trova presa si ferma (DestinazioneOccupata) prima di scrivere; il file riporta job,
+  nodo e pid dell'ultimo proprietario. Sul cluster il lock passa dal filesystem condiviso (GlusterFS via FUSE).
+- *Registrazione* (`registra_destinazione`): ricetta.json, config.json (la config del trainer), piano.tsv e piano.json si
+  scrivono in `.<nome>.registrazione` e si pubblicano insieme rinominando la cartella nella destinazione. Un'interruzione
+  prima del rename lascia la destinazione assente e una preparazione con i soli file della registrazione, che l'avvio
+  successivo rimuove e rifà; dopo il rename la destinazione è completa e si riprende.
+- *Ripresa* (`stato_destinazione`): una cartella esistente si riprende solo se contiene quei quattro file e ricetta,
+  config e piano coincidono con quelli ricalcolati; altrimenti la ripresa è rifiutata.
 
 Solo libreria standard."""
 from __future__ import annotations
 
+import contextlib
 import copy
+import errno
+import fcntl
 import json
 import os
 import re
+import socket
+from datetime import datetime
 from pathlib import Path
 
 from . import f1_dati
@@ -124,7 +139,7 @@ def valida_ricetta(ric: dict) -> dict:
         "piano.esempi_per_riga": ric["piano"]["esempi_per_riga"] in piani.ESEMPI_PER_RIGA,
         "addestramento.loss": ric["addestramento"]["loss"] in LOSS,
         "destinazione": (_percorso_ok(ric["destinazione"]) and ric["destinazione"].startswith(RADICE_RUN)
-                         and len(ric["destinazione"]) > len(RADICE_RUN)),
+                         and all(_NOME.fullmatch(x) for x in ric["destinazione"][len(RADICE_RUN):].split("/"))),
     }
     pilota = any(p in f1_dati.PACCHETTI_PILOTA for p in v["intermedie"] + v["finali"])
     checks["valutazione.insiemi"] = (v["insiemi"] is not None) == pilota
@@ -212,18 +227,81 @@ def controlla_manifest(cartella: Path, atteso: str, dove: str) -> str:
     return got
 
 
+class DestinazioneOccupata(RuntimeError):
+    """Un altro processo tiene l'esclusiva della destinazione: questo job non scrive nulla."""
+
+
+_TENUTE: set[str] = set()  # esclusive tenute da questo processo: un lock POSIX non esclude il processo che lo tiene
+
+
+def file_esclusiva(dest: Path) -> Path:
+    dest = Path(dest)
+    return dest.parent / f".{dest.name}.lock"
+
+
+def cartella_registrazione(dest: Path) -> Path:
+    dest = Path(dest)
+    return dest.parent / f".{dest.name}.registrazione"
+
+
+def _proprietario(fd: int) -> str:
+    try:
+        return os.pread(fd, 4096, 0).decode("utf-8", "replace").strip() or "proprietario non ancora scritto"
+    except OSError as exc:
+        return f"proprietario illeggibile ({exc})"
+
+
+@contextlib.contextmanager
+def esclusiva(dest: Path, job: str, **info):
+    """Esclusiva della destinazione per la durata del blocco: lock POSIX esclusivo e non bloccante (fcntl.lockf) su
+    `.<nome>.lock` accanto alla destinazione, creato se manca e mai cancellato (cancellarlo permetterebbe due lock su
+    file diversi con lo stesso nome). Preso il lock, il file riporta job, nodo, pid, ora e `info`. DestinazioneOccupata
+    se un altro processo, o questo stesso, la tiene già; un filesystem che non supporta i lock dà OSError: senza
+    esclusiva non si scrive. Il lock si rilascia all'uscita dal blocco o alla terminazione del processo. Il file del
+    lock non va aperto altrove nel processo: chiudere un altro descrittore dello stesso file rilascerebbe il lock."""
+    path = file_esclusiva(dest)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    key = os.path.realpath(path)
+    if key in _TENUTE:
+        raise DestinazioneOccupata(f"{dest}: esclusiva già tenuta da questo processo; nessuna scrittura")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o664)
+    try:
+        try:
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EAGAIN):
+                raise DestinazioneOccupata(f"{dest}: un altro processo scrive nella destinazione ({path}: "
+                                           f"{_proprietario(fd)}); nessuna scrittura") from None
+            raise
+        owner = {"job_id": job, "nodo": socket.gethostname(), "pid": os.getpid(),
+                 "dal": datetime.now().astimezone().isoformat(timespec="seconds"), **info}
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, (json.dumps(owner, ensure_ascii=False) + "\n").encode("utf-8"), 0)
+        os.fsync(fd)
+        _TENUTE.add(key)
+        try:
+            yield {"file": str(path), **owner}
+        finally:
+            _TENUTE.discard(key)
+    finally:
+        os.close(fd)
+
+
 def stato_destinazione(dest: Path, ric: dict, cfg: dict, pn: piani.Piano) -> dict:
-    """Stato della destinazione senza scrivere: "nuova" se non esiste; "ripresa" se contiene FILE_DESTINAZIONE con
+    """Stato della destinazione senza scrivere: "nuova" se non esiste (con `registrazione_interrotta` se è rimasta la
+    preparazione di un avvio interrotto prima della pubblicazione); "ripresa" se contiene FILE_DESTINAZIONE con
     ricetta, config del trainer e piano uguali a quelli ricalcolati e piano.tsv intatto. ValueError altrimenti."""
     dest = Path(dest)
     if not dest.exists():
-        return {"cartella": str(dest), "stato": "nuova"}
+        out = {"cartella": str(dest), "stato": "nuova"}
+        if cartella_registrazione(dest).exists():
+            out["registrazione_interrotta"] = str(cartella_registrazione(dest))
+        return out
     if not dest.is_dir():
         raise ValueError(f"{dest}: esiste e non è una cartella")
     missing = [f for f in FILE_DESTINAZIONE if not (dest / f).is_file()]
     if missing:
-        raise ValueError(f"{dest}: esiste ma mancano {missing}: non è la cartella di un run della ricetta o la "
-                         "registrazione è incompleta; nessuna ripresa")
+        raise ValueError(f"{dest}: esiste ma mancano {missing}: non è la cartella di un run della ricetta; nessuna ripresa")
     checks = (("ricetta.json", ric, "ricetta diversa da quella"), ("config.json", cfg, "config del trainer diversa da quella"),
               ("piano.json", pn.identita(), "piano diverso da quello"))
     for name, want, what in checks:
@@ -235,15 +313,54 @@ def stato_destinazione(dest: Path, ric: dict, cfg: dict, pn: piani.Piano) -> dic
     return {"cartella": str(dest), "stato": "ripresa"}
 
 
+def _fsync_cartella(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    except OSError as exc:  # alcuni filesystem non sincronizzano le cartelle: il rename resta atomico
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EBADF):
+            raise
+    finally:
+        os.close(fd)
+
+
+def _scrivi(path: Path, testo: str) -> None:
+    with open(path, "x", encoding="utf-8") as fh:
+        fh.write(testo)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
 def registra_destinazione(dest: Path, ric: dict, cfg: dict, pn: piani.Piano) -> dict:
-    """Cartella nuova del run con ricetta.json, config.json, piano.tsv e piano.json; errore se esiste già."""
+    """Pubblica insieme ricetta.json, config.json, piano.tsv e piano.json nella destinazione, che non deve esistere: li
+    scrive e sincronizza in `.<nome>.registrazione` e rinomina la cartella nella destinazione. Una preparazione rimasta da
+    un avvio interrotto si rimuove prima, se contiene solo file della registrazione; con altri contenuti si rifiuta.
+    Va chiamata con l'esclusiva della destinazione (`esclusiva`)."""
     dest = Path(dest)
-    dest.mkdir(parents=True)
-    provenance.write_new_json(dest / "ricetta.json", ric)
-    provenance.write_new_json(dest / "config.json", cfg)
-    tmp = dest / "piano.tsv.tmp"
-    tmp.write_text(pn.tsv(), encoding="utf-8")
-    provenance.refuse_existing(dest / "piano.tsv")
-    os.replace(tmp, dest / "piano.tsv")
-    provenance.write_new_json(dest / "piano.json", pn.identita())
-    return {"cartella": str(dest), "file": list(FILE_DESTINAZIONE)}
+    if os.path.lexists(dest):
+        raise FileExistsError(f"{dest}: esiste già, nessuna nuova registrazione")
+    stage = cartella_registrazione(dest)
+    removed = []
+    if os.path.lexists(stage):
+        if not stage.is_dir() or stage.is_symlink():
+            raise ValueError(f"{stage}: preparazione della registrazione che non è una cartella; non la tocco")
+        found = sorted(p.name for p in stage.iterdir())
+        foreign = [n for n in found if n not in FILE_DESTINAZIONE or not (stage / n).is_file()]
+        if foreign:
+            raise ValueError(f"{stage}: preparazione della registrazione con contenuti estranei {foreign}; non la rimuovo")
+        for n in found:
+            (stage / n).unlink()
+        stage.rmdir()
+        removed = found
+    stage.mkdir(parents=True)
+    files = {"ricetta.json": json.dumps(ric, indent=1, ensure_ascii=False) + "\n",
+             "config.json": json.dumps(cfg, indent=1, ensure_ascii=False) + "\n",
+             "piano.tsv": pn.tsv(),
+             "piano.json": json.dumps(pn.identita(), indent=1, ensure_ascii=False) + "\n"}
+    assert tuple(files) == FILE_DESTINAZIONE
+    for name, text in files.items():
+        _scrivi(stage / name, text)
+    _fsync_cartella(stage)
+    os.rename(stage, dest)
+    _fsync_cartella(dest.parent)
+    return {"cartella": str(dest), "file": list(FILE_DESTINAZIONE), "preparazione_interrotta_rimossa": removed}

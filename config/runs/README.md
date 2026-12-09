@@ -7,7 +7,11 @@ e sha256 del manifest), piano di consumo (seme, epoche, esempi per passo ed esem
 e destinazione sotto `${OUTPUT_ROOT}/runs/`; i percorsi usano le radici di `config/paths.env`. Il trainer la traduce
 nella config piatta `limite-vl-f1/7` e registra nella destinazione ricetta, config e piano (`piano.tsv`, nel formato di
 `consumati.tsv`). Un cambio di batch o seme si fa nella sola ricetta, con una destinazione nuova: una destinazione
-esistente si riprende solo con ricetta, config e piano uguali.
+esistente si riprende solo con ricetta, config e piano uguali e con `consumati.tsv` uguale al piano, coppia per coppia,
+fino all'ultimo checkpoint. Un solo job scrive in una destinazione (lock `.<nome>.lock` accanto alla destinazione): un
+secondo job esce con 4 prima di scrivere. Per confrontare il piano con un run già eseguito la verifica vuole il criterio:
+`sbatch slurm/train_verifica_cpu.sbatch config/runs/<run>.json <consumati.tsv> coppie` per riprodurlo (ogni coppia
+uguale), `... sequenza` per gli stessi ID con un altro batch (confini dei lotti diversi).
 - `c3-mm1-riferimento-32194.json`: la ricetta effettiva del run 32194 (C3 su mm-1) per il confronto stretto col trainer
   storico, con la coda STORICA esplicita; la sua config del trainer è quella registrata qui sotto salvo formato e coda.
   Non è la ricetta del training principale F1 (batch, learning rate, warmup e mix da decidere; coda NUOVA).

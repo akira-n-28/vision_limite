@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """Accettazione dell'ingresso unico del training sugli asset completi (job CPU, slurm/ricetta_accettazione_cpu.sbatch).
-Tre verifiche con il comando ordinario `scripts/pilota1_addestramento.py ricetta R --verifica --out D`, che attraversa
-caricamento della ricetta, controlli e costruttore del piano dell'avvio e si ferma prima di CUDA:
+Cinque verifiche col comando ordinario `scripts/pilota1_addestramento.py ricetta R --verifica --out D
+--riferimento-consumati TSV --criterio C`, che attraversa caricamento della ricetta, controlli e costruttore del piano
+dell'avvio e si ferma prima di CUDA. Il rapporto di ogni verifica distingue la preparazione (valida o no) dal criterio
+richiesto (rispettato o no); uscita 0 conforme, 1 preparazione non valida, 3 criterio non rispettato.
 
-1. **Riferimento** (config/runs/c3-mm1-riferimento-32194.json) contro consumati.tsv del run 32194: ogni coppia
-   (passo, ID) uguale e piano.tsv identico al file; 57.676 esposizioni, 3.605 lotti, ultimo da 12, sequenza 19c2d850…;
-   manifest di mm-1 4f3de586…, adapter iniziale 3fe9a1ae…; config del trainer uguale a quella registrata del 32194
-   salvo formato e coda, coda storica; destinazione nuova; CUDA non inizializzata.
-2. **Controprova, solo pianificazione**: copia della ricetta con il solo piano.esempi_per_passo 8. Stesso corpus
-   (manifest, file, conteggi), stessi ID nello stesso ordine del riferimento e dei consumati, 7.210 lotti, ultimo da 4.
-3. **Digest errato**: copia con il solo corpus.manifest_sha256 cambiato. Rifiutata (uscita 1, errore sul manifest del
-   corpus) prima del piano.
+1. **Riferimento**, criterio `coppie` (config/runs/c3-mm1-riferimento-32194.json contro consumati.tsv del run 32194):
+   ogni coppia (passo, ID) uguale e piano.tsv identico al file; 57.676 esposizioni, 3.605 lotti, ultimo da 12, sequenza
+   19c2d850…; manifest di mm-1 4f3de586…, adapter iniziale 3fe9a1ae…; config del trainer uguale a quella registrata del
+   32194 salvo formato e coda, coda storica; destinazione nuova; CUDA non inizializzata. Uscita 0.
+2. **Controprova, solo pianificazione**, criterio `sequenza`: copia della ricetta col solo piano.esempi_per_passo 8.
+   Stesso corpus (manifest, file, conteggi), stessi ID nello stesso ordine del riferimento e dei consumati, confini dei
+   lotti diversi, 7.210 lotti, ultimo da 4. Uscita 0.
+3. **Criterio sbagliato sul riferimento** (`sequenza`): preparazione valida, criterio non rispettato perché i confini
+   coincidono, uscita 3.
+4. **Criterio sbagliato sul batch 8** (`coppie`): preparazione valida, criterio non rispettato, uscita 3.
+5. **Digest errato**: copia col solo corpus.manifest_sha256 cambiato. Preparazione non valida (errore sul manifest del
+   corpus coi due sha256), confronto non eseguito, uscita 1, prima del piano.
 
 Copie in --out/ricette, uscite di ogni prova in --out/<prova> con il log in --out/<prova>.log, rapporto in
 --out/accettazione.json. Esce con 1 se un'attesa non è rispettata. Il riservato non si tocca. Solo in un job CPU."""
@@ -52,11 +58,10 @@ def copia(ric: dict, chiave: str, valore, path: Path) -> dict:
     return out
 
 
-def verifica(ricetta: Path, out: Path, riferimento: Path | None) -> tuple[int, dict | None, float]:
+def verifica(ricetta: Path, out: Path, riferimento: Path, criterio: str) -> tuple[int, dict | None, float]:
     """Il comando di verifica CPU del trainer in un sottoprocesso: (uscita, rapporto o None, secondi)."""
-    cmd = [sys.executable, "-u", "-B", str(TRAINER), "ricetta", str(ricetta), "--verifica", "--out", str(out)]
-    if riferimento is not None:
-        cmd += ["--riferimento-consumati", str(riferimento)]
+    cmd = [sys.executable, "-u", "-B", str(TRAINER), "ricetta", str(ricetta), "--verifica", "--out", str(out),
+           "--riferimento-consumati", str(riferimento), "--criterio", criterio]
     t0 = time.time()
     with open(out.with_suffix(".log"), "w", encoding="utf-8") as fh:
         fh.write(" ".join(cmd) + "\n")
@@ -87,12 +92,18 @@ def main() -> int:
     sha = ric["corpus"]["manifest_sha256"]
     errato = copia(ric, "corpus.manifest_sha256", sha[:-1] + ("1" if sha[-1] == "0" else "0"), errato_path)
     prove = {}
-    for nome, path in (("riferimento", args.ricetta), ("batch-8", b8_path), ("digest-errato", errato_path)):
-        code, rep, secondi = verifica(path, args.out / nome, args.consumati)
-        prove[nome] = {"ricetta": str(path), "sha256_ricetta": provenance.sha256_file(path), "uscita": code,
-                       "secondi": secondi, "esito": rep and rep.get("esito"), "errore": rep and rep.get("errore")}
+    for nome, path, criterio in (("riferimento", args.ricetta, "coppie"), ("batch-8", b8_path, "sequenza"),
+                                 ("riferimento-sequenza", args.ricetta, "sequenza"), ("batch-8-coppie", b8_path, "coppie"),
+                                 ("digest-errato", errato_path, "coppie")):
+        code, rep, secondi = verifica(path, args.out / nome, args.consumati, criterio)
+        prove[nome] = {"ricetta": str(path), "sha256_ricetta": provenance.sha256_file(path), "criterio": criterio,
+                       "uscita": code, "secondi": secondi, "esito": rep and rep.get("esito"),
+                       "preparazione": rep and rep.get("preparazione"),
+                       "criterio_rispettato": rep and (rep.get("confronto_consumati") or {}).get("rispettato"),
+                       "errore": rep and rep.get("errore")}
         prove[nome]["rapporto"] = rep
     r, b, e = (prove[k]["rapporto"] or {} for k in ("riferimento", "batch-8", "digest-errato"))
+    rs, bk = (prove[k]["rapporto"] or {} for k in ("riferimento-sequenza", "batch-8-coppie"))
     rp, bp = r.get("piano", {}), b.get("piano", {})
     rc, bc = r.get("confronto_consumati", {}), b.get("confronto_consumati", {})
     storica = json.loads(STORICA.read_text(encoding="utf-8"))
@@ -100,7 +111,10 @@ def main() -> int:
     id_r = [s for _, s in piani.leggi_tsv(tsv_r)] if tsv_r.is_file() else None
     id_b = [s for _, s in piani.leggi_tsv(tsv_b)] if tsv_b.is_file() else None
     controlli = {
-        "riferimento: uscita 0 ed esito conforme": prove["riferimento"]["uscita"] == 0 and r.get("esito") == "conforme",
+        "riferimento, criterio coppie: preparazione valida, criterio rispettato, esito conforme, uscita 0": (
+            prove["riferimento"]["uscita"] == 0 and r.get("esito") == "conforme" and r.get("uscita") == 0
+            and r.get("preparazione") == {"esito": "valida"} and rc.get("criterio") == "coppie"
+            and rc.get("rispettato") is True),
         "riferimento: CUDA non inizializzata, nessuna GPU interrogata": r.get("cuda_inizializzata") is False
                                                                        and r.get("gpu") is None,
         "riferimento: 57.676 esposizioni, 3.605 lotti, ultimo da 12": (
@@ -126,7 +140,9 @@ def main() -> int:
             r.get("pesi_ricetta", {}).get("uguali_alla_ricetta") is True and r.get("destinazione", {}).get("stato") == "nuova"),
         "batch 8: copia diversa dalla ricetta solo in piano.esempi_per_passo": ricette.differenze(b8, ric) == [
             "piano.esempi_per_passo"],
-        "batch 8: uscita 0 ed esito conforme": prove["batch-8"]["uscita"] == 0 and b.get("esito") == "conforme",
+        "batch 8, criterio sequenza: preparazione valida, criterio rispettato, esito conforme, uscita 0": (
+            prove["batch-8"]["uscita"] == 0 and b.get("esito") == "conforme" and b.get("preparazione") == {"esito": "valida"}
+            and bc.get("criterio") == "sequenza" and bc.get("rispettato") is True),
         "batch 8: stesso corpus (manifest, file, conteggi, insiemi, adapter)": (
             bool(b) and all(not ricette.differenze(b.get(k), r.get(k)) for k in ("dati_f1", "dati", "insiemi"))
             and b.get("inizializzazione", {}).get("adapter_sha256") == ATTESO["adapter_iniziale"]),
@@ -139,10 +155,22 @@ def main() -> int:
             bp.get("passi"), bp.get("ultimo_lotto"), bp.get("esposizioni")) == (
             ATTESO["passi_batch_8"], ATTESO["ultimo_lotto_batch_8"], ATTESO["esposizioni"]),
         "batch 8: coppie (passo, ID) diverse dai consumati del batch 16": bc.get("coppie_uguali") is False,
+        "riferimento col criterio sequenza: preparazione valida, criterio NON rispettato (confini uguali), uscita 3": (
+            prove["riferimento-sequenza"]["uscita"] == 3 and rs.get("esito") == "non conforme"
+            and rs.get("preparazione") == {"esito": "valida"}
+            and (rs.get("confronto_consumati") or {}).get("rispettato") is False
+            and (rs.get("confronto_consumati") or {}).get("coppie_uguali") is True),
+        "batch 8 col criterio coppie: preparazione valida, criterio NON rispettato (confini diversi), uscita 3": (
+            prove["batch-8-coppie"]["uscita"] == 3 and bk.get("esito") == "non conforme"
+            and bk.get("preparazione") == {"esito": "valida"}
+            and (bk.get("confronto_consumati") or {}).get("rispettato") is False
+            and (bk.get("confronto_consumati") or {}).get("sequenza_uguale") is True),
         "digest errato: copia diversa dalla ricetta solo in corpus.manifest_sha256": ricette.differenze(errato, ric) == [
             "corpus.manifest_sha256"],
-        "digest errato: uscita 1, esito non conforme, errore sul manifest del corpus coi due sha256 completi": (
+        "digest errato: preparazione non valida coi due sha256 completi, confronto non eseguito, uscita 1": (
             prove["digest-errato"]["uscita"] == 1 and e.get("esito") == "non conforme"
+            and (e.get("preparazione") or {}).get("esito") == "non valida"
+            and (e.get("confronto_consumati") or {}).get("rispettato", "assente") is None
             and all(x in (e.get("errore") or "") for x in ("corpus.manifest_sha256", sha,
                                                           errato["corpus"]["manifest_sha256"]))),
         "digest errato: rifiutato prima del piano (nessun piano nel rapporto, nessun piano.tsv)": (

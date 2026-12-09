@@ -6,30 +6,48 @@ scripts/pilota1_addestramento.py). Controlla:
   stesso ordine; adapter iniziale e corpus del 32194; percorsi uguali a quelli del lancio storico (comando nel manifest
   del 32194, se la copia c'è) e destinazione nuova sotto ${OUTPUT_ROOT}/runs/;
 - validazione: chiavi mancanti o in più, tipi, sha256, percorsi (assoluti, radici sconosciute, ..), destinazione fuori
-  da runs/, valori non ancora supportati (esempi per riga, loss, prodotti dei proiettori), insiemi e pacchetti del
-  pilota, valori del trainer (coda, rami, NorMuon); risoluzione dei percorsi con le radici;
+  da runs/ o con un nome non ammesso, valori non ancora supportati (esempi per riga, loss, prodotti dei proiettori),
+  insiemi e pacchetti del pilota, valori del trainer (coda, rami, NorMuon); risoluzione dei percorsi con le radici;
 - piano (esito noto): flusso e lotti di pilota1_dati.ordine e lotti, identità, piano.tsv nel formato di consumati.tsv,
-  batch diverso con lo stesso flusso, confronto col flusso della preparazione e coi consumati; sugli ID di consumati.tsv
-  del run 32194 (copia sul Mac, se c'è) le coppie (passo, ID) uguali a batch 16 e la stessa sequenza a batch 8;
+  batch diverso con lo stesso flusso, confronto col flusso della preparazione e coi consumati, criteri `coppie` e
+  `sequenza`; registro (piano.verifica_registro): prefisso fino al checkpoint coppia per coppia nella stessa posizione,
+  scena giusta nel passo sbagliato e scene scambiate rifiutate, righe dopo il checkpoint scartate, riga finale troncata;
+  sui piani già consumati o verificati (consumati.tsv del 32194, piano.tsv a batch 8 dell'accettazione 32360: copie sul
+  Mac o originali in $OUTPUT_ROOT sul cluster) le coppie a batch 16, la sequenza a batch 8, i due criteri e il registro
+  del 32194 alterato (passo 10 -> 9, che il vecchio confronto dei soli ID accettava);
 - piano passato ad addestra: parametri della config e scene note, altrimenti rifiutato;
 - destinazione: nuova, registrata, ripresa compatibile; rifiutate ricetta e piano diversi, piano.tsv alterato,
-  cartella estranea o incompleta;
+  cartella estranea o incompleta; registrazione pubblicata con un rename, preparazione interrotta rimossa e rifatta,
+  preparazione con file estranei lasciata; esclusiva (lock POSIX su .<nome>.lock) fra il padre e processi figli: un
+  secondo ingresso rifiutato col proprietario, rilascio all'uscita, presa subito dopo il SIGKILL del proprietario;
 - ingresso ordinario fino ad addestra con il collaudo ridotto dei modelli piccoli veri (Violetto e SigLIP2 di
   tests/test_f1_architetture.py, architettura C3) su un corpus mm-1 finto: verifica CPU senza modello, senza CUDA e
   senza scritture nella destinazione; avvio che passa ad addestra la config validata e il piano registrato, con
-  consumati.tsv identico a piano.tsv; nuovo avvio di un run completo; batch cambiato nella sola ricetta (stessa
-  destinazione rifiutata, destinazione nuova accettata), con interruzione e ripresa; ripresa rifiutata con una ricetta
-  diversa; digest del corpus errato rifiutato in verifica e nell'avvio; main() con --verifica e senza CUDA.
-Importa torch e transformers: sul portatile o in un job CPU (slurm/tests_cpu.sbatch tests/test_ricetta.py)."""
+  consumati.tsv identico a piano.tsv; verifiche coi due criteri (uscite 0 e 3, preparazione e criterio distinti);
+  nuovo avvio di un run completo; batch cambiato nella sola ricetta (stessa destinazione rifiutata, destinazione nuova
+  accettata), con interruzione e ripresa; ripresa con la scena giusta nel passo sbagliato rifiutata a registri intatti;
+  registro alterato durante l'ultimo passo rilevato a fine run; ripresa rifiutata con una ricetta diversa; digest del
+  corpus errato rifiutato in verifica e nell'avvio; main() con --verifica e il criterio, senza CUDA e senza criterio;
+- processi veri (questo file con --figlio, come un job): due avvii sulla stessa destinazione (il secondo e il padre
+  escono con 4 senza toccare nulla), SIGKILL del proprietario e rilancio che riprende dal suo checkpoint, SIGKILL durante
+  la registrazione (destinazione assente, rilancio che la rifà) e durante il modello (destinazione completa, ripresa dal
+  passo 0).
+Importa torch e transformers: sul portatile o in un job CPU (slurm/tests_cpu.sbatch tests/test_ricetta.py). La cartella
+di prova è LIMITE_TEST_DIR se definita (sul cluster il filesystem condiviso, dove passa il lock), altrimenti il /tmp
+del sistema; il log ne riporta il filesystem."""
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import json
 import os
+import signal
+import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 
 import torch
@@ -53,10 +71,26 @@ STORICA = ROOT / "config/runs/f1-architetture-3-C.json"
 RAPPORTI = ROOT.parent / "rapporti"
 RUN_32194 = RAPPORTI / "f1-architetture-3-run-32191-32197/run/C"
 MANIFEST_MM1 = RAPPORTI / "f1-mm-32093/preparazione/manifest.json"
+
+
+def copia(mac: Path, cluster: str) -> Path | None:
+    """Il file sul Mac (rapporti/) o il suo originale sul cluster ($OUTPUT_ROOT/...), il primo che esiste."""
+    root = os.environ.get("OUTPUT_ROOT")
+    for p in (mac, Path(root) / cluster if root else None):
+        if p is not None and p.is_file():
+            return p
+    return None
+
+
+# Piani già consumati o verificati: consumati.tsv del run 32194 (batch 16) e piano.tsv a batch 8 dell'accettazione 32360.
+CONSUMATI_32194 = copia(RUN_32194 / "consumati.tsv", "f1-architetture-3/run/C/consumati.tsv")
+PIANO_B8_32360 = copia(RAPPORTI / "ingresso-ricetta-92b9b5c-32360-32361/accettazione-32360/batch-8/piano.tsv",
+                       "ricette-verifica/accettazione-32360/batch-8/piano.tsv")
 ATTESO = {"manifest_mm1": "4f3de5861898a85136b2d2b5fbacb409e7216a26f4f5d243fd5fd69f9b47e750",
           "adapter": "3fe9a1ae9ca74a28ec52511cfc73e00642f1e7cb6c06d26f6a7a5ccd7ac76e0e",
           "sha256_flusso": "19c2d850c6a09e1b01728962ca4e8b1faa2a201430fd3f5c04c3b39968df4ea6",
-          "consumati_tsv": "026d2edafacd436dd94c5540059f18ba1d61923a34a75f0bf6b7de0fc05c3476"}
+          "consumati_tsv": "026d2edafacd436dd94c5540059f18ba1d61923a34a75f0bf6b7de0fc05c3476",
+          "piano_b8_tsv": "d4654c08d4ba6ad44e249ad03f52e82b01262bcdf83453496238d3e7b382a3ba"}
 SILENZIO = (lambda s: None)
 
 
@@ -187,6 +221,8 @@ def test_validazione():
         "percorso con ..": con(ric, corpus__percorso="${DATA_ROOT}/../f1/mm-1"),
         "destinazione fuori da runs": con(ric, destinazione="${OUTPUT_ROOT}/f1-architetture-3/run/C"),
         "destinazione runs vuota": con(ric, destinazione="${OUTPUT_ROOT}/runs/"),
+        "destinazione nascosta (come il lock)": con(ric, destinazione="${OUTPUT_ROOT}/runs/.prova.lock"),
+        "destinazione con maiuscole": con(ric, destinazione="${OUTPUT_ROOT}/runs/Prova"),
         "insiemi null coi pacchetti del pilota": con(ric, valutazione__insiemi=None),
         "pacchetto sconosciuto": con(ric, valutazione__finali=["boh"]),
         "ramo fuori dall'encoder": con(ric, modello__rami_ausiliari=[{"blocco_vit": 30, "inserimento": 0}]),
@@ -249,8 +285,17 @@ def test_piano(tmp: Path):
           a["coppie_uguali"] and a["file_uguale_al_piano_tsv"] and a["lotti"] == 7 and a["ultimo_lotto"] == 4
           and b["sequenza_uguale"] and not b["coppie_uguali"] and b["prima_coppia_diversa"]["indice"] == 8
           and not c["coppie_uguali"] and c["prima_coppia_diversa"]["indice"] == 99, (b["prima_coppia_diversa"], c["prima_coppia_diversa"]))
-    cons = RUN_32194 / "consumati.tsv"
-    if not cons.is_file():
+    check("criteri: coppie per lo stesso piano, sequenza per gli stessi ID con altri confini; criterio ignoto rifiutato",
+          piani.confronta_consumati(pn, tsv, "coppie")["rispettato"] is True
+          and piani.confronta_consumati(pn, tsv, "sequenza")["rispettato"] is False
+          and piani.confronta_consumati(pn8, tsv, "sequenza")["rispettato"] is True
+          and piani.confronta_consumati(pn8, tsv, "coppie")["rispettato"] is False
+          and piani.confronta_consumati(pn, corto, "sequenza")["rispettato"] is False
+          and piani.confronta_consumati(pn, tsv, "coppie")["definizione"] == piani.CRITERI["coppie"]
+          and raises(lambda: piani.confronta_consumati(pn, tsv, "id"), ValueError, "criterio"))
+    test_registro(tmp, pn)
+    cons = CONSUMATI_32194
+    if cons is None:
         print("salto gli ID del 32194: consumati.tsv assente")
         return
     ids = [s for _, s in piani.leggi_tsv(cons)]
@@ -267,6 +312,73 @@ def test_piano(tmp: Path):
     check("piano sugli ID del 32194, batch 8: stessi ID nello stesso ordine, 7.210 lotti, ultimo da 4",
           k8["sequenza_uguale"] and not k8["coppie_uguali"] and i8["sha256_flusso"] == ATTESO["sha256_flusso"]
           and (i8["passi"], i8["ultimo_lotto"]) == (7210, 4), {k: i8[k] for k in ("passi", "ultimo_lotto")})
+    check("criteri sul 32194: batch 16 rispetta coppie e non sequenza; batch 8 rispetta sequenza e non coppie",
+          [piani.confronta_consumati(r, cons, c)["rispettato"] for r, c in
+           ((r16, "coppie"), (r16, "sequenza"), (r8, "sequenza"), (r8, "coppie"))] == [True, False, True, False])
+    if PIANO_B8_32360 is not None:
+        b8 = piani.confronta_consumati(r8, PIANO_B8_32360, "coppie")
+        check("criteri sul piano a batch 8 del 32360: coppie col piano a batch 8 (file identico), sequenza col batch 16",
+              b8["rispettato"] and b8["file_uguale_al_piano_tsv"] and b8["sha256"] == ATTESO["piano_b8_tsv"]
+              and piani.confronta_consumati(r16, PIANO_B8_32360, "sequenza")["rispettato"]
+              and not piani.confronta_consumati(r16, PIANO_B8_32360, "coppie")["rispettato"])
+    else:
+        print("salto il piano a batch 8 del 32360: copia assente")
+    righe = cons.read_text(encoding="utf-8").splitlines(True)
+    ok = all(piani.verifica_registro(cons, r16, f) == {"tenute": 16 * f, "scartate": 57676 - 16 * f, "troncata": False}
+             for f in (0, 500, 2000, 3604)) and piani.verifica_registro(cons, r16, 3605)["scartate"] == 0
+    check("registro del 32194: accettato a ogni checkpoint (0, 500, 2000, 3604, 3605), righe dopo il checkpoint scartate",
+          ok)
+    alterato = tmp / "consumati-32194-alterato.tsv"
+    passo, scena = righe[1 + 160].rstrip("\n").split("\t")  # prima scena del passo 10, attribuita al passo 9
+    alterato.write_text("".join(righe[:161] + [f"9\t{scena}\n"] + righe[162:]), encoding="utf-8")
+    vecchio = [s for p, s in trainer.leggi_consumati(alterato, 500)] == [s for b in r16.lotti[:500] for s in b]
+    check("registro del 32194 con la scena giusta nel passo sbagliato (passo 10 -> 9): rifiutato al checkpoint 500, che il "
+          "vecchio confronto dei soli ID accettava",
+          passo == "10" and vecchio and raises(lambda: piani.verifica_registro(alterato, r16, 500), ValueError, "riga 162"))
+    coda = tmp / "consumati-32194-coda.tsv"
+    j = 1 + 16 * 3000  # una riga del passo 3000, dopo il checkpoint 2000: si scarta
+    coda.write_text("".join(righe[:j] + [righe[j].replace("3000\t", "3001\t", 1)] + righe[j + 1:]), encoding="utf-8")
+    check("registro del 32194 alterato solo dopo il checkpoint: accettato a 2000 (righe scartate), rifiutato a fine run",
+          piani.verifica_registro(coda, r16, 2000)["scartate"] == 57676 - 32000
+          and raises(lambda: piani.verifica_registro(coda, r16, 3605), ValueError))
+
+
+def test_registro(tmp: Path, pn: piani.Piano):
+    """verifica_registro su un piano piccolo (7 passi da 16, l'ultimo da 4): esiti noti."""
+    reg = tmp / "registro.tsv"
+    righe = pn.tsv().splitlines(True)
+
+    def scrivi_reg(*parti):
+        reg.write_text("".join(parti), encoding="utf-8")
+        return reg
+
+    check("registro: assente accettato solo al passo 0",
+          piani.verifica_registro(tmp / "assente.tsv", pn, 0) == {"tenute": 0, "scartate": 0, "troncata": False}
+          and raises(lambda: piani.verifica_registro(tmp / "assente.tsv", pn, 1), ValueError, "assente"))
+    scrivi_reg(*righe)
+    check("registro: completo accettato a ogni passo, righe dopo il passo scartate",
+          piani.verifica_registro(reg, pn, 7) == {"tenute": 100, "scartate": 0, "troncata": False}
+          and piani.verifica_registro(reg, pn, 2) == {"tenute": 32, "scartate": 68, "troncata": False})
+    scrivi_reg(*righe[:1 + 40], righe[41][:5])
+    check("registro: riga finale troncata dopo il checkpoint accettata e scartata",
+          piani.verifica_registro(reg, pn, 2) == {"tenute": 32, "scartate": 8, "troncata": True}
+          and raises(lambda: piani.verifica_registro(reg, pn, 3), ValueError, "righe complete"))
+    scena = righe[17].rstrip("\n").split("\t")[1]  # prima scena del passo 1, attribuita al passo 0
+    scrivi_reg(*righe[:17], f"0\t{scena}\n", *righe[18:])
+    check("registro: scena giusta nel passo sbagliato rifiutata con la riga e la coppia attesa",
+          raises(lambda: piani.verifica_registro(reg, pn, 2), ValueError, f"riga 18 '0\\t{scena}'")
+          and raises(lambda: piani.verifica_registro(reg, pn, 2), ValueError, f"'1\\t{scena}'"))
+    scrivi_reg(*righe[:17], righe[18], righe[17], *righe[19:])
+    check("registro: due scene scambiate nello stesso passo rifiutate",
+          raises(lambda: piani.verifica_registro(reg, pn, 2), ValueError, "riga 18"))
+    scrivi_reg(*righe[:33], righe[5], *righe[33:])
+    check("registro: dopo il checkpoint una riga di un passo precedente rifiutata",
+          raises(lambda: piani.verifica_registro(reg, pn, 2), ValueError, "non dichiara un passo successivo"))
+    scrivi_reg(*righe[1:])
+    check("registro: intestazione mancante o passo fuori dal piano rifiutati",
+          raises(lambda: piani.verifica_registro(reg, pn, 0), ValueError, "intestazione")
+          and raises(lambda: piani.verifica_registro(tmp / "assente.tsv", pn, 8), ValueError)
+          and raises(lambda: piani.verifica_registro(tmp / "assente.tsv", pn, True), ValueError))
 
 
 def test_piano_in_addestra():
@@ -321,6 +433,109 @@ def test_destinazione(tmp: Path):
     check("destinazione: cartella estranea o incompleta, o un file, rifiutati",
           raises(lambda: ricette.stato_destinazione(estranea, ric, cfg, pn), ValueError, "mancano")
           and raises(lambda: ricette.stato_destinazione(file_, ric, cfg, pn), ValueError))
+    check("registrazione: nessuna preparazione rimasta accanto alla destinazione pubblicata",
+          not ricette.cartella_registrazione(dest).exists()
+          and ricette.cartella_registrazione(dest) == dest.parent / ".prova.registrazione")
+    # avvio interrotto prima della pubblicazione: destinazione assente, preparazione con parte dei file
+    d2 = tmp / "outputs/runs/interrotta"
+    stage = ricette.cartella_registrazione(d2)
+    stage.mkdir()
+    (stage / "ricetta.json").write_text(json.dumps(ric))
+    (stage / "config.json").write_text("{")
+    st = ricette.stato_destinazione(d2, ric, cfg, pn)
+    r = ricette.registra_destinazione(d2, ric, cfg, pn)
+    check("registrazione interrotta: destinazione nuova, preparazione rimossa e rifatta, quattro file pubblicati",
+          st == {"cartella": str(d2), "stato": "nuova", "registrazione_interrotta": str(stage)}
+          and r["preparazione_interrotta_rimossa"] == ["config.json", "ricetta.json"] and not stage.exists()
+          and ricette.stato_destinazione(d2, ric, cfg, pn)["stato"] == "ripresa"
+          and json.loads((d2 / "config.json").read_text()) == cfg, (st, r))
+    d3 = tmp / "outputs/runs/estranei"
+    stage3 = ricette.cartella_registrazione(d3)
+    stage3.mkdir()
+    (stage3 / "piano.json").write_text("{}")
+    (stage3 / "appunti.txt").write_text("non della registrazione")
+    check("registrazione: preparazione con file estranei non rimossa, destinazione non creata",
+          raises(lambda: ricette.registra_destinazione(d3, ric, cfg, pn), ValueError, "appunti.txt")
+          and sorted(x.name for x in stage3.iterdir()) == ["appunti.txt", "piano.json"] and not d3.exists())
+    test_esclusiva(tmp / "esclusiva")
+
+
+# Figlio di test_esclusiva, solo libreria standard: prende l'esclusiva di una destinazione e la tiene per N secondi.
+FIGLIO_LOCK = r'''
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+from limite_vl import ricetta
+dest, pronto, tieni = sys.argv[2], sys.argv[3], float(sys.argv[4])
+try:
+    with ricetta.esclusiva(dest, "figlio", ruolo="test") as info:
+        with open(pronto + ".tmp", "w") as fh:
+            json.dump(info, fh)
+        os.replace(pronto + ".tmp", pronto)
+        time.sleep(tieni)
+except ricetta.DestinazioneOccupata as exc:
+    print(exc, flush=True)
+    sys.exit(4)
+'''
+
+
+def figlio_lock(dest: Path, pronto: Path, tieni: float) -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, "-I", "-c", FIGLIO_LOCK, str(ROOT / "src"), str(dest), str(pronto),
+                             str(tieni)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def attendi(path: Path, proc: subprocess.Popen | None = None, secondi: float = 180) -> bool:
+    t0 = time.time()
+    while time.time() - t0 < secondi:
+        if path.is_file():
+            return True
+        if proc is not None and proc.poll() is not None:
+            return False
+        time.sleep(0.1)
+    return False
+
+
+def test_esclusiva(tmp: Path):
+    """Esclusiva della destinazione fra processi (lock POSIX su .<nome>.lock), sul filesystem della cartella di prova."""
+    dest = tmp / "runs/prova"
+    lock = ricette.file_esclusiva(dest)
+    procs = []
+    try:
+        with ricette.esclusiva(dest, "padre", ruolo="test") as info:
+            dentro = raises(lambda: ricette.esclusiva(dest, "padre-2").__enter__(), ricette.DestinazioneOccupata,
+                            "questo processo")
+            f = figlio_lock(dest, tmp / "mai.json", 0)
+            procs.append(f)
+            uscita, testo = f.wait(60), f.stdout.read()
+        scritto = json.loads(lock.read_text())  # dopo il rilascio: chiudere un altro descrittore rilascerebbe il lock
+        check("esclusiva: presa dal padre, rifiutata a un secondo ingresso dello stesso processo e a un altro processo, "
+              "che legge job e pid del proprietario",
+              dentro and uscita == 4 and '"job_id": "padre"' in testo and f'"pid": {os.getpid()}' in testo
+              and info["file"] == str(lock) and lock == dest.parent / ".prova.lock"
+              and scritto["job_id"] == "padre" and scritto["pid"] == os.getpid() and scritto["ruolo"] == "test"
+              and not dest.exists(), (uscita, testo))
+        f = figlio_lock(dest, tmp / "pronto-1.json", 0)
+        procs.append(f)
+        check("esclusiva: rilasciata all'uscita dal blocco, un altro processo la prende",
+              f.wait(60) == 0 and (tmp / "pronto-1.json").is_file(), f.stdout.read())
+        f = figlio_lock(dest, tmp / "pronto-2.json", 300)
+        procs.append(f)
+        pronto = attendi(tmp / "pronto-2.json", f)
+        figlio = json.loads((tmp / "pronto-2.json").read_text()) if pronto else {}
+        occupata = raises(lambda: ricette.esclusiva(dest, "padre").__enter__(), ricette.DestinazioneOccupata,
+                          f'"pid": {f.pid}')
+        f.send_signal(signal.SIGKILL)
+        ucciso = f.wait(60)
+        with ricette.esclusiva(dest, "padre-dopo") as dopo:
+            pass
+        check("esclusiva: tenuta da un processo vivo rifiutata al padre; dopo il SIGKILL del proprietario il padre la "
+              "prende subito",
+              pronto and figlio.get("pid") == f.pid and occupata and ucciso == -signal.SIGKILL
+              and dopo["job_id"] == "padre-dopo", (pronto, figlio, ucciso))
+    finally:
+        for f in procs:
+            if f.poll() is None:
+                f.kill()
+                f.wait()
 
 
 # ---------------------------------------------------------------- ingresso ordinario con il collaudo ridotto
@@ -352,37 +567,63 @@ def scrivi(path: Path, ric: dict) -> Path:
     return path
 
 
-def test_ingresso(tmp: Path):
-    lm0, vision0 = TA.componenti()
-    costruiti: list = []
+# ---------------------------------------------------------------- modelli finti e addestra osservato
 
-    def modello_finto(cfg, device, adapter=None, controlla_blocco=True):
-        lm, vision = TA.decoder_nuovo(), copy.deepcopy(vision0)
-        torch.manual_seed(cfg["seme"])
-        model = modeling.LimiteVLForConditionalGeneration(trainer.vl_config(cfg, "-", "-"), lm, vision).to(device)
-        trainer.controlla_modello(cfg, model)
-        if adapter is not None:
-            model.load_adapter(str(adapter), check_block=controlla_blocco)
-        costruiti.append(model)
-        return model, TA.ProcessoreFinto(model.patch_order), {"finto": True}
+COSTRUITI: list = []  # modelli costruiti da modello_finto
+CHIAMATE: list[dict] = []  # chiamate ad addestra: config, piano, ripresa, cartella
+DOPO_PASSO: dict = {}  # passo -> funzione(passo, cartella), per la prossima chiamata ad addestra
+ORIGINALI = {k: getattr(trainer, k) for k in ("modello_reale", "pesi", "addestra")}
 
-    def pesi_finti(cfg):
-        return [{"modello": m, "sha256": c * 64, "blob": c * 64, "fissato": None, "ok": True}
-                for m, c in (("violetto", "a"), (cfg["encoder"], "b"))]
 
-    chiamate: list[dict] = []
-    interrompi: dict = {}
-    originali = {k: getattr(trainer, k) for k in ("modello_reale", "pesi", "addestra")}
+def modello_finto(cfg, device, adapter=None, controlla_blocco=True):
+    """Al posto di trainer.modello_reale: Violetto e SigLIP2 piccoli (tests/test_f1_architetture.py), architettura della
+    config, adapter caricato come nel trainer."""
+    _, vision0 = TA.componenti()
+    lm, vision = TA.decoder_nuovo(), copy.deepcopy(vision0)
+    torch.manual_seed(cfg["seme"])
+    model = modeling.LimiteVLForConditionalGeneration(trainer.vl_config(cfg, "-", "-"), lm, vision).to(device)
+    trainer.controlla_modello(cfg, model)
+    if adapter is not None:
+        model.load_adapter(str(adapter), check_block=controlla_blocco)
+    COSTRUITI.append(model)
+    return model, TA.ProcessoreFinto(model.patch_order), {"finto": True}
 
-    def addestra_registrato(model, processor, scenes, pngs, cfg, run, device, **kw):
-        chiamate.append({"cfg": copy.deepcopy(cfg), "piano": kw.get("piano"), "riprendi": kw.get("riprendi"), "run": run})
-        if "al_passo" in interrompi:
-            def stop(step, k=interrompi.pop("al_passo")):
-                if step == k:
-                    raise trainer.InterruzioneSimulata(f"dopo il passo {step}")
-            kw["dopo_passo"] = stop
-        return originali["addestra"](model, processor, scenes, pngs, cfg, run, device, **kw)
 
+def pesi_finti(cfg):
+    return [{"modello": m, "sha256": c * 64, "blob": c * 64, "fissato": None, "ok": True}
+            for m, c in (("violetto", "a"), (cfg["encoder"], "b"))]
+
+
+def addestra_osservato(model, processor, scenes, pngs, cfg, run, device, **kw):
+    CHIAMATE.append({"cfg": copy.deepcopy(cfg), "piano": kw.get("piano"), "riprendi": kw.get("riprendi"), "run": run})
+    if DOPO_PASSO:
+        azioni = dict(DOPO_PASSO)
+        DOPO_PASSO.clear()
+        kw["dopo_passo"] = lambda step: azioni[step](step, run) if step in azioni else None
+    return ORIGINALI["addestra"](model, processor, scenes, pngs, cfg, run, device, **kw)
+
+
+def interrompi(step, run):
+    raise trainer.InterruzioneSimulata(f"dopo il passo {step}")
+
+
+@contextlib.contextmanager
+def finti():
+    trainer.modello_reale, trainer.pesi, trainer.addestra = modello_finto, pesi_finti, addestra_osservato
+    try:
+        yield
+    finally:
+        for k, f in ORIGINALI.items():
+            setattr(trainer, k, f)
+        for m in COSTRUITI:
+            m.remove_hooks()
+        COSTRUITI.clear()
+        DOPO_PASSO.clear()
+
+
+def ambiente(tmp: Path) -> dict:
+    """Corpus mm-1 e insiemi finti (50 scene), adapter iniziale C3 piccolo e ricetta di prova: batch 16 in 4 passi,
+    checkpoint ogni 2, valutazione intermedia al passo 2, destinazione ${OUTPUT_ROOT}/runs/prova."""
     data_root, out_root = tmp / "data", tmp / "outputs"
     scenes, pngs = TA.scene_finte(50)
     corpus, sets = TA.mm_finto(data_root, scenes, pngs)
@@ -397,23 +638,37 @@ def test_ingresso(tmp: Path):
               addestramento__warmup_passi=2, addestramento__checkpoint_ogni_passi=2,
               destinazione="${OUTPUT_ROOT}/runs/prova")
     iniziale = out_root / "iniziale/C"
-    m0, _, _ = modello_finto(trainer.valida_config(ricette.config_trainer(ric)), "cpu")
-    m0.save_adapter(str(iniziale))
-    m0.remove_hooks()
+    with finti():
+        m0, _, _ = modello_finto(trainer.valida_config(ricette.config_trainer(ric)), "cpu")
+        m0.save_adapter(str(iniziale))
     ric = con(ric, modello__adapter_iniziale__percorso="${OUTPUT_ROOT}/iniziale/C",
               modello__adapter_iniziale__sha256=provenance.sha256_file(iniziale / modeling.ADAPTER_WEIGHTS))
-    percorso = scrivi(tmp / "ricette/prova.json", ric)
-    cfg = trainer.valida_config(ricette.config_trainer(ric))
-    atteso = piani.costruisci(scenes, 0, 1, 16)
-    dest = out_root / "runs/prova"
-    costruiti.clear()
-    try:
-        trainer.modello_reale, trainer.pesi, trainer.addestra = modello_finto, pesi_finti, addestra_registrato
+    return {"tmp": tmp, "ric": ric, "env": env, "scenes": scenes, "out_root": out_root,
+            "percorso": scrivi(tmp / "ricette/prova.json", ric), "cfg": trainer.valida_config(ricette.config_trainer(ric)),
+            "atteso": piani.costruisci(scenes, 0, 1, 16), "dest": out_root / "runs/prova"}
+
+
+def istantanea(*cartelle: Path) -> dict[str, str]:
+    """sha256 di ogni file sotto le cartelle (o del file), per controllare che un rifiuto non tocchi nulla."""
+    out = {}
+    for c in cartelle:
+        files = [c] if c.is_file() else sorted(x for x in c.rglob("*") if x.is_file()) if c.exists() else []
+        out.update({str(f): provenance.sha256_file(f) for f in files})
+    return out
+
+
+def test_ingresso(amb: dict):
+    tmp, ric, env, percorso, cfg, atteso, dest = (amb[k] for k in ("tmp", "ric", "env", "percorso", "cfg", "atteso", "dest"))
+    out_root, scenes = amb["out_root"], amb["scenes"]
+    with finti():
         # 1. verifica CPU: stessa preparazione, nessun modello, nessuna scrittura nella destinazione
         code = trainer.esegui_ricetta(percorso, "v1", verifica=True, out=tmp / "verifiche/v1", env=env, log=SILENZIO)
         v = json.loads((tmp / "verifiche/v1/verifica-v1.json").read_text())
-        check("verifica: conforme, nessun modello, nessuna chiamata ad addestra, destinazione non creata, CUDA intatta",
-              code == 0 and v["esito"] == "conforme" and not costruiti and not chiamate and not dest.exists()
+        check("verifica: conforme, preparazione valida, nessun confronto richiesto, nessun modello, nessuna chiamata ad "
+              "addestra, destinazione non creata, CUDA intatta",
+              code == 0 and v["esito"] == "conforme" and v["preparazione"] == {"esito": "valida"}
+              and v["confronto_consumati"] is None and v["uscita"] == 0 and not COSTRUITI and not CHIAMATE
+              and not dest.exists() and not ricette.file_esclusiva(dest).exists()
               and v["cuda_inizializzata"] is False and v["gpu"] is None and v["destinazione"]["stato"] == "nuova",
               v.get("errore"))
         check("verifica: piano del costruttore comune, piano.tsv scritto, flusso uguale a quello della preparazione",
@@ -431,10 +686,10 @@ def test_ingresso(tmp: Path):
         code = trainer.esegui_ricetta(percorso, "j1", env=env, device="cpu", log=SILENZIO)
         esito = json.loads((dest / "esito-j1.json").read_text())
         man = json.loads((dest / "manifest-j1.json").read_text())
-        c1 = chiamate[-1] if chiamate else {}
+        c1 = CHIAMATE[-1] if CHIAMATE else {}
         reg = json.loads((dest / "piano.json").read_text()) if (dest / "piano.json").is_file() else None
         check("avvio: conforme, una chiamata ad addestra senza ripresa",
-              code == 0 and esito["esito"] == "conforme" and len(chiamate) == 1 and c1["riprendi"] is False
+              code == 0 and esito["esito"] == "conforme" and len(CHIAMATE) == 1 and c1["riprendi"] is False
               and c1["run"] == dest, esito.get("errore"))
         check("avvio: addestra riceve la config validata, uguale a config.json della destinazione",
               not ricette.differenze(c1["cfg"], cfg)
@@ -443,90 +698,165 @@ def test_ingresso(tmp: Path):
               isinstance(c1["piano"], piani.Piano) and c1["piano"] == atteso and reg == atteso.identita()
               and (dest / "piano.tsv").read_text(encoding="utf-8") == atteso.tsv()
               and esito["addestramento"]["piano"] == reg and esito["addestramento"]["piano_registrato"])
-        check("avvio: consumati.tsv identico byte per byte a piano.tsv, scene consumate verificate",
+        check("avvio: consumati.tsv identico byte per byte a piano.tsv, coppie verificate a fine run",
               (dest / "consumati.tsv").read_bytes() == (dest / "piano.tsv").read_bytes()
               and esito["addestramento"]["consumati"]["uguali_al_piano"] and esito["addestramento"]["consumati"]["ok"]
+              and esito["addestramento"]["consumati"]["errore_registro"] is None
               and esito["addestramento"]["inizializzazione_verificata"])
-        check("avvio: manifest con ricetta, piano, coda e prodotti dei proiettori; predizioni intermedie e finali",
+        check("avvio: manifest con ricetta, piano, coda, prodotti dei proiettori, esclusiva e registrazione; predizioni",
               man["ricetta"]["sha256"] == provenance.sha256_file(percorso) and man["piano"]["sha256_piano_tsv"] ==
               atteso.identita()["sha256_piano_tsv"] and man["coda_collator"] == "storica"
               and man["modello"]["prodotti_proiettori"] == "fp32"
+              and man["esclusiva"]["job_id"] == "j1" and man["esclusiva"]["pid"] == os.getpid()
+              and man["esclusiva"]["file"] == str(ricette.file_esclusiva(dest))
+              and man["registrazione"]["file"] == list(ricette.FILE_DESTINAZIONE)
+              and not ricette.cartella_registrazione(dest).exists()
               and all((dest / "predizioni" / f).is_file() for f in ("pilota-sviluppo-passo-000002.jsonl",
                                                                      "pilota-sviluppo-passo-000004.jsonl",
                                                                      "mm-sviluppo-passo-000004.jsonl")))
-        v2 = trainer.esegui_ricetta(percorso, "v2", verifica=True, out=tmp / "verifiche/v2", env=env, log=SILENZIO,
-                                    riferimento=dest / "consumati.tsv")
-        r2 = json.loads((tmp / "verifiche/v2/verifica-v2.json").read_text())
-        check("verifica dopo il run: ripresa compatibile all'ultimo checkpoint, coppie uguali ai consumati",
-              v2 == 0 and r2["destinazione"] == {"cartella": str(dest), "stato": "ripresa", "ultimo_checkpoint": "passo-000004"}
-              and r2["confronto_consumati"]["coppie_uguali"] and r2["confronto_consumati"]["file_uguale_al_piano_tsv"])
-        # 3. stesso comando su un run completo: ripresa senza nuovi passi
+        # 3. confronto coi consumati di un run: preparazione e criterio richiesto distinti, uscita 3 se non rispettato
+        cons = dest / "consumati.tsv"
+        b8 = scrivi(tmp / "ricette/b8.json", con(ric, piano__esempi_per_passo=8, destinazione="${OUTPUT_ROOT}/runs/prova-b8"))
+        esiti = {}
+        for nome, ricetta, criterio in (("v2", percorso, "coppie"), ("v3", percorso, "sequenza"),
+                                        ("v4", b8, "sequenza"), ("v5", b8, "coppie")):
+            c = trainer.esegui_ricetta(ricetta, nome, verifica=True, out=tmp / f"verifiche/{nome}", env=env, log=SILENZIO,
+                                       riferimento=cons, criterio=criterio)
+            esiti[nome] = (c, json.loads((tmp / f"verifiche/{nome}/verifica-{nome}.json").read_text()))
+        (c2, r2), (c3, r3), (c4, r4), (c5, r5) = (esiti[k] for k in ("v2", "v3", "v4", "v5"))
+        check("verifica dopo il run, criterio coppie: rispettato, uscita 0; destinazione ripresa all'ultimo checkpoint",
+              c2 == 0 and r2["esito"] == "conforme" and r2["preparazione"]["esito"] == "valida"
+              and r2["confronto_consumati"]["criterio"] == "coppie" and r2["confronto_consumati"]["rispettato"] is True
+              and r2["confronto_consumati"]["file_uguale_al_piano_tsv"]
+              and r2["destinazione"] == {"cartella": str(dest), "stato": "ripresa", "ultimo_checkpoint": "passo-000004"})
+        check("verifica, stesso piano col criterio sequenza: preparazione valida, criterio non rispettato (confini uguali), "
+              "esito non conforme, uscita 3",
+              c3 == 3 and r3["uscita"] == 3 and r3["esito"] == "non conforme" and r3["preparazione"]["esito"] == "valida"
+              and r3["confronto_consumati"]["rispettato"] is False and r3["confronto_consumati"]["sequenza_uguale"]
+              and "criterio sequenza non rispettato" in r3["errore"])
+        check("verifica, batch 8 contro i consumati a batch 16: sequenza rispettata (uscita 0), coppie non rispettate "
+              "(uscita 3), preparazione valida in entrambe",
+              c4 == 0 and r4["confronto_consumati"]["rispettato"] is True and c5 == 3
+              and r5["confronto_consumati"]["rispettato"] is False and r5["confronto_consumati"]["sequenza_uguale"]
+              and r4["preparazione"]["esito"] == r5["preparazione"]["esito"] == "valida"
+              and r4["piano"]["passi"] == r5["piano"]["passi"] == 7)
+        check("verifica: riferimento senza criterio, criterio senza riferimento o criterio ignoto rifiutati",
+              all(raises(lambda kw=kw: trainer.esegui_ricetta(percorso, "vx", verifica=True, out=tmp / "verifiche/vx",
+                                                             env=env, log=SILENZIO, **kw), ValueError)
+                  for kw in ({"riferimento": cons}, {"criterio": "coppie"}, {"riferimento": cons, "criterio": "id"}))
+              and not (tmp / "verifiche/vx").exists())
+        # 4. stesso comando su un run completo: ripresa senza nuovi passi
         code = trainer.esegui_ricetta(percorso, "j2", env=env, device="cpu", log=SILENZIO)
         e2 = json.loads((dest / "esito-j2.json").read_text())
         check("riavvio di un run completo: ripresa, nessun passo nuovo, consumati invariati",
-              code == 0 and chiamate[-1]["riprendi"] is True and e2["addestramento"]["passo_iniziale"] == 4
+              code == 0 and CHIAMATE[-1]["riprendi"] is True and e2["addestramento"]["passo_iniziale"] == 4
               and e2["addestramento"]["passo_finale"] == 4
               and (dest / "consumati.tsv").read_bytes() == (dest / "piano.tsv").read_bytes())
-        # 4. ripresa con una ricetta diversa: rifiutata prima del modello, destinazione intatta
-        prima = sorted(p.name for p in dest.iterdir())
+        # 5. ripresa con una ricetta diversa: rifiutata prima del modello, destinazione intatta
+        prima = istantanea(dest)
         lr = scrivi(tmp / "ricette/lr.json", con(ric, addestramento__lr=0.002))
-        n = len(costruiti)
+        n = len(COSTRUITI)
         check("ripresa con un'altra ricetta (lr) rifiutata prima del modello, destinazione intatta",
               raises(lambda: trainer.esegui_ricetta(lr, "j3", env=env, device="cpu", log=SILENZIO), ValueError,
                      "addestramento.lr")
-              and len(costruiti) == n and sorted(p.name for p in dest.iterdir()) == prima)
-        # 5. batch cambiato nella sola ricetta
+              and len(COSTRUITI) == n and istantanea(dest) == prima)
+        # 6. batch cambiato nella sola ricetta
         b8_stessa = scrivi(tmp / "ricette/b8-stessa.json", con(ric, piano__esempi_per_passo=8))
         check("batch 8 con la destinazione del run a batch 16: ripresa rifiutata",
               raises(lambda: trainer.esegui_ricetta(b8_stessa, "j4", env=env, device="cpu", log=SILENZIO), ValueError,
                      "piano.esempi_per_passo"))
-        b8 = scrivi(tmp / "ricette/b8.json", con(ric, piano__esempi_per_passo=8, destinazione="${OUTPUT_ROOT}/runs/prova-b8"))
         d8 = out_root / "runs/prova-b8"
         atteso8 = piani.costruisci(scenes, 0, 1, 8)
-        interrompi["al_passo"] = 3  # dopo il checkpoint del passo 2, prima di quello del passo 4
+        DOPO_PASSO[3] = interrompi  # dopo il checkpoint del passo 2, prima di quello del passo 4
         code_i = trainer.esegui_ricetta(b8, "j5", env=env, device="cpu", log=SILENZIO)
         ei = json.loads((d8 / "esito-j5.json").read_text())
+        # 7. registro alterato prima della ripresa: scena giusta nel passo sbagliato, prima del checkpoint 2
+        originale = (d8 / "consumati.tsv").read_bytes()
+        righe = originale.decode().splitlines(True)
+        passo, scena = righe[1 + 8].rstrip("\n").split("\t")  # prima scena del passo 1, attribuita al passo 0
+        (d8 / "consumati.tsv").write_text("".join(righe[:9] + [f"0\t{scena}\n"] + righe[10:]), encoding="utf-8")
+        prima = istantanea(d8)
+        vecchio = [s for _, s in trainer.leggi_consumati(d8 / "consumati.tsv", 2)] == [s for b in atteso8.lotti[:2] for s in b]
+        code_x = trainer.esegui_ricetta(b8, "j5x", env=env, device="cpu", log=SILENZIO)
+        ex = json.loads((d8 / "esito-j5x.json").read_text())
+        dopo = istantanea(d8)
+        nuovi = sorted(set(dopo) - set(prima))
+        check("ripresa con la scena giusta nel passo sbagliato (passo 1 -> 0, che il vecchio confronto dei soli ID "
+              "accettava): rifiutata, uscita 1, errore sulla riga",
+              passo == "1" and vecchio and code_x == 1 and ex["esito"] == "non conforme"
+              and "consumati.tsv non corrisponde al piano fino all'ultimo checkpoint (passo 2)" in ex["errore"]
+              and "riga 10" in ex["errore"] and "registri non modificati" in ex["errore"], ex.get("errore"))
+        check("ripresa rifiutata: consumati.tsv, passi.jsonl, tentativi.jsonl, checkpoint e predizioni intatti; solo "
+              "manifest ed esito del job rifiutato in più",
+              all(dopo[k] == v for k, v in prima.items()) and len(dopo) == len(prima) + 2
+              and [Path(x).name for x in nuovi] == ["esito-j5x.json", "manifest-j5x.json"]
+              and not (d8 / "passi-scartati.jsonl").exists(), nuovi)
+        (d8 / "consumati.tsv").write_bytes(originale)
         code_r = trainer.esegui_ricetta(b8, "j6", env=env, device="cpu", log=SILENZIO)
         er = json.loads((d8 / "esito-j6.json").read_text())
         scartati = dati.leggi_jsonl(d8 / "passi-scartati.jsonl") if (d8 / "passi-scartati.jsonl").is_file() else []
-        check("batch 8: interruzione registrata come non conforme, poi ripresa dal passo 2 fino in fondo",
+        check("batch 8: interruzione registrata come non conforme; col registro ripristinato ripresa dal passo 2 fino in "
+              "fondo, righe dopo il checkpoint scartate",
               code_i == 1 and "InterruzioneSimulata" in ei.get("errore", "") and code_r == 0
-              and er["esito"] == "conforme" and chiamate[-1]["riprendi"] is True
-              and er["addestramento"]["passo_iniziale"] == 2 and [r["passo"] for r in scartati] == [2, 3],
+              and er["esito"] == "conforme" and CHIAMATE[-1]["riprendi"] is True
+              and er["addestramento"]["passo_iniziale"] == 2 and [r["passo"] for r in scartati] == [2, 3]
+              and er["addestramento"]["registro_consumati"] == {"tenute": 16, "scartate": 16, "troncata": False},
               (ei.get("errore"), er.get("errore")))
         check("batch 8: addestra riceve il piano a batch 8 (7 lotti, ultimo da 2) con lo stesso flusso del batch 16",
-              chiamate[-1]["piano"] == atteso8 and chiamate[-1]["cfg"]["esempi_per_passo"] == 8
+              CHIAMATE[-1]["piano"] == atteso8 and CHIAMATE[-1]["cfg"]["esempi_per_passo"] == 8
               and atteso8.identita()["passi"] == 7 and atteso8.identita()["ultimo_lotto"] == 2
               and atteso8.identita()["sha256_flusso"] == atteso.identita()["sha256_flusso"]
               and (d8 / "consumati.tsv").read_bytes() == (d8 / "piano.tsv").read_bytes() == atteso8.tsv().encode())
-        # 6. digest del corpus errato: rifiutato in verifica e nell'avvio, prima del piano
+        # 8. registro alterato durante l'ultimo passo: la verifica di fine run lo rileva
+        fine = scrivi(tmp / "ricette/fine.json", con(ric, destinazione="${OUTPUT_ROOT}/runs/prova-fine"))
+
+        def altera(step, run):
+            r = (run / "consumati.tsv").read_text(encoding="utf-8").splitlines(True)
+            p_, s_ = r[2].rstrip("\n").split("\t")
+            (run / "consumati.tsv").write_text("".join(r[:2] + [f"{int(p_) + 1}\t{s_}\n"] + r[3:]), encoding="utf-8")
+
+        DOPO_PASSO[3] = altera
+        code_f = trainer.esegui_ricetta(fine, "j8", env=env, device="cpu", log=SILENZIO)
+        ef = json.loads((out_root / "runs/prova-fine/esito-j8.json").read_text())
+        cf = ef.get("addestramento", {}).get("consumati", {})
+        check("fine run con una coppia alterata nel registro: coppie non uguali al piano, esito non conforme, uscita 1",
+              code_f == 1 and ef["esito"] == "non conforme" and cf.get("uguali_al_piano") is False
+              and cf.get("ok") is False and "riga 3" in (cf.get("errore_registro") or ""), cf.get("errore_registro"))
+        # 9. digest del corpus errato: rifiutato in verifica e nell'avvio, prima del piano
         vero = ric["corpus"]["manifest_sha256"]
         sbagliato = vero[:-1] + ("1" if vero[-1] == "0" else "0")  # come nell'accettazione: solo l'ultima cifra
         errato = scrivi(tmp / "ricette/errato.json", con(ric, corpus__manifest_sha256=sbagliato,
                                                           destinazione="${OUTPUT_ROOT}/runs/prova-errato"))
-        n = len(costruiti)
-        ce = trainer.esegui_ricetta(errato, "v3", verifica=True, out=tmp / "verifiche/v3", env=env, log=SILENZIO)
-        r3 = json.loads((tmp / "verifiche/v3/verifica-v3.json").read_text())
-        check("digest del corpus errato: verifica non conforme, errore sul manifest coi due sha256 completi, nessun piano",
-              ce == 1 and r3["esito"] == "non conforme" and "corpus.manifest_sha256" in r3["errore"]
-              and vero in r3["errore"] and sbagliato in r3["errore"]
-              and not (tmp / "verifiche/v3/piano.tsv").exists() and "piano" not in r3, r3.get("errore"))
+        n = len(COSTRUITI)
+        ce = trainer.esegui_ricetta(errato, "v6", verifica=True, out=tmp / "verifiche/v6", env=env, log=SILENZIO,
+                                    riferimento=cons, criterio="coppie")
+        r6 = json.loads((tmp / "verifiche/v6/verifica-v6.json").read_text())
+        check("digest del corpus errato: preparazione non valida coi due sha256 completi, confronto non eseguito, "
+              "nessun piano, uscita 1",
+              ce == 1 and r6["esito"] == "non conforme" and r6["preparazione"]["esito"] == "non valida"
+              and "corpus.manifest_sha256" in r6["errore"] and vero in r6["errore"] and sbagliato in r6["errore"]
+              and r6["confronto_consumati"]["rispettato"] is None
+              and not (tmp / "verifiche/v6/piano.tsv").exists() and "piano" not in r6, r6.get("errore"))
         check("digest del corpus errato: avvio rifiutato prima del modello, destinazione non creata",
               raises(lambda: trainer.esegui_ricetta(errato, "j7", env=env, device="cpu", log=SILENZIO), ValueError,
                      "corpus.manifest_sha256")
-              and len(costruiti) == n and not (out_root / "runs/prova-errato").exists())
-        # 7. main(): verifica da riga di comando; avvio ordinario senza CUDA fermato prima di ogni scrittura
+              and len(COSTRUITI) == n and not (out_root / "runs/prova-errato").exists())
+        # 10. main(): verifica da riga di comando; avvio ordinario senza CUDA fermato prima di ogni scrittura
         salvati = {k: os.environ.get(k) for k in ("SLURM_JOB_ID", "DATA_ROOT", "OUTPUT_ROOT")}
         argv = sys.argv
         try:
             os.environ.update(SLURM_JOB_ID="m1", **env)
-            sys.argv = ["pilota1_addestramento.py", "ricetta", str(percorso), "--verifica", "--out", str(tmp / "verifiche/m1")]
+            sys.argv = ["pilota1_addestramento.py", "ricetta", str(percorso), "--verifica", "--out", str(tmp / "verifiche/m1"),
+                        "--riferimento-consumati", str(cons), "--criterio", "coppie"]
             code_m = trainer.main()
             nuova = scrivi(tmp / "ricette/nuova.json", con(ric, destinazione="${OUTPUT_ROOT}/runs/prova-senza-cuda"))
             sys.argv = ["pilota1_addestramento.py", "ricetta", str(nuova)]
             senza_cuda = torch.cuda.is_available() or raises(trainer.main, SystemExit, "CUDA non disponibile")
             sys.argv = ["pilota1_addestramento.py", "ricetta", str(nuova), "--out", str(tmp / "verifiche/m2")]
             out_senza_verifica = raises(trainer.main, SystemExit, "solo con --verifica")
+            sys.argv = ["pilota1_addestramento.py", "ricetta", str(nuova), "--verifica", "--out", str(tmp / "verifiche/m3"),
+                        "--riferimento-consumati", str(cons)]
+            senza_criterio = raises(trainer.main, SystemExit, "vanno dati insieme")
         finally:
             sys.argv = argv
             for k, val in salvati.items():
@@ -534,20 +864,174 @@ def test_ingresso(tmp: Path):
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = val
-        check("main: ricetta --verifica conforme; senza CUDA l'avvio si ferma prima di scrivere; --out senza --verifica "
-              "rifiutato",
-              code_m == 0 and (tmp / "verifiche/m1/verifica-m1.json").is_file() and senza_cuda
-              and not (out_root / "runs/prova-senza-cuda").exists() and out_senza_verifica)
+        check("main: ricetta --verifica col criterio coppie conforme; senza CUDA l'avvio si ferma prima di scrivere, "
+              "anche il lock; --out senza --verifica e riferimento senza criterio rifiutati",
+              code_m == 0 and json.loads((tmp / "verifiche/m1/verifica-m1.json").read_text())["confronto_consumati"][
+                  "rispettato"] is True and senza_cuda and not (out_root / "runs/prova-senza-cuda").exists()
+              and not ricette.file_esclusiva(out_root / "runs/prova-senza-cuda").exists()
+              and out_senza_verifica and senza_criterio and not (tmp / "verifiche/m3").exists())
+
+
+# ---------------------------------------------------------------- processi concorrenti e interruzioni vere
+
+def figlio(spec_path: str) -> None:
+    """Processo figlio di test_processi: esegui_ricetta con i modelli finti, come un job. Con `pausa_al_passo` si ferma
+    dopo quel passo tenendo l'esclusiva (scrive `pronto` e aspetta di essere ucciso); con `uccidi_dopo_file` si uccide
+    (SIGKILL) dopo aver scritto quel numero di file della registrazione; con `uccidi_nel_modello` durante la
+    costruzione del modello, dopo la registrazione."""
+    spec = json.loads(Path(spec_path).read_text())
+    if spec.get("uccidi_dopo_file"):
+        scritti, scrivi_vero = [], ricette._scrivi
+
+        def scrivi_e_muori(path, testo):
+            scrivi_vero(path, testo)
+            scritti.append(path)
+            if len(scritti) == spec["uccidi_dopo_file"]:
+                os.kill(os.getpid(), signal.SIGKILL)
+
+        ricette._scrivi = scrivi_e_muori
+    if spec.get("pausa_al_passo") is not None:
+        def pausa(step, run):
+            tmp = Path(spec["pronto"] + ".tmp")
+            tmp.write_text(json.dumps({"pid": os.getpid(), "passo": step}))
+            os.replace(tmp, spec["pronto"])
+            t0 = time.time()
+            while time.time() - t0 < 600:
+                time.sleep(0.2)
+            os._exit(9)
+
+        DOPO_PASSO[spec["pausa_al_passo"]] = pausa
+    with finti():
+        if spec.get("uccidi_nel_modello"):
+            def modello_e_muori(*a, **kw):
+                os.kill(os.getpid(), signal.SIGKILL)
+
+            trainer.modello_reale = modello_e_muori
+        code = trainer.esegui_ricetta(Path(spec["ricetta"]), spec["job"], env=spec["env"], device="cpu", log=SILENZIO)
+    sys.exit(code)
+
+
+def avvia_figlio(tmp: Path, nome: str, **spec) -> subprocess.Popen:
+    path = tmp / f"figli/{nome}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(spec))
+    log = open(tmp / f"figli/{nome}.log", "w")
+    return subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), "--figlio", str(path)], stdout=log,
+                            stderr=subprocess.STDOUT)
+
+
+def test_processi(amb: dict):
+    """Esclusiva e registrazione con processi veri sulla cartella di prova: due avvii concorrenti sulla stessa
+    destinazione, SIGKILL del proprietario e rilancio; SIGKILL durante la registrazione e durante il modello."""
+    tmp, ric, env, out_root = amb["tmp"], amb["ric"], amb["env"], amb["out_root"]
+    procs = []
+    try:
+        with finti():
+            # 1. il proprietario si ferma al passo 2 tenendo l'esclusiva; un secondo job e il padre si fermano
+            conc = scrivi(tmp / "ricette/concorrenza.json", con(ric, destinazione="${OUTPUT_ROOT}/runs/prova-concorrenza"))
+            dest = out_root / "runs/prova-concorrenza"
+            lock = ricette.file_esclusiva(dest)
+            a = avvia_figlio(tmp, "A", ricetta=str(conc), job="A", env=env, pausa_al_passo=2, pronto=str(tmp / "figli/A.pronto"))
+            procs.append(a)
+            pronto = attendi(tmp / "figli/A.pronto", a, 300)
+            prima = istantanea(dest, lock)
+            b = avvia_figlio(tmp, "B", ricetta=str(conc), job="B", env=env)
+            procs.append(b)
+            uscita_b = b.wait(300)
+            log_b = (tmp / "figli/B.log").read_text()
+            n, k = len(COSTRUITI), len(CHIAMATE)
+            uscita_p = trainer.esegui_ricetta(conc, "P", env=env, device="cpu", log=SILENZIO)
+            dopo = istantanea(dest, lock)
+            check("due avvii sulla stessa destinazione: col proprietario al passo 2, il secondo job esce con 4 "
+                  "(DESTINAZIONE OCCUPATA, job e pid del proprietario) e il padre pure, senza modello né addestra",
+                  pronto and uscita_b == 4 and "DESTINAZIONE OCCUPATA" in log_b and '"job_id": "A"' in log_b
+                  and f'"pid": {a.pid}' in log_b and uscita_p == 4 and len(COSTRUITI) == n and len(CHIAMATE) == k,
+                  (pronto, uscita_b, log_b[-400:]))
+            check("due avvii: la destinazione e il lock non cambiano, nessun manifest o esito dei job rifiutati",
+                  prima == dopo and not any((dest / f).exists() for f in ("manifest-B.json", "esito-B.json",
+                                                                          "manifest-P.json", "esito-P.json"))
+                  and (dest / "manifest-A.json").is_file() and (dest / "checkpoint/passo-000002").is_dir())
+            # 2. SIGKILL del proprietario: il rilancio prende l'esclusiva e riprende dal suo checkpoint
+            a.send_signal(signal.SIGKILL)
+            ucciso = a.wait(60)
+            code = trainer.esegui_ricetta(conc, "C", env=env, device="cpu", log=SILENZIO)
+            ec = json.loads((dest / "esito-C.json").read_text())
+            scartati = dati.leggi_jsonl(dest / "passi-scartati.jsonl") if (dest / "passi-scartati.jsonl").is_file() else []
+            check("dopo il SIGKILL del proprietario: rilancio conforme, ripresa dal passo 2, passo 2 del proprietario "
+                  "scartato, consumati identici al piano",
+                  ucciso == -signal.SIGKILL and code == 0 and ec["esito"] == "conforme"
+                  and ec["addestramento"]["passo_iniziale"] == 2 and [r["passo"] for r in scartati] == [2]
+                  and ec["addestramento"]["registro_consumati"] == {"tenute": 32, "scartate": 16, "troncata": False}
+                  and (dest / "consumati.tsv").read_bytes() == (dest / "piano.tsv").read_bytes()
+                  and json.loads(lock.read_text())["job_id"] == "C", (ucciso, ec.get("errore")))
+            # 3. SIGKILL durante la registrazione (dopo 2 dei 4 file): destinazione assente, rilancio che la rifà
+            regi = scrivi(tmp / "ricette/registrazione.json",
+                          con(ric, destinazione="${OUTPUT_ROOT}/runs/prova-registrazione"))
+            dr = out_root / "runs/prova-registrazione"
+            r = avvia_figlio(tmp, "R", ricetta=str(regi), job="R", env=env, uccidi_dopo_file=2)
+            procs.append(r)
+            ucciso_r = r.wait(300)
+            assente = not os.path.lexists(dr)
+            stage = ricette.cartella_registrazione(dr)
+            rimasti = sorted(x.name for x in stage.iterdir()) if stage.is_dir() else None
+            cv = trainer.esegui_ricetta(regi, "vr", verifica=True, out=tmp / "verifiche/vr", env=env, log=SILENZIO)
+            vr = json.loads((tmp / "verifiche/vr/verifica-vr.json").read_text())
+            code_r = trainer.esegui_ricetta(regi, "R2", env=env, device="cpu", log=SILENZIO)
+            mr = json.loads((dr / "manifest-R2.json").read_text()) if (dr / "manifest-R2.json").is_file() else {}
+            er = json.loads((dr / "esito-R2.json").read_text()) if (dr / "esito-R2.json").is_file() else {}
+            check("SIGKILL durante la registrazione: destinazione assente, preparazione con 2 file, verifica 'nuova' con "
+                  "registrazione interrotta",
+                  ucciso_r == -signal.SIGKILL and assente and rimasti == ["config.json", "ricetta.json"] and cv == 0
+                  and vr["destinazione"] == {"cartella": str(dr), "stato": "nuova", "registrazione_interrotta": str(stage)},
+                  (ucciso_r, rimasti, vr.get("destinazione")))
+            check("rilancio dopo la registrazione interrotta: preparazione rimossa e rifatta, run conforme dal passo 0",
+                  code_r == 0 and er.get("esito") == "conforme"
+                  and mr["registrazione"]["preparazione_interrotta_rimossa"] == ["config.json", "ricetta.json"]
+                  and not stage.exists() and er["addestramento"]["passo_iniziale"] == 0
+                  and (dr / "consumati.tsv").read_bytes() == (dr / "piano.tsv").read_bytes() == amb["atteso"].tsv().encode(),
+                  (code_r, er.get("errore")))
+            # 4. SIGKILL durante il modello, dopo la registrazione: la destinazione completa si riprende dal passo 0
+            mod = scrivi(tmp / "ricette/modello.json", con(ric, destinazione="${OUTPUT_ROOT}/runs/prova-modello"))
+            dm = out_root / "runs/prova-modello"
+            m = avvia_figlio(tmp, "M", ricetta=str(mod), job="M", env=env, uccidi_nel_modello=True)
+            procs.append(m)
+            ucciso_m = m.wait(300)
+            pubblicati = sorted(x.name for x in dm.iterdir()) if dm.is_dir() else None
+            code_m = trainer.esegui_ricetta(mod, "M2", env=env, device="cpu", log=SILENZIO)
+            em = json.loads((dm / "esito-M2.json").read_text()) if (dm / "esito-M2.json").is_file() else {}
+            check("SIGKILL durante il modello: i quattro file pubblicati; il rilancio riprende dal passo 0, conforme, "
+                  "con l'inizializzazione verificata",
+                  ucciso_m == -signal.SIGKILL and pubblicati == sorted(ricette.FILE_DESTINAZIONE) and code_m == 0
+                  and CHIAMATE[-1]["riprendi"] is True and em["esito"] == "conforme"
+                  and em["addestramento"]["passo_iniziale"] == 0 and em["addestramento"]["inizializzazione_verificata"],
+                  (ucciso_m, pubblicati, em.get("errore")))
     finally:
-        for k, f in originali.items():
-            setattr(trainer, k, f)
-        for m in costruiti:
-            m.remove_hooks()
+        for f in procs:
+            if f.poll() is None:
+                f.kill()
+                f.wait()
+
+
+def filesystem(path: Path) -> str:
+    """Tipo del filesystem della cartella (da /proc/mounts su Linux), per il log: il lock dipende dal filesystem."""
+    try:
+        mounts = [x.split()[1:3] for x in Path("/proc/mounts").read_text().splitlines()]
+    except OSError:
+        return "sconosciuto (niente /proc/mounts)"
+    real = os.path.realpath(path)
+    best = max((m for m in mounts if real == m[0] or real.startswith(m[0].rstrip("/") + "/")), key=lambda m: len(m[0]))
+    return f"{best[1]} su {best[0]}"
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as d:
+    if sys.argv[1:2] == ["--figlio"]:
+        figlio(sys.argv[2])
+    base = os.environ.get("LIMITE_TEST_DIR")  # sul cluster: una cartella sul filesystem condiviso (slurm/tests_cpu.sbatch)
+    if base:
+        os.makedirs(base, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=base) as d:
         tmp = Path(d)
+        print(f"cartella di prova {tmp}: filesystem {filesystem(tmp)}")
         test_riferimento()
         test_validazione()
         (tmp / "piano").mkdir()
@@ -555,6 +1039,8 @@ if __name__ == "__main__":
         test_piano_in_addestra()
         test_destinazione(tmp)
         (tmp / "ingresso").mkdir()
-        test_ingresso(tmp / "ingresso")
+        amb = ambiente(tmp / "ingresso")
+        test_ingresso(amb)
+        test_processi(amb)
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)
