@@ -1,6 +1,19 @@
 # Config dei run
 
-La [configurazione C3](f1-architetture-3-C.json) identifica la ricetta del run 32194. La cartella conserva anche le configurazioni dei confronti precedenti. Gli esiti sono nella [scheda del pilota](../../docs/SCHEDA_PILOTA_1.md). Per le ricette precedenti alla migrazione del 28 ottobre, l’elenco con gli hash si consulta con `git show 081d761:archive/pipeline-precedente/MOVES.tsv`.
+**Ricette dell'ingresso unico** (formato `limite-vl-ricetta/1`, [schema](../../src/limite_vl/ricetta.py)). Un JSON per
+run, lanciato con `sbatch slurm/train.sbatch config/runs/<run>.json` dopo la verifica CPU
+`sbatch slurm/train_verifica_cpu.sbatch config/runs/<run>.json`. Identifica modello e adapter iniziale, corpus (cartella
+e sha256 del manifest), piano di consumo (seme, epoche, esempi per passo ed esempi per riga), addestramento, valutazioni
+e destinazione sotto `${OUTPUT_ROOT}/runs/`; i percorsi usano le radici di `config/paths.env`. Il trainer la traduce
+nella config piatta `limite-vl-f1/7` e registra nella destinazione ricetta, config e piano (`piano.tsv`, nel formato di
+`consumati.tsv`). Un cambio di batch o seme si fa nella sola ricetta, con una destinazione nuova: una destinazione
+esistente si riprende solo con ricetta, config e piano uguali.
+- `c3-mm1-riferimento-32194.json`: la ricetta effettiva del run 32194 (C3 su mm-1) per il confronto stretto col trainer
+  storico, con la coda STORICA esplicita; la sua config del trainer è quella registrata qui sotto salvo formato e coda.
+  Non è la ricetta del training principale F1 (batch, learning rate, warmup e mix da decidere; coda NUOVA).
+
+**Config registrate** (formati del trainer, lanciate dai launcher storici). La [configurazione C3](f1-architetture-3-C.json)
+identifica la ricetta del run 32194. La cartella conserva anche le configurazioni dei confronti precedenti. Gli esiti sono nella [scheda del pilota](../../docs/SCHEDA_PILOTA_1.md). Per le ricette precedenti alla migrazione del 28 ottobre, l’elenco con gli hash si consulta con `git show 081d761:archive/pipeline-precedente/MOVES.tsv`.
 
 Le config registrate usano formati precedenti a `limite-vl-f1/7` e quindi la coda di padding STORICA del collator,
 quella dei loro run; una ricetta nuova dichiara `coda` col formato `limite-vl-f1/7` (scheda §27.4).

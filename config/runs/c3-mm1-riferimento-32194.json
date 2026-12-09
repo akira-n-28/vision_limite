@@ -1,0 +1,111 @@
+{
+ "formato": "limite-vl-ricetta/1",
+ "nome": "c3-mm1-riferimento-32194",
+ "scopo": "Ricetta effettiva del run 32194 (C3 sul corpus mm-1, config/runs/f1-architetture-3-C.json) dal nuovo ingresso, per il confronto stretto con il trainer storico: stesso piano, stessi ottimizzatori, stessi checkpoint e valutazioni, coda STORICA esplicita. Non è la ricetta del training principale F1: batch, learning rate, warmup e mix restano da decidere e i training futuri usano la coda NUOVA.",
+ "modello": {
+  "encoder": "siglip2",
+  "pesi_sha256": {
+   "violetto": "9dc7e89e30acf473629f98ac3ade535fb05cc044fe7e399b78d0bc957283a5f5",
+   "siglip2": "11a61a2068800d5f4f35cb041c1fea25de86ce87725e4c97a9ed046d0b22c076"
+  },
+  "vision_precision": "fp32",
+  "prodotti_proiettori": "fp32",
+  "projector_input_norm": "layernorm-affine",
+  "vision_feature_block": 24,
+  "rami_ausiliari": [
+   {
+    "blocco_vit": 8,
+    "inserimento": 0
+   },
+   {
+    "blocco_vit": 16,
+    "inserimento": 1
+   }
+  ],
+  "reiniezione": "rms",
+  "norma_rami": "post-shuffle",
+  "adapter_iniziale": {
+   "percorso": "${OUTPUT_ROOT}/f1-architetture-3/iniziale/C",
+   "sha256": "3fe9a1ae9ca74a28ec52511cfc73e00642f1e7cb6c06d26f6a7a5ccd7ac76e0e",
+   "origine": "outputs/f1-architetture-3/iniziale/C (job 32191, commit f45a5e0, sola lettura): pesi iniziali del passo zero outputs/f1-architetture-2/iniziale/C (job 32112, 5f357725…) coi tensori compatibili copiati; norm per patch dei rami tolta; block_norm dei rami γ = 1 e β = 0 (float32, 4608 elementi)"
+  }
+ },
+ "corpus": {
+  "percorso": "${DATA_ROOT}/f1/mm-1",
+  "manifest_sha256": "4f3de5861898a85136b2d2b5fbacb409e7216a26f4f5d243fd5fd69f9b47e750"
+ },
+ "piano": {
+  "seme": 0,
+  "epoche": 1,
+  "esempi_per_passo": 16,
+  "esempi_per_riga": 1
+ },
+ "addestramento": {
+  "contratto": "f1-prefill-vuoto",
+  "risoluzione": "nativa",
+  "coda": "storica",
+  "loss": "chunked_ce",
+  "lr": 0.001,
+  "warmup_passi": 100,
+  "schedule": "coseno",
+  "betas": [
+   0.9,
+   0.95
+  ],
+  "eps": 1e-08,
+  "weight_decay": 0.0,
+  "grad_clip": 1.0,
+  "ottimizzatore": {
+   "tipo": "normuon",
+   "normuon": {
+    "tensori": [
+     "projector.fc1.weight",
+     "projector.fc2.weight",
+     "aux_projectors.8.fc1.weight",
+     "aux_projectors.8.fc2.weight",
+     "aux_projectors.16.fc1.weight",
+     "aux_projectors.16.fc2.weight"
+    ],
+    "momentum": 0.95,
+    "beta2": 0.9,
+    "weight_decay": 0.0,
+    "reduce": "auto",
+    "shape_lr_mult": false,
+    "lr": 0.012
+   }
+  },
+  "checkpoint_ogni_passi": 500
+ },
+ "valutazione": {
+  "insiemi": {
+   "percorso": "${DATA_ROOT}/pilota-1/insiemi-1",
+   "manifest_sha256": "f3d9ab73286190874dfa61e2520e6e4af38ec80fd490b1eb428777c831be606d"
+  },
+  "valuta_ai_passi": [
+   500,
+   2000
+  ],
+  "intermedie": [
+   "f1-sviluppo-campione",
+   "pilota-sviluppo",
+   "lettere-sviluppo",
+   "elenco-sviluppo",
+   "mm-sviluppo",
+   "mm-sviluppo-stile-nuovo",
+   "supplemento-32090"
+  ],
+  "finali": [
+   "f1-addestramento-campione",
+   "f1-sviluppo",
+   "pilota-sviluppo",
+   "lettere-sviluppo",
+   "elenco-sviluppo",
+   "mm-sviluppo",
+   "mm-sviluppo-stile-nuovo",
+   "supplemento-32090"
+  ],
+  "max_nuovi_token": 32,
+  "generazione_batch": 1
+ },
+ "destinazione": "${OUTPUT_ROOT}/runs/c3-mm1-riferimento-32194"
+}

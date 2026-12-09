@@ -28,7 +28,20 @@ Sottocomandi:
 - `predici --run RUN --insiemi D --insieme sviluppo|riservato [--neutre] --out FILE`;
 - `predici --run RUN --pacchetto DIR --out FILE`: stesse regole su un pacchetto diagnostico (ingressi.jsonl e
   immagini.tar in DIR), con gli sha256 registrati nel manifest.json della cartella madre, che deve essere conforme
-  (scripts/pilota1_coords_varianti.py prepara).
+  (scripts/pilota1_coords_varianti.py prepara);
+- `ricetta RICETTA [--verifica --out DIR [--riferimento-consumati TSV]]`: l'ingresso unico dei training nuovi
+  (`sbatch slurm/train.sbatch config/runs/<run>.json`).
+
+**Ricetta** (`limite-vl-ricetta/1`, limite_vl.ricetta). Un JSON per run identifica modello e adapter iniziale, corpus,
+piano di consumo, addestramento, valutazioni e destinazione; i percorsi usano le radici di config/paths.env. La ricetta
+si traduce nella config piatta limite-vl-f1/7 (ricette.config_trainer, poi valida_config), quindi ciclo di training,
+ottimizzatori, checkpoint e valutazioni sono quelli di `addestra`. L'identità del corpus (sha256 del manifest nella
+ricetta, poi file, selezione e PNG col manifest originale) è separata dal piano di consumo (limite_vl.piano: seme,
+epoche, esempi per passo, con pilota1_dati.ordine e lotti): il batch o il seme cambiano nella sola ricetta. Il piano
+verificato si registra nella destinazione (piano.tsv, piano.json, nel formato di consumati.tsv) e si passa ad
+`addestra`, che lo consuma così com'è; il flusso registrato dalla preparazione vincola il piano solo a parità di seme ed
+epoche. Una destinazione esistente si riprende solo con ricetta, config e piano uguali. `--verifica` (job CPU) esegue la
+stessa preparazione (prepara_ricetta), scrive il rapporto e piano.tsv in DIR e si ferma prima di CUDA.
 
 **Formato F1** (`limite-vl-f1/1`, docs/SCHEDA_PILOTA_1.md §11): `addestra --config C --dati F1 --insiemi D --out RUN`.
 Le scene vengono dalla selezione del mix (limite_vl.f1_dati, scripts/f1_mix.py prepara) invece che dagli insiemi del
@@ -91,8 +104,9 @@ In ogni formato i gruppi effettivi dell'ottimizzatore si controllano dopo la cos
 compare in esattamente un gruppo, nessun altro tensore vi compare e γ e β stanno in AdamW con weight decay zero
 (gruppi_effettivi).
 
-Ogni job scrive manifest-<job>.json ed esito-<job>.json nella cartella del run. Solo in un job GPU; le funzioni si
-provano su CPU con modelli finti in tests/test_pilota1_addestramento.py e sui dati veri in scripts/pilota1_percorso_cpu.py.
+Ogni job scrive manifest-<job>.json ed esito-<job>.json nella cartella del run. Solo in un job GPU (la verifica della
+ricetta in un job CPU); le funzioni si provano su CPU con modelli finti in tests/test_pilota1_addestramento.py e
+tests/test_ricetta.py e sui dati veri in scripts/pilota1_percorso_cpu.py.
 """
 from __future__ import annotations
 
@@ -114,8 +128,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 from limite_vl import f1_dati  # noqa: E402
+from limite_vl import piano as piani  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl import provenance  # noqa: E402
+from limite_vl import ricetta as ricette  # noqa: E402
 from limite_vl.collator import CODA_NUOVA, CODA_STORICA, CODE, PackedCollator  # noqa: E402
 from limite_vl.processing import IGNORE, IMAGE_PAD_ID  # noqa: E402
 
@@ -608,10 +624,26 @@ def leggi_consumati(path: Path, fino_a: int) -> list[tuple[int, str]]:
 
 # ---------------------------------------------------------------- addestramento
 
+def controlla_piano(pn: piani.Piano, cfg: dict, scenes: list[dict]) -> None:
+    """Il piano passato ad addestra: seme, epoche ed esempi per passo della config, scene tutte fra quelle date."""
+    if not isinstance(pn, piani.Piano):
+        raise TypeError(f"piano di tipo {type(pn).__name__}, atteso limite_vl.piano.Piano")
+    want = {"seme": cfg["seme"], "epoche": cfg["epoche"], "esempi_per_passo": cfg["esempi_per_passo"]}
+    got = {k: getattr(pn, k) for k in want}
+    if got != want:
+        raise ValueError(f"piano con {got}, config con {want}")
+    foreign = sorted(set(pn.flusso()) - {s["scena"] for s in scenes})
+    if foreign:
+        raise ValueError(f"piano con {len(foreign)} scene fuori dalle scene date, per esempio {foreign[:3]}")
+
+
 def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: dict, run: Path, device,
              log=print, riprendi: bool = False, max_passi: int | None = None, dopo_passo=None,
-             tentativo_id: str | None = None, valuta=None) -> dict:
+             tentativo_id: str | None = None, valuta=None, piano: piani.Piano | None = None) -> dict:
     """Training sulle scene date (già filtrate all'addestramento). max_passi: si ferma prima (prove e collaudo).
+    piano: il piano di consumo verificato e registrato dall'ingresso della ricetta (limite_vl.piano), consumato così
+    com'è; senza piano (comandi storici) si costruisce dalla config con lo stesso costruttore (ordine e lotti). Il
+    risultato registra l'identità del piano consumato e, a fine run, che consumati.tsv sia il suo flusso.
     dopo_passo(passo): chiamato dopo aver scritto il passo nei registri e prima del suo eventuale checkpoint; se solleva
     un'eccezione (InterruzioneSimulata) il tentativo si interrompe lì. Ogni chiamata è un tentativo, registrato in
     tentativi.jsonl (inizio e, se arriva in fondo, fine); passi.jsonl e consumati.tsv si allineano all'ultimo
@@ -625,7 +657,10 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     if {n for n, _ in trainable} != expected:
         raise RuntimeError(f"parametri addestrabili {sorted(n for n, _ in trainable)}, attesi {sorted(expected)}")
     params = [p for _, p in trainable]
-    batches = dati.lotti(dati.ordine(scenes, cfg["seme"], cfg["epoche"]), cfg["esempi_per_passo"])
+    if piano is None:
+        piano = piani.costruisci(scenes, cfg["seme"], cfg["epoche"], cfg["esempi_per_passo"])
+    controlla_piano(piano, cfg, scenes)
+    batches = piano.lotti
     total = len(batches)
     opt, sched, groups = costruisci_ottimizzatore(cfg, trainable, total, device)
     by_name = {s["scena"]: s for s in scenes}
@@ -759,9 +794,12 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
                                   for k in frozen_modules},
            "parametri_addestrabili": sum(p.numel() for p in params),
            "impronta_addestrabili_iniziale": adapter_start, "gruppi": gruppi, "gruppi_effettivi": effettivi,
-           "sha256_flusso_completo": dati.sha256_bytes("\n".join(s for b in batches for s in b).encode())}
+           "sha256_flusso_completo": dati.sha256_bytes("\n".join(s for b in batches for s in b).encode()),
+           "piano": piano.identita()}
     if end == total:
         out["consumati"] = dati.verifica_consumati(consumed, scenes, cfg["epoche"])
+        out["consumati"]["uguali_al_piano"] = consumed == piano.flusso()
+        out["consumati"]["ok"] = out["consumati"]["ok"] and out["consumati"]["uguali_al_piano"]
     else:
         expected_prefix = [s for b in batches[:end] for s in b]
         out["consumati"] = {"consumate": len(consumed), "uguali_ai_lotti": consumed == expected_prefix,
@@ -856,6 +894,19 @@ def pacchetto_valutazione(nome: str, dati_f1: Path, insiemi: Path) -> tuple[list
     ident = f1_dati.verifica_file(dati_f1, (ingressi, tar))
     rows = dati.ingressi_valutazione(dati_f1 / ingressi)
     return rows, dati.immagini_tar(dati_f1 / tar, {r["immagine"] for r in rows}), ident
+
+
+def verifica_dati_f1(cfg: dict, cartella: Path, insiemi: Path | None) -> tuple[dict, list[dict]]:
+    """Controlli dei dati del formato F1 comuni a `addestra` e `ricetta`: manifest della preparazione conforme e sha256
+    di selezione, PNG e pacchetti F1 della config (f1_dati.verifica_file); file di valutazione degli insiemi del pilota
+    (se dati); scene della selezione (f1_dati.scene_selezione). ({"dati_f1", "insiemi", "dati"}, scene)."""
+    packs = sorted({p for p in cfg["valutazioni_intermedie"] + cfg["valutazioni_finali"] if p in f1_dati.PACCHETTI_F1})
+    names = ["selezione.jsonl", "png/addestramento.tar"] + [f for p in packs for f in f1_dati.file_pacchetto(p)]
+    out = {"dati_f1": f1_dati.verifica_file(cartella, names),
+           "insiemi": None if insiemi is None else verifica_file_insiemi(insiemi, PILOTA_VALUTAZIONE)}
+    scenes, counts = f1_dati.scene_selezione(cartella / "selezione.jsonl")
+    out["dati"] = {**counts, "tar": "png/addestramento.tar"}
+    return out, scenes
 
 
 def valutatore(model, processor, cfg: dict, run: Path, dati_f1: Path, insiemi: Path, total: int, device, esito: dict,
@@ -1065,14 +1116,153 @@ def gpu() -> dict | None:
             **{k: str(getattr(p, k)) for k in ("uuid", "pci_bus_id") if getattr(p, k, None) is not None}}
 
 
-def identita(args, cfg: dict | None) -> dict:
+def identita(args, cfg: dict | None, con_gpu: bool = True) -> dict:
+    """Job, nodo, codice, comando, config, GPU e versioni. con_gpu=False (verifica della ricetta) non interroga CUDA."""
     import transformers
 
     return {"job_id": os.environ.get("SLURM_JOB_ID"), "nodo": platform.node(), "codice": provenance.code_identity(ROOT),
-            "comando": sys.argv, "config": cfg, "gpu": gpu(),
+            "comando": sys.argv, "config": cfg, "gpu": gpu() if con_gpu else None,
             "versioni": {"python": platform.python_version(), "torch": torch.__version__, "cuda": torch.version.cuda,
                          "transformers": transformers.__version__},
             "offline": {v: os.environ.get(v) for v in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}}
+
+
+# ---------------------------------------------------------------- ingresso della ricetta (limite-vl-ricetta/1)
+
+def stampa(s: str) -> None:
+    print(s, flush=True)
+
+
+def carica_ricetta(path: Path) -> tuple[dict, dict, str]:
+    """(ricetta validata, config del trainer validata da valida_config, sha256 del file)."""
+    raw = Path(path).read_bytes()
+    ric = ricette.valida_ricetta(json.loads(raw.decode("utf-8")))
+    cfg = valida_config(ricette.config_trainer(ric))
+    if cfg["formato"] != FORMATO_F1_7:
+        raise ValueError(f"config del trainer nel formato {cfg['formato']!r}, atteso {FORMATO_F1_7!r}")
+    return ric, cfg, hashlib.sha256(raw).hexdigest()
+
+
+def prepara_ricetta(path: Path, env=None, log=stampa) -> dict:
+    """Avvio comune di `ricetta` e `ricetta --verifica`, fino al confine con CUDA (nessun dispositivo, nessun modello,
+    nessuna scrittura):
+    1. ricetta e config del trainer validate; percorsi risolti con le radici di config/paths.env;
+    2. corpus: sha256 di manifest.json uguale alla ricetta prima di leggerlo, poi verifica_dati_f1 (manifest conforme,
+       sha256 di selezione, PNG e pacchetti, scene della selezione); insiemi del pilota col manifest della ricetta;
+    3. piano di consumo dalle scene e dalla sezione `piano` (limite_vl.piano), legato al flusso registrato dalla
+       preparazione quando seme ed epoche coincidono;
+    4. adapter iniziale (verifica_inizializzazione) e pesi di Violetto e dell'encoder (pesi) contro la ricetta;
+    5. PNG del tar con gli sha256 della selezione;
+    6. destinazione: nuova, oppure ripresa con ricetta, config e piano uguali (ricette.stato_destinazione).
+    Restituisce ricetta, config, percorsi, scene, PNG, piano e il rapporto per il manifest; ValueError al primo
+    controllo che fallisce."""
+    ric, cfg, sha = carica_ricetta(path)
+    paths = ricette.percorsi(ric, env)
+    report = {"ricetta": {"file": str(path), "sha256": sha, "nome": ric["nome"], "contenuto": ric},
+              "percorsi": {k: (None if v is None else str(v)) for k, v in paths.items()},
+              "coda_collator": coda_del_collator(cfg)}
+    ricette.controlla_manifest(paths["corpus"], ric["corpus"]["manifest_sha256"], "corpus.manifest_sha256")
+    if paths["insiemi"] is not None:
+        ricette.controlla_manifest(paths["insiemi"], ric["valutazione"]["insiemi"]["manifest_sha256"],
+                                   "valutazione.insiemi.manifest_sha256")
+    dati_f1, scenes = verifica_dati_f1(cfg, paths["corpus"], paths["insiemi"])
+    report.update(dati_f1)
+    manifest = json.loads((paths["corpus"] / "manifest.json").read_text(encoding="utf-8"))
+    pn = piani.costruisci(scenes, cfg["seme"], cfg["epoche"], cfg["esempi_per_passo"], ric["piano"]["esempi_per_riga"])
+    report["piano"] = {**pn.identita(), "confronto_preparazione": piani.confronta_preparazione(manifest.get("ordine"), pn)}
+    log(f"corpus {paths['corpus']}: {len(scenes)} scene; piano: {report['piano']['passi']} passi, ultimo lotto di "
+        f"{report['piano']['ultimo_lotto']}, flusso {report['piano']['sha256_flusso'][:16]}")
+    report["inizializzazione"] = verifica_inizializzazione(cfg, paths["adapter_iniziale"])
+    report["pesi"] = pesi(cfg)
+    report["pesi_ricetta"] = ricette.controlla_pesi(ric, report["pesi"])
+    pngs = dati.carica_png(paths["corpus"] / "png/addestramento.tar", scenes)
+    report["png"] = {"tar": "png/addestramento.tar", "verificati": len(pngs)}
+    report["destinazione"] = ricette.stato_destinazione(paths["destinazione"], ric, cfg, pn)
+    if report["destinazione"]["stato"] == "ripresa":
+        last = ultimo_checkpoint(paths["destinazione"])
+        report["destinazione"]["ultimo_checkpoint"] = None if last is None else last.name
+    log(f"destinazione {paths['destinazione']}: {report['destinazione']['stato']}")
+    return {"ricetta": ric, "cfg": cfg, "percorsi": paths, "scene": scenes, "png": pngs, "piano": pn,
+            "rapporto": report}
+
+
+def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | None = None,
+                   riferimento: Path | None = None, env=None, device=None, log=stampa) -> int:
+    """Ingresso unico del training (`ricetta RICETTA`) e sua verifica CPU (`ricetta RICETTA --verifica --out DIR`).
+
+    Verifica: prepara_ricetta, poi DIR/verifica-<job>.json (identità senza GPU, rapporto della preparazione, confronto
+    coppia per coppia coi consumati di riferimento se dati, cuda_inizializzata) e DIR/piano.tsv. Si ferma prima di ogni
+    chiamata a CUDA: nessun dispositivo, nessun modello. Un controllo fallito dà esito non conforme con l'errore.
+
+    Avvio ordinario: prepara_ricetta; dispositivo CUDA (o `device`); per una destinazione nuova registra ricetta, config,
+    piano.tsv e piano.json; modello con l'adapter iniziale; manifest-<job>.json; addestra con il piano registrato, con
+    ripresa se la destinazione è una ripresa compatibile; valutazioni della config; esito-<job>.json. Uscita 0 se
+    conforme."""
+    t0 = time.time()
+    if verifica:
+        if out is None:
+            raise ValueError("--verifica richiede --out, una cartella nuova")
+        provenance.refuse_existing(out)
+        out.mkdir(parents=True)
+        rep: dict = {**identita(None, None, con_gpu=False), "modalita": "verifica-cpu", "ricetta": {"file": str(path)}}
+        try:
+            prep = prepara_ricetta(path, env, log)
+            rep.update(config=prep["cfg"], **prep["rapporto"])
+            if riferimento is not None:
+                rep["confronto_consumati"] = piani.confronta_consumati(prep["piano"], riferimento)
+            (out / "piano.tsv").write_text(prep["piano"].tsv(), encoding="utf-8")
+            rep["esito"] = "conforme"
+        except Exception as exc:
+            rep.update(esito="non conforme", errore=f"{type(exc).__name__}: {exc}")
+            traceback.print_exc()
+        rep["cuda_inizializzata"] = bool(torch.cuda.is_initialized())
+        if rep["cuda_inizializzata"]:
+            rep.update(esito="non conforme", errore=rep.get("errore") or "CUDA inizializzata durante la verifica")
+        rep["durata_s"] = round(time.time() - t0, 1)
+        target = out / f"verifica-{job}.json"
+        provenance.write_new_json(target, rep)
+        print(f"ESITO: {rep['esito']} ({rep['durata_s']} s) -> {target}", flush=True)
+        return 0 if rep["esito"] == "conforme" else 1
+    prep = prepara_ricetta(path, env, log)
+    ric, cfg, paths, pn = prep["ricetta"], prep["cfg"], prep["percorsi"], prep["piano"]
+    if device is None:
+        if not torch.cuda.is_available():
+            sys.exit("CUDA non disponibile")
+        device = torch.device("cuda", 0)
+    dest = paths["destinazione"]
+    nuova = prep["rapporto"]["destinazione"]["stato"] == "nuova"
+    if nuova:
+        ricette.registra_destinazione(dest, ric, cfg, pn)
+    report = {**identita(None, cfg), **prep["rapporto"]}
+    model, processor, report["modello"] = modello_reale(cfg, device, adapter=paths["adapter_iniziale"],
+                                                        controlla_blocco=False)
+    report["modello"]["prodotti_proiettori"] = model.projector_matmul
+    provenance.write_new_json(dest / f"manifest-{job}.json", report)
+    esito: dict = {"job_id": job, "ricetta": ric["nome"], "destinazione": str(dest)}
+    try:
+        if model.projector_matmul != ric["modello"]["prodotti_proiettori"]:
+            raise RuntimeError(f"prodotti dei proiettori {model.projector_matmul!r}, ricetta "
+                               f"{ric['modello']['prodotti_proiettori']!r}")
+        valuta = valutatore(model, processor, cfg, dest, paths["corpus"], paths["insiemi"], len(pn.lotti), device,
+                            esito, log=log)
+        a = addestra(model, processor, prep["scene"], prep["png"], cfg, dest, device, log=log, riprendi=not nuova,
+                     valuta=valuta, piano=pn)
+        esito["addestramento"] = a
+        if a["passo_iniziale"] == 0:
+            a["inizializzazione_verificata"] = a["impronta_addestrabili_iniziale"] == report["inizializzazione"]["impronta_tensori"]
+            a["ok"] = a["ok"] and a["inizializzazione_verificata"]
+        a["piano_registrato"] = not ricette.differenze(a["piano"], json.loads((dest / "piano.json").read_text()))
+        a["ok"] = a["ok"] and a["piano_registrato"]
+        esito["esito"] = "conforme" if a["ok"] else "non conforme"
+    except Exception as exc:
+        esito["errore"] = f"{type(exc).__name__}: {exc}"
+        esito["esito"] = "non conforme"
+        traceback.print_exc()
+    esito["durata_s"] = round(time.time() - t0, 1)
+    target = dest / f"esito-{job}.json"
+    provenance.write_new_json(target, esito)
+    print(f"ESITO: {esito['esito']} ({esito['durata_s']} s) -> {target}", flush=True)
+    return 0 if esito["esito"] == "conforme" else 1
 
 
 def main() -> int:
@@ -1097,13 +1287,27 @@ def main() -> int:
     p.add_argument("--out", type=Path, required=True, help="predizioni.jsonl (file nuovo)")
     p.add_argument("--solo-id", type=Path, help="file con gli ID da valutare (verifica su poche immagini)")
     p.add_argument("--generazione-batch", type=int, help="sostituisce generazione_batch della config del run")
+    r = sub.add_parser("ricetta", help="ingresso unico: training (o verifica CPU) da una ricetta limite-vl-ricetta/1")
+    r.add_argument("ricetta", type=Path, help="config/runs/<run>.json")
+    r.add_argument("--verifica", action="store_true",
+                   help="solo CPU: stessi caricamento, controlli e piano dell'avvio ordinario, poi stop prima di CUDA")
+    r.add_argument("--out", type=Path, help="con --verifica: cartella nuova per verifica-<job>.json e piano.tsv")
+    r.add_argument("--riferimento-consumati", type=Path,
+                   help="con --verifica: consumati.tsv di un run da confrontare col piano, coppia (passo, ID) per coppia")
     args = ap.parse_args()
     if not os.environ.get("SLURM_JOB_ID"):
         sys.exit("pilota1_addestramento.py va eseguito in un job SLURM")
+    job = os.environ["SLURM_JOB_ID"]
+    if args.cmd == "ricetta":
+        if not args.verifica and (args.out or args.riferimento_consumati):
+            sys.exit("--out e --riferimento-consumati valgono solo con --verifica")
+        if args.verifica and not args.out:
+            sys.exit("--verifica richiede --out, una cartella nuova")
+        return esegui_ricetta(args.ricetta, job, verifica=args.verifica, out=args.out,
+                              riferimento=args.riferimento_consumati)
     if not torch.cuda.is_available():
         sys.exit("CUDA non disponibile")
     device = torch.device("cuda", 0)
-    job = os.environ["SLURM_JOB_ID"]
     t0 = time.time()
     if args.cmd == "addestra":
         cfg = carica_config(args.config)
@@ -1126,12 +1330,8 @@ def main() -> int:
         if args.parti_da:
             report["inizializzazione"] = verifica_inizializzazione(cfg, args.parti_da)
         if f1:
-            packs = sorted({p for p in cfg["valutazioni_intermedie"] + cfg["valutazioni_finali"] if p in f1_dati.PACCHETTI_F1})
-            names = ["selezione.jsonl", "png/addestramento.tar"] + [f for p in packs for f in f1_dati.file_pacchetto(p)]
-            report["dati_f1"] = f1_dati.verifica_file(args.dati, names)
-            report["insiemi"] = verifica_file_insiemi(args.insiemi, PILOTA_VALUTAZIONE)
-            scenes, counts = f1_dati.scene_selezione(args.dati / "selezione.jsonl")
-            report["dati"] = {**counts, "tar": "png/addestramento.tar"}
+            dati_f1, scenes = verifica_dati_f1(cfg, args.dati, args.insiemi)
+            report.update(dati_f1)
             if cfg["formato"] in FORMATI_INIZIALIZZAZIONE:
                 report["ordine"] = f1_dati.verifica_ordine(args.dati, scenes, cfg)
             pngs = dati.carica_png(args.dati / "png/addestramento.tar", scenes)
