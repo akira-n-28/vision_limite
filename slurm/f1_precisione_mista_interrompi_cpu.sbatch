@@ -29,10 +29,11 @@ uso="uso: sbatch [--dependency=after:<job GPU> --kill-on-invalid-dep=yes] slurm/
 (( $# == 1 )) || { echo "$uso" >&2; exit 2; }
 [[ $1 == verifica || $1 =~ ^[0-9]+$ ]] || { echo "$uso" >&2; exit 2; }
 source /home/lebone/vision_limite/config/paths.env
+ricetta=config/runs/c3-mm1-mista-ripresa.json
+export SEED=- CONFIG_PATH="$ricetta"
 cd "$PROJECT_ROOT"
 source slurm/prologue.sh
 lagrange_prologue cpu
-ricetta=config/runs/c3-mm1-mista-ripresa.json
 continuo=config/runs/c3-mm1-mista-collaudo.json
 dest="$OUTPUT_ROOT/runs/c3-mm1-mista-ripresa"
 passo=3501 dopo=lettere-sviluppo prima=elenco-sviluppo
