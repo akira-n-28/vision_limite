@@ -1452,9 +1452,13 @@ def test_integrazione(amb: dict):
     os.environ.update(ambiente_job)
     originale_pm = trainer.predici_misurato
 
-    def interrompi_valutazione(*a, **kw):
-        originale_pm(*a, **kw)
-        raise trainer.InterruzioneSimulata("durante la valutazione del passo 3")
+    chiamate_pm = []
+
+    def interrompi_valutazione(*a, **kw):  # come lo scancel del 32419: primo pacchetto scritto, secondo in corso
+        chiamate_pm.append(1)
+        if len(chiamate_pm) == 2:
+            raise trainer.InterruzioneSimulata("durante la valutazione del passo 3, dopo il primo pacchetto")
+        return originale_pm(*a, **kw)
 
     try:
         with finti(), sostituiti(M, **costanti):

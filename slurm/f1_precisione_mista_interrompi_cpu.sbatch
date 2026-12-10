@@ -39,17 +39,19 @@ dest="$OUTPUT_ROOT/runs/c3-mm1-mista-ripresa"
 passo=3501 dopo=lettere-sviluppo prima=elenco-sviluppo
 test -f "$ricetta"
 test -f "$continuo"
-for c in squeue sacct scancel sbatch; do
+# sacct non si usa: dai nodi di calcolo non raggiunge slurmdbd (job 32420); squeue e scontrol parlano con slurmctld
+for c in squeue scontrol scancel sbatch; do
   command -v "$c" > /dev/null || { echo "$c non disponibile sul nodo" >&2; exit 2; }
 done
 
 if [[ $1 == verifica ]]; then
-  echo "comandi: $(command -v squeue sacct scancel sbatch | tr '\n' ' ')"
+  echo "comandi: $(command -v squeue scontrol scancel sbatch | tr '\n' ' ')"
   echo "questo job in coda: $(squeue -h -j "$SLURM_JOB_ID" -o '%i %j %T')"
   test "$(squeue -h -j "$SLURM_JOB_ID" -o %T)" == RUNNING
+  scontrol show job "$SLURM_JOB_ID" | grep -o 'JobState=RUNNING' 
   echo "sbatch --test-only del rilancio:"
   sbatch --test-only --time=01:30:00 slurm/train.sbatch "$ricetta" 2>&1
-  ledger_note ok "sorveglianza della ripresa con la precisione mista, verifica: squeue, sacct, scancel e sbatch disponibili sul nodo, sbatch --test-only del rilancio accettato"
+  ledger_note ok "sorveglianza della ripresa con la precisione mista, verifica: squeue, scontrol, scancel e sbatch funzionanti sul nodo, sbatch --test-only del rilancio accettato"
   exit 0
 fi
 
@@ -82,15 +84,15 @@ while true; do
   sleep 1
 done
 
-# fine del job interrotto: fuori dalla coda, CANCELLED, senza la valutazione di elenco-sviluppo del passo
+# fine del job interrotto: fuori dalla coda, cancellato secondo slurmstepd (riga «*** JOB <id> ON <nodo> CANCELLED AT»
+# nel log degli errori), senza la valutazione di elenco-sviluppo del passo
 for _ in $(seq 120); do
   [[ -z $(squeue -h -j "$job" -o %T 2> /dev/null || true) ]] && break
   sleep 5
 done
 [[ -z $(squeue -h -j "$job" -o %T 2> /dev/null || true) ]] || { echo "job $job ancora in coda dopo 10 minuti" >&2; exit 1; }
-stato=$(sacct -n -X -P -j "$job" --format=State | head -1)
-echo "job $job: $stato"
-[[ $stato == CANCELLED* ]] || { echo "job $job: stato $stato, atteso CANCELLED" >&2; exit 1; }
+err="${log%.out}.err"
+grep -E "\*\*\* JOB $job ON [^ ]+ CANCELLED AT " "$err" || { echo "job $job: nessuna cancellazione in $err" >&2; exit 1; }
 if grep -q "^valutazione passo $passo: $prima" "$log"; then mancata "elenco-sviluppo completata prima dello scancel"; fi
 test -d "$dest/checkpoint/passo-$(printf %06d "$passo")" || { echo "manca il checkpoint del passo $passo in $dest" >&2; exit 1; }
 printf '%s\t%s\t%s\t%s\t%s\n' "$(date --iso-8601=seconds)" "$job" lvl-train cancelled \

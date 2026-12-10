@@ -29,7 +29,7 @@ set -euo pipefail
 uso="uso: sbatch slurm/f1_precisione_mista_integrazione_cpu.sbatch prepara|confronto [ricetta [ricetta-del-run-continuo]]"
 fase="${1:?$uso}"
 case "$fase" in prepara|confronto) ;; *) echo "fase $fase: attesa prepara o confronto" >&2; exit 2 ;; esac
-(( $# <= 2 || ($# == 3 && $1 == confronto) )) || { echo "$uso" >&2; exit 2; }
+[[ $# -le 2 || ( $# -eq 3 && $1 == confronto ) ]] || { echo "$uso" >&2; exit 2; }
 source /home/lebone/vision_limite/config/paths.env
 ricetta="${2:-config/runs/c3-mm1-mista-collaudo.json}"
 continuo="${3:-}"
