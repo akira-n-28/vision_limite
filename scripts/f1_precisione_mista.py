@@ -30,7 +30,7 @@ Sottocomandi (launcher slurm/f1_precisione_mista_*.sbatch):
   learning rate del passo 3.500; schedule al passo 1.750 di 1.803), consumati.tsv con gli stessi esempi nello stesso
   ordine e righe di passi.jsonl ricostruite; poi il passo 1.750 contro il B32A del 32264 sul gruppo S1
   (M.confronto_b32a: loss, norma prima del clip, norme per gruppo, microbatch) e i controlli di controlli_b32a
-  (learning rate, microbatch di ogni passo, scelta registrata, consumati, stato finale).
+  (learning rate, microbatch di ogni passo coi pesi t_i / T, scelta registrata, consumati, stato finale).
 """
 from __future__ import annotations
 
@@ -1422,12 +1422,78 @@ def ripresa_nella_valutazione(dest: Path, continuo: Path, tent: list[dict], val:
     return res, c
 
 
+PESI_E_LOSS_B32A = ("token_supervisionati_dei_microbatch", "peso_t_i_su_T", "loss_del_passo_coi_pesi_attesi")
+
+
+def verifica_righe_b32a(righe: list[dict], totale: int) -> tuple[dict[str, int], list[dict]]:
+    """Righe di passi.jsonl di una destinazione B32A (§26.6), una per aggiornamento, di un piano di `totale` passi.
+    Struttura di ogni passo: due microbatch da M.ESEMPI_MICRO nei lotti pieni e uno da M.ULTIMO_LOTTO_B32A nell'ultimo
+    (passo totale - 1), le posizioni del lotto una volta ciascuna, i token supervisionati del passo come somma di quelli
+    dei microbatch e uguali ai token con label, i prodotti bf16 in ogni microbatch. Pesi e loss (PESI_E_LOSS_B32A): T è
+    la somma dei token supervisionati t_i registrati nei microbatch del passo; il peso di ciascuno deve essere t_i / T,
+    calcolato con train_utils.pesi_accumulo (la funzione del trainer: con T = 0 tutti i pesi sono 0), e la loss del passo
+    la somma delle loss dei microbatch coi pesi attesi. Il confronto è esatto: il trainer scrive i float di pesi_accumulo
+    e la loss math.fsum(loss_i * w_i), e il JSON li conserva. Così sono rifiutati anche pesi che sommano a 1 e
+    riproducono la loss del passo ma non seguono i token (0,5 e 0,5 con t_1 != t_2). Restituisce i passi per numero di
+    microbatch e le discordanze: passo, microbatch (None se riguarda il passo), controllo, valori registrato e atteso."""
+    from limite_vl import train_utils
+
+    conteggio: dict[str, int] = {}
+    disc: list[dict] = []
+
+    def no(passo: int, controllo: str, registrato, atteso, microbatch: int | None = None, **altro) -> None:
+        disc.append({"passo": passo, "microbatch": microbatch, "controllo": controllo, "registrato": registrato,
+                     "atteso": atteso, **altro})
+
+    for r in righe:
+        p, mb = r["passo"], r.get("microbatch") or []
+        attese = [M.ESEMPI_MICRO, M.ESEMPI_MICRO] if p < totale - 1 else [M.ULTIMO_LOTTO_B32A]
+        conteggio[str(len(mb))] = conteggio.get(str(len(mb)), 0) + 1
+        if [x["esempi"] for x in mb] != attese or r["esempi"] != sum(attese):
+            no(p, "esempi_dei_microbatch", [x["esempi"] for x in mb], attese, esempi_del_passo=r["esempi"])
+        pos = sorted(i for x in mb for i in x["posizioni"])
+        if pos != list(range(r["esempi"])):
+            no(p, "posizioni_del_lotto_una_volta", pos, list(range(r["esempi"])))
+        if r.get("prodotti_proiettori") != {"bf16": len(M.STRATI_PROIETTORI) * len(mb)}:
+            no(p, "prodotti_bf16_in_ogni_microbatch", r.get("prodotti_proiettori"),
+               {"bf16": len(M.STRATI_PROIETTORI) * len(mb)})
+        tok = [x.get("token_supervisionati") for x in mb]
+        try:
+            attesi = train_utils.pesi_accumulo(tok)
+        except ValueError:
+            no(p, "token_supervisionati_dei_microbatch", tok, "interi >= 0, almeno un microbatch")
+            continue
+        tot = sum(tok)
+        if r.get("token_supervisionati") != tot:
+            no(p, "token_supervisionati_del_passo", r.get("token_supervisionati"), tot)
+        if r.get("token_con_label") != r.get("token_supervisionati"):
+            no(p, "token_con_label_uguali_ai_supervisionati", r.get("token_con_label"), r.get("token_supervisionati"))
+        for i, (x, w) in enumerate(zip(mb, attesi)):
+            if x.get("peso") != w:
+                no(p, "peso_t_i_su_T", x.get("peso"), w, microbatch=i, t_i=tok[i], T=tot)
+        loss = math.fsum(x["loss"] * w for x, w in zip(mb, attesi))
+        if r["loss"] != loss:
+            no(p, "loss_del_passo_coi_pesi_attesi", r["loss"], loss, pesi_attesi=attesi)
+    return conteggio, disc
+
+
+def testo_discordanza(d: dict) -> str:
+    dove = f"passo {d['passo']}" + ("" if d["microbatch"] is None else f", microbatch {d['microbatch']}")
+    altro = "".join(f", {k} {v!r}" for k, v in d.items()
+                    if k not in ("passo", "microbatch", "controllo", "registrato", "atteso"))
+    return f"{dove}: {d['controllo']}: registrato {d['registrato']!r}, atteso {d['atteso']!r}{altro}"
+
+
+DISCORDANZE_MOSTRATE = 20
+
+
 def controlli_b32a(dest: Path, run: Path, cfg: dict, nuove: list[dict], righe_run: list[dict], manifest: dict,
                    esiti: dict) -> tuple[dict, dict[str, bool]]:
     """Destinazione B32A (§26.6) dopo il training: learning rate (passo 1.750 con quello del passo 3.500 del 32194, poi la
-    schedule del piano a 32), microbatch di ogni passo (due da 16 nei lotti da 32, uno nell'ultimo lotto), scelta
-    registrata in config, manifest ed esiti, consumati.tsv con gli esempi del 32194 nello stesso ordine, stato finale con
-    un aggiornamento per passo; passi accanto alla media pesata dei due minibatch del 32194, senza criterio."""
+    schedule del piano a 32), microbatch di ogni passo (verifica_righe_b32a: due da 16 nei lotti da 32, uno nell'ultimo
+    lotto; pesi t_i / T e loss del passo coi pesi attesi, con le discordanze nel JSON e nel log), scelta registrata in
+    config, manifest ed esiti, consumati.tsv con gli esempi del 32194 nello stesso ordine, stato finale con un
+    aggiornamento per passo; passi accanto alla media pesata dei due minibatch del 32194, senza criterio."""
     import pilota1_addestramento as trainer
     import torch
 
@@ -1451,25 +1517,18 @@ def controlli_b32a(dest: Path, run: Path, cfg: dict, nuove: list[dict], righe_ru
     c["lr_del_passo_1750_uguale_al_passo_3500_del_32194"] = nuove[0]["lr_tensori"] == rr[p16]["lr_tensori"]
     c["lr_dei_passi_successivi_dalla_schedule_a_32"] = len(nuove) > 1 and all(
         math.isclose(r["lr_tensori"][n], base[n] * lam(r["passo"]), rel_tol=1e-12) for r in nuove[1:] for n in base)
-    # microbatch di ogni passo
-    ok, conteggio = True, {}
-    for r in nuove:
-        mb = r.get("microbatch") or []
-        attese = ([M.ESEMPI_MICRO, M.ESEMPI_MICRO] if r["passo"] < totale - 1 else [M.ULTIMO_LOTTO_B32A])
-        conteggio[str(len(mb))] = conteggio.get(str(len(mb)), 0) + 1
-        ok = ok and ([x["esempi"] for x in mb] == attese and r["esempi"] == sum(attese)
-                     and sorted(i for x in mb for i in x["posizioni"]) == list(range(r["esempi"]))
-                     and r["token_supervisionati"] == sum(x["token_supervisionati"] for x in mb)
-                     and r["token_con_label"] == r["token_supervisionati"]
-                     and r["loss"] == math.fsum(x["loss"] * x["peso"] for x in mb)
-                     and abs(math.fsum(x["peso"] for x in mb) - 1.0) <= 1e-12
-                     and r["prodotti_proiettori"] == {"bf16": len(M.STRATI_PROIETTORI) * len(mb)})
+    # microbatch di ogni passo: struttura, pesi t_i / T e loss coi pesi attesi (verifica_righe_b32a)
+    conteggio, disc = verifica_righe_b32a(nuove, totale)
+    for d in disc[:DISCORDANZE_MOSTRATE]:
+        print(f"discordanza nei microbatch: {testo_discordanza(d)}", flush=True)
     ultima = nuove[-1].get("microbatch") or [{}]
     res["microbatch"] = {"passi_per_numero_di_microbatch": conteggio, "ultimo_lotto": ultima,
+                         "discordanze": disc[:DISCORDANZE_MOSTRATE], "discordanze_totali": len(disc),
                          "esiti": {k: e.get("addestramento", {}).get("microbatch") for k, e in esiti.items()}}
     c["microbatch_di_ogni_passo_due_da_16_e_uno_nell_ultimo_lotto"] = (
-        ok and conteggio == {"2": totale - passo - 1, "1": 1} and ultima[0].get("posizioni") == list(range(M.ULTIMO_LOTTO_B32A))
-        and ultima[0].get("peso") == 1.0)
+        not [d for d in disc if d["controllo"] not in PESI_E_LOSS_B32A] and conteggio == {"2": totale - passo - 1, "1": 1}
+        and ultima[0].get("posizioni") == list(range(M.ULTIMO_LOTTO_B32A)) and ultima[0].get("peso") == 1.0)
+    c["pesi_t_i_su_T_e_loss_coi_pesi_attesi_in_ogni_passo"] = not [d for d in disc if d["controllo"] in PESI_E_LOSS_B32A]
     scelta = {"esempi_per_passo": M.ESEMPI_GRUPPO, "esempi_per_microbatch": M.ESEMPI_MICRO}
     c["scelta_registrata_in_config_manifest_ed_esiti"] = (
         cfg["esempi_per_passo"] == M.ESEMPI_GRUPPO and cfg["esempi_per_microbatch"] == M.ESEMPI_MICRO

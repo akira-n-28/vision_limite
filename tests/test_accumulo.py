@@ -34,8 +34,12 @@ Controlla:
   con la ricetta a 32/16): run finto a 16 al posto del 32194, stato del passo 2 come passo 1 del piano a 32 (ottimizzatori
   invariati, schedule a 32), trainer ordinario dalla destinazione preparata; il passo 1 coincide bit per bit col B32A
   rifatto fuori dal trainer dallo stato originale (stesso learning rate, che la schedule a 32 allo stesso indice non
-  darebbe); confronto conforme e criteri su casi noti.
-Importa torch e transformers: sul portatile o in un job CPU (slurm/tests_cpu.sbatch tests/test_accumulo.py)."""
+  darebbe); confronto conforme e criteri su casi noti;
+- verificatore del collaudo B32A: microbatch di ogni passo con pesi t_i / T e loss del passo coi pesi attesi su righe
+  costruite (T = 0 compreso) e sulle 53 righe del training H100 (job 32452, se presenti), con la controprova dei pesi
+  0,5 e 0,5 che il vecchio controllo accettava; nome della soglia nei criteri B32A e MISTA.
+Importa torch e transformers: sul portatile o in un job CPU (slurm/tests_cpu.sbatch tests/test_accumulo.py). Con nomi di
+test come argomenti esegue solo quelli (per esempio test_registri_b32a test_criteri_b32a)."""
 from __future__ import annotations
 
 import copy
@@ -966,21 +970,154 @@ def test_integrazione_b32a(tmp: Path):
           and not M.ammessa("piano.esempi_per_passo") and not M.ammessa("piano.seme", M.DIFFERENZE_AMMESSE_B32A))
 
 
+# ---------------------------------------------------------------- registri del collaudo B32A (verificatore)
+
+# Le 53 righe di passi.jsonl del training B32A su H100 (job 32452, passi 1.750-1.802), nel rapporto sul Mac; altrove
+# LIMITE_PASSI_B32A, o la parte sulle righe reali è saltata.
+PASSI_B32A_32452 = Path(os.environ.get("LIMITE_PASSI_B32A", ROOT.parent / "rapporti/b32a-integrazione-32450-32453/run/"
+                                                                         "passi-dal-1750.jsonl"))
+INTEGRAZIONE_32453 = PASSI_B32A_32452.parent.parent / "integrazione.json"
+
+
+def vecchio_controllo_pesi(r: dict) -> bool:
+    """Controllo dei pesi di verifica_righe_b32a prima di questa correzione: pesi registrati che sommano a 1 e
+    riproducono la loss del passo, senza confronto coi token."""
+    mb = r["microbatch"]
+    return (r["loss"] == math.fsum(x["loss"] * x["peso"] for x in mb)
+            and abs(math.fsum(x["peso"] for x in mb) - 1.0) <= 1e-12)
+
+
+def riga_b32a(passo: int, token: list[int], perdite: list[float], esempi: list[int] | None = None) -> dict:
+    """Riga di passi.jsonl di un passo B32A con i campi letti dal verificatore, pesi e loss come nel trainer."""
+    esempi = esempi or [M.ESEMPI_MICRO] * len(token)
+    pesi = train_utils.pesi_accumulo(token)
+    inizio = [sum(esempi[:i]) for i in range(len(esempi))]
+    return {"passo": passo, "esempi": sum(esempi), "token_supervisionati": sum(token), "token_con_label": sum(token),
+            "loss": math.fsum(x * w for x, w in zip(perdite, pesi)),
+            "prodotti_proiettori": {"bf16": len(M.STRATI_PROIETTORI) * len(token)},
+            "microbatch": [{"posizioni": list(range(a, a + n)), "esempi": n, "token_supervisionati": t, "peso": w,
+                            "loss": x} for a, n, t, w, x in zip(inizio, esempi, token, pesi, perdite)]}
+
+
+def a_meta(r: dict) -> dict:
+    """Copia della riga coi pesi dei microbatch a 0,5 e la loss del passo ricalcolata coerentemente con quei pesi."""
+    q = copy.deepcopy(r)
+    for x in q["microbatch"]:
+        x["peso"] = 0.5
+    q["loss"] = math.fsum(x["loss"] * x["peso"] for x in q["microbatch"])
+    return q
+
+
+def test_registri_b32a():
+    """Controllo dei microbatch di ogni passo del verificatore (scripts/f1_precisione_mista.py, verifica_righe_b32a,
+    usata da controlli_b32a in integrazione-confronto): pesi t_i / T e loss coi pesi attesi. Righe costruite (lotto
+    pieno, ultimo lotto, T = 0) e, se presenti, le 53 righe reali del 32452 con la controprova a 0,5 e 0,5."""
+    import f1_precisione_mista as PM
+
+    tot = M.PASSI_TOTALI_B32A
+    giusta = riga_b32a(1760, [71, 46], [0.19, 0.11])
+    meta = a_meta(giusta)
+    ultima = riga_b32a(tot - 1, [53], [0.26], [M.ULTIMO_LOTTO_B32A])
+    zero = riga_b32a(1761, [0, 0], [0.0, 0.0])
+    zero_meta = a_meta(zero)
+    _, d_giusta = PM.verifica_righe_b32a([giusta, ultima], tot)
+    _, d_meta = PM.verifica_righe_b32a([meta], tot)
+    _, d_zero = PM.verifica_righe_b32a([zero], tot)
+    _, d_zero_meta = PM.verifica_righe_b32a([zero_meta], tot)
+    check("registri B32A, righe costruite: pesi t_i / T (71 e 46 token) e ultimo lotto da 12 a peso 1 accettati; pesi "
+          "0,5 e 0,5 con la loss ricalcolata, accettati dal vecchio controllo, rifiutati per i due pesi e per la loss coi "
+          "pesi attesi; T = 0 coi pesi nulli e loss 0 di pesi_accumulo accettato, coi pesi 0,5 rifiutato per i pesi "
+          "(le loss dei microbatch senza token valgono 0, come chunked_ce)",
+          d_giusta == [] and d_zero == [] and vecchio_controllo_pesi(meta)
+          and [(d["passo"], d["microbatch"], d["controllo"]) for d in d_meta]
+          == [(1760, 0, "peso_t_i_su_T"), (1760, 1, "peso_t_i_su_T"), (1760, None, "loss_del_passo_coi_pesi_attesi")]
+          and [(d["microbatch"], d["controllo"]) for d in d_zero_meta] == [(0, "peso_t_i_su_T"), (1, "peso_t_i_su_T")]
+          and zero["loss"] == 0.0 and [x["peso"] for x in zero["microbatch"]] == [0.0, 0.0],
+          [PM.testo_discordanza(d) for d in d_giusta + d_meta + d_zero + d_zero_meta])
+    if not PASSI_B32A_32452.exists():
+        print(f"saltato: righe reali del 32452 assenti ({PASSI_B32A_32452})")
+        return
+    righe = dati.leggi_jsonl(PASSI_B32A_32452)
+    conteggio, disc = PM.verifica_righe_b32a(righe, tot)
+    n_micro = sum(len(r["microbatch"]) for r in righe)
+    check(f"registri B32A, le {len(righe)} righe del 32452 (passi {righe[0]['passo']}-{righe[-1]['passo']}): tutti i "
+          f"{n_micro} microbatch accettati, pesi uguali a t_i / T e loss del passo coi pesi attesi; ultimo lotto da 12 in "
+          "un microbatch a peso 1",
+          len(righe) == 53 and [r["passo"] for r in righe] == list(range(M.PASSO_B32A, tot)) and disc == []
+          and conteggio == {"2": 52, "1": 1} and n_micro == 105
+          and righe[-1]["microbatch"][0]["esempi"] == M.ULTIMO_LOTTO_B32A and righe[-1]["microbatch"][0]["peso"] == 1.0,
+          ([PM.testo_discordanza(d) for d in disc[:5]], conteggio, n_micro))
+    i = next(k for k, r in enumerate(righe) if r["passo"] > M.PASSO_B32A and len(r["microbatch"]) == 2
+             and r["microbatch"][0]["token_supervisionati"] != r["microbatch"][1]["token_supervisionati"])
+    r = righe[i]
+    q = a_meta(r)
+    _, dq = PM.verifica_righe_b32a(righe[:i] + [q] + righe[i + 1:], tot)
+    tok = [x["token_supervisionati"] for x in r["microbatch"]]
+    motivi = [PM.testo_discordanza(d) for d in dq]
+    print("controprova:", f"passo {r['passo']}, token supervisionati {tok}, pesi registrati "
+          f"{[x['peso'] for x in r['microbatch']]}", *motivi, sep="\n  ")
+    check(f"registri B32A, controprova sul passo {r['passo']} (token {tok[0]} e {tok[1]}): coi pesi 0,5 e 0,5 e la loss "
+          "ricalcolata con quei pesi il vecchio controllo accetta la riga, il verificatore la rifiuta per la discordanza "
+          "fra pesi e token in entrambi i microbatch (e la loss del passo coi pesi attesi), nessun altro passo toccato",
+          vecchio_controllo_pesi(q) and vecchio_controllo_pesi(r)
+          and [(d["passo"], d["microbatch"], d["controllo"]) for d in dq]
+          == [(r["passo"], 0, "peso_t_i_su_T"), (r["passo"], 1, "peso_t_i_su_T"),
+              (r["passo"], None, "loss_del_passo_coi_pesi_attesi")]
+          and [(d["t_i"], d["T"]) for d in dq[:2]] == [(tok[0], sum(tok)), (tok[1], sum(tok))], motivi)
+
+
+def test_criteri_b32a():
+    """Nome della soglia dell'aggiornamento per gruppo nei criteri: entro_B32A_max nel criterio B32A (la chiave che
+    confronto_b32a legge), entro_MISTA_max nel criterio MISTA; le altre tolleranze uguali; il JSON del 32453 invariato."""
+    tb, tm = M.CRITERIO_B32A["tolleranze"], M.CRITERIO_INTEGRAZIONE["tolleranze"]
+    check("criteri: B32A con entro_B32A_max, MISTA con entro_MISTA_max; stesse chiavi nello stesso ordine e stessi "
+          "valori per il resto (TOLLERANZE_INTEGRAZIONE invariato)",
+          tb["aggiornamento_gruppo"] == "entro_B32A_max" and tm["aggiornamento_gruppo"] == "entro_MISTA_max"
+          and tm is M.TOLLERANZE_INTEGRAZIONE and list(tb) == list(tm)
+          and {k: v for k, v in tb.items() if k != "aggiornamento_gruppo"}
+          == {k: v for k, v in tm.items() if k != "aggiornamento_gruppo"}, (tb, tm))
+    if not PASSI_B32A_32452.exists():
+        print(f"saltato: righe reali del 32452 assenti ({PASSI_B32A_32452})")
+        return
+    # il confronto del passo 1.750 con numeri del 32264 che hanno solo la chiave del criterio B32A per il rumore
+    r = dati.leggi_jsonl(PASSI_B32A_32452)[0]
+    soglia = tb["aggiornamento_gruppo"]
+    q = {"loss": {"B32A": [r["loss"]] * 3, "B32F": [r["loss"] * 1.001] * 3},
+         "norma_prima_del_clip": {"B32A": [r["norma_gradiente"]] * 3}}
+    for chiave, nome in (("norme_gradiente_tensori", "gradienti"), ("norma_aggiornamento_tensori", "aggiornamento")):
+        q[nome] = {g: {"norma_B32A": v, soglia: 0.02} for g, v in M.norme_gruppi(r[chiave]).items()}
+    out = M.confronto_integrazione(r, q, cond="B32A", altra="B32F")
+    storico = json.loads(INTEGRAZIONE_32453.read_text()) if INTEGRAZIONE_32453.exists() else None
+    check("criteri: la soglia nominata dal criterio B32A è quella che il confronto legge (numeri con la sola chiave "
+          "entro_B32A_max: soglie dell'aggiornamento 0,02); il JSON storico del 32453 riporta ancora entro_MISTA_max",
+          all(x["soglia"] == 0.02 and x["rumore_B32A_32264"] == 0.02 for x in out["aggiornamento"].values())
+          and (storico is None
+               or storico["criterio"]["tolleranze"]["aggiornamento_gruppo"] == "entro_MISTA_max"),
+          (out["aggiornamento"], storico and storico["criterio"]["tolleranze"]))
+
+
 # ---------------------------------------------------------------- main
 
+TEST = {"test_logica": lambda tmp: test_logica(), "test_validazione": lambda tmp: test_validazione(),
+        "test_equivalenza": lambda tmp: test_equivalenza(tmp / "equivalenza"),
+        "test_ingresso": lambda tmp: test_ingresso(tmp / "ingresso"),
+        "test_integrazione_b32a": lambda tmp: test_integrazione_b32a(tmp / "integrazione-b32a"),
+        "test_registri_b32a": lambda tmp: test_registri_b32a(), "test_criteri_b32a": lambda tmp: test_criteri_b32a()}
+
 if __name__ == "__main__":
+    scelti = sys.argv[1:] or list(TEST)  # nomi dei test da eseguire; senza argomenti tutti, in quest'ordine
+    ignoti = [t for t in scelti if t not in TEST]
+    if ignoti:
+        sys.exit(f"test sconosciuti {ignoti}; disponibili {list(TEST)}")
     base = os.environ.get("LIMITE_TEST_DIR")
     if base:
         os.makedirs(base, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=base) as d:
         tmp = Path(d)
-        test_logica()
-        test_validazione()
         (tmp / "equivalenza").mkdir()
-        test_equivalenza(tmp / "equivalenza")
-        test_ingresso(tmp / "ingresso")
-        test_integrazione_b32a(tmp / "integrazione-b32a")
-    if base:  # misure del confronto fisico/accumulato, per il rapporto (una per job)
+        for t in scelti:
+            TEST[t](tmp)
+    if base and RISULTATI:  # misure del confronto fisico/accumulato, per il rapporto (una per job)
         nome = f"equivalenza-{os.environ.get('SLURM_JOB_ID', 'locale')}.json"
         Path(base, nome).write_text(json.dumps(RISULTATI, indent=1) + "\n", encoding="utf-8")
     print("\nfalliti:", FAILS or "nessuno")

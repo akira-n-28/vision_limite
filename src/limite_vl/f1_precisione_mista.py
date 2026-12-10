@@ -472,6 +472,10 @@ GRUPPO_B32A = "S1"  # minibatch 3.500 e 3.501 del 32194: il gruppo del 32264 che
 PASSO_B32A = PASSO_STATO // 2  # 1.750: nel piano a 32 (stesso flusso) il lotto dei minibatch 3.500 e 3.501
 PASSI_TOTALI_B32A = 1803  # 57.676 esempi: 1.802 lotti da 32 e l'ultimo da 12, come l'ultimo minibatch del 32194
 ULTIMO_LOTTO_B32A = 12
+# Tolleranze del confronto B32A: quelle del §26.5 (confronto_integrazione con cond B32A), col nome della soglia
+# dell'aggiornamento per gruppo che il confronto usa davvero, il rumore fra le ripetizioni B32A del 32264. Il criterio
+# MISTA (CRITERIO_INTEGRAZIONE) resta con entro_MISTA_max. Il JSON del job 32453 riporta ancora entro_MISTA_max.
+TOLLERANZE_B32A = {**TOLLERANZE_INTEGRAZIONE, "aggiornamento_gruppo": "entro_B32A_max"}
 
 
 def confronto_b32a(passo: dict, numeri_s1: dict, lotti_s1: dict) -> dict:
@@ -510,7 +514,7 @@ CRITERIO_B32A = {
                      "e del 32264); la schedule riparte dal passo 1.750 del piano a 32 (1.803 aggiornamenti)",
     "collaudo_32264": {"file": COLLAUDO_32264, "sha256": COLLAUDO_32264_SHA256, "gruppo": GRUPPO_B32A,
                        "condizione": "B32A", "altra": "B32F"},
-    "gruppi": list(GRUPPI_INTEGRAZIONE), "tolleranze": TOLLERANZE_INTEGRAZIONE,
+    "gruppi": list(GRUPPI_INTEGRAZIONE), "tolleranze": TOLLERANZE_B32A,
     "valutazioni": "encoder BF16 (la torre del run), prodotti dei proiettori fp32, generazione_batch 1",
 }
 
