@@ -21,7 +21,9 @@ Sottocomandi (launcher slurm/f1_precisione_mista_*.sbatch):
 - integrazione-confronto (CPU, §26.5): destinazione del collaudo dopo slurm/train.sbatch contro il collaudo 32264
   (M.confronto_integrazione sul passo 3.500), precisione effettiva nei manifest, sonda dei prodotti nei passi e nelle
   valutazioni, dtype di adapter e stati degli ottimizzatori nei checkpoint, aggiornamento del passo 3.500 riletto dai
-  checkpoint 3.500 e 3.501, tentativi e riprese; passi successivi accanto al 32194, senza criterio.
+  checkpoint 3.500 e 3.501, tentativi e riprese; passi successivi accanto al 32194, senza criterio. Con --continuo (la
+  destinazione del run continuo dallo stesso stato) anche la ripresa durante la valutazione del passo 3.501 e il
+  confronto con quel run (ripresa_nella_valutazione).
 """
 from __future__ import annotations
 
@@ -1214,6 +1216,78 @@ def dtype_stato(st) -> list[str]:
     return []
 
 
+def ripresa_nella_valutazione(dest: Path, continuo: Path, tent: list[dict], val: list[dict], nuove: list[dict],
+                              cfg: dict, passo: int) -> tuple[dict, dict[str, bool]]:
+    """Destinazione interrotta durante la valutazione del passo passo+1 e ripresa, contro il run continuo dallo stesso
+    stato (--continuo). La ripresa: due tentativi, dal passo `passo` (interrotto, senza fine) e dal passo passo+1;
+    valutazioni.jsonl, scritto solo in coda, ha al passo passo+1 i pacchetti eseguiti prima dell'interruzione, gli stessi
+    già presenti alla ripresa e poi i restanti eseguiti; primo passo dopo la ripresa coi prodotti bf16. Contro il run
+    continuo: coppie (passo, ID) e valutazioni uguali, loss del passo `passo` entro la tolleranza del confronto col
+    32264; scarti dei passi successivi, dei pesi finali dell'adapter e delle predizioni registrati senza criterio
+    (sulla GPU il backward non è deterministico)."""
+    import torch
+    from limite_vl import pilota1_dati as D
+    from safetensors.torch import load_file
+
+    c: dict[str, bool] = {}
+    res: dict = {"continuo": str(continuo)}
+    inizi = [e for e in tent if e["evento"] == "inizio"]
+    finiti = {e["tentativo"] for e in tent if e["evento"] == "fine"}
+    res["tentativi"] = [{"tentativo": e["tentativo"], "passo_iniziale": e["passo_iniziale"],
+                         "finito": e["tentativo"] in finiti, "allineamento": e.get("allineamento")} for e in inizi]
+    c["ripresa_dal_passo_3501_dopo_un_tentativo_interrotto"] = (
+        [e["passo_iniziale"] for e in inizi] == [passo, passo + 1] and inizi[0]["tentativo"] not in finiti
+        and inizi[1]["tentativo"] in finiti)
+    nomi = list(cfg["valutazioni_intermedie"])
+    v1 = [(v["pacchetto"], bool(v.get("gia_presenti"))) for v in val if v["passo"] == passo + 1]
+    k = next((i for i, (_, g) in enumerate(v1) if g), 0)
+    res["valutazione_del_passo_3501"] = {"righe": v1, "pacchetti_prima_dell_interruzione": [n for n, _ in v1[:k]]}
+    c["valutazione_del_passo_3501_interrotta_e_completata_alla_ripresa"] = (
+        0 < k < len(nomi) and v1[:k] == [(n, False) for n in nomi[:k]]
+        and v1[k:] == [(n, True) for n in nomi[:k]] + [(n, False) for n in nomi[k:]])
+    r1 = next((r for r in nuove if r["passo"] == passo + 1), {})
+    c["primo_passo_dopo_la_ripresa_coi_prodotti_bf16"] = (
+        len(inizi) > 1 and r1.get("tentativo") == inizi[1]["tentativo"]
+        and isinstance(r1.get("prodotti_proiettori"), dict) and set(r1["prodotti_proiettori"]) == {"bf16"})
+    # contro il run continuo
+    c["consumati_uguali_al_run_continuo"] = (dest / "consumati.tsv").read_bytes() == (continuo / "consumati.tsv").read_bytes()
+    vc = D.leggi_jsonl(continuo / "valutazioni.jsonl")
+    c["valutazioni_uguali_al_run_continuo"] = ({(v["passo"], v["pacchetto"]) for v in val}
+                                               == {(v["passo"], v["pacchetto"]) for v in vc})
+    pc = {r["passo"]: r for r in D.leggi_jsonl(continuo / "passi.jsonl") if r["passo"] >= passo}
+    comuni = [r for r in nuove if r["passo"] in pc]
+    rel = {r["passo"]: abs(r["loss"] - pc[r["passo"]]["loss"]) / abs(pc[r["passo"]]["loss"]) for r in comuni}
+    norma = {r["passo"]: abs(r["norma_gradiente"] - pc[r["passo"]]["norma_gradiente"]) / pc[r["passo"]]["norma_gradiente"]
+             for r in comuni}
+    c["passi_uguali_al_run_continuo"] = [r["passo"] for r in comuni] == sorted(pc) == [r["passo"] for r in nuove]
+    c["loss_del_passo_3500_entro_1e-3_dal_run_continuo"] = (
+        passo in rel and rel[passo] <= M.TOLLERANZE_INTEGRAZIONE["loss_relativa"])
+    res["passi_contro_il_run_continuo"] = {
+        "loss_scarto_relativo_passo_3500": rel.get(passo), "norma_scarto_relativo_passo_3500": norma.get(passo),
+        "loss_scarto_relativo_mediana": statistics.median(rel.values()) if rel else None,
+        "loss_scarto_relativo_max": max(rel.values()) if rel else None,
+        "norma_scarto_relativo_mediana": statistics.median(norma.values()) if norma else None,
+        "norma_scarto_relativo_max": max(norma.values()) if norma else None,
+        "passi_con_loss_identica": sum(x == 0 for x in rel.values()), "passi": len(rel)}
+    fin = f"passo-{M.PASSI_TOTALI_RUN:06d}"
+    a = load_file(str(dest / "checkpoint" / fin / "vl_adapter.safetensors"))
+    b = load_file(str(continuo / "checkpoint" / fin / "vl_adapter.safetensors"))
+    c["adapter_finale_con_gli_stessi_tensori_del_run_continuo"] = (
+        set(a) == set(b) and all(a[n].shape == b[n].shape and a[n].dtype == b[n].dtype for n in a))
+    if c["adapter_finale_con_gli_stessi_tensori_del_run_continuo"]:
+        dg = M.norme_gruppi({n: float((a[n].double() - b[n].double()).norm()) for n in a})
+        wg = M.norme_gruppi({n: float(b[n].double().norm()) for n in b})
+        res["adapter_finale_contro_il_run_continuo"] = {
+            g: {"norma_differenza": dg[g], "norma_pesi": wg[g], "relativa": dg[g] / wg[g] if wg[g] else None} for g in dg}
+        res["adapter_finale_identico"] = all(torch.equal(a[n], b[n]) for n in a)
+    pred = {}
+    for f in sorted((dest / "predizioni").glob("*.jsonl")):
+        x, y = D.leggi_jsonl(f), D.leggi_jsonl(continuo / "predizioni" / f.name)
+        pred[f.name] = {"righe": len(x), "uguali": sum(p == q for p, q in zip(x, y)) if len(x) == len(y) else None}
+    res["predizioni_contro_il_run_continuo"] = pred
+    return res, c
+
+
 def cmd_integrazione_confronto(args) -> int:
     """Destinazione del collaudo d'integrazione contro il collaudo 32264 (vedi il docstring del modulo)."""
     nel_job("integrazione-confronto")
@@ -1313,6 +1387,10 @@ def cmd_integrazione_confronto(args) -> int:
                           s == passo + 1 and not g for e in res["esiti"].values() if e["passo_iniziale"] == passo + 1
                           for s, _, g in e["valutazioni"])}
     c["primo_tentativo_dal_passo_3500"] = bool(inizi) and inizi[0] == passo
+    if args.continuo is not None:
+        rc, cc = ripresa_nella_valutazione(dest, args.continuo, tent, val, nuove, cfg, passo)
+        res["ripresa_nella_valutazione"] = rc
+        c.update(cc)
     # passi successivi accanto al 32194 (RIF sequenziale), senza criterio
     rel = [abs(r["loss"] - run[r["passo"]]["loss"]) / abs(run[r["passo"]]["loss"]) for r in nuove]
     res["passi_successivi_contro_32194"] = {
@@ -1350,6 +1428,8 @@ def main(argv=None) -> int:
         p = sub.add_parser(nome)
         for o in opzioni:
             p.add_argument(o, type=Path, required=True)
+        if nome == "integrazione-confronto":  # destinazione interrotta e ripresa: il run continuo dallo stesso stato
+            p.add_argument("--continuo", type=Path, default=None)
     args = ap.parse_args(argv)
     if args.cmd == "verifica":
         return cmd_verifica(args)

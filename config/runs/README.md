@@ -28,6 +28,9 @@ percorso storico e non entra nella config del trainer, quindi le ricette storich
   con i due campi in bf16, valutazioni ridotte e una destinazione propria, che riparte dallo stato del passo 3.500 del
   32194 (`sbatch slurm/f1_precisione_mista_integrazione_cpu.sbatch prepara`, poi `slurm/train.sbatch`). Non è una
   ricetta di training.
+- `c3-mm1-mista-ripresa.json`: la stessa ricetta con un'altra destinazione, per la ripresa durante la valutazione del
+  passo 3.501 (`prepara` con questa ricetta, poi `slurm/train.sbatch` e `slurm/f1_precisione_mista_interrompi_cpu.sbatch`
+  con una dipendenza «after» dal job GPU). Non è una ricetta di training.
 
 **Config registrate** (formati del trainer, lanciate dai launcher storici). La [configurazione C3](f1-architetture-3-C.json)
 identifica la ricetta del run 32194. La cartella conserva anche le configurazioni dei confronti precedenti. Gli esiti sono nella [scheda del pilota](../../docs/SCHEDA_PILOTA_1.md). Per le ricette precedenti alla migrazione del 28 ottobre, l’elenco con gli hash si consulta con `git show 081d761:archive/pipeline-precedente/MOVES.tsv`.

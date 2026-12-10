@@ -3657,12 +3657,28 @@ invariati; batch, learning rate, warmup e mix del training principale restano ap
 - **Collaudo H100** (`config/runs/c3-mm1-mista-collaudo.json`): la ricetta del 32194 con i due campi in bf16, coda
   STORICA, valutazione dopo il primo passo (`lettere-sviluppo`, `elenco-sviluppo`) e alla fine. La destinazione riparte
   dallo stato del passo 3.500 del 32194, copiato in sola lettura (`slurm/f1_precisione_mista_integrazione_cpu.sbatch
-  prepara`); il training si interrompe durante la valutazione del passo 3.501 e riprende. Il passo 3.500 si confronta
-  con la MISTA del 32264 sullo stesso stato, minibatch e coda (`... confronto`): loss entro 1e-3, norma prima del clip
-  entro 1e-2, norme per gruppo dei gradienti entro 1e-2 (o il rumore del 32264, se maggiore) e degli aggiornamenti entro
-  il rumore fra ripetizioni del 32264; più precisione effettiva, sonda, dtype nei checkpoint e aggiornamento riletto
-  dai checkpoint 3.500 e 3.501. Solo il passo 3.500 ha lo stato del 32264: il 32264 misura ogni minibatch dallo stato
-  del passo 3.500, il trainer prosegue in sequenza.
+  prepara`), e `slurm/train.sbatch` prosegue fino al passo 3.605. Il passo 3.500 si confronta con la MISTA del 32264
+  sullo stesso stato, minibatch e coda (`... confronto`): loss entro 1e-3, norma prima del clip entro 1e-2, norme per
+  gruppo dei gradienti entro 1e-2 (o il rumore del 32264, se maggiore) e degli aggiornamenti entro il rumore fra
+  ripetizioni del 32264; più precisione effettiva, sonda, dtype nei checkpoint e aggiornamento riletto dai checkpoint
+  3.500 e 3.501. Solo il passo 3.500 ha lo stato del 32264: il 32264 misura ogni minibatch dallo stato del passo 3.500,
+  il trainer prosegue in sequenza.
+- **Ripresa su H100** (`config/runs/c3-mm1-mista-ripresa.json`): la stessa ricetta con un'altra destinazione, preparata
+  allo stesso modo. `slurm/f1_precisione_mista_interrompi_cpu.sbatch`, lanciato con una dipendenza «after» dal job GPU,
+  sorveglia il log dal cluster, interrompe il job con `scancel` durante la valutazione del passo 3.501 (dopo
+  `lettere-sviluppo`, prima della fine di `elenco-sviluppo`), rilancia lo stesso `train.sbatch` e, dopo la sua riuscita,
+  il confronto con l'opzione `--continuo`: due tentativi (dal 3.500, interrotto, e dal 3.501), `lettere-sviluppo` già
+  presente alla ripresa ed `elenco-sviluppo` rifatta, primo passo dopo la ripresa coi prodotti bf16; contro il run
+  continuo coppie, valutazioni e loss del passo 3.500 entro 1e-3, scarti dei passi successivi, dell'adapter finale e
+  delle predizioni registrati senza criterio (backward non deterministico sulla GPU).
+- **Esiti.** Verifica della ricetta 32401 conforme (pesi iniziali C3 fp32 ammessi nel run misto); test 32399
+  (`test_ricetta`, 181 controlli) e 32400 (i 16 file del 32395, 1084 controlli, stessi messaggi) conformi; preparazione
+  32402 conforme. Run continuo 32403 (H100, dal passo 3.500 al 3.605 in 4 min 24 s, valutazioni ai passi 3.501 e 3.605)
+  conforme; la sorveglianza dal Mac non ha raggiunto la valutazione del passo 3.501, quindi nessuna interruzione in
+  questo run. Confronto 32412 conforme (15/15): al passo 3.500 loss 0.03411657363, uguale alla MISTA del 32264 (scarto
+  0); norma prima del clip 0.319843 (scarto 2.1e-4 dalla media delle tre ripetizioni); aggiornamenti per gruppo con
+  scarti ≤ 6e-4 (delimitatori; ≤ 3e-5 gli altri) contro soglie 0.0275–0.0398; aggiornamento riletto dai checkpoint
+  uguale a `passi.jsonl`; torre bf16, prodotti bf16 in ogni passo, valutazioni fp32 con batch 1, adapter e stati float32.
 
 ## 27. Coda di padding del collator su H100 (via libera di Davide del 2026-12-07)
 

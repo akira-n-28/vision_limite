@@ -1418,9 +1418,11 @@ def numeri_finti(r: dict, rif: dict, rumore: float, scala: float = 1.0) -> dict:
 def test_integrazione(amb: dict):
     """Collaudo simulato di scripts/f1_precisione_mista.py integrazione-prepara e integrazione-confronto sul collaudo
     ridotto: un run storico finto (la ricetta di prova, 4 passi) al posto del 32194, costanti del protocollo sostituite
-    (stato del passo 2), due destinazioni miste preparate dallo stato del passo 2, una continua e una interrotta durante
-    la valutazione del passo 3 e ripresa; collaudo finto del 32264 dal passo 2 della continua. Criteri di
-    f1_precisione_mista.confronto_integrazione su numeri noti, uguali e spostati del 5%."""
+    (stato del passo 2), due destinazioni miste preparate dallo stato del passo 2 (due pacchetti intermedi), una continua
+    e una interrotta durante la valutazione del passo 3, dopo il primo pacchetto, e ripresa; collaudo finto del 32264
+    dal passo 2 della continua. Confronto della ripresa col run continuo (--continuo) e, come caso negativo, del run
+    continuo con l'interrotto. Criteri di f1_precisione_mista.confronto_integrazione su numeri noti, uguali e spostati
+    del 5%."""
     import f1_precisione_mista as PM
     from limite_vl import f1_precisione_mista as M
 
@@ -1436,7 +1438,8 @@ def test_integrazione(amb: dict):
     def collaudo(nome: str) -> Path:
         return scrivi(tmp / f"ricette/{nome}.json", con(
             rif, nome=nome, modello__vision_precision="bf16", modello__prodotti_proiettori="bf16",
-            valutazione__valuta_ai_passi=[3], destinazione=f"${{OUTPUT_ROOT}}/runs/{nome}"))
+            valutazione__valuta_ai_passi=[3], valutazione__intermedie=["pilota-sviluppo", "mm-sviluppo"],
+            destinazione=f"${{OUTPUT_ROOT}}/runs/{nome}"))
 
     costanti = {"PASSO_STATO": 2, "PASSO_INTEGRAZIONE": 2, "PASSI_TOTALI_RUN": 4,
                 "CHECKPOINT_STATO": "runs/sim-32194/checkpoint/passo-000002",
@@ -1475,6 +1478,10 @@ def test_integrazione(amb: dict):
             with sostituiti(M, COLLAUDO_32264_SHA256=provenance.sha256_file(col)):
                 conf = PM.main(["integrazione-confronto", "--dest", str(kd), "--collaudo", str(col), "--run", str(run),
                                 "--out", str(tmp / "integrazione/confronto")])
+                conf_ripresa = PM.main(["integrazione-confronto", "--dest", str(kd), "--collaudo", str(col), "--run",
+                                        str(run), "--continuo", str(co), "--out", str(tmp / "integrazione/ripresa")])
+                conf_senza = PM.main(["integrazione-confronto", "--dest", str(co), "--collaudo", str(col), "--run",
+                                      str(run), "--continuo", str(kd), "--out", str(tmp / "integrazione/senza-ripresa")])
     finally:
         for k, v in vecchio.items():
             if v is None:
@@ -1496,7 +1503,7 @@ def test_integrazione(amb: dict):
           and rp["sim-collaudo"]["preparazione"]["inizializzazione"]["precisione_encoder"]["differenza_ammessa"]
           and rp["sim-collaudo"]["ricetta"]["differenze_dal_32194"] == [
               "destinazione", "modello.prodotti_proiettori", "modello.vision_precision", "nome",
-              "valutazione.valuta_ai_passi[0]"]
+              "valutazione.intermedie", "valutazione.valuta_ai_passi[0]"]
           and json.loads((kd / "origine-passo-000002.json").read_text())["checkpoint"]["sha256"]
           == costanti["STATO_SHA256"], rp["sim-collaudo"]["ricetta"]["differenze_dal_32194"])
     ok, nomi = checkpoint_uguali(kd, co)
@@ -1513,6 +1520,31 @@ def test_integrazione(amb: dict):
           and rc["passo_3500"]["norma_prima_del_clip"]["scarto_relativo"] <= 1e-12  # media delle tre copie
           and rc["ripresa"] == {"passi_iniziali": [2, 3], "valutazione_completata_alla_ripresa": True},
           {k: v for k, v in rc["controlli"].items() if not v})
+    rr = json.loads((tmp / "integrazione/ripresa/integrazione.json").read_text())
+    rs = json.loads((tmp / "integrazione/senza-ripresa/integrazione.json").read_text())
+    ri, pcc = rr["ripresa_nella_valutazione"], rr["ripresa_nella_valutazione"]["passi_contro_il_run_continuo"]
+    controlli_ripresa = {"ripresa_dal_passo_3501_dopo_un_tentativo_interrotto",
+                         "valutazione_del_passo_3501_interrotta_e_completata_alla_ripresa",
+                         "primo_passo_dopo_la_ripresa_coi_prodotti_bf16"}
+    check("integrazione simulata, --continuo: ripresa conforme (due tentativi dal passo 2 e dal 3, il primo senza fine; "
+          "al passo 3 il primo pacchetto prima dell'interruzione, già presente alla ripresa, poi il secondo; primo passo "
+          "dopo la ripresa coi prodotti bf16); contro il run continuo coppie, valutazioni, loss, adapter finale e "
+          "predizioni uguali",
+          conf_ripresa == 0 and rr["esito"] == "conforme" and controlli_ripresa <= set(rr["controlli"])
+          and ri["valutazione_del_passo_3501"]["righe"] == [["pilota-sviluppo", False], ["pilota-sviluppo", True],
+                                                             ["mm-sviluppo", False]]
+          and [(x["passo_iniziale"], x["finito"]) for x in ri["tentativi"]] == [(2, False), (3, True)]
+          and pcc["loss_scarto_relativo_max"] == 0 and pcc["norma_scarto_relativo_max"] == 0
+          and pcc["passi_con_loss_identica"] == pcc["passi"] == 2 and ri["adapter_finale_identico"] is True
+          and all(x["relativa"] == 0 for x in ri["adapter_finale_contro_il_run_continuo"].values())
+          and ri["predizioni_contro_il_run_continuo"]
+          and all(x["uguali"] == x["righe"] > 0 for x in ri["predizioni_contro_il_run_continuo"].values()),
+          ({k: v for k, v in rr["controlli"].items() if not v}, ri))
+    check("integrazione simulata, --continuo sul run continuo (senza interruzione): non conforme, uscita 1, falliti solo "
+          "i controlli della ripresa",
+          conf_senza == 1 and rs["esito"] != "conforme"
+          and {k for k, v in rs["controlli"].items() if not v} == controlli_ripresa,
+          {k for k, v in rs["controlli"].items() if not v})
     t = M.TOLLERANZE_INTEGRAZIONE
     spostati = M.confronto_integrazione(pc[2], numeri_finti(pc[2], pr[2], 0.01, scala=1.05))
     rumorosi = M.confronto_integrazione(pc[2], numeri_finti(pc[2], pr[2], 0.06, scala=1.05))
