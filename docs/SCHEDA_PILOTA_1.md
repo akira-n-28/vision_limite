@@ -3671,14 +3671,34 @@ invariati; batch, learning rate, warmup e mix del training principale restano ap
   presente alla ripresa ed `elenco-sviluppo` rifatta, primo passo dopo la ripresa coi prodotti bf16; contro il run
   continuo coppie, valutazioni e loss del passo 3.500 entro 1e-3, scarti dei passi successivi, dell'adapter finale e
   delle predizioni registrati senza criterio (backward non deterministico sulla GPU).
-- **Esiti.** Verifica della ricetta 32401 conforme (pesi iniziali C3 fp32 ammessi nel run misto); test 32399
-  (`test_ricetta`, 181 controlli) e 32400 (i 16 file del 32395, 1084 controlli, stessi messaggi) conformi; preparazione
-  32402 conforme. Run continuo 32403 (H100, dal passo 3.500 al 3.605 in 4 min 24 s, valutazioni ai passi 3.501 e 3.605)
-  conforme; la sorveglianza dal Mac non ha raggiunto la valutazione del passo 3.501, quindi nessuna interruzione in
-  questo run. Confronto 32412 conforme (15/15): al passo 3.500 loss 0.03411657363, uguale alla MISTA del 32264 (scarto
-  0); norma prima del clip 0.319843 (scarto 2.1e-4 dalla media delle tre ripetizioni); aggiornamenti per gruppo con
-  scarti ≤ 6e-4 (delimitatori; ≤ 3e-5 gli altri) contro soglie 0.0275–0.0398; aggiornamento riletto dai checkpoint
-  uguale a `passi.jsonl`; torre bf16, prodotti bf16 in ogni passo, valutazioni fp32 con batch 1, adapter e stati float32.
+- **Esiti.**
+  - *Verifiche CPU:* ricetta 32401 e 32415 conformi (pesi iniziali C3 fp32 ammessi nel run misto, differenza
+    registrata); preparazioni 32402 e 32416 conformi (15/15); test 32400 (i 16 file del 32395, 1084 controlli, stessi
+    messaggi) e 32424 (`test_ricetta`, ripresa simulata dopo il primo pacchetto) conformi; 32399 e 32413 su commit
+    precedenti (32413: interruzione simulata prima del primo pacchetto, corretta in a1ce7c6).
+  - *Run continuo 32403* (H100, dal passo 3.500 al 3.605 in 4 min 24 s, valutazioni ai passi 3.501 e 3.605): conforme.
+    La sorveglianza dal Mac non ha raggiunto la valutazione del passo 3.501 (VPN spenta), da cui la sorveglianza sul
+    cluster.
+  - *Confronto 32412* (15/15) del 32403 col 32264: al passo 3.500 loss 0.03411657363, uguale alla MISTA (scarto 0; dal
+    RIF 2.2%); norma prima del clip 0.319843 (scarto 2.1e-4 dalla media, ampiezza fra le ripetizioni MISTA 2.1e-4);
+    gradienti per gruppo con scarti 3.5e-5–3.3e-4 (soglie ≥ 1e-2), aggiornamenti 1.9e-5–6.4e-4 (delimitatori; soglie
+    0.0275–0.0398). Aggiornamento riletto dai checkpoint 3.500 e 3.501 uguale a `passi.jsonl` entro 4e-8; torre bf16,
+    prodotti bf16 in tutti i 105 passi, valutazioni coi prodotti fp32 e batch 1, adapter e stati float32.
+  - *Ripresa:* job 32419 interrotto dalla sorveglianza 32420 alle 08:49:09, dopo `lettere-sviluppo` del passo 3.501
+    (180 righe) e durante `elenco-sviluppo`. 32420 si è poi fermato su `sacct`, che dai nodi non raggiunge slurmdbd
+    (sostituito da squeue/scontrol e dal log di slurmstepd in a1ce7c6, verifica 32425): ripresa 32421 inviata a mano,
+    stesso `train.sbatch`, conforme (dal checkpoint del passo 3.501, `lettere-sviluppo` già presente, `elenco-sviluppo`
+    rifatta in 47.6 s, poi fino al 3.605). Il confronto 32422 si è fermato all'avvio per il controllo degli argomenti
+    del launcher, corretto in a1ce7c6.
+  - *Confronto 32423* (23/23) della ripresa: contro il 32264 loss uguale (scarto 0), norma 0.319765 (scarto 3.2e-5),
+    gradienti per gruppo 1e-6–1.6e-3 (delimitatori), aggiornamenti 1.7e-5–5.2e-4; due tentativi (3.500 senza fine,
+    3.501), primo passo dopo la ripresa coi prodotti bf16. Contro il run continuo 32403: coppie (passo, ID) e valutazioni
+    uguali, loss del passo 3.500 identica (norma 2.4e-4); nei 105 passi loss con scarto relativo mediano 6.2e-3
+    (massimo 3.1e-2) e norma 1.0e-2 (massimo 0.19), adapter finale con scarto relativo ~1e-5 per gruppo, predizioni
+    identiche (788 righe su 788 ai passi 3.501 e 3.605). Il backward sulla GPU non è deterministico: lo stesso passo
+    3.500 ripetuto dà norme diverse di ~2e-4 (come fra le ripetizioni del 32264), che i passi successivi amplificano.
+  - Passi successivi accanto al 32194 (fp32, senza criterio): loss media 0.20800 (32403) e 0.20776 (32421) contro
+    0.20794; mediana dei secondi per passo 0.43 s, picco di memoria 43.3 GB (non è una stima di throughput).
 
 ## 27. Coda di padding del collator su H100 (via libera di Davide del 2026-12-07)
 
