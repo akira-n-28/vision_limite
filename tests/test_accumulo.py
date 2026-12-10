@@ -15,9 +15,13 @@ Controlla:
   fisico (campo assente) contro lo stesso lotto accumulato in due microbatch con token supervisionati volutamente
   diversi, sui modelli piccoli veri C3 (tests/test_f1_architetture.py), coi prodotti dei proiettori fp32 e bf16: loss
   pesata, gradiente accumulato prima del clipping (tensori catturati dal clipping del trainer), norme, aggiornamento
-  dell'adapter come differenza fra tensori, stati di NorMuon e AdamW e schedule. Controlli negativi: la media al 50% delle
-  due loss dà un altro gradiente; un aggiornamento con la stessa norma ma permutato è lontano. Lotto finale a un solo
-  microbatch: uguale bit per bit al percorso storico;
+  dell'adapter come differenza fra tensori, stati di NorMuon e AdamW e schedule, per gruppo di tensori, entro FATTORE
+  volte gli scarti misurati sulla stessa macchina rifacendo il lotto fisico con forme diverse (righe senza label e
+  padding in più) o col gradiente perturbato all'epsilon di float32: il decoder è bf16 e su alcune CPU i kernel
+  dipendono dalla forma. Fuori dal trainer gli stessi calcoli danno bit per bit i gradienti catturati e i passi rifatti
+  riproducono i checkpoint. Controlli negativi: la media al 50% delle due loss e un aggiornamento con la stessa norma ma
+  permutato escono dalle soglie di almeno SEPARAZIONE volte. Lotto finale a un solo microbatch: uguale bit per bit al
+  percorso storico;
 - ingresso ordinario (slurm/train.sbatch -> ricetta -> addestra) a 32/16 con la precisione mista su due corpus finti
   (70 scene: lotti 32, 32 e 6; 50 scene: lotti 32 e 18 = 16 + 2): una riga di passi.jsonl per aggiornamento con esempi e
   token del lotto, microbatch con posizioni, pesi e loss; consumati.tsv identico a piano.tsv; schedule, warmup e
@@ -35,6 +39,7 @@ Importa torch e transformers: sul portatile o in un job CPU (slurm/tests_cpu.sba
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import math
 import os
@@ -44,6 +49,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import numpy as np
 import torch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,6 +65,7 @@ from limite_vl import modeling, provenance, train_utils  # noqa: E402
 from limite_vl import piano as piani  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl import ricetta as ricette  # noqa: E402
+from limite_vl.collator import PackedCollator  # noqa: E402
 from limite_vl.processing import IGNORE  # noqa: E402
 
 FAILS: list[str] = []
@@ -72,21 +79,27 @@ S1_MICROBATCH = [[1, 2, 3, 4, 5, 8, 9, 16, 17, 18, 20, 21, 22, 25, 29, 30],
 S1_SUPERVISIONATI = [71, 46]
 S1_PESI = [0.6068376068376068, 0.39316239316239315]
 COLLAUDO_32264 = ROOT.parent / "rapporti/f1-precisione-mista-32263-32264/collaudo-32264/collaudo.json"
-# Tolleranze relative del confronto fra lotto fisico e passo accumulato, per dtype (test_equivalenza):
-# - loss e gradienti ridotti in float32 (tutti i tensori dell'adapter salvo le righe dei delimitatori): cambia solo
-#   l'ordine delle somme sugli esempi (due parti sommate in float32 da .grad) e lo scalare t_i / T, quindi qualche
-#   epsilon di float32 (2^-23 ~ 1.2e-7): 1e-6;
-# - righe dei delimitatori (vision_token_embeds): entrano nel decoder come .to(bf16) e il gradiente si somma sulle
-#   posizioni del lotto in bf16; due somme parziali contro una differiscono di qualche arrotondamento bf16 (2^-9
-#   ciascuno, più la cancellazione fra le parziali): 2^-7 ~ 7.8e-3, anche per norma totale, aggiornamento e momenti;
-# - aggiornamento e momenti di AdamW (float32): lo scarto del gradiente entra in m / (sqrt(v) + eps), che per gli
-#   elementi con gradiente vicino a eps = 1e-8 lo amplifica di circa 10 volte, come una perturbazione di 2^-23: 1e-5;
-# - matrici in NorMuon: il Polar Express calcola in bf16 (limite_vl.optim.normuon.polar_express), quindi uno scarto del
-#   gradiente all'epsilon di float32 può spostare un arrotondamento bf16 e dare aggiornamenti e nu diversi di qualche
-#   unità di bf16 (2^-8 ciascuna): 2^-5 ~ 3.1e-2 per matrice, e in complesso entro 3 volte il pavimento di rumore
-#   misurato perturbando di ±2^-23 il gradiente del lotto fisico.
+# Confronto fra lotto fisico e passo accumulato (test_equivalenza). Lotto fisico e microbatch fanno, esempio per esempio,
+# lo stesso calcolo con forme diverse (righe e padding). Il decoder di Violetto calcola in bf16 e su alcune CPU i suoi
+# kernel dipendono dalla forma: sul Mac (ARM) gli scarti dei gradienti sono ~1e-7, sullo Xeon 4216 del cluster (job
+# 32433) ~5e-3 in tutti i tensori. La scala ammessa si misura quindi sulla stessa macchina: il lotto fisico rifatto con
+# righe in più senza label e padding in più (SPOSTAMENTI: stesso gradiente in aritmetica esatta, forme diverse) e col
+# gradiente perturbato di ±2^-23 per elemento (l'epsilon di float32). Ogni grandezza, per gruppo di tensori (loss,
+# gradiente, aggiornamento, stati degli ottimizzatori), deve stare entro FATTORE volte il maggiore di questi scarti, e
+# non sotto il minimo del gruppo: MINIMO, o MINIMO_DELIMITATORI per le righe dei delimitatori, che entrano nel decoder
+# come .to(bf16) e il cui gradiente si somma sulle posizioni del lotto in bf16: due somme parziali (una per microbatch)
+# contro una differiscono di qualche arrotondamento bf16 (2^-9 ciascuno, più la cancellazione fra le parziali), un
+# effetto della divisione che i lotti spostati non riproducono (le righe senza label aggiungono zeri esatti). La media
+# al 50% delle loss deve uscire dalle soglie del gradiente di almeno SEPARAZIONE volte; un aggiornamento permutato con
+# la stessa norma deve uscire dalla soglia di ogni gruppo.
 EMBED_DELIMITATORI = "vision_token_embeds"
-TOLLERANZE = {"loss": 1e-6, "gradiente_fp32": 1e-6, "bf16": 2.0 ** -7, "adamw": 1e-5, "normuon": 2.0 ** -5}
+FATTORE = 4.0
+MINIMO = 1e-6
+MINIMO_DELIMITATORI = 2.0 ** -7
+SEPARAZIONE = 10.0
+# Ingresso ordinario (test_ingresso): primo passo dello stesso lotto, accumulato e fisico, dagli stessi pesi; scarto
+# relativo della loss osservato 1e-7 (Mac) e 1.7e-6 (cluster, job 32433); la media al 50% lo sposterebbe di ~2e-3.
+TOLLERANZA_LOSS_INGRESSO = 1e-4
 
 
 def check(name, cond, detail=""):
@@ -318,10 +331,24 @@ def stati_per_tensore(ott: dict, ordine: dict) -> dict[tuple[str, str, str], tor
     return out
 
 
-def gradienti_microbatch(cfg: dict, run: Path, passo: int, scenes, pngs, pn, parti, coeff: list[float]) -> dict:
-    """Dal checkpoint `passo`: gradiente del lotto fisico e somma dei backward di coeff_i · loss_i sui microbatch di
-    `parti` (un backward per microbatch, accumulati in .grad), sullo stesso modello in modalità di training (proiettori
-    in train, encoder in eval), come in addestra. coeff_i = t_i / T è il passo accumulato, 0.5 la media al 50%."""
+def lotto(esempi: list, coda: str, righe_nulle: int = 0, padding: int = 0) -> dict:
+    """Tensori del lotto come nel trainer (trainer.collate); con righe_nulle > 0 e padding > 0 il lotto «spostato»:
+    righe in più copiate dagli esempi con tutte le label IGNORE (nessun token supervisionato: loss, denominatore e
+    gradiente invariati in aritmetica esatta) e `padding` posizioni in più. Cambiano solo le forme del calcolo."""
+    nulle = [dataclasses.replace(e, labels=np.full_like(e.labels, IGNORE))
+             for e in (esempi[i % len(esempi)] for i in range(righe_nulle))]
+    righe = list(esempi) + nulle
+    out = PackedCollator(max(len(e) for e in righe) + padding, coda=coda)([[e] for e in righe])
+    return {k: v for k, v in out.items() if torch.is_tensor(v)}
+
+
+SPOSTAMENTI = {"spostato_1": (1, 8), "spostato_4": (4, 24)}  # (righe nulle, posizioni di padding in più)
+
+
+def varianti(cfg: dict, run: Path, passo: int, scenes, pngs, pn, parti, pesi: list[float]) -> dict:
+    """Dal checkpoint `passo`, sullo stesso modello in modalità di training (proiettori in train, encoder in eval), come in
+    addestra: loss e gradiente del lotto fisico, dei lotti spostati (SPOSTAMENTI, stesso gradiente in aritmetica esatta),
+    della somma dei backward di w_i · loss_i sui microbatch di `parti` (il passo accumulato) e della media al 50%."""
     with TR.finti():
         m, proc = modello(cfg)
         m.load_adapter(str(run / trainer.CHECKPOINT_DIR / f"passo-{passo:06d}"))
@@ -332,32 +359,66 @@ def gradienti_microbatch(cfg: dict, run: Path, passo: int, scenes, pngs, pn, par
         ex = [dati.esempio(proc, pngs[n], by[n]["domanda"], by[n]["risposta"], cfg["contratto"]) for n in pn.lotti[passo]]
         coda = trainer.coda_del_collator(cfg)
 
-        def grad(gruppi, c):
+        def grad(lotti: list[dict], c: list[float]) -> tuple[list[float], dict]:
             m.zero_grad(set_to_none=True)
             perdite = []
-            for esempi, ci in zip(gruppi, c):
-                b = {k: v for k, v in trainer.collate(esempi, coda).items() if torch.is_tensor(v)}
+            for b, ci in zip(lotti, c):
                 loss = m(**b).loss
                 (loss * ci).backward()
                 perdite.append(float(loss.detach()))
             return perdite, {n: p.grad.detach().clone() for n, p in m.named_parameters() if p.requires_grad}
 
-        lf, gf = grad([ex], [1.0])
-        lm, gm = grad([[ex[i] for i in p] for p in parti], coeff)
-    return {"loss_fisico": lf[0], "g_fisico": gf, "loss": lm, "g": gm}
+        micro = [lotto([ex[i] for i in p], coda) for p in parti]
+        out = {"fisico": grad([lotto(ex, coda)], [1.0]),
+               **{k: grad([lotto(ex, coda, r, q)], [1.0]) for k, (r, q) in SPOSTAMENTI.items()},
+               "pesato": grad(micro, pesi), "meta": grad(micro, [0.5] * len(micro))}
+    return {k: {"loss": v[0], "g": v[1]} for k, v in out.items()}
+
+
+def gruppi_tensori(nomi: list[str], muon: set[str]) -> dict[str, list[str]]:
+    """Gruppi del confronto: AdamW (vettori e matrici fuori da NorMuon, ridotti in float32), matrici in NorMuon e righe
+    dei delimitatori (iniettate nel decoder in bf16)."""
+    return {"adamw": [n for n in nomi if n not in muon and n != EMBED_DELIMITATORI],
+            "normuon": [n for n in nomi if n in muon], "delimitatori": [EMBED_DELIMITATORI]}
+
+
+def distanze(a: dict, b: dict, gruppi: dict[str, list[str]]) -> dict[str, float]:
+    return {g: rel_lista([a[n] for n in nn], [b[n] for n in nn]) for g, nn in gruppi.items()}
+
+
+def distanze_stati(a: dict, b: dict) -> dict[str, float]:
+    """Stati per tensore (stati_per_tensore) raggruppati per ottimizzatore e chiave, con le righe dei delimitatori a
+    parte: distanza relativa di ciascun gruppo."""
+    gruppi: dict[str, list] = {}
+    for k in b:
+        ott, n, chiave = k
+        gruppi.setdefault(f"{'delimitatori' if n == EMBED_DELIMITATORI else ott}/{chiave}", []).append(k)
+    return {g: rel_lista([a[k] for k in kk], [b[k] for k in kk]) for g, kk in sorted(gruppi.items())}
+
+
+def soglie(*riferimenti: dict[str, float]) -> dict[str, float]:
+    """Soglia di ogni grandezza: FATTORE volte il maggiore degli scarti di riferimento (lotti spostati, gradiente
+    perturbato di ±2^-23), non sotto il minimo del gruppo (MINIMO_DELIMITATORI per le righe dei delimitatori)."""
+    return {g: max(FATTORE * max(r[g] for r in riferimenti),
+                   MINIMO_DELIMITATORI if g.startswith("delimitatori") else MINIMO) for g in riferimenti[0]}
+
+
+def fmt(d: dict) -> str:
+    return ", ".join(f"{k} {v:.1e}" for k, v in d.items())
 
 
 def test_equivalenza(tmp: Path):
     """Un passo del lotto fisico contro lo stesso lotto in due microbatch, dallo stesso checkpoint. Lotto fisico e
-    microbatch fanno, esempio per esempio, lo stesso calcolo: cambiano il padding di ciascuna riga (posizioni escluse
-    dalla maschera) e l'ordine delle somme sugli esempi. Poiché il backward parte da loss_i · t_i / T, lo scalare che
-    arriva al decoder bf16 è (t_i / T) / t_i = 1 / T come nel lotto fisico, e il decoder vede gli stessi valori. Le soglie
-    seguono il dtype della riduzione e dell'ottimizzatore di ciascun tensore (TOLLERANZE)."""
+    microbatch fanno, esempio per esempio, lo stesso calcolo: cambiano le forme (righe e padding, posizioni escluse dalla
+    maschera) e l'ordine delle somme sugli esempi. Poiché il backward parte da loss_i · t_i / T, lo scalare che arriva al
+    decoder è (t_i / T) / t_i = 1 / T come nel lotto fisico. Il decoder calcola in bf16 e su alcune CPU i suoi kernel
+    dipendono dalla forma: la scala degli scarti ammessi si misura sulla stessa macchina coi lotti spostati (stesso
+    gradiente in aritmetica esatta, forme diverse) e col gradiente perturbato all'epsilon di float32 (soglie). I passi
+    degli ottimizzatori si rifanno fuori dal trainer da ciascun gradiente (ripeti_passo): uno solo, bit per bit."""
     scenes, pngs = scene_token_diversi(50)
     pn = piani.costruisci(scenes, 0, 1, 8)
     by = {s["scena"]: s for s in scenes}
     proc0 = TA.ProcessoreFinto("rows")
-    t_ = TOLLERANZE
 
     def token_e_parti(passo):
         ex = [dati.esempio(proc0, pngs[n], by[n]["domanda"], by[n]["risposta"], "f1-prefill-vuoto")
@@ -376,31 +437,22 @@ def test_equivalenza(tmp: Path):
         r = da_stesso_stato(tmp, f"eq-{tag}", cfg_f, cfg_a, scenes, pngs, pn, passo)
         F, A = r["F"], r["A"]
         nomi = F["nomi"]
-        fp32 = [n for n in nomi if n != EMBED_DELIMITATORI]  # gradiente ridotto in float32
+        gr = gruppi_tensori(nomi, muon)
         mb = A["riga"]["microbatch"]
+        w = train_utils.pesi_accumulo(tok)
         check(f"equivalenza {tag}: stesso checkpoint di partenza (passo {passo}) nelle due copie; microbatch del passo "
-              f"accumulato quelli attesi, token supervisionati {tok} volutamente diversi, pesi t_i / T",
+              f"accumulato quelli attesi, token supervisionati {tok} volutamente diversi, pesi t_i / T; un solo "
+              "clipping per passo",
               all(torch.equal(F["w0"][k], A["w0"][k]) for k in F["w0"]) and [x["posizioni"] for x in mb] == parti
               and [x["token_supervisionati"] for x in mb] == tok and A["riga"]["token_supervisionati"] == sum(tok)
-              and [x["peso"] for x in mb] == [t / sum(tok) for t in tok] and A["passi_catturati"] == F["passi_catturati"] == 1,
-              (passo, mb))
-        dl = abs(A["riga"]["loss"] - F["riga"]["loss"]) / abs(F["riga"]["loss"])
-        check(f"equivalenza {tag}: loss pesata uguale alla loss del lotto fisico (scarto {dl:.1e} <= {t_['loss']:.0e}); "
-              "loss del passo = somma pesata delle loss dei microbatch",
-              dl <= t_["loss"] and A["riga"]["loss"] == math.fsum(x["loss"] * x["peso"] for x in mb),
-              (A["riga"]["loss"], F["riga"]["loss"]))
-        dg = {n: rel(A["grad"][n], F["grad"][n]) for n in nomi}
-        dn = abs(A["riga"]["norma_gradiente"] - F["riga"]["norma_gradiente"]) / F["riga"]["norma_gradiente"]
-        check(f"equivalenza {tag}: gradiente accumulato prima del clipping (tensori catturati dal clipping del trainer) "
-              f"uguale a quello del lotto fisico: tensori ridotti in float32 fino a {max(dg[n] for n in fp32):.1e} "
-              f"(<= {t_['gradiente_fp32']:.0e}), righe dei delimitatori ridotte in bf16 {dg[EMBED_DELIMITATORI]:.1e} "
-              f"(<= 2^-7); norma prima del clipping {dn:.1e}; norme per tensore di passi.jsonl coerenti",
-              max(dg[n] for n in fp32) <= t_["gradiente_fp32"] and dg[EMBED_DELIMITATORI] <= t_["bf16"]
-              and dn <= t_["bf16"]
-              and all(abs(A["riga"]["norme_gradiente_tensori"][n] - float(A["grad"][n].norm()))
-                      <= 1e-6 * float(A["grad"][n].norm()) for n in nomi),
-              {n: f"{v:.1e}" for n, v in dg.items()})
-        # un solo aggiornamento, col gradiente accumulato: il passo rifatto fuori dal trainer riproduce il checkpoint
+              and [x["peso"] for x in mb] == w and A["passi_catturati"] == F["passi_catturati"] == 1, (passo, mb))
+        # gradienti fuori dal trainer: lotto fisico, lotti spostati, passo accumulato e media al 50%
+        v = varianti(cfg_f, F["run"], passo, scenes, pngs, pn, parti, w)
+        check(f"equivalenza {tag}: fuori dal trainer, il lotto fisico e la somma dei backward di loss_i · t_i / T sui "
+              "microbatch danno bit per bit i gradienti catturati nel trainer (stesse forme, stesso calcolo)",
+              all(torch.equal(v["fisico"]["g"][n], F["grad"][n]) and torch.equal(v["pesato"]["g"][n], A["grad"][n])
+                  for n in nomi) and v["fisico"]["loss"][0] == F["riga"]["loss"])
+        # passi degli ottimizzatori rifatti: col gradiente catturato riproducono il checkpoint, bit per bit
         rip = {k: ripeti_passo(c, X["run"], passo, len(pn.lotti), X["grad"]) for k, c, X in (("A", cfg_a, A),
                                                                                             ("F", cfg_f, F))}
         check(f"equivalenza {tag}: il checkpoint dopo il passo è un solo clipping, opt.step() e sched.step() col "
@@ -408,71 +460,75 @@ def test_equivalenza(tmp: Path):
               all(all(torch.equal(rip[k]["w"][n], X["w1"][n]) for n in nomi)
                   and TO.stati_uguali(rip[k]["ottimizzatore"], X["s1"]["ottimizzatore"])
                   and TO.stati_uguali(rip[k]["schedule"], X["s1"]["schedule"]) for k, X in (("A", A), ("F", F))))
-        # pavimento di rumore delle matrici in NorMuon: il gradiente del lotto fisico perturbato di ±2^-23 per elemento
-        rumore = []
-        for k in range(3):
-            gen = torch.Generator().manual_seed(k)
-            gp = {n: g * (1 + 2.0 ** -23 * (torch.randint(0, 2, g.shape, generator=gen) * 2 - 1))
-                  for n, g in F["grad"].items()}
-            w = ripeti_passo(cfg_f, F["run"], passo, len(pn.lotti), gp)["w"]
-            rumore.append(rel_lista([w[n] - F["w0"][n] for n in sorted(muon)], [F["delta"][n] for n in sorted(muon)]))
-        du = {n: rel(A["delta"][n], F["delta"][n]) for n in nomi}
-        dmuon = rel_lista([A["delta"][n] for n in sorted(muon)], [F["delta"][n] for n in sorted(muon)])
-        adam = [n for n in nomi if n not in muon and n != EMBED_DELIMITATORI]
+        # riferimenti: lotti spostati e gradiente fisico perturbato di ±2^-23 per elemento
+        gen = torch.Generator().manual_seed(0)
+        perturbato = {n: g * (1 + 2.0 ** -23 * (torch.randint(0, 2, g.shape, generator=gen) * 2 - 1))
+                      for n, g in F["grad"].items()}
+        rif = {k: v[k]["g"] for k in SPOSTAMENTI} | {"perturbato": perturbato}
+        rip_rif = {k: ripeti_passo(cfg_f, F["run"], passo, len(pn.lotti), g) for k, g in rif.items()}
+        sf = stati_per_tensore(F["s1"]["ottimizzatore"], rip["F"]["ordine"])
+
+        def misure(g: dict, w1: dict, stati: dict, loss: float | None) -> dict:
+            return {"loss": {"loss": abs(loss - F["riga"]["loss"]) / abs(F["riga"]["loss"])} if loss is not None else None,
+                    "gradiente": distanze(g, F["grad"], gr),
+                    "aggiornamento": distanze({n: w1[n] - F["w0"][n] for n in nomi}, F["delta"], gr),
+                    "stati": distanze_stati(stati, sf)}
+
+        mA = misure(A["grad"], A["w1"], stati_per_tensore(A["s1"]["ottimizzatore"], rip["A"]["ordine"]), A["riga"]["loss"])
+        mR = {k: misure(rif[k], rip_rif[k]["w"], stati_per_tensore(rip_rif[k]["ottimizzatore"], rip_rif[k]["ordine"]),
+                        v[k]["loss"][0] if k in SPOSTAMENTI else None) for k in rif}
+        s = {q: soglie(*[mR[k][q] for k in rif if mR[k][q] is not None]) for q in mA}
+        ok = {q: all(mA[q][g] <= s[q][g] for g in mA[q]) for q in mA}
+        rel_s = {k: fmt(mR[k]["gradiente"]) for k in SPOSTAMENTI}
+        loss_s = ", ".join(f"{mR[k]['loss']['loss']:.1e}" for k in SPOSTAMENTI)
+        check(f"equivalenza {tag}: loss pesata come quella del lotto fisico (scarto {mA['loss']['loss']:.1e}, soglia "
+              f"{s['loss']['loss']:.1e} dai lotti spostati: {loss_s}); "
+              "loss del passo = somma pesata delle loss dei microbatch",
+              ok["loss"] and A["riga"]["loss"] == math.fsum(x["loss"] * x["peso"] for x in mb),
+              (A["riga"]["loss"], F["riga"]["loss"]))
+        dn = abs(A["riga"]["norma_gradiente"] - F["riga"]["norma_gradiente"]) / F["riga"]["norma_gradiente"]
+        check(f"equivalenza {tag}: gradiente accumulato prima del clipping (catturato dal clipping del trainer) come quello "
+              f"del lotto fisico, per gruppo: {fmt(mA['gradiente'])}; soglie {fmt(s['gradiente'])} (lotti spostati: "
+              f"{'; '.join(rel_s.values())}); norma prima del clipping {dn:.1e}; norme per tensore di passi.jsonl coerenti",
+              ok["gradiente"] and dn <= max(s["gradiente"].values())
+              and all(abs(A["riga"]["norme_gradiente_tensori"][n] - float(A["grad"][n].norm()))
+                      <= 1e-6 * float(A["grad"][n].norm()) for n in nomi), (mA["gradiente"], mR))
         check(f"equivalenza {tag}: aggiornamento dell'adapter come differenza fra tensori (w dopo - w prima, dai "
-              f"checkpoint): AdamW in float32 fino a {max(du[n] for n in adam):.1e} (<= {t_['adamw']:.0e}), righe dei "
-              f"delimitatori {du[EMBED_DELIMITATORI]:.1e} (<= 2^-7), matrici in NorMuon {dmuon:.1e} complessivo, fino a "
-              f"{max(du[n] for n in muon):.1e} per matrice (<= 2^-5, Polar Express in bf16), entro 3 volte il pavimento "
-              f"di rumore {max(rumore):.1e} (gradiente fisico perturbato di 2^-23); aggiornamento non nullo; norme "
-              f"dell'aggiornamento di passi.jsonl (diagnostica del passo) uguali a quelle dei delta dei checkpoint",
-              max(du[n] for n in adam) <= t_["adamw"] and du[EMBED_DELIMITATORI] <= t_["bf16"]
-              and max(du[n] for n in muon) <= t_["normuon"] and dmuon <= 3 * max(rumore)
-              and all(bool(F["delta"][n].any()) for n in muon | {EMBED_DELIMITATORI})
+              f"checkpoint), per gruppo: {fmt(mA['aggiornamento'])}; soglie {fmt(s['aggiornamento'])} (passi rifatti dai "
+              "gradienti dei lotti spostati e dal gradiente perturbato; Polar Express di NorMuon in bf16); aggiornamento "
+              "non nullo; norme di passi.jsonl uguali a quelle dei delta dei checkpoint",
+              ok["aggiornamento"] and all(bool(F["delta"][n].any()) for n in muon | {EMBED_DELIMITATORI})
               and all(math.isclose(X["riga"]["norma_aggiornamento_tensori"][n], float(X["delta"][n].norm()),
                                    rel_tol=1e-6, abs_tol=1e-12) for X in (A, F) for n in nomi),
-              ({n: f"{v:.1e}" for n, v in du.items()}, [f"{x:.1e}" for x in rumore]))
-        perm = {n: v.flatten()[torch.randperm(v.numel(), generator=torch.Generator().manual_seed(0))].view_as(v)
-                for n, v in F["delta"].items()}
-        dperm = rel_lista([perm[n] for n in perm], [F["delta"][n] for n in perm])
-        check(f"equivalenza {tag}: controllo negativo, l'aggiornamento fisico permutato ha la stessa norma ma dista "
-              f"{dperm:.2f}: il confronto fra tensori lo vede, quello fra norme no",
-              dperm > 10 * t_["normuon"]
+              {k: mR[k]["aggiornamento"] for k in rif})
+        perm = {n: x.flatten()[torch.randperm(x.numel(), generator=torch.Generator().manual_seed(0))].view_as(x)
+                for n, x in F["delta"].items()}
+        dperm = distanze(perm, F["delta"], gr)
+        check(f"equivalenza {tag}: controllo negativo, l'aggiornamento fisico permutato ha la stessa norma per tensore ma "
+              f"dista {fmt(dperm)}, oltre la soglia di ogni gruppo: il confronto fra tensori lo respinge, quello fra norme no",
+              all(dperm[g] > s["aggiornamento"][g] for g in dperm)
               and all(abs(float(perm[n].double().norm()) - float(F["delta"][n].double().norm()))
-                      <= 1e-12 * float(F["delta"][n].double().norm()) for n in perm),
-              {n: (float(perm[n].double().norm()), float(F["delta"][n].double().norm())) for n in perm})
-        sa = stati_per_tensore(A["s1"]["ottimizzatore"], rip["A"]["ordine"])
-        sf = stati_per_tensore(F["s1"]["ottimizzatore"], rip["F"]["ordine"])
-        ds = {k: rel(sa[k], sf[k]) for k in sf}
-
-        def soglia(k):
-            ott, n, chiave = k
-            return (t_["bf16"] if n == EMBED_DELIMITATORI else t_["normuon"] if chiave == "nu"
-                    else 2 * t_["gradiente_fp32"])  # B e momenti: medie dei gradienti (exp_avg_sq: dei quadrati)
+                      <= 1e-12 * float(F["delta"][n].double().norm()) for n in perm))
 
         def senza_tensori(x):
             if torch.is_tensor(x):
                 return None if x.ndim else float(x)  # step di AdamW: tensore scalare
             if isinstance(x, dict):
-                return {k: senza_tensori(v) for k, v in x.items()}
+                return {k: senza_tensori(y) for k, y in x.items()}
             if isinstance(x, (list, tuple)):
-                return [senza_tensori(v) for v in x]
+                return [senza_tensori(y) for y in x]
             return x
 
-        check(f"equivalenza {tag}: stati dopo il passo uguali per tensore (B di NorMuon e momenti di AdamW fino a "
-              f"{max(v for k, v in ds.items() if k[2] != 'nu' and k[1] != EMBED_DELIMITATORI):.1e}, nu di NorMuon "
-              f"{max(v for k, v in ds.items() if k[2] == 'nu'):.1e}, delimitatori "
-              f"{max(v for k, v in ds.items() if k[1] == EMBED_DELIMITATORI):.1e}); contatori e iperparametri identici, "
-              f"{passo + 1} aggiornamenti in ogni stato",
-              set(sa) == set(sf) and all(ds[k] <= soglia(k) for k in ds)
-              and senza_tensori(A["s1"]["ottimizzatore"]) == senza_tensori(F["s1"]["ottimizzatore"])
+        check(f"equivalenza {tag}: stati dopo il passo per gruppo: {fmt(mA['stati'])}; soglie {fmt(s['stati'])}; "
+              f"contatori e iperparametri identici, {passo + 1} aggiornamenti in ogni stato",
+              ok["stati"] and senza_tensori(A["s1"]["ottimizzatore"]) == senza_tensori(F["s1"]["ottimizzatore"])
               and A["s1"]["passo"] == F["s1"]["passo"] == passo + 1
-              and all(int(v["step"]) == passo + 1 for o in A["s1"]["ottimizzatore"]["composto"].values()
-                      for v in o["state"].values()),
-              {"/".join(k): f"{v:.1e}" for k, v in ds.items() if v > soglia(k)})
+              and all(int(x["step"]) == passo + 1 for o in A["s1"]["ottimizzatore"]["composto"].values()
+                      for x in o["state"].values()), {k: mR[k]["stati"] for k in rif})
         check(f"equivalenza {tag}: schedule identica (passo {passo + 1}) e stessi learning rate nel passo",
               TO.stati_uguali(A["s1"]["schedule"], F["s1"]["schedule"])
               and A["riga"]["lr_tensori"] == F["riga"]["lr_tensori"]
-              and all(s["last_epoch"] == passo + 1 for s in A["s1"]["schedule"]["composto"].values()))
+              and all(x["last_epoch"] == passo + 1 for x in A["s1"]["schedule"]["composto"].values()))
         check(f"equivalenza {tag}: stessi esempi e token supervisionati del lotto, meno posizioni elaborate (padding "
               "separato), coppie (passo, ID) uguali; nessuna chiave nuova nella riga del lotto fisico",
               A["riga"]["esempi"] == F["riga"]["esempi"] == 8
@@ -480,19 +536,15 @@ def test_equivalenza(tmp: Path):
               and A["riga"]["token_totali"] < F["riga"]["token_totali"]
               and (A["run"] / "consumati.tsv").read_bytes() == (F["run"] / "consumati.tsv").read_bytes()
               and "microbatch" not in F["riga"] and "token_supervisionati" not in F["riga"])
-        # controllo negativo fuori dal trainer: la media al 50% delle loss dei due microbatch
-        w = train_utils.pesi_accumulo(tok)
-        gp = gradienti_microbatch(cfg_f, F["run"], passo, scenes, pngs, pn, parti, w)
-        gm = gradienti_microbatch(cfg_f, F["run"], passo, scenes, pngs, pn, parti, [0.5, 0.5])
-        dp = rel_lista([gp["g"][n] for n in fp32], [gp["g_fisico"][n] for n in fp32])
-        dm = rel_lista([gm["g"][n] for n in fp32], [gm["g_fisico"][n] for n in fp32])
-        dlm = abs(0.5 * sum(gm["loss"]) - gm["loss_fisico"]) / gm["loss_fisico"]
-        check(f"equivalenza {tag}: fuori dal trainer, backward di loss_i · t_i / T = gradiente del lotto fisico (scarto "
-              f"{dp:.1e}) e uguale a quello catturato nel trainer; controllo negativo, la media al 50% delle loss se ne "
-              f"allontana di {dm:.1e} (loss {dlm:.1e}), oltre 1000 volte la soglia float32",
-              dp <= t_["gradiente_fp32"] and dm > 1000 * t_["gradiente_fp32"] and dlm > 1000 * t_["loss"]
-              and all(torch.equal(gp["g"][n], A["grad"][n]) for n in nomi)
-              and all(torch.equal(gp["g_fisico"][n], F["grad"][n]) for n in nomi), (w, dp, dm))
+        # controllo negativo: la media al 50% delle loss dei due microbatch
+        dm = distanze(v["meta"]["g"], v["fisico"]["g"], gr)
+        dlm = abs(0.5 * sum(v["meta"]["loss"]) - v["fisico"]["loss"][0]) / v["fisico"]["loss"][0]
+        check(f"equivalenza {tag}: controllo negativo, la media al 50% delle loss sposta il gradiente di {fmt(dm)} e la "
+              f"loss di {dlm:.1e}, oltre {SEPARAZIONE:.0f} volte le soglie",
+              all(dm[g] > SEPARAZIONE * s["gradiente"][g] for g in ("adamw", "normuon"))
+              and dlm > SEPARAZIONE * s["loss"]["loss"], (w, dm, dlm))
+        RISULTATI[tag] = {"passo": passo, "token": tok, "pesi": w, "accumulato": mA, "riferimenti": mR, "soglie": s,
+                          "media_al_50": {"gradiente": dm, "loss": dlm}, "permutato": dperm}
         # lotto finale di 2 esempi: un solo microbatch, nell'ordine del piano, peso 1 -> percorso storico bit per bit
         ultimo = len(pn.lotti) - 1
         rf = da_stesso_stato(tmp, f"fin-{tag}", cfg_f, cfg_a, scenes, pngs, pn, ultimo)
@@ -505,6 +557,9 @@ def test_equivalenza(tmp: Path):
               and all(torch.equal(Af["w1"][n], Ff["w1"][n]) for n in Ff["w1"])
               and TO.stati_uguali(Af["s1"], Ff["s1"]) and Af["res"]["completo"] and Ff["res"]["completo"],
               Af["riga"]["microbatch"])
+
+
+RISULTATI: dict = {}  # misure di test_equivalenza, in LIMITE_TEST_DIR/equivalenza-<job>.json se impostata
 
 
 # ---------------------------------------------------------------- ingresso ordinario, lotti finali, interruzione
@@ -664,7 +719,7 @@ def test_ingresso(tmp: Path):
           codice_s == 0 and es["esito"] == "conforme" and "microbatch" not in es["addestramento"]
           and all("microbatch" not in r and "token_supervisionati" not in r for r in rs)
           and json.loads((dest_s / f"manifest-s1.json").read_text())["microbatch"]["esempi_per_microbatch"] is None
-          and abs(rs[0]["loss"] - cont["righe"][0]["loss"]) <= TOLLERANZE["loss"] * rs[0]["loss"]
+          and abs(rs[0]["loss"] - cont["righe"][0]["loss"]) <= TOLLERANZA_LOSS_INGRESSO * rs[0]["loss"]
           and [r["token_con_label"] for r in rs] == [r["token_con_label"] for r in cont["righe"]]
           and all(a["token_totali"] >= b["token_totali"] for a, b in zip(rs, cont["righe"])),
           (rs[0]["loss"], cont["righe"][0]["loss"]))
@@ -925,5 +980,8 @@ if __name__ == "__main__":
         test_equivalenza(tmp / "equivalenza")
         test_ingresso(tmp / "ingresso")
         test_integrazione_b32a(tmp / "integrazione-b32a")
+    if base:  # misure del confronto fisico/accumulato, per il rapporto (una per job)
+        nome = f"equivalenza-{os.environ.get('SLURM_JOB_ID', 'locale')}.json"
+        Path(base, nome).write_text(json.dumps(RISULTATI, indent=1) + "\n", encoding="utf-8")
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)
