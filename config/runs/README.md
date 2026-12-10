@@ -21,6 +21,11 @@ SigLIP2 congelato in BF16 e prodotti bf16 di fc1 e fc2 del proiettore principale
 accumulo e uscita float32. Richiede `"generazione_batch": 1`: le valutazioni del run usano l'encoder BF16, i prodotti
 fp32 dei proiettori e batch 1, poi il training riprende coi prodotti bf16. `"prodotti_proiettori": "fp32"` resta il
 percorso storico e non entra nella config del trainer, quindi le ricette storiche e le loro destinazioni non cambiano.
+Il campo facoltativo `addestramento.esempi_per_microbatch` (scheda §26.6) divide il batch effettivo
+`piano.esempi_per_passo` in microbatch ordinati per lunghezza, col proprio padding e un backward pesato sui token
+supervisionati, e fa un solo aggiornamento per lotto: per 32/16 `"esempi_per_passo": 32` nel piano e
+`"esempi_per_microbatch": 16` in `addestramento` (divisore di `esempi_per_passo`, minore di esso). Senza campo resta il
+forward unico del lotto, e le ricette e le destinazioni registrate non cambiano.
 - `c3-mm1-riferimento-32194.json`: la ricetta effettiva del run 32194 (C3 su mm-1) per il confronto stretto col trainer
   storico, con la coda STORICA esplicita; la sua config del trainer è quella registrata qui sotto salvo formato e coda.
   Non è la ricetta del training principale F1 (batch, learning rate, warmup e mix da decidere; coda NUOVA).
@@ -31,6 +36,10 @@ percorso storico e non entra nella config del trainer, quindi le ricette storich
 - `c3-mm1-mista-ripresa.json`: la stessa ricetta con un'altra destinazione, per la ripresa durante la valutazione del
   passo 3.501 (`prepara` con questa ricetta, poi `slurm/train.sbatch` e `slurm/f1_precisione_mista_interrompi_cpu.sbatch`
   con una dipendenza «after» dal job GPU). Non è una ricetta di training.
+- `c3-mm1-mista-b32a-collaudo.json`: collaudo del batch effettivo 32 in microbatch da 16 (scheda §26.6), la ricetta del
+  collaudo misto con 32 esempi per passo e `esempi_per_microbatch` 16; riparte dallo stato del passo 3.500 del 32194
+  come passo 1.750 del piano a 32 (`prepara` con questa ricetta, poi `slurm/train.sbatch` e `confronto`). Non è una
+  ricetta di training.
 
 **Config registrate** (formati del trainer, lanciate dai launcher storici). La [configurazione C3](f1-architetture-3-C.json)
 identifica la ricetta del run 32194. La cartella conserva anche le configurazioni dei confronti precedenti. Gli esiti sono nella [scheda del pilota](../../docs/SCHEDA_PILOTA_1.md). Per le ricette precedenti alla migrazione del 28 ottobre, l’elenco con gli hash si consulta con `git show 081d761:archive/pipeline-precedente/MOVES.tsv`.

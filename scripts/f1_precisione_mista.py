@@ -24,6 +24,13 @@ Sottocomandi (launcher slurm/f1_precisione_mista_*.sbatch):
   checkpoint 3.500 e 3.501, tentativi e riprese; passi successivi accanto al 32194, senza criterio. Con --continuo (la
   destinazione del run continuo dallo stesso stato) anche la ripresa durante la valutazione del passo 3.501 e il
   confronto con quel run (ripresa_nella_valutazione).
+- integrazione-prepara e integrazione-confronto col batch effettivo 32 (§26.6), scelti dalla ricetta che dichiara
+  addestramento.esempi_per_microbatch (config/runs/c3-mm1-mista-b32a-collaudo.json): piano a 32 = coppie consecutive di
+  minibatch del 32194, stato del passo 3.500 come checkpoint del passo 1.750 (stato_b32a: ottimizzatori invariati, col
+  learning rate del passo 3.500; schedule al passo 1.750 di 1.803), consumati.tsv con gli stessi esempi nello stesso
+  ordine e righe di passi.jsonl ricostruite; poi il passo 1.750 contro il B32A del 32264 sul gruppo S1
+  (M.confronto_b32a: loss, norma prima del clip, norme per gruppo, microbatch) e i controlli di controlli_b32a
+  (learning rate, microbatch di ogni passo, scelta registrata, consumati, stato finale).
 """
 from __future__ import annotations
 
@@ -1116,8 +1123,50 @@ def tabella(res: dict) -> str:
 
 # ---------------------------------------------------------------- integrazione nel trainer operativo (CPU, §26.5)
 
-def cmd_integrazione_prepara(args) -> int:
-    """Destinazione del collaudo d'integrazione dallo stato del passo 3.500 del 32194 (vedi il docstring del modulo)."""
+def stati_uguali(a, b) -> bool:
+    """Due stati annidati (stato.pt) uguali: tensori con torch.equal e stesso dtype, il resto con ==."""
+    import torch
+
+    if torch.is_tensor(a) or torch.is_tensor(b):
+        return torch.is_tensor(a) and torch.is_tensor(b) and a.dtype == b.dtype and torch.equal(a, b)
+    if isinstance(a, dict) and isinstance(b, dict):
+        return set(a) == set(b) and all(stati_uguali(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(stati_uguali(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def stato_b32a(stato: dict, cfg: dict, tensori_normuon: list[str]) -> tuple[dict, dict]:
+    """stato.pt del passo 3.500 del 32194 -> stato del passo 1.750 del piano a 32 (§26.6): ottimizzatori invariati
+    (momenti, contatori, learning rate dei gruppi: il passo 1.750 usa il learning rate del passo 3.500 del 32194, come il
+    B32A del 32264), schedule portata al passo 1.750 di 1.803 (last_epoch 1.750, _step_count 1.751, _last_lr i learning
+    rate dei gruppi, base_lrs invariati), così il primo sched.step() dà il learning rate del passo 1.751 del piano a 32.
+    Restituisce lo stato e i learning rate attesi."""
+    import pilota1_addestramento as trainer
+
+    p32, p16 = M.PASSO_B32A, M.PASSO_STATO
+    nuovo = {**stato, "passo": p32, "schedule": copy.deepcopy(stato["schedule"])}
+    l32, l16 = trainer.lr_lambda(cfg, M.PASSI_TOTALI_B32A), trainer.lr_lambda(cfg, M.PASSI_TOTALI_RUN)
+    info = {"schedule_32194": {}, "lr": {}}
+    for k, s in nuovo["schedule"]["composto"].items():
+        gruppi = [g["lr"] for g in stato["ottimizzatore"]["composto"][k]["param_groups"]]
+        info["schedule_32194"][k] = {x: s[x] for x in ("last_epoch", "_step_count", "_last_lr", "base_lrs")}
+        s["last_epoch"], s["_step_count"], s["_last_lr"] = p32, p32 + 1, list(gruppi)
+        info["lr"][k] = {"gruppi_dello_stato": gruppi, "base_lrs": list(s["base_lrs"]),
+                         "schedule_a_16_al_passo_3500": [b * l16(p16) for b in s["base_lrs"]],
+                         "schedule_a_32_al_passo_1750": [b * l32(p32) for b in s["base_lrs"]],
+                         "schedule_a_32_al_passo_1751": [b * l32(p32 + 1) for b in s["base_lrs"]],
+                         "schedule_a_16_al_passo_3502": [b * l16(p16 + 2) for b in s["base_lrs"]]}
+    info["tensori_normuon"] = list(tensori_normuon)
+    return nuovo, info
+
+
+def cmd_integrazione_prepara(args) -> int:  # noqa: C901 (controlli in ordine, due collaudi)
+    """Destinazione del collaudo d'integrazione dallo stato del passo 3.500 del 32194 (vedi il docstring del modulo).
+    Con una ricetta a batch effettivo 32 in microbatch da 16 (§26.6) la destinazione segue il piano a 32: il lotto k è
+    l'unione dei minibatch 2k e 2k + 1 del 32194, lo stato del passo 3.500 diventa il checkpoint del passo 1.750
+    (stato_b32a), consumati.tsv ha le coppie del piano a 32 fino al passo 1.750 (gli stessi esempi del 32194, nello
+    stesso ordine) e passi.jsonl una riga ricostruita per lotto (esempi, secondi e ora dei due passi del 32194)."""
     nel_job("integrazione-prepara")
     import shutil
 
@@ -1130,72 +1179,157 @@ def cmd_integrazione_prepara(args) -> int:
     job = os.environ["SLURM_JOB_ID"]
     c: dict[str, bool] = {}
     res: dict = {"formato": FORMATO["integrazione-prepara"], "job_id": job, "nodo": platform.node(),
-                 "codice": provenance.code_identity(ROOT), "criterio": M.CRITERIO_INTEGRAZIONE}
+                 "codice": provenance.code_identity(ROOT)}
     provenance.refuse_existing(args.out)
     args.out.mkdir(parents=True)
     ric, cfg, sha = trainer.carica_ricetta(args.ricetta)
+    b32a = trainer.esempi_per_microbatch(cfg) is not None
+    res["collaudo"] = "B32A" if b32a else "precisione"
+    res["criterio"] = M.CRITERIO_B32A if b32a else M.CRITERIO_INTEGRAZIONE
+    ammesse, necessarie = ((M.DIFFERENZE_AMMESSE_B32A, M.DIFFERENZE_NECESSARIE_B32A) if b32a
+                           else (M.DIFFERENZE_AMMESSE, M.DIFFERENZE_NECESSARIE))
     diff = ricette.differenze(ric, ricette.carica(ROOT / M.RICETTA_RIFERIMENTO))
     res["ricetta"] = {"file": str(args.ricetta), "sha256": sha, "differenze_dal_32194": diff}
-    c["ricetta_del_32194_salvo_precisione_valutazioni_e_destinazione"] = (
-        all(M.ammessa(d) for d in diff) and set(M.DIFFERENZE_NECESSARIE) <= set(diff))
+    c["ricetta_del_32194_salvo_precisione_" + ("batch_" if b32a else "") + "valutazioni_e_destinazione"] = (
+        all(M.ammessa(d, ammesse) for d in diff) and set(necessarie) <= set(diff))
     c["precisione_mista_coda_storica_diagnostica_a_ogni_passo"] = (
         trainer.prodotti_proiettori(cfg) == "bf16" and cfg["vision_precision"] == "bf16"
         and trainer.coda_del_collator(cfg) == "storica" and trainer.diagnostica_tensori(cfg) == 1)
+    if b32a:
+        c["batch_effettivo_32_in_microbatch_da_16"] = (cfg["esempi_per_passo"] == M.ESEMPI_GRUPPO
+                                                       and trainer.esempi_per_microbatch(cfg) == M.ESEMPI_MICRO)
     prep = trainer.prepara_ricetta(args.ricetta, log=lambda m: print(m, flush=True), caricata=(ric, cfg, sha))
     pn, dest = prep["piano"], prep["percorsi"]["destinazione"]
     res["preparazione"] = {k: prep["rapporto"][k] for k in ("piano", "inizializzazione", "pesi_ricetta", "destinazione",
-                                                            "coda_collator", "diagnostica_tensori_ogni_passi")}
+                                                            "coda_collator", "diagnostica_tensori_ogni_passi")
+                           + (("microbatch",) if b32a else ())}
     c["destinazione_nuova"] = prep["rapporto"]["destinazione"]["stato"] == "nuova"
-    c["piano_del_run_32194"] = len(pn.lotti) == M.PASSI_TOTALI_RUN and all(len(b) == M.ESEMPI_MICRO for b in pn.lotti[:-1])
+    # il piano del 32194 (16 esempi per passo) e, per B32A, quello a 32 della ricetta: coppie consecutive di minibatch
+    pn16 = (piani.costruisci(prep["scene"], cfg["seme"], cfg["epoche"], M.ESEMPI_MICRO, ric["piano"]["esempi_per_riga"])
+            if b32a else pn)
+    c["piano_del_run_32194"] = (len(pn16.lotti) == M.PASSI_TOTALI_RUN
+                                and all(len(b) == M.ESEMPI_MICRO for b in pn16.lotti[:-1]))
+    if b32a:
+        c["piano_a_32_coi_minibatch_del_32194_a_coppie"] = (
+            len(pn.lotti) == M.PASSI_TOTALI_B32A == (len(pn16.lotti) + 1) // 2
+            and all(len(b) == M.ESEMPI_GRUPPO for b in pn.lotti[:-1]) and len(pn.lotti[-1]) == M.ULTIMO_LOTTO_B32A
+            and all(pn.lotti[k] == tuple(x for b in pn16.lotti[2 * k:2 * k + 2] for x in b) for k in range(len(pn.lotti)))
+            and pn.flusso() == pn16.flusso())
     c["pesi_iniziali_C3_con_la_differenza_di_precisione_registrata"] = (
         prep["rapporto"]["inizializzazione"]["precisione_encoder"]
         == {"pesi_iniziali": "fp32", "config": "bf16", "prodotti_proiettori": "bf16", "differenza_ammessa": True})
-    ck, passo = args.checkpoint, M.PASSO_STATO
+    ck, p16 = args.checkpoint, M.PASSO_STATO
+    passo = M.PASSO_B32A if b32a else p16
+    if b32a:
+        c["passo_1750_del_piano_a_32_coi_minibatch_3500_e_3501"] = (
+            2 * passo == p16 and pn.lotti[passo] == pn16.lotti[p16] + pn16.lotti[p16 + 1])
     res["stato"] = {"cartella": str(ck), "sha256": {f: provenance.sha256_file(ck / f) for f in FILE_STATO}}
     c["stato_del_passo_3500_registrato"] = (ck.as_posix().endswith(M.CHECKPOINT_STATO)
                                             and res["stato"]["sha256"] == M.STATO_SHA256)
     res["run"] = {f: provenance.sha256_file(args.run / f) for f in ("passi.jsonl", "consumati.tsv")}
     c["passi_e_consumati_del_run_registrati"] = (res["run"]["passi.jsonl"] == M.PASSI_RUN_SHA256
                                                  and res["run"]["consumati.tsv"] == M.CONSUMATI_RUN_SHA256)
-    res["registro_32194"] = piani.verifica_registro(args.run / "consumati.tsv", pn, passo)  # ValueError se diverso
-    consumati = piani.INTESTAZIONE + "".join(f"{a}\t{b}\n" for a, b in pn.coppie()[:res["registro_32194"]["tenute"]])
+    res["registro_32194"] = piani.verifica_registro(args.run / "consumati.tsv", pn16, p16)  # ValueError se diverso
+    consumati16 = piani.INTESTAZIONE + "".join(f"{a}\t{b}\n" for a, b in pn16.coppie()[:res["registro_32194"]["tenute"]])
     c["consumati_del_32194_uguali_al_piano_fino_al_passo_3500"] = (
-        res["registro_32194"]["tenute"] == passo * M.ESEMPI_MICRO
-        and (args.run / "consumati.tsv").read_bytes().startswith(consumati.encode("utf-8")))
-    righe = (args.run / "passi.jsonl").read_bytes().splitlines(keepends=True)[:passo]
-    rec = [json.loads(r) for r in righe]
-    c["passi_del_32194_fino_al_passo_3500"] = ([r["passo"] for r in rec] == list(range(passo))
-                                               and all(r["esempi"] == len(pn.lotti[r["passo"]]) for r in rec))
+        res["registro_32194"]["tenute"] == p16 * M.ESEMPI_MICRO
+        and (args.run / "consumati.tsv").read_bytes().startswith(consumati16.encode("utf-8")))
+    if b32a:
+        coppie = pn.coppie()[:passo * M.ESEMPI_GRUPPO]
+        consumati = piani.INTESTAZIONE + "".join(f"{a}\t{b}\n" for a, b in coppie)
+        c["consumati_a_32_con_gli_esempi_del_32194_nello_stesso_ordine"] = (
+            [b for _, b in coppie] == [b for _, b in pn16.coppie()[:p16 * M.ESEMPI_MICRO]])
+    else:
+        consumati = consumati16
+    tutte = (args.run / "passi.jsonl").read_bytes().splitlines(keepends=True)
+    rec = [json.loads(r) for r in tutte[:p16 + 1]]
+    c["passi_del_32194_fino_al_passo_3500"] = ([r["passo"] for r in rec] == list(range(p16 + 1))
+                                               and all(r["esempi"] == len(pn16.lotti[r["passo"]]) for r in rec))
+    if b32a:  # una riga per lotto da 32: esempi, secondi (somma) e ora dei passi 2k e 2k + 1 del 32194; niente misure
+        righe = [(json.dumps({"passo": k, "tentativo": None, "ora": rec[2 * k + 1]["ora"], "esempi": len(pn.lotti[k]),
+                              "secondi": round(rec[2 * k]["secondi"] + rec[2 * k + 1]["secondi"], 3),
+                              "passi_32194": [2 * k, 2 * k + 1], "job_32194": M.JOB_RUN}) + "\n").encode("utf-8")
+                 for k in range(passo)]
+    else:
+        righe = tutte[:p16]
     stato = torch.load(ck / "stato.pt", map_location="cpu", weights_only=True)
-    c["stato_pt_al_passo_3500"] = int(stato["passo"]) == passo
+    c["stato_pt_al_passo_3500"] = int(stato["passo"]) == p16
+    if b32a:
+        muon = list(cfg["ottimizzatore"]["normuon"]["tensori"])
+        nuovo, info_lr = stato_b32a(stato, cfg, muon)
+        lr3500 = rec[p16]["lr_tensori"]
+        attesi = {"normuon": {lr3500[n] for n in muon}, "adamw": {v for n, v in lr3500.items() if n not in muon}}
+        c["lr_dei_gruppi_dello_stato_uguale_al_passo_3500_del_32194"] = all(
+            set(info_lr["lr"][k]["gruppi_dello_stato"]) == attesi[k] for k in attesi) and set(attesi) == set(info_lr["lr"])
+        res["learning_rate"] = {**info_lr, "passo_3500_del_32194": lr3500}
     if all(c.values()):
         with ricette.esclusiva(dest, job, ruolo="integrazione-prepara"):
             res["registrazione"] = ricette.registra_destinazione(dest, ric, cfg, pn)
             cd = dest / trainer.CHECKPOINT_DIR / f"passo-{passo:06d}"
             cd.mkdir(parents=True)
             for f in FILE_STATO:
-                shutil.copyfile(ck / f, cd / f)
+                if b32a and f == "stato.pt":
+                    torch.save(nuovo, cd / f)
+                else:
+                    shutil.copyfile(ck / f, cd / f)
             (dest / trainer.CHECKPOINT_DIR / trainer.ULTIMO).write_text(cd.name + "\n")
             (dest / "consumati.tsv").write_text(consumati, encoding="utf-8")
             (dest / "passi.jsonl").write_bytes(b"".join(righe))
+            copia = {f: provenance.sha256_file(cd / f) for f in FILE_STATO}
             origine = {"formato": FORMATO["integrazione-prepara"], "job_id": job, "ricetta": str(args.ricetta),
                        "ricetta_sha256": sha, "run": str(args.run), "job_run": M.JOB_RUN, "passo": passo,
                        "checkpoint": {"origine": str(ck), "copia": str(cd), "sha256": res["stato"]["sha256"]},
-                       "consumati": {"righe": res["registro_32194"]["tenute"], "uguali_al_32194": True,
+                       "consumati": {"righe": len(consumati.splitlines()) - 1, "uguali_al_32194": not b32a,
                                      "sha256": provenance.sha256_file(dest / "consumati.tsv")},
-                       "passi": {"righe": len(righe), "dal_32194": True,
+                       "passi": {"righe": len(righe), "dal_32194": not b32a,
                                  "sha256": provenance.sha256_file(dest / "passi.jsonl")},
                        "nota": "storia dei passi 0-3.499 del run 32194 (encoder FP32, prodotti fp32); dal passo 3.500 "
                                "il trainer con la ricetta di questa destinazione"}
+            if b32a:
+                origine["checkpoint"]["sha256_copia"] = copia
+                origine["checkpoint"]["stato_pt"] = (
+                    "stato.pt del passo 3.500 con passo 1.750 e la schedule al passo 1.750 del piano a 32 (last_epoch, "
+                    "_step_count, _last_lr); ottimizzatori invariati, compresi i learning rate dei gruppi")
+                origine["consumati"]["esempi_del_32194_nello_stesso_ordine"] = True
+                origine["passi"]["ricostruite"] = ("una riga per lotto da 32 dai passi 2k e 2k + 1 del 32194: esempi, "
+                                                   "secondi (somma) e ora del secondo; loss e misure non ricostruite")
+                origine["learning_rate"] = info_lr
+                origine["nota"] = ("storia dei passi 0-3.499 del run 32194 (encoder FP32, prodotti fp32, 16 esempi per "
+                                   "passo), cioè dei lotti 0-1.749 del piano a 32; dal passo 1.750 il trainer con la "
+                                   "ricetta di questa destinazione (batch effettivo 32 in microbatch da 16). Ottimizzatori "
+                                   "dopo 3.500 aggiornamenti da 16 esempi; il passo 1.750 usa il learning rate del passo "
+                                   "3.500 del 32194, dal passo 1.751 la schedule del piano a 32.")
             provenance.write_new_json(dest / f"origine-passo-{passo:06d}.json", origine)
         res["destinazione"] = {"cartella": str(dest), "origine": origine}
-        c["copia_dello_stato_uguale"] = {f: provenance.sha256_file(cd / f) for f in FILE_STATO} == M.STATO_SHA256
-        c["ultimo_checkpoint_3500"] = trainer.ultimo_checkpoint(dest) == cd
+        if b32a:
+            st = torch.load(cd / "stato.pt", map_location="cpu", weights_only=True)
+            c["copia_di_adapter_e_vl_config_uguale"] = all(copia[f] == M.STATO_SHA256[f] for f in FILE_STATO
+                                                           if f != "stato.pt")
+            c["stato_del_passo_1750_con_ottimizzatori_invariati_e_schedule_a_32"] = (
+                int(st["passo"]) == passo and stati_uguali(st["ottimizzatore"], stato["ottimizzatore"])
+                and set(st) == set(stato) and all(
+                    s["last_epoch"] == passo and s["_step_count"] == passo + 1
+                    and s["_last_lr"] == info_lr["lr"][k]["gruppi_dello_stato"]
+                    and s["base_lrs"] == info_lr["schedule_32194"][k]["base_lrs"]
+                    and stati_uguali({x: v for x, v in s.items() if x not in ("last_epoch", "_step_count", "_last_lr")},
+                                     {x: v for x, v in stato["schedule"]["composto"][k].items()
+                                      if x not in ("last_epoch", "_step_count", "_last_lr")})
+                    for k, s in st["schedule"]["composto"].items()))
+            c["ultimo_checkpoint_1750"] = trainer.ultimo_checkpoint(dest) == cd
+        else:
+            c["copia_dello_stato_uguale"] = copia == M.STATO_SHA256
+            c["ultimo_checkpoint_3500"] = trainer.ultimo_checkpoint(dest) == cd
         c["destinazione_si_riprende"] = ricette.stato_destinazione(dest, ric, cfg, pn)["stato"] == "ripresa"
         reg = piani.verifica_registro(dest / "consumati.tsv", pn, passo)
-        c["registro_della_destinazione_uguale_al_piano"] = reg == {"tenute": passo * M.ESEMPI_MICRO, "scartate": 0,
-                                                                   "troncata": False}
-        c["passi_della_destinazione_uguali_al_32194"] = (dest / "passi.jsonl").read_bytes() == b"".join(righe)
+        c["registro_della_destinazione_uguale_al_piano"] = reg == {"tenute": len(consumati.splitlines()) - 1,
+                                                                   "scartate": 0, "troncata": False}
+        if b32a:
+            rr = [json.loads(r) for r in righe]
+            c["passi_della_destinazione_ricostruiti_dal_32194"] = (
+                (dest / "passi.jsonl").read_bytes() == b"".join(righe) and [r["passo"] for r in rr] == list(range(passo))
+                and all(r["esempi"] == len(pn.lotti[r["passo"]]) for r in rr))
+        else:
+            c["passi_della_destinazione_uguali_al_32194"] = (dest / "passi.jsonl").read_bytes() == b"".join(righe)
     res["controlli"] = c
     res["esito"] = esito(c)
     res["durata_s"] = round(time.time() - t0, 1)
@@ -1288,8 +1422,94 @@ def ripresa_nella_valutazione(dest: Path, continuo: Path, tent: list[dict], val:
     return res, c
 
 
-def cmd_integrazione_confronto(args) -> int:
-    """Destinazione del collaudo d'integrazione contro il collaudo 32264 (vedi il docstring del modulo)."""
+def controlli_b32a(dest: Path, run: Path, cfg: dict, nuove: list[dict], righe_run: list[dict], manifest: dict,
+                   esiti: dict) -> tuple[dict, dict[str, bool]]:
+    """Destinazione B32A (§26.6) dopo il training: learning rate (passo 1.750 con quello del passo 3.500 del 32194, poi la
+    schedule del piano a 32), microbatch di ogni passo (due da 16 nei lotti da 32, uno nell'ultimo lotto), scelta
+    registrata in config, manifest ed esiti, consumati.tsv con gli esempi del 32194 nello stesso ordine, stato finale con
+    un aggiornamento per passo; passi accanto alla media pesata dei due minibatch del 32194, senza criterio."""
+    import pilota1_addestramento as trainer
+    import torch
+
+    c: dict[str, bool] = {}
+    res: dict = {}
+    passo, totale, p16 = M.PASSO_B32A, M.PASSI_TOTALI_B32A, M.PASSO_STATO
+    muon = set(cfg["ottimizzatore"]["normuon"]["tensori"])
+    lam = trainer.lr_lambda(cfg, totale)
+    base = {n: cfg["ottimizzatore"]["normuon"]["lr"] if n in muon else cfg["lr"] for n in nuove[0]["lr_tensori"]}
+    rr = {r["passo"]: r for r in righe_run}
+
+    def per_ott(lr: dict) -> dict:
+        return {k: sorted({v for n, v in lr.items() if (n in muon) == (k == "normuon")}) for k in ("adamw", "normuon")}
+
+    l16 = trainer.lr_lambda(cfg, M.PASSI_TOTALI_RUN)
+    res["learning_rate"] = {  # etichette del protocollo: passo 1.750 del piano a 32, passo 3.500 del 32194
+        "passo_1750": per_ott(nuove[0]["lr_tensori"]), "passo_3500_del_32194": per_ott(rr[p16]["lr_tensori"]),
+        "passo_1751": per_ott(nuove[1]["lr_tensori"]) if len(nuove) > 1 else None,
+        "schedule_a_32_al_passo_1750": per_ott({n: base[n] * lam(passo) for n in base}),
+        "schedule_a_16_al_passo_3502": per_ott({n: base[n] * l16(p16 + 2) for n in base})}
+    c["lr_del_passo_1750_uguale_al_passo_3500_del_32194"] = nuove[0]["lr_tensori"] == rr[p16]["lr_tensori"]
+    c["lr_dei_passi_successivi_dalla_schedule_a_32"] = len(nuove) > 1 and all(
+        math.isclose(r["lr_tensori"][n], base[n] * lam(r["passo"]), rel_tol=1e-12) for r in nuove[1:] for n in base)
+    # microbatch di ogni passo
+    ok, conteggio = True, {}
+    for r in nuove:
+        mb = r.get("microbatch") or []
+        attese = ([M.ESEMPI_MICRO, M.ESEMPI_MICRO] if r["passo"] < totale - 1 else [M.ULTIMO_LOTTO_B32A])
+        conteggio[str(len(mb))] = conteggio.get(str(len(mb)), 0) + 1
+        ok = ok and ([x["esempi"] for x in mb] == attese and r["esempi"] == sum(attese)
+                     and sorted(i for x in mb for i in x["posizioni"]) == list(range(r["esempi"]))
+                     and r["token_supervisionati"] == sum(x["token_supervisionati"] for x in mb)
+                     and r["token_con_label"] == r["token_supervisionati"]
+                     and r["loss"] == math.fsum(x["loss"] * x["peso"] for x in mb)
+                     and abs(math.fsum(x["peso"] for x in mb) - 1.0) <= 1e-12
+                     and r["prodotti_proiettori"] == {"bf16": len(M.STRATI_PROIETTORI) * len(mb)})
+    ultima = nuove[-1].get("microbatch") or [{}]
+    res["microbatch"] = {"passi_per_numero_di_microbatch": conteggio, "ultimo_lotto": ultima,
+                         "esiti": {k: e.get("addestramento", {}).get("microbatch") for k, e in esiti.items()}}
+    c["microbatch_di_ogni_passo_due_da_16_e_uno_nell_ultimo_lotto"] = (
+        ok and conteggio == {"2": totale - passo - 1, "1": 1} and ultima[0].get("posizioni") == list(range(M.ULTIMO_LOTTO_B32A))
+        and ultima[0].get("peso") == 1.0)
+    scelta = {"esempi_per_passo": M.ESEMPI_GRUPPO, "esempi_per_microbatch": M.ESEMPI_MICRO}
+    c["scelta_registrata_in_config_manifest_ed_esiti"] = (
+        cfg["esempi_per_passo"] == M.ESEMPI_GRUPPO and cfg["esempi_per_microbatch"] == M.ESEMPI_MICRO
+        and bool(manifest) and all({k: m["microbatch"][k] for k in scelta} == scelta for m in manifest.values())
+        and bool(esiti) and all({k: e["addestramento"]["microbatch"][k] for k in scelta} == scelta
+                                for e in esiti.values() if "addestramento" in e))
+    # consumati: le coppie del piano a 32, con gli esempi del 32194 nello stesso ordine
+    ids = [x.split("\t")[1] for x in (dest / "consumati.tsv").read_text(encoding="utf-8").splitlines()[1:]]
+    ids_run = [x.split("\t")[1] for x in (run / "consumati.tsv").read_text(encoding="utf-8").splitlines()[1:]]
+    c["consumati_con_gli_esempi_del_32194_nello_stesso_ordine"] = ids == ids_run and len(ids) == len(set(ids))
+    # stato finale: un aggiornamento per passo
+    st = torch.load(dest / trainer.CHECKPOINT_DIR / f"passo-{totale:06d}" / "stato.pt", map_location="cpu",
+                    weights_only=True)
+    passi_ott = sorted({int(v["step"]) for o in st["ottimizzatore"]["composto"].values() for v in o["state"].values()})
+    res["stato_finale"] = {"passo": int(st["passo"]), "aggiornamenti_degli_ottimizzatori": passi_ott,
+                           "last_epoch": {k: s["last_epoch"] for k, s in st["schedule"]["composto"].items()}}
+    c["stato_finale_con_un_aggiornamento_per_passo"] = (
+        int(st["passo"]) == totale and passi_ott == [p16 + totale - passo]
+        and all(s["last_epoch"] == totale for s in st["schedule"]["composto"].values()))
+    # accanto al 32194: loss del lotto contro la media dei due minibatch pesata sui loro token con label
+    rel = []
+    for r in nuove:
+        a = [rr[x] for x in (2 * r["passo"], 2 * r["passo"] + 1) if x in rr]
+        lw = math.fsum(x["loss"] * x["token_con_label"] for x in a) / sum(x["token_con_label"] for x in a)
+        rel.append(abs(r["loss"] - lw) / abs(lw))
+    res["passi_successivi_contro_32194"] = {
+        "nota": "loss del lotto da 32 contro la media dei minibatch 2k e 2k + 1 del 32194 pesata sui token con label "
+                "(stati diversi dopo il primo passo: senza criterio)",
+        "loss_scarto_relativo_primo_passo": rel[0], "loss_scarto_relativo_mediana": statistics.median(rel),
+        "loss_scarto_relativo_max": max(rel), "norma_trainer_mediana": statistics.median(r["norma_gradiente"] for r in nuove),
+        "loss_trainer_media": statistics.fmean(r["loss"] for r in nuove),
+        "secondi_passo_mediana": statistics.median(r["secondi"] for r in nuove[1:]) if len(nuove) > 1 else None,
+        "memoria_picco_byte_max": max(r.get("memoria_picco_byte", 0) for r in nuove)}
+    return res, c
+
+
+def cmd_integrazione_confronto(args) -> int:  # noqa: C901 (controlli in ordine, due collaudi)
+    """Destinazione del collaudo d'integrazione contro il collaudo 32264 (vedi il docstring del modulo). Se la config
+    della destinazione dichiara esempi_per_microbatch (§26.6) il confronto è col B32A del gruppo S1 al passo 1.750 del
+    piano a 32 (M.confronto_b32a, controlli_b32a)."""
     nel_job("integrazione-confronto")
     import pilota1_addestramento as trainer
     import torch
@@ -1299,20 +1519,32 @@ def cmd_integrazione_confronto(args) -> int:
     t0 = time.time()
     c: dict[str, bool] = {}
     res: dict = {"formato": FORMATO["integrazione-confronto"], "job_id": os.environ["SLURM_JOB_ID"],
-                 "nodo": platform.node(), "codice": provenance.code_identity(ROOT), "criterio": M.CRITERIO_INTEGRAZIONE}
+                 "nodo": platform.node(), "codice": provenance.code_identity(ROOT)}
     provenance.refuse_existing(args.out)
     args.out.mkdir(parents=True)
-    dest, passo = args.dest, M.PASSO_INTEGRAZIONE
+    dest = args.dest
+    cfg = json.loads((dest / "config.json").read_text(encoding="utf-8"))
+    b32a = trainer.esempi_per_microbatch(cfg) is not None
+    if b32a and args.continuo is not None:
+        raise ValueError("--continuo vale solo per il collaudo della precisione (§26.5), non per il batch 32")
+    passo, totale = (M.PASSO_B32A, M.PASSI_TOTALI_B32A) if b32a else (M.PASSO_INTEGRAZIONE, M.PASSI_TOTALI_RUN)
+    etichetta = "1750" if b32a else "3500"  # nomi fissi del protocollo nelle chiavi, come nel §26.5
+    cond = "B32A" if b32a else "MISTA"
+    res["collaudo"] = "B32A" if b32a else "precisione"
+    res["criterio"] = M.CRITERIO_B32A if b32a else M.CRITERIO_INTEGRAZIONE
     col = json.loads(args.collaudo.read_text(encoding="utf-8"))
     c["collaudo_32264_registrato_e_conforme"] = (provenance.sha256_file(args.collaudo) == M.COLLAUDO_32264_SHA256
                                                  and col["esito"] == "conforme")
     righe = D.leggi_jsonl(dest / "passi.jsonl")
     nuove = [r for r in righe if r["passo"] >= passo]
-    run = {r["passo"]: r for r in D.leggi_jsonl(args.run / "passi.jsonl") if r["passo"] >= passo}
-    c["passi_dal_3500_alla_fine_una_volta"] = [r["passo"] for r in nuove] == list(range(passo, M.PASSI_TOTALI_RUN))
+    righe_run = D.leggi_jsonl(args.run / "passi.jsonl")
+    run = {r["passo"]: r for r in righe_run if r["passo"] >= passo}
+    c[f"passi_dal_{etichetta}_alla_fine_una_volta"] = [r["passo"] for r in nuove] == list(range(passo, totale))
     r0 = nuove[0]
-    res["passo_3500"] = M.confronto_integrazione(r0, col["numeri_precisione"][str(passo)])
-    c.update({f"passo_3500_{k}": v for k, v in res["passo_3500"]["controlli"].items()})
+    chiave = f"passo_{etichetta}"
+    res[chiave] = (M.confronto_b32a(r0, col["numeri_batch"][M.GRUPPO_B32A], col["lotti_gruppi"][M.GRUPPO_B32A]) if b32a
+                   else M.confronto_integrazione(r0, col["numeri_precisione"][str(passo)]))
+    c.update({f"{chiave}_{k}": v for k, v in res[chiave]["controlli"].items()})
     # precisione effettiva: manifest di ogni job, sonda dei prodotti in ogni passo e in ogni valutazione
     manifest = {p.name: json.loads(p.read_text(encoding="utf-8")) for p in sorted(dest.glob("manifest-*.json"))}
     esiti = {p.name: json.loads(p.read_text(encoding="utf-8")) for p in sorted(dest.glob("esito-*.json"))}
@@ -1337,12 +1569,11 @@ def cmd_integrazione_confronto(args) -> int:
     c["valutazioni_coi_prodotti_fp32_torre_bf16_batch_1"] = bool(fatte) and all(
         set(v["prodotti_proiettori"]) == {"fp32"} and v["encoder_pesi"] == ["torch.bfloat16"]
         and v["generazione_batch"] == 1 for v in fatte)
-    cfg = json.loads((dest / "config.json").read_text(encoding="utf-8"))
     attese = {(s, n) for s in cfg["valuta_ai_passi"] for n in cfg["valutazioni_intermedie"]}
-    attese |= {(M.PASSI_TOTALI_RUN, n) for n in cfg["valutazioni_finali"]}
+    attese |= {(totale, n) for n in cfg["valutazioni_finali"]}
     c["valutazioni_complete"] = {(v["passo"], v["pacchetto"]) for v in val} == attese and all(
         len(D.leggi_jsonl(dest / "predizioni" / f"{n}-passo-{s:06d}.jsonl")) > 0 for s, n in attese)
-    # checkpoint: dtype di adapter e stati, aggiornamento del passo 3.500 riletto dai pesi
+    # checkpoint: dtype di adapter e stati, aggiornamento del primo passo riletto dai pesi
     cartelle = sorted(x for x in (dest / trainer.CHECKPOINT_DIR).iterdir() if x.is_dir())
     pesi, dtype = {}, {}
     for cd in cartelle:
@@ -1386,32 +1617,39 @@ def cmd_integrazione_confronto(args) -> int:
                       "valutazione_completata_alla_ripresa": any(
                           s == passo + 1 and not g for e in res["esiti"].values() if e["passo_iniziale"] == passo + 1
                           for s, _, g in e["valutazioni"])}
-    c["primo_tentativo_dal_passo_3500"] = bool(inizi) and inizi[0] == passo
+    c[f"primo_tentativo_dal_passo_{etichetta}"] = bool(inizi) and inizi[0] == passo
     if args.continuo is not None:
         rc, cc = ripresa_nella_valutazione(dest, args.continuo, tent, val, nuove, cfg, passo)
         res["ripresa_nella_valutazione"] = rc
         c.update(cc)
-    # passi successivi accanto al 32194 (RIF sequenziale), senza criterio
-    rel = [abs(r["loss"] - run[r["passo"]]["loss"]) / abs(run[r["passo"]]["loss"]) for r in nuove]
-    res["passi_successivi_contro_32194"] = {
-        "loss_scarto_relativo_mediana": statistics.median(rel), "loss_scarto_relativo_max": max(rel),
-        "norma_trainer_mediana": statistics.median(r["norma_gradiente"] for r in nuove),
-        "norma_32194_mediana": statistics.median(run[r["passo"]]["norma_gradiente"] for r in nuove),
-        "loss_trainer_media": statistics.fmean(r["loss"] for r in nuove),
-        "loss_32194_media": statistics.fmean(run[r["passo"]]["loss"] for r in nuove),
-        "secondi_passo_mediana": statistics.median(r["secondi"] for r in nuove[1:]),
-        "memoria_picco_byte_max": max(r.get("memoria_picco_byte", 0) for r in nuove)}
+    if b32a:
+        rb, cb = controlli_b32a(dest, args.run, cfg, nuove, righe_run, manifest, esiti)
+        res.update(rb)
+        c.update(cb)
+    else:  # passi successivi accanto al 32194 (RIF sequenziale), senza criterio
+        rel = [abs(r["loss"] - run[r["passo"]]["loss"]) / abs(run[r["passo"]]["loss"]) for r in nuove]
+        res["passi_successivi_contro_32194"] = {
+            "loss_scarto_relativo_mediana": statistics.median(rel), "loss_scarto_relativo_max": max(rel),
+            "norma_trainer_mediana": statistics.median(r["norma_gradiente"] for r in nuove),
+            "norma_32194_mediana": statistics.median(run[r["passo"]]["norma_gradiente"] for r in nuove),
+            "loss_trainer_media": statistics.fmean(r["loss"] for r in nuove),
+            "loss_32194_media": statistics.fmean(run[r["passo"]]["loss"] for r in nuove),
+            "secondi_passo_mediana": statistics.median(r["secondi"] for r in nuove[1:]),
+            "memoria_picco_byte_max": max(r.get("memoria_picco_byte", 0) for r in nuove)}
     res["controlli"] = c
     res["esito"] = esito(c)
     res["durata_s"] = round(time.time() - t0, 1)
     provenance.write_new_json(args.out / "integrazione.json", res)
-    p3 = res["passo_3500"]
-    print(f"passo 3500: loss {p3['loss']['trainer']:.10g} (MISTA 32264 {p3['loss']['MISTA_32264'][0]:.10g}, scarto "
-          f"{p3['loss']['scarto_relativo_MISTA']:.3g}); norma {p3['norma_prima_del_clip']['trainer']:.6g} (scarto "
+    p3 = res[chiave]
+    print(f"passo {passo}: loss {p3['loss']['trainer']:.10g} ({cond} 32264 {p3['loss'][f'{cond}_32264'][0]:.10g}, scarto "
+          f"{p3['loss'][f'scarto_relativo_{cond}']:.3g}); norma {p3['norma_prima_del_clip']['trainer']:.6g} (scarto "
           f"{p3['norma_prima_del_clip']['scarto_relativo']:.3g})", flush=True)
+    if b32a:
+        print(f"  microbatch: pesi {[x['peso'] for x in p3['microbatch']['trainer']]}, token supervisionati "
+              f"{[x['token_supervisionati'] for x in p3['microbatch']['trainer']]}", flush=True)
     for g, x in p3["aggiornamento"].items():
-        print(f"  aggiornamento {g}: {x['trainer']:.6g} contro {x['MISTA_32264']:.6g}, scarto {x['scarto_relativo']:.4f} "
-              f"(soglia {x['soglia']:.4f})", flush=True)
+        print(f"  aggiornamento {g}: {x['trainer']:.6g} contro {x[f'{cond}_32264']:.6g}, scarto "
+              f"{x['scarto_relativo']:.4f} (soglia {x['soglia']:.4f})", flush=True)
     return EB.stampa_esito(c, res["esito"], args.out / "integrazione.json")
 
 

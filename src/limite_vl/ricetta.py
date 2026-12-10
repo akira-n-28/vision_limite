@@ -16,6 +16,11 @@ Sezioni, tutte obbligatorie e senza chiavi in più salvo i campi facoltativi di 
   `eps`, `weight_decay` e `grad_clip` di AdamW, `ottimizzatore` (blocco di limite-vl-f1/2), `checkpoint_ogni_passi`;
   facoltativa `diagnostica_tensori_ogni_passi` (OPZIONALI), la cadenza delle statistiche per tensore di passi.jsonl:
   assente o 1 a ogni passo (il comportamento storico), 0 mai, N > 1 ai passi assoluti con (passo + 1) % N == 0;
+  facoltativa `esempi_per_microbatch` (OPZIONALI), la capacità del microbatch del passo accumulato: `piano.esempi_per_passo`
+  resta il batch effettivo, cioè gli esempi di un aggiornamento, e ogni lotto del piano si esegue in microbatch ordinati
+  per lunghezza con gradienti pesati sui token supervisionati (pilota1_addestramento, B32A del collaudo 32264 con 32 e
+  16). Deve essere minore di esempi_per_passo e suo divisore; assente, un solo forward e backward per passo (il
+  percorso storico);
 - `valutazione`: `insiemi` (percorso e sha256 del manifest degli insiemi del job 31880, obbligatori con i pacchetti
   `pilota-*`, altrimenti null), `valuta_ai_passi`, pacchetti `intermedie` e `finali`, `max_nuovi_token`,
   `generazione_batch`;
@@ -97,7 +102,7 @@ SEZIONI = {
                     "max_nuovi_token": int, "generazione_batch": int},
 }
 # Campi facoltativi per sezione, col loro tipo. Assenti, il trainer usa il valore storico (diagnostica a ogni passo).
-OPZIONALI = {"addestramento": {"diagnostica_tensori_ogni_passi": int}}
+OPZIONALI = {"addestramento": {"diagnostica_tensori_ogni_passi": int, "esempi_per_microbatch": int}}
 ADAPTER = {"percorso": str, "sha256": str, "origine": str}
 INSIEMI = {"percorso": str, "manifest_sha256": str}
 _NOME = re.compile(r"[a-z0-9][a-z0-9._-]*")
@@ -132,6 +137,13 @@ def _percorso_ok(valore: str) -> bool:
     return bool(m) and not any(x in (".", "..") for x in m.group(2).split("/")[1:])
 
 
+def microbatch_ammesso(esempi_per_passo: int, esempi_per_microbatch: int) -> bool:
+    """Capacità del microbatch ammessa per il batch effettivo: intero >= 1, minore di esempi_per_passo e suo divisore
+    (come pilota1_addestramento.microbatch_ammesso, che la ricontrolla sulla config del trainer)."""
+    return (_tipo_ok(esempi_per_microbatch, int) and 1 <= esempi_per_microbatch < esempi_per_passo
+            and esempi_per_passo % esempi_per_microbatch == 0)
+
+
 def valida_ricetta(ric: dict) -> dict:
     """Struttura, tipi, sha256, percorsi, destinazione e valori ammessi in questo intervento. Il resto (valori di
     ottimizzatore, architettura, pacchetti) lo controlla pilota1_addestramento.valida_config sulla config_trainer."""
@@ -158,6 +170,8 @@ def valida_ricetta(ric: dict) -> dict:
         "piano.esempi_per_riga": ric["piano"]["esempi_per_riga"] in piani.ESEMPI_PER_RIGA,
         "addestramento.loss": ric["addestramento"]["loss"] in LOSS,
         "addestramento.diagnostica_tensori_ogni_passi": a.get("diagnostica_tensori_ogni_passi", 1) >= 0,
+        "addestramento.esempi_per_microbatch": ("esempi_per_microbatch" not in a or microbatch_ammesso(
+            ric["piano"]["esempi_per_passo"], a["esempi_per_microbatch"])),
         "destinazione": (_percorso_ok(ric["destinazione"]) and ric["destinazione"].startswith(RADICE_RUN)
                          and all(_NOME.fullmatch(x) for x in ric["destinazione"][len(RADICE_RUN):].split("/"))),
     }

@@ -405,9 +405,9 @@ TOLLERANZE_INTEGRAZIONE = {
 }
 
 
-def ammessa(diff: str) -> bool:
-    """Differenza della ricetta del collaudo da quella del 32194 fra le DIFFERENZE_AMMESSE (o dentro una di esse)."""
-    return any(diff == a or diff.startswith((a + ".", a + "[")) for a in DIFFERENZE_AMMESSE)
+def ammessa(diff: str, ammesse: tuple[str, ...] = DIFFERENZE_AMMESSE) -> bool:
+    """Differenza della ricetta del collaudo da quella del 32194 fra le `ammesse` (o dentro una di esse)."""
+    return any(diff == a or diff.startswith((a + ".", a + "[")) for a in ammesse)
 
 
 def norme_gruppi(norme: dict[str, float]) -> dict[str, float]:
@@ -423,18 +423,20 @@ def norme_gruppi(norme: dict[str, float]) -> dict[str, float]:
     return {g: q ** 0.5 for g, q in quad.items()}
 
 
-def confronto_integrazione(passo: dict, numeri_32264: dict) -> dict:
-    """Riga del passo 3.500 di passi.jsonl del trainer contro numeri_precisione["3500"] del collaudo 32264: loss, norma
-    prima del clip, norme per gruppo di gradienti e aggiornamenti, coi criteri di TOLLERANZE_INTEGRAZIONE."""
+def confronto_integrazione(passo: dict, numeri_32264: dict, cond: str = "MISTA", altra: str = "RIF") -> dict:
+    """Riga di un passo di passi.jsonl del trainer contro i numeri del collaudo 32264 per la stessa condizione e lo
+    stesso stato: loss, norma prima del clip, norme per gruppo di gradienti e aggiornamenti, coi criteri di
+    TOLLERANZE_INTEGRAZIONE. Precisione (§26.5): numeri_precisione["3500"], cond MISTA e altra RIF. Batch effettivo 32
+    (§26.6): numeri_batch["S1"], cond B32A e altra B32F (confronto_b32a)."""
     t = TOLLERANZE_INTEGRAZIONE
     q = numeri_32264
-    loss_m, loss_r = q["loss"]["MISTA"][0], q["loss"]["RIF"][0]
-    norme_m = q["norma_prima_del_clip"]["MISTA"]
+    loss_m, loss_r = q["loss"][cond][0], q["loss"][altra][0]
+    norme_m = q["norma_prima_del_clip"][cond]
     media = statistics.fmean(norme_m)
-    out = {"loss": {"trainer": passo["loss"], "MISTA_32264": q["loss"]["MISTA"], "RIF_32264": q["loss"]["RIF"],
-                    "scarto_relativo_MISTA": abs(passo["loss"] - loss_m) / abs(loss_m),
-                    "scarto_relativo_RIF": abs(passo["loss"] - loss_r) / abs(loss_r)},
-           "norma_prima_del_clip": {"trainer": passo["norma_gradiente"], "MISTA_32264": norme_m,
+    out = {"loss": {"trainer": passo["loss"], f"{cond}_32264": q["loss"][cond], f"{altra}_32264": q["loss"][altra],
+                    f"scarto_relativo_{cond}": abs(passo["loss"] - loss_m) / abs(loss_m),
+                    f"scarto_relativo_{altra}": abs(passo["loss"] - loss_r) / abs(loss_r)},
+           "norma_prima_del_clip": {"trainer": passo["norma_gradiente"], f"{cond}_32264": norme_m,
                                     "scarto_relativo": abs(passo["norma_gradiente"] - media) / media,
                                     "ampiezza_relativa_32264": (max(norme_m) - min(norme_m)) / media},
            "gradienti": {}, "aggiornamento": {}}
@@ -443,18 +445,74 @@ def confronto_integrazione(passo: dict, numeri_32264: dict) -> dict:
         gruppi = norme_gruppi(passo[chiave])
         for g in GRUPPI_INTEGRAZIONE:
             rif = q[nome_32264][g]
-            scarto = abs(gruppi[g] - rif["norma_MISTA"]) / rif["norma_MISTA"]
-            soglia = (max(t["gradiente_gruppo_relativa"], rif["entro_MISTA_max"]) if dest == "gradienti"
-                      else rif["entro_MISTA_max"])
-            out[dest][g] = {"trainer": gruppi[g], "MISTA_32264": rif["norma_MISTA"], "scarto_relativo": scarto,
-                            "rumore_MISTA_32264": rif["entro_MISTA_max"], "soglia": soglia, "ok": scarto <= soglia}
+            scarto = abs(gruppi[g] - rif[f"norma_{cond}"]) / rif[f"norma_{cond}"]
+            soglia = (max(t["gradiente_gruppo_relativa"], rif[f"entro_{cond}_max"]) if dest == "gradienti"
+                      else rif[f"entro_{cond}_max"])
+            out[dest][g] = {"trainer": gruppi[g], f"{cond}_32264": rif[f"norma_{cond}"], "scarto_relativo": scarto,
+                            f"rumore_{cond}_32264": rif[f"entro_{cond}_max"], "soglia": soglia, "ok": scarto <= soglia}
+    articolo = "alla" if cond == "MISTA" else "a"
     out["controlli"] = {
-        "loss_entro_1e-3_dalla_MISTA_32264": out["loss"]["scarto_relativo_MISTA"] <= t["loss_relativa"],
-        "loss_piu_vicina_alla_MISTA_che_al_RIF": abs(passo["loss"] - loss_m) < abs(passo["loss"] - loss_r),
+        f"loss_entro_1e-3_dalla_{cond}_32264": out["loss"][f"scarto_relativo_{cond}"] <= t["loss_relativa"],
+        f"loss_piu_vicina_{articolo}_{cond}_che_{'al' if altra == 'RIF' else 'a'}_{altra}":
+            abs(passo["loss"] - loss_m) < abs(passo["loss"] - loss_r),
         "norma_prima_del_clip_entro_1e-2": out["norma_prima_del_clip"]["scarto_relativo"] <= t["norma_gradiente_relativa"],
         "gradienti_per_gruppo": all(x["ok"] for x in out["gradienti"].values()),
         "aggiornamento_per_gruppo_entro_il_rumore_32264": all(x["ok"] for x in out["aggiornamento"].values())}
     return out
+
+
+# ---------------------------------------------------------------- 4. batch effettivo 32 nel trainer operativo (§26.6)
+
+RICETTA_B32A = "config/runs/c3-mm1-mista-b32a-collaudo.json"
+# Oltre alle differenze del §26.5: batch effettivo e capacità del microbatch, necessarie entrambe.
+CAMPI_B32A = ("piano.esempi_per_passo", "addestramento.esempi_per_microbatch")
+DIFFERENZE_AMMESSE_B32A = DIFFERENZE_AMMESSE + CAMPI_B32A
+DIFFERENZE_NECESSARIE_B32A = DIFFERENZE_NECESSARIE + CAMPI_B32A
+GRUPPO_B32A = "S1"  # minibatch 3.500 e 3.501 del 32194: il gruppo del 32264 che parte dallo stato del passo 3.500
+PASSO_B32A = PASSO_STATO // 2  # 1.750: nel piano a 32 (stesso flusso) il lotto dei minibatch 3.500 e 3.501
+PASSI_TOTALI_B32A = 1803  # 57.676 esempi: 1.802 lotti da 32 e l'ultimo da 12, come l'ultimo minibatch del 32194
+ULTIMO_LOTTO_B32A = 12
+
+
+def confronto_b32a(passo: dict, numeri_s1: dict, lotti_s1: dict) -> dict:
+    """Riga del passo 1.750 del trainer con batch effettivo 32 in microbatch da 16 contro il B32A del collaudo 32264 sul
+    gruppo S1, dallo stesso stato: confronto_integrazione con cond B32A e altra B32F (stesse tolleranze, rumore fra le
+    ripetizioni B32A), più i microbatch, che devono coincidere esattamente con quelli del 32264 (posizioni nel gruppo,
+    pesi t_i / T, token supervisionati, lunghezze col proprio padding, posizioni elaborate)."""
+    out = confronto_integrazione(passo, numeri_s1, cond="B32A", altra="B32F")
+    b = lotti_s1["B32A"]
+    mb = passo.get("microbatch") or []
+    out["microbatch"] = {
+        "trainer": [{k: x[k] for k in ("posizioni", "esempi", "lunghezza", "token_supervisionati", "peso", "loss")}
+                    for x in mb],
+        "B32A_32264": {"posizioni": lotti_s1["microbatch_B32A"], "pesi": lotti_s1["pesi_B32A"],
+                       "token_supervisionati": b["supervisionati"], "lunghezza": b["lunghezza"],
+                       "token_processati": b["token_processati"]},
+        "token_totali_trainer": passo.get("token_totali")}
+    out["controlli"]["microbatch_uguali_al_32264"] = (
+        passo.get("esempi") == ESEMPI_GRUPPO and [x["posizioni"] for x in mb] == lotti_s1["microbatch_B32A"]
+        and [x["peso"] for x in mb] == lotti_s1["pesi_B32A"]
+        and [x["token_supervisionati"] for x in mb] == b["supervisionati"]
+        and passo.get("token_supervisionati") == sum(b["supervisionati"])
+        and [x["lunghezza"] for x in mb] == b["lunghezza"] and passo.get("token_totali") == b["token_processati"])
+    return out
+
+
+CRITERIO_B32A = {
+    "ricetta": RICETTA_B32A, "riferimento": RICETTA_RIFERIMENTO, "differenze_ammesse": list(DIFFERENZE_AMMESSE_B32A),
+    "differenze_necessarie": list(DIFFERENZE_NECESSARIE_B32A),
+    "stato": {"run": RUN, "job": JOB_RUN, "passo_32194": PASSO_STATO, "passo_piano_32": PASSO_B32A,
+              "cartella": CHECKPOINT_STATO, "sha256": STATO_SHA256, "passi_run_sha256": PASSI_RUN_SHA256,
+              "consumati_run_sha256": CONSUMATI_RUN_SHA256},
+    "piano": {"esempi_per_passo": ESEMPI_GRUPPO, "esempi_per_microbatch": ESEMPI_MICRO, "passi": PASSI_TOTALI_B32A,
+              "ultimo_lotto": ULTIMO_LOTTO_B32A, "lotto_k": "minibatch 2k e 2k + 1 del 32194, nell'ordine"},
+    "learning_rate": "il passo 1.750 usa il learning rate dello stato del passo 3.500 (quello del passo 3.500 del 32194 "
+                     "e del 32264); la schedule riparte dal passo 1.750 del piano a 32 (1.803 aggiornamenti)",
+    "collaudo_32264": {"file": COLLAUDO_32264, "sha256": COLLAUDO_32264_SHA256, "gruppo": GRUPPO_B32A,
+                       "condizione": "B32A", "altra": "B32F"},
+    "gruppi": list(GRUPPI_INTEGRAZIONE), "tolleranze": TOLLERANZE_INTEGRAZIONE,
+    "valutazioni": "encoder BF16 (la torre del run), prodotti dei proiettori fp32, generazione_batch 1",
+}
 
 
 CRITERIO_INTEGRAZIONE = {

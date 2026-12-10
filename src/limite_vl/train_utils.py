@@ -1,6 +1,7 @@
 """Loss a blocchi e gradient checkpointing per layer, validati da scripts/f0_checks.py (job 29378); pesi master
 fp32 per il decoder addestrabile di F2. supervised_chunked_ce (scheda §25) applica la testa alle sole posizioni
-supervisionate; chunked_ce resta il percorso dei run storici."""
+supervisionate; chunked_ce resta il percorso dei run storici. token_supervisionati, pesi_accumulo e dividi_microbatch
+servono al passo accumulato del trainer (scripts/pilota1_addestramento.py, addestramento.esempi_per_microbatch)."""
 from __future__ import annotations
 
 import torch
@@ -47,6 +48,41 @@ def chunked_ce(model, hidden: torch.Tensor, labels: torch.Tensor, chunk: int = 2
                                    ignore_index=-100, reduction="sum")
         total = total + checkpoint(piece, h[:, s:s + chunk], y[:, s:s + chunk], use_reentrant=False)
     return total / count.clamp(min=1)
+
+
+def token_supervisionati(labels: torch.Tensor) -> int:
+    """Posizioni che entrano nella media di chunked_ce: dopo lo shift causale, labels[:, 1:] != -100. È il denominatore
+    effettivo della loss prima del clamp(min=1); le label delle righe di padding valgono -100 e non contano."""
+    return int((labels[:, 1:] != -100).sum())
+
+
+def pesi_accumulo(token: list[int]) -> list[float]:
+    """Pesi della loss di ciascun microbatch di un passo accumulato: w_i = t_i / T, con t_i = token_supervisionati del
+    microbatch e T la loro somma. Poiché chunked_ce del microbatch vale S_i / t_i (S_i = somma delle cross-entropy delle
+    sue posizioni), sum_i w_i loss_i = sum_i S_i / T, cioè chunked_ce del lotto fisico con tutti gli esempi, e
+    l'accumulo dei backward di w_i loss_i dà il suo gradiente. La media al 50% delle loss di due microbatch con t_1 !=
+    t_2 darebbe invece un altro gradiente. T = 0: chunked_ce del lotto fisico vale 0 (denominatore clamp(min=1)) con
+    gradiente nullo; qui tutti i pesi sono 0, quindi loss pesata 0 e gradiente accumulato nullo, come nel lotto fisico.
+    Un microbatch con t_i = 0 e T > 0 ha peso 0 (la sua chunked_ce vale 0 e non contribuisce)."""
+    if not token or any(not isinstance(t, int) or isinstance(t, bool) or t < 0 for t in token):
+        raise ValueError(f"token supervisionati {token!r}: attesi interi >= 0, almeno uno")
+    tot = sum(token)
+    return [t / tot for t in token] if tot else [0.0] * len(token)
+
+
+def dividi_microbatch(lunghezze: list[int], capacita: int) -> list[list[int]]:
+    """Microbatch di un lotto per l'accumulo dei gradienti. Le posizioni del lotto (0..n-1, l'ordine del piano) si
+    ordinano in modo stabile per (lunghezza, posizione) e si tagliano in gruppi consecutivi di `capacita`: il primo ha
+    gli esempi più corti, l'ultimo può essere più corto degli altri; dentro ciascun microbatch torna l'ordine originale.
+    Con 32 esempi e capacità 16 è la divisione del collaudo 32264 (limite_vl.f1_precisione_mista.dividi_microbatch: 16
+    corti e 16 lunghi, ciascuno col proprio padding). Un lotto di al più `capacita` esempi resta un solo microbatch
+    nell'ordine originale; ogni posizione compare una volta, nessun microbatch è vuoto."""
+    if not isinstance(capacita, int) or isinstance(capacita, bool) or capacita < 1:
+        raise ValueError(f"capacità del microbatch {capacita!r}: atteso un intero >= 1")
+    if not lunghezze:
+        raise ValueError("lotto vuoto: nessun microbatch")
+    ordine = sorted(range(len(lunghezze)), key=lambda i: (lunghezze[i], i))
+    return [sorted(ordine[s:s + capacita]) for s in range(0, len(ordine), capacita)]
 
 
 def supervised_chunked_ce(model, hidden: torch.Tensor, labels: torch.Tensor, chunk: int = 2048) -> torch.Tensor:

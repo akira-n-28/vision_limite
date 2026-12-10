@@ -3700,6 +3700,69 @@ invariati; batch, learning rate, warmup e mix del training principale restano ap
   - Passi successivi accanto al 32194 (fp32, senza criterio): loss media 0.20800 (32403) e 0.20776 (32421) contro
     0.20794; mediana dei secondi per passo 0.43 s, picco di memoria 43.3 GB (non è una stima di throughput).
 
+### 26.6 Batch effettivo 32 nel trainer operativo (incarico di Davide del 2026-12-10)
+
+Il B32A del §26.2 (32 esempi in due microbatch da 16 ordinati per lunghezza, padding separato, loss pesata sui token
+supervisionati) si sceglie dalla ricetta e passa per l'ingresso ordinario, con registri, valutazioni e ripresa. Un solo
+trainer e `slurm/train.sbatch`. Il batch 32 resta un candidato per F1; learning rate, warmup e mix restano aperti.
+- **Ricetta:** `piano.esempi_per_passo` resta il batch effettivo (esempi per aggiornamento). Il campo facoltativo
+  `addestramento.esempi_per_microbatch` (intero ≥ 1, minore di `esempi_per_passo` e suo divisore) attiva l'accumulo;
+  per 32/16 basta aggiungere `"esempi_per_microbatch": 16` alla sezione `addestramento` di una ricetta con
+  `"esempi_per_passo": 32`. Senza campo resta il percorso storico a un forward e un backward: config, identità delle
+  destinazioni registrate e risultati invariati (bit per bit contro `42b93ab` sul trainer CPU ridotto, coi prodotti
+  fp32 e bf16). Il campo entra nella config `limite-vl-f1/7` solo se dichiarato; manifest (`microbatch`) ed esito
+  (passi per numero di microbatch, microbatch eseguiti) registrano la scelta. Una destinazione registrata senza campo
+  non si riprende con la ricetta che lo dichiara, e viceversa.
+- **Passo:** gli esempi del lotto del piano si preparano una volta; `train_utils.dividi_microbatch` li ordina per
+  lunghezza della sequenza multimodale, con la posizione come spareggio (la divisione del 32264), e forma microbatch da
+  16. Un ultimo lotto di al più 16 esempi è un solo microbatch nell'ordine del piano; nessun microbatch è vuoto. Ogni
+  microbatch ha il proprio collate con la coda della ricetta. t_i conta le posizioni supervisionate dopo lo shift
+  (`labels[:, 1:] ≠ IGNORE`, il denominatore di `chunked_ce`), T = Σ t_i e i pesi sono t_i / T (`pesi_accumulo`; con
+  T = 0 pesi nulli, come la loss 0 di `chunked_ce`). Il backward di loss_i · t_i / T precede il forward successivo; la
+  loss del passo è Σ w_i loss_i. Così lo scalare che arriva al decoder è 1 / T come nel lotto fisico, mentre la media
+  al 50% darebbe un altro gradiente. Clipping globale, NorMuon e AdamW, schedule e azzeramento una volta per
+  aggiornamento; il passo si ferma se trova gradienti prima del primo forward. La diagnostica misura i gradienti
+  accumulati prima del clipping e l'aggiornamento complessivo. Checkpoint, warmup, valutazioni e cadenza diagnostica
+  restano sui passi assoluti del piano; la precisione segue il §26.5 (sonda in ogni microbatch, valutazioni fp32).
+- **Registri e ripresa:** una riga di `passi.jsonl` per aggiornamento, con esempi e token dell'intero lotto,
+  `token_supervisionati` e `microbatch` (posizioni nel lotto, esempi, lunghezza, t_i, peso, loss); `consumati.tsv`
+  nell'ordine del piano, perché il riordino resta dentro il passo. Un'interruzione fra i microbatch lascia il passo
+  senza riga, coppie né checkpoint; la ripresa riparte dall'ultimo checkpoint e rifà il passo.
+- **Verifiche sul Mac** (`tests/test_accumulo.py`, modelli piccoli veri C3, CPU):
+  - divisione uguale a quella registrata dal 32264 su S1 e a `dividi_microbatch` del §26 su casi casuali con pareggi;
+    pesi uguali a quelli del 32264 (71 e 46 token); denominatore uguale a `chunked_ce`;
+  - dallo stesso checkpoint, lotto fisico contro accumulato con token volutamente diversi (24 e 248), prodotti fp32 e
+    bf16. Loss entro 1,2·10⁻⁷. Gradiente prima del clipping catturato dal clipping del trainer: entro 9,6·10⁻⁸ nei
+    tensori ridotti in float32, 2,4·10⁻³ nelle righe dei delimitatori (iniettate nel decoder in bf16, soglia 2⁻⁷).
+    Aggiornamento come differenza fra tensori: AdamW entro 7,3·10⁻⁷; matrici in NorMuon 0,9–1,1·10⁻² complessivo,
+    entro 3 volte il pavimento di rumore misurato perturbando di ±2⁻²³ il gradiente fisico (Polar Express in bf16).
+    Il checkpoint dopo il passo è un solo clipping, `opt.step()` e `sched.step()` col gradiente catturato, bit per bit.
+    Controlli negativi: la media al 50% sposta il gradiente di 0,79, e un aggiornamento permutato con la stessa norma
+    dista 1,41;
+  - lotto finale a un microbatch uguale bit per bit al percorso storico; ingresso ordinario 32/16 su 70 scene (lotti
+    32, 32 e 6) e 50 scene (32 e 18 = 16 + 2) con registri, schedule, contatori, sonda e valutazioni;
+  - interruzione fra i due microbatch del passo 1 (dopo il backward del primo, gradienti presenti) e ripresa: nessuna
+    riga, coppia o checkpoint del passo incompleto, due tentativi, risultato uguale esattamente al run continuo;
+  - collaudo d'integrazione simulato, descritto sotto: il passo integrato coincide bit per bit col B32A rifatto fuori
+    dal trainer dallo stato originale.
+- **Collaudo H100** (`config/runs/c3-mm1-mista-b32a-collaudo.json`): la ricetta del §26.5 con 32 esempi per passo,
+  microbatch da 16, valutazione dopo il primo passo (1.751) e alla fine. Nel piano a 32 (stesso flusso) il lotto k
+  unisce i minibatch 2k e 2k + 1 del 32194; il piano ha 1.803 aggiornamenti, l'ultimo da 12 esempi, e il passo 1.750 è
+  il gruppo S1 del 32264 (minibatch 3.500 e 3.501). Lo stesso indice di passo non dà lo stesso learning rate: la
+  schedule a 32 al passo 1.750 vale 2,388·10⁻³ della base, quella a 16 al passo 3.500 2,213·10⁻³ (+7,9%). Perciò
+  `slurm/f1_precisione_mista_integrazione_cpu.sbatch prepara` scrive lo stato del passo 3.500 come checkpoint del passo
+  1.750 con gli ottimizzatori invariati, compresi momenti, contatori (3.500) e learning rate dei gruppi (quello del
+  passo 3.500, usato dal 32264). La schedule passa al passo 1.750 di 1.803 (`last_epoch`, `_step_count`, `_last_lr`).
+  `consumati.tsv` ha le coppie del piano a 32 con gli esempi del 32194 nello stesso ordine; `passi.jsonl` ha righe
+  ricostruite (esempi, secondi e ora dei due passi del 32194, senza loss né misure); la provenienza va in
+  `origine-passo-001750.json`. Il passo 1.750 usa così il learning rate del 32264 e dal 1.751 la schedule a 32;
+  `slurm/train.sbatch` prosegue fino al passo 1.803. Il `confronto` mette il passo 1.750 accanto al B32A del 32264 su
+  S1, con le tolleranze del §26.5 e il rumore fra le ripetizioni B32A. I microbatch (posizioni, pesi, t_i, lunghezze,
+  posizioni elaborate) devono coincidere esattamente. Seguono learning rate dei passi 1.750 e successivi, microbatch di
+  ogni passo, scelta registrata, consumati, stato finale con un aggiornamento per passo, precisione, valutazioni fp32 e
+  aggiornamento riletto dai checkpoint 1.750 e 1.751. Il 32264 non ha salvato i tensori: sulla GPU l'aggiornamento si
+  confronta per norme di gruppo, mentre il confronto fra tensori è quello della CPU, sopra.
+
 ## 27. Coda di padding del collator su H100 (via libera di Davide del 2026-12-07)
 
 Il commit `50b1afa` (correzioni della revisione `0512c18`) fa proseguire le posizioni nella coda di padding delle righe

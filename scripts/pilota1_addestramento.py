@@ -122,6 +122,25 @@ convenzione delle valutazioni scientifiche: encoder BF16 (la torre del run), pro
 backward successivo. addestra verifica il modo prima del primo passo, dopo ogni valutazione e in ogni passo, dai forward
 di fc1 e fc2 (sonda_prodotti), e lo scrive nella riga di passi.jsonl; le valutazioni registrano i forward fp32. Senza il
 campo nulla cambia: niente sonda, nessuna chiave in più in passi.jsonl e valutazioni.jsonl.
+Facoltativo `esempi_per_microbatch` (intero, presente solo se la ricetta lo dichiara; assente = un solo forward e
+backward per passo, il percorso storico): passo accumulato su un batch effettivo di `esempi_per_passo` esempi (B32A del
+collaudo 32264 con 32 e 16). La capacità deve essere minore di esempi_per_passo e suo divisore (ricetta.microbatch_ammesso).
+Ogni passo parte dai lotti del piano: esempi preparati una volta, posizioni ordinate in modo stabile per lunghezza della
+sequenza multimodale con la posizione come spareggio, microbatch consecutivi di `esempi_per_microbatch` (il primo coi
+più corti), ciascuno collato col proprio padding e nell'ordine originale al suo interno (train_utils.dividi_microbatch);
+un lotto finale più corto ha meno microbatch, nessuno vuoto. Per il microbatch i, t_i = posizioni con labels[:, 1:] !=
+IGNORE (il denominatore di chunked_ce); il backward di loss_i · t_i / T (T = somma dei t_i del passo) segue il forward
+dello stesso microbatch, prima del successivo, e la loss del passo è la stessa media pesata, cioè chunked_ce del lotto
+fisico; con T = 0 pesi e loss sono 0, come chunked_ce (train_utils.pesi_accumulo). Clipping globale, NorMuon e AdamW,
+schedule e azzeramento dei gradienti una volta per passo; nei passi della cadenza le norme per tensore misurano i
+gradienti accumulati prima del clipping e l'aggiornamento complessivo. Warmup, schedule, checkpoint, valutazioni e
+cadenza contano i passi del piano, cioè gli aggiornamenti; consumati.tsv resta nell'ordine del piano (il riordino vale
+solo dentro il passo). passi.jsonl ha una riga per aggiornamento, con esempi e token dell'intero lotto, più
+`token_supervisionati` (T) e `microbatch` (posizioni nel lotto, esempi, lunghezza col padding, t_i, peso e loss di
+ciascuno, nell'ordine di esecuzione). Un'interruzione fra due microbatch lascia il passo incompleto e senza tracce nei
+registri: i checkpoint si scrivono solo dopo l'aggiornamento e l'azzeramento, quindi senza gradienti accumulati, e la
+ripresa riparte dall'ultimo checkpoint rifacendo l'intero passo. Il manifest registra la scelta in `microbatch`, l'esito
+i passi per numero di microbatch.
 In ogni formato i gruppi effettivi dell'ottimizzatore si controllano dopo la costruzione: ogni tensore addestrabile
 compare in esattamente un gruppo, nessun altro tensore vi compare e γ e β stanno in AdamW con weight decay zero
 (gruppi_effettivi).
@@ -155,6 +174,7 @@ from limite_vl import piano as piani  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 from limite_vl import ricetta as ricette  # noqa: E402
+from limite_vl import train_utils  # noqa: E402
 from limite_vl.collator import CODA_NUOVA, CODA_STORICA, CODE, PackedCollator  # noqa: E402
 from limite_vl.processing import IGNORE, IMAGE_PAD_ID  # noqa: E402
 
@@ -210,6 +230,11 @@ PRODOTTI_MISTI = ("bf16",)  # valori ammessi del campo
 # Convenzione delle valutazioni scientifiche del run misto: encoder BF16 (la torre del run), prodotti dei proiettori
 # fp32, generazione_batch 1 (controllato da valida_config).
 PRODOTTI_VALUTAZIONE = "fp32"
+# Campo facoltativo di limite-vl-f1/7: capacità del microbatch del passo accumulato (batch effettivo esempi_per_passo
+# diviso in microbatch ordinati per lunghezza, gradienti pesati sui token supervisionati). Assente: un solo forward e
+# backward per passo, il percorso storico.
+MICROBATCH = "esempi_per_microbatch"
+FORMATI_MICROBATCH = (FORMATO_F1_7,)
 PRECISIONI_ENCODER = ("fp32", "tf32", "bf16")  # vision_precision ammesse
 # Blocchi dell'encoder per vision_feature_block (num_hidden_layers dello snapshot, ricontrollato sul modello costruito).
 BLOCCHI_ENCODER = {"siglip2": 27}
@@ -237,7 +262,8 @@ def valida_config(cfg: dict) -> dict:
     if schema is None:
         raise ValueError(f"config: formato {cfg.get('formato')!r}, atteso uno di {sorted(SCHEMI)}")
     opzionali = {**({DIAGNOSTICA_TENSORI: int} if cfg["formato"] in FORMATI_DIAGNOSTICA else {}),
-                 **({PRODOTTI_PROIETTORI: str} if cfg["formato"] in FORMATI_PRODOTTI else {})}
+                 **({PRODOTTI_PROIETTORI: str} if cfg["formato"] in FORMATI_PRODOTTI else {}),
+                 **({MICROBATCH: int} if cfg["formato"] in FORMATI_MICROBATCH else {})}
     missing, extra = sorted(set(schema) - set(cfg)), sorted(set(cfg) - set(schema) - set(opzionali))
     if missing or extra:
         raise ValueError(f"config: mancano {missing}, in più {extra}")
@@ -292,6 +318,8 @@ def valida_config(cfg: dict) -> dict:
     if PRODOTTI_PROIETTORI in cfg:  # precisione mista: encoder BF16 e valutazioni a batch 1
         checks[PRODOTTI_PROIETTORI] = (cfg[PRODOTTI_PROIETTORI] in PRODOTTI_MISTI and cfg["vision_precision"] == "bf16"
                                        and cfg["generazione_batch"] == 1)
+    if MICROBATCH in cfg:  # almeno due microbatch pieni per lotto pieno; uno solo è il percorso storico, senza campo
+        checks[MICROBATCH] = ricette.microbatch_ammesso(cfg["esempi_per_passo"], cfg[MICROBATCH])
     bad = [k for k, ok in checks.items() if not ok]
     if bad:
         raise ValueError(f"config: valori non ammessi per {bad}")
@@ -564,6 +592,12 @@ def diagnostica_al_passo(ogni: int, passo: int) -> bool:
     ogni == 0, altrimenti quando (passo + 1) % ogni == 0; con ogni == 1 a ogni passo. Il passo è quello del piano,
     quindi una ripresa conserva la cadenza del run continuo."""
     return ogni > 0 and (passo + 1) % ogni == 0
+
+
+def esempi_per_microbatch(cfg: dict) -> int | None:
+    """Capacità del microbatch del passo accumulato: il campo facoltativo di limite-vl-f1/7 se c'è, altrimenti None (un
+    solo forward e backward per passo, il percorso di tutti i run registrati)."""
+    return cfg.get(MICROBATCH)
 
 
 def prodotti_proiettori(cfg: dict) -> str:
@@ -860,27 +894,56 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     step_seconds = 0.0
     coda = coda_del_collator(cfg)
     ogni_diagnostica = diagnostica_tensori(cfg)
+    micro = esempi_per_microbatch(cfg)
     misurati = 0
     sondati = 0
+    per_microbatch: dict[int, int] = {}  # passo accumulato: numero di microbatch -> passi eseguiti
+    opt.zero_grad(set_to_none=True)  # nessun gradiente prima del primo passo (il modello arriva senza)
     with open(consumed_path, "a", encoding="utf-8") as cons, open(run / "passi.jsonl", "a", encoding="utf-8") as steps_log:
         for step in range(start, end):
             t0 = time.time()
             names = batches[step]
             examples = [dati.esempio(processor, pngs[n], by_name[n]["domanda"], by_name[n]["risposta"], cfg["contratto"])
                         for n in names]
-            batch = {k: v.to(device) for k, v in collate(examples, coda).items() if torch.is_tensor(v)}
+            if micro is None:  # percorso storico: il lotto intero nell'ordine del piano, un forward e un backward
+                parti = None
+                lotti = [{k: v.to(device) for k, v in collate(examples, coda).items() if torch.is_tensor(v)}]
+            else:  # passo accumulato: microbatch per lunghezza, ciascuno col proprio padding, esempi preparati una volta
+                parti = train_utils.dividi_microbatch([len(e) for e in examples], micro)
+                lotti = [{k: v.to(device) for k, v in collate([examples[i] for i in p], coda).items()
+                          if torch.is_tensor(v)} for p in parti]
+                token = [train_utils.token_supervisionati(b["labels"]) for b in lotti]
+                pesi = train_utils.pesi_accumulo(token)
             data_seconds = time.time() - t0  # esempi, patch e collate sul processo principale
+            if any(p.grad is not None for p in params):  # niente accumulo residuo da un passo precedente
+                raise RuntimeError(f"passo {step}: gradienti presenti prima del primo forward del passo")
             if torch.device(device).type == "cuda":
                 torch.cuda.reset_peak_memory_stats(device)
-            with sonda_prodotti(model) if mista else contextlib.nullcontext() as visti:
-                loss = model(**batch).loss
-            if mista:  # modo dei prodotti visto da ogni fc1 e fc2 nel forward del passo (il backward lo segue)
-                if set(visti) != {modo}:
-                    raise RuntimeError(f"passo {step}: prodotti dei proiettori {visti}, attesi {modo!r}")
+            perdite = []
+            visti_passo: dict[str, int] = {}
+            for i, batch in enumerate(lotti):
+                dove = f"passo {step}" + ("" if parti is None else f", microbatch {i}")
+                with sonda_prodotti(model) if mista else contextlib.nullcontext() as visti:
+                    loss = model(**batch).loss
+                if mista:  # modo dei prodotti visto da ogni fc1 e fc2 nel forward (il backward lo segue)
+                    if set(visti) != {modo}:
+                        raise RuntimeError(f"{dove}: prodotti dei proiettori {visti}, attesi {modo!r}")
+                    for k, v in visti.items():
+                        visti_passo[k] = visti_passo.get(k, 0) + v
+                if not torch.isfinite(loss.detach()):
+                    raise FloatingPointError(f"{dove}: loss non finita")
+                # backward prima del forward successivo: le attivazioni del microbatch si liberano qui
+                (loss if parti is None else loss * pesi[i]).backward()
+                perdite.append(loss.detach())
+                del loss
+            if mista:
                 sondati += 1
-            if not torch.isfinite(loss.detach()):
-                raise FloatingPointError(f"passo {step}: loss non finita")
-            loss.backward()
+            if parti is None:
+                loss_passo = float(perdite[0])
+            else:  # la loss del lotto fisico: sum_i w_i loss_i (train_utils.pesi_accumulo)
+                perdite_micro = [float(x) for x in perdite]
+                loss_passo = math.fsum(x * w for x, w in zip(perdite_micro, pesi))
+                per_microbatch[len(lotti)] = per_microbatch.get(len(lotti), 0) + 1
             misura = diagnostica_al_passo(ogni_diagnostica, step)  # passo assoluto: la cadenza sopravvive alla ripresa
             # gradienti per tensore prima del clipping, solo ai passi misurati
             tensor_norms = ({n: float(p.grad.norm()) if p.grad is not None else None for n, p in trainable}
@@ -920,15 +983,21 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
             cons.flush()
             if torch.device(device).type == "cuda":
                 torch.cuda.synchronize(device)
-            rec = {"passo": step, "tentativo": attempt, "ora": ora(), "esempi": len(names), "loss": float(loss.detach()),
+            # esempi e token dell'intero lotto (somme sui microbatch; token_totali: posizioni elaborate, padding compreso)
+            rec = {"passo": step, "tentativo": attempt, "ora": ora(), "esempi": len(names), "loss": loss_passo,
                    "lr": lr, "lr_tensori": lrs, "norma_gradiente": float(norm), "norme_gradiente_tensori": tensor_norms,
                    **aggiornamento, "secondi_ottimizzatore": round(opt_seconds, 4),
-                   "token_con_label": int((batch["labels"] != IGNORE).sum()),
-                   "token_immagine": int((batch["input_ids"] == IMAGE_PAD_ID).sum()),
-                   "token_totali": int(batch["input_ids"].numel()), "secondi": round(time.time() - t0, 3),
+                   "token_con_label": sum(int((b["labels"] != IGNORE).sum()) for b in lotti),
+                   "token_immagine": sum(int((b["input_ids"] == IMAGE_PAD_ID).sum()) for b in lotti),
+                   "token_totali": sum(int(b["input_ids"].numel()) for b in lotti), "secondi": round(time.time() - t0, 3),
                    "secondi_dati": round(data_seconds, 3)}
+            if parti is not None:  # passo accumulato: denominatore della loss e microbatch nell'ordine di esecuzione
+                rec["token_supervisionati"] = sum(token)
+                rec["microbatch"] = [{"posizioni": p, "esempi": len(p), "lunghezza": int(b["input_ids"].shape[1]),
+                                      "token_supervisionati": t, "peso": w, "loss": x}
+                                     for p, b, t, w, x in zip(parti, lotti, token, pesi, perdite_micro)]
             if mista:
-                rec["prodotti_proiettori"] = visti
+                rec["prodotti_proiettori"] = visti_passo
             if torch.device(device).type == "cuda":
                 rec["memoria_picco_byte"] = torch.cuda.max_memory_allocated(device)
                 rec["memoria_riservata_picco_byte"] = torch.cuda.max_memory_reserved(device)
@@ -970,6 +1039,10 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
            "diagnostica_tensori": {"ogni_passi": ogni_diagnostica, "passi_misurati": misurati},
            "prodotti_proiettori": {"addestramento": modo, "valutazione": PRODOTTI_VALUTAZIONE if mista else modo,
                                    "passi_sondati": sondati},
+           **({} if micro is None else {"microbatch": {
+               "esempi_per_passo": cfg["esempi_per_passo"], "esempi_per_microbatch": micro,
+               "passi_per_numero_di_microbatch": {str(k): v for k, v in sorted(per_microbatch.items())},
+               "microbatch_eseguiti": sum(k * v for k, v in per_microbatch.items())}}),
            "sha256_flusso_completo": dati.sha256_bytes("\n".join(s for b in batches for s in b).encode()),
            "piano": piano.identita()}
     if end == total:
@@ -1387,7 +1460,10 @@ def prepara_ricetta(path: Path, env=None, log=stampa, caricata: tuple | None = N
     paths = ricette.percorsi(ric, env)
     report = {"ricetta": {"file": str(path), "sha256": sha, "nome": ric["nome"], "contenuto": ric},
               "percorsi": {k: (None if v is None else str(v)) for k, v in paths.items()},
-              "coda_collator": coda_del_collator(cfg), "diagnostica_tensori_ogni_passi": diagnostica_tensori(cfg)}
+              "coda_collator": coda_del_collator(cfg), "diagnostica_tensori_ogni_passi": diagnostica_tensori(cfg),
+              "microbatch": {"esempi_per_passo": cfg["esempi_per_passo"], "esempi_per_microbatch": esempi_per_microbatch(cfg),
+                             "passo": "storico, un forward e un backward" if esempi_per_microbatch(cfg) is None else
+                             "accumulato: microbatch per lunghezza, gradienti pesati sui token supervisionati"}}
     ricette.controlla_manifest(paths["corpus"], ric["corpus"]["manifest_sha256"], "corpus.manifest_sha256")
     if paths["insiemi"] is not None:
         ricette.controlla_manifest(paths["insiemi"], ric["valutazione"]["insiemi"]["manifest_sha256"],

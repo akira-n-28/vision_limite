@@ -9,6 +9,9 @@
 #             collaudo 32264 (passo 3.500 a parità di stato, minibatch e coda), precisione effettiva, sonda dei
 #             prodotti, dtype nei checkpoint, tentativi e riprese. Con una seconda ricetta (il run continuo dallo
 #             stesso stato) anche la ripresa durante la valutazione del passo 3.501 contro quel run (--continuo).
+#   Batch effettivo 32 (§26.6): con config/runs/c3-mm1-mista-b32a-collaudo.json, che dichiara
+#   addestramento.esempi_per_microbatch, le stesse fasi preparano lo stato del passo 3.500 come passo 1.750 del piano a
+#   32 e confrontano il passo 1.750 col B32A del 32264 sul gruppo S1 (senza --continuo).
 # Uso: sbatch slurm/f1_precisione_mista_integrazione_cpu.sbatch prepara|confronto [ricetta [ricetta-del-run-continuo]]
 #   ricetta: config/runs/c3-mm1-mista-collaudo.json se omessa; destinazione $OUTPUT_ROOT/runs/<nome del file>, come
 #   nelle ricette del collaudo. Es. la ripresa: confronto config/runs/c3-mm1-mista-ripresa.json
