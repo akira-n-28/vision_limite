@@ -1646,3 +1646,5 @@ time	job_id	job_name	status	note
 2026-12-10T09:24:20+01:00	32423	lvl-pmista-integrazione	ok	F1 precisione mista, integrazione nel trainer: confronto di config/runs/c3-mm1-mista-ripresa.json contro config/runs/c3-mm1-mista-collaudo.json conforme -> /home/lebone/vision_limite/outputs/f1-precisione-mista/integrazione-confronto-32423
 2026-12-10T09:32:57+01:00	32424	lvl-tests	ok	tests_cpu (tests/test_ricetta.py)
 2026-12-10T09:34:34+01:00	32414	lvl-pmista-interrompi	failed	fermo nel prologo comune prima di ogni controllo: SEED non impostato (slurm/prologue.sh); corretto in 3ab1ceb, verifica rifatta in 32417 e, dopo a1ce7c6, in 32425
+2026-12-10T09:58:32+01:00	32427	lvl-tests	submitted	test_ricetta (scrittura atomica delle predizioni, ripresa dal valutatore con mm-sviluppo troncato o prefisso, file estraneo) e test_pilota1_addestramento (contratto di scrivi_predizioni); 0 GPU 4 CPU 8G 50 min; commit 5c8c0f0
+2026-12-10T10:10:02+01:00	32427	lvl-tests	ok	tests_cpu (tests/test_ricetta.py tests/test_pilota1_addestramento.py)
