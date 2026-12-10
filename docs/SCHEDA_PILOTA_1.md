@@ -3732,13 +3732,22 @@ trainer e `slurm/train.sbatch`. Il batch 32 resta un candidato per F1; learning 
   - divisione uguale a quella registrata dal 32264 su S1 e a `dividi_microbatch` del §26 su casi casuali con pareggi;
     pesi uguali a quelli del 32264 (71 e 46 token); denominatore uguale a `chunked_ce`;
   - dallo stesso checkpoint, lotto fisico contro accumulato con token volutamente diversi (24 e 248), prodotti fp32 e
-    bf16. Loss entro 1,2·10⁻⁷. Gradiente prima del clipping catturato dal clipping del trainer: entro 9,6·10⁻⁸ nei
-    tensori ridotti in float32, 2,4·10⁻³ nelle righe dei delimitatori (iniettate nel decoder in bf16, soglia 2⁻⁷).
-    Aggiornamento come differenza fra tensori: AdamW entro 7,3·10⁻⁷; matrici in NorMuon 0,9–1,1·10⁻² complessivo,
-    entro 3 volte il pavimento di rumore misurato perturbando di ±2⁻²³ il gradiente fisico (Polar Express in bf16).
-    Il checkpoint dopo il passo è un solo clipping, `opt.step()` e `sched.step()` col gradiente catturato, bit per bit.
-    Controlli negativi: la media al 50% sposta il gradiente di 0,79, e un aggiornamento permutato con la stessa norma
-    dista 1,41;
+    bf16. Fuori dal trainer gli stessi calcoli danno bit per bit i gradienti catturati dal clipping del trainer, e il
+    checkpoint dopo il passo è un solo clipping, `opt.step()` e `sched.step()` col gradiente catturato, bit per bit.
+    Fisico e accumulato fanno lo stesso calcolo con forme diverse; il decoder è bf16 e su alcune CPU i suoi kernel
+    dipendono dalla forma. Le soglie si misurano perciò sulla stessa macchina, per gruppo di tensori (AdamW, NorMuon,
+    righe dei delimitatori) e grandezza (loss, gradiente prima del clipping, aggiornamento come differenza fra tensori,
+    stati): 4 volte lo scarto del lotto fisico rifatto con righe senza label e padding in più (stesso gradiente in
+    aritmetica esatta) o col gradiente perturbato di ±2⁻²³, non sotto 10⁻⁶ (2⁻⁷ per i delimitatori, sommati in bf16).
+    Sul Mac (ARM) la loss resta entro 1,2·10⁻⁷, il gradiente entro 8·10⁻⁸ in AdamW e NorMuon e 2,4·10⁻³ nei
+    delimitatori. Gli aggiornamenti restano entro 5,5·10⁻⁷ in AdamW e 0,9–1,1·10⁻² nelle matrici di NorMuon, con
+    soglie 2,6·10⁻⁶ e 4–5·10⁻² (Polar Express in bf16). Sullo Xeon 4216 del cluster (job 32450) il lotto fisico con 4
+    righe nulle e 24 posizioni in più si sposta già di 6–10·10⁻³. Lì l'accumulato resta entro 4,2–5,2·10⁻³ nel
+    gradiente e 6,8·10⁻³ e 0,16–0,17 negli aggiornamenti di AdamW e NorMuon, con soglie 5–8 volte maggiori. Il job
+    32433 con le soglie fisse tarate sul Mac era fallito per questo, con gli stessi controlli bit per bit conformi.
+    Controlli negativi su entrambe le macchine: la media al 50% sposta il gradiente di 0,77–0,88, oltre 10 volte le
+    soglie. Un aggiornamento permutato con la stessa norma per tensore dista 1,41 e supera la soglia di ogni gruppo
+    (sul cluster quella di NorMuon è 0,75: lì il confronto fra tensori separa solo di un fattore 2);
   - lotto finale a un microbatch uguale bit per bit al percorso storico; ingresso ordinario 32/16 su 70 scene (lotti
     32, 32 e 6) e 50 scene (32 e 18 = 16 + 2) con registri, schedule, contatori, sonda e valutazioni;
   - interruzione fra i due microbatch del passo 1 (dopo il backward del primo, gradienti presenti) e ripresa: nessuna
@@ -3762,6 +3771,27 @@ trainer e `slurm/train.sbatch`. Il batch 32 resta un candidato per F1; learning 
   ogni passo, scelta registrata, consumati, stato finale con un aggiornamento per passo, precisione, valutazioni fp32 e
   aggiornamento riletto dai checkpoint 1.750 e 1.751. Il 32264 non ha salvato i tensori: sulla GPU l'aggiornamento si
   confronta per norme di gruppo, mentre il confronto fra tensori è quello della CPU, sopra.
+- **Esito H100** (commit `9bfb294`; job 32450 test, 32451 prepara, 32452 training su H100 NVL, 32453 confronto; tutti
+  conformi, artefatti in `rapporti/b32a-integrazione-32450-32453/`). Passo 1.750 contro il B32A del 32264 su S1:
+  - microbatch identici: posizioni, lunghezze 310 e 429, t_i 71 e 46, pesi 0,6068 e 0,3932, 11.824 posizioni elaborate;
+  - loss 0,15796606650209832, uguale bit per bit al B32A del 32264 (stessa in tutte e tre le ripetizioni); B32F dista
+    2,1·10⁻⁴;
+  - norma prima del clipping 0,61313 contro le ripetizioni 0,61277–0,61362: scarto 1,0·10⁻⁴, ampiezza fra ripetizioni
+    1,4·10⁻³;
+  - norme del gradiente per gruppo entro 2·10⁻⁵ (principale) e 1–8·10⁻⁴ (proiettori 8 e 16, proiettori insieme,
+    delimitatori), contro un rumore fra ripetizioni di 3,8·10⁻³–1,7·10⁻²;
+  - norme dell'aggiornamento per gruppo entro 5·10⁻⁶–3·10⁻⁴, contro un rumore di 2,6–4,2·10⁻².
+  Learning rate del passo 1.750 uguale al passo 3.500 del 32194 (AdamW 2,2127·10⁻⁶, NorMuon 2,6552·10⁻⁵); dal 1.751
+  quello della schedule a 32 (AdamW 2,2987·10⁻⁶). Il trainer ha fatto 53 aggiornamenti in un tentativo, 52 con due
+  microbatch e l'ultimo con uno da 12 (105 microbatch). Lo stato finale è al passo 1.803, con 3.553 aggiornamenti degli
+  ottimizzatori (3.500 + 53). Consumati con gli esempi del 32194 nello stesso ordine, valutazioni 1.751 e 1.803 coi
+  prodotti fp32. Mediana 0,77 s per passo, picco di memoria 43,6 GB. Il confronto con le coppie del 32194 (loss
+  pesata sui token) è descrittivo: 6,6·10⁻⁴ al primo passo, poi gli stati divergono.
+- **Limiti aperti:** sulla GPU l'aggiornamento si confronta per norme di gruppo, perché il 32264 non ha tensori. Il
+  passo 1.750 usa per costruzione il learning rate ereditato dal passo 3.500 del piano a 16. I contatori degli
+  ottimizzatori partono da 3.500 nel piano a 32, quindi la correzione del bias di AdamW è quella di 3.500 passi. Le
+  righe 0–1.749 di `passi.jsonl` sono ricostruite. Sulla CPU del cluster il decoder bf16 rende il confronto per
+  tensori di NorMuon poco selettivo; quello stretto è sul Mac.
 
 ## 27. Coda di padding del collator su H100 (via libera di Davide del 2026-12-07)
 
