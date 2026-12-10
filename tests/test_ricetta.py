@@ -58,6 +58,15 @@ scripts/pilota1_addestramento.py). Controlla:
   loss, coppie (passo, ID), checkpoint (adapter, ottimizzatori, schedule) e predizioni; adapter e stati degli
   ottimizzatori float32; una valutazione che non ripristina i prodotti ferma il run; il percorso storico resta senza
   sonda, senza prodotti bf16 e senza chiavi nuove;
+- predizioni (pilota1_dati.scrivi_predizioni e stato_predizioni, esito noto): formato invariato, file definitivo solo
+  completo (nessun file parziale dopo un errore di campi, serializzazione, I/O o pubblicazione, nessun temporaneo
+  rimasto), file esistente non sovrascritto, temporaneo di un processo ucciso che non blocca; stati assente, completo,
+  troncato (anche a metà di un carattere UTF-8), prefisso e file vuoto; file estranei (stessi ID permutati, altri ID con
+  lo stesso numero di righe, righe o record in più, riga non JSON, campi, riga vuota) e permessi come errori. Ripresa
+  attraverso il valutatore reale sul collaudo ridotto (due pacchetti al passo 2): interruzione durante la scrittura del
+  secondo, lasciato troncato o con un prefisso come dal codice precedente; il primo resta identico byte per byte e non
+  si rigenera, il secondo si rigenera con gli ID attesi, il run prosegue ed è uguale al continuo (predizioni,
+  checkpoint, loss); un file estraneo con lo stesso numero di righe ferma il run senza toccarlo;
 - processi veri (questo file con --figlio, come un job): due avvii sulla stessa destinazione (il secondo e il padre
   escono con 4 senza toccare nulla), SIGKILL del proprietario e rilancio che riprende dal suo checkpoint, SIGKILL durante
   la registrazione (destinazione assente, rilancio che la rifà) e durante il modello (destinazione completa, ripresa dal
@@ -70,6 +79,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import dataclasses
+import errno
 import io
 import json
 import os
@@ -1565,6 +1575,197 @@ def test_integrazione(amb: dict):
           and not M.ammessa("valutazione.max_nuovi_token"))
 
 
+# ---------------------------------------------------------------- predizioni: scrittura atomica e ripresa
+
+def righe_predizioni(preds: list[dict]) -> bytes:
+    """Il contenuto di un file di predizioni come lo scriveva il codice precedente, direttamente nel file definitivo."""
+    return "".join(json.dumps({k: p[k] for k in dati.CAMPI_PREDIZIONE if k in p}, ensure_ascii=False) + "\n"
+                   for p in preds).encode()
+
+
+def test_scrittura_predizioni(tmp: Path):
+    """pilota1_dati.scrivi_predizioni e stato_predizioni su file noti (gira anche senza transformers)."""
+    tmp.mkdir()
+    ids = ["s001", "s002", "s003"]
+    preds = [{"id": i, "testo": f"risposta è {n}", "eos": n != 2, "token_generati": n} for n, i in enumerate(ids, 1)]
+    atteso = righe_predizioni(preds)
+
+    def temporanei() -> list[str]:
+        return sorted(x.name for x in tmp.iterdir() if x.name.endswith(".tmp"))
+
+    f = tmp / "a-passo-000002.jsonl"
+    dati.scrivi_predizioni(f, preds)
+    check("scrivi_predizioni: formato invariato (una riga JSON per predizione, campi nell'ordine, UTF-8 senza escape), "
+          "nessun temporaneo rimasto, stato completo",
+          f.read_bytes() == atteso and temporanei() == []
+          and dati.stato_predizioni(f, ids) == {"stato": "completo", "righe_valide": 3})
+    check("scrivi_predizioni su un file definitivo esistente: FileExistsError, file intatto, nessun temporaneo",
+          raises(lambda: dati.scrivi_predizioni(f, preds[:1]), FileExistsError) and f.read_bytes() == atteso
+          and temporanei() == [])
+    g = tmp / "b-passo-000002.jsonl"
+
+    def con_errore():
+        yield preds[0]
+        raise OSError(errno.EIO, "errore di I/O simulato")
+
+    def link_fallito(*a):
+        raise OSError(errno.EIO, "pubblicazione fallita (simulata)")
+
+    esiti = {"campi non ammessi alla terza riga": raises(lambda: dati.scrivi_predizioni(
+                 g, preds[:2] + [{**preds[2], "risposta": "x"}]), ValueError),
+             "testo non serializzabile alla terza riga": raises(lambda: dati.scrivi_predizioni(
+                 g, preds[:2] + [{"id": "s003", "testo": object()}]), TypeError),
+             "errore di I/O dopo la prima riga": raises(lambda: dati.scrivi_predizioni(g, con_errore()), OSError,
+                                                        "simulato")}
+    with sostituiti(dati.os, link=link_fallito):
+        esiti["pubblicazione fallita"] = raises(lambda: dati.scrivi_predizioni(g, preds), OSError, "pubblicazione")
+    check("errore durante una nuova scrittura (campi, serializzazione, I/O, pubblicazione): l'errore arriva a chi chiama, "
+          "nessun file definitivo parziale, nessun temporaneo",
+          all(esiti.values()) and not os.path.lexists(g) and temporanei() == [], esiti)
+    morto = tmp / f".{g.name}.999999-deadbeef.tmp"
+    morto.write_bytes(atteso[:20])
+    dati.scrivi_predizioni(g, preds)
+    check("temporaneo lasciato da un processo ucciso: la scrittura riesce col proprio temporaneo e non lo tocca",
+          g.read_bytes() == atteso and morto.read_bytes() == atteso[:20] and temporanei() == [morto.name])
+    morto.unlink()
+    h = tmp / "c-passo-000002.jsonl"
+
+    def stato(contenuto: bytes) -> dict:
+        h.write_bytes(contenuto)
+        return dati.stato_predizioni(h, ids)
+
+    r = atteso.split(b"\n")[:-1]
+    accento = atteso.rindex("è".encode()) + 1  # dentro i due byte di «è» nella terza riga
+    stati = {"assente": dati.stato_predizioni(tmp / "nessuno.jsonl", ids),
+             "troncato": stato(atteso[:-7]), "troncato in un carattere UTF-8": stato(atteso[:accento]),
+             "troncato alla prima riga": stato(atteso[:10]), "prefisso di due righe": stato(r[0] + b"\n" + r[1] + b"\n"),
+             "vuoto": stato(b"")}
+    check("stato_predizioni: assente, troncato (anche a metà di un carattere UTF-8), prefisso, vuoto",
+          stati == {"assente": {"stato": "assente", "righe_valide": 0},
+                    "troncato": {"stato": "troncato", "righe_valide": 2},
+                    "troncato in un carattere UTF-8": {"stato": "troncato", "righe_valide": 2},
+                    "troncato alla prima riga": {"stato": "troncato", "righe_valide": 0},
+                    "prefisso di due righe": {"stato": "prefisso", "righe_valide": 2},
+                    "vuoto": {"stato": "prefisso", "righe_valide": 0}}, stati)
+    estranei = {
+        "stessi ID permutati": r[1] + b"\n" + r[0] + b"\n" + r[2] + b"\n",
+        "altri ID, stesso numero di righe": righe_predizioni([{**x, "id": "x" + x["id"]} for x in preds]),
+        "riga in più": atteso + r[0] + b"\n",
+        "record in più senza a capo": atteso + b'{"id": "s0',
+        "riga centrale non JSON": r[0] + b"\nxx\n" + r[2] + b"\n",
+        "campi non ammessi": righe_predizioni(preds[:1]) + json.dumps({**preds[1], "risposta": "B"}).encode() + b"\n",
+        "riga vuota": r[0] + b"\n\n" + r[1] + b"\n"}
+    rifiuti = {k: raises(lambda c=c: stato(c), ValueError, "non è il file del pacchetto") for k, c in estranei.items()}
+    check("stato_predizioni: un file estraneo (stessi ID permutati, altri ID con lo stesso numero di righe, righe o record "
+          "in più, riga non JSON, campi, riga vuota) è un errore, non un file da rigenerare", all(rifiuti.values()), rifiuti)
+    h.write_bytes(atteso)
+    permessi = None
+    if os.geteuid() != 0:
+        h.chmod(0)
+        try:
+            permessi = raises(lambda: dati.stato_predizioni(h, ids), PermissionError)
+        finally:
+            h.chmod(0o644)
+    d = tmp / "d-passo-000002.jsonl"
+    d.mkdir()
+    check("stato_predizioni: errori di lettura visibili (permessi, una cartella al posto del file)",
+          permessi is not False and raises(lambda: dati.stato_predizioni(d, ids), (IsADirectoryError, PermissionError)),
+          {"permessi": permessi})
+
+
+def test_ripresa_predizioni(amb: dict):
+    """Ripresa attraverso il valutatore reale (collaudo ridotto, pacchetti pilota-sviluppo e mm-sviluppo al passo 2) dopo
+    un'interruzione durante la scrittura del secondo pacchetto, che il codice precedente lasciava troncato o con un
+    prefisso delle righe nel file definitivo; un file estraneo con lo stesso numero di righe ferma il run."""
+    tmp, env, out_root = amb["tmp"], amb["env"], amb["out_root"]
+    originale = trainer.predici_misurato
+    generati: list[list[str]] = []
+
+    def ricetta(nome: str) -> Path:
+        return scrivi(tmp / f"ricette/{nome}.json", con(amb["ric"], valutazione__intermedie=["pilota-sviluppo",
+                                                                                            "mm-sviluppo"],
+                                                        destinazione=f"${{OUTPUT_ROOT}}/runs/{nome}"))
+
+    def osservato(model, processor, rows, images, cfg, device):
+        generati.append([r["id"] for r in rows])
+        return originale(model, processor, rows, images, cfg, device)
+
+    def interrotto(nome: str, modo: str):
+        """La seconda generazione (mm-sviluppo al passo 2) scrive nel file definitivo come il codice precedente e si
+        interrompe a metà: l'ultimo record troncato, o le sole righe prima dell'ultima."""
+        chiamate = []
+
+        def predici(model, processor, rows, images, cfg, device):
+            preds, info = originale(model, processor, rows, images, cfg, device)
+            chiamate.append(1)
+            if len(chiamate) == 2:
+                tutto, ultima = righe_predizioni(preds), righe_predizioni(preds[-1:])
+                out = out_root / f"runs/{nome}/predizioni/mm-sviluppo-passo-000002.jsonl"
+                out.write_bytes(tutto[:len(tutto) - len(ultima) // 2] if modo == "troncato" else tutto[:-len(ultima)])
+                raise trainer.InterruzioneSimulata("durante la scrittura di mm-sviluppo al passo 2")
+            return preds, info
+        return predici
+
+    def esegui(nome: str, job: str, predici) -> int:
+        trainer.predici_misurato = predici
+        try:
+            with finti():
+                return trainer.esegui_ricetta(ricetta(nome), job, env=env, device="cpu", log=SILENZIO)
+        finally:
+            trainer.predici_misurato = originale
+
+    cont = out_root / "runs/pred-continua"
+    codici = {"pred-continua": [esegui("pred-continua", "8100", originale)]}
+    mm_ids = [json.loads(x)["id"] for x in (cont / "predizioni/mm-sviluppo-passo-000002.jsonl").read_text().splitlines()]
+    pil_ids = [json.loads(x)["id"]
+               for x in (cont / "predizioni/pilota-sviluppo-passo-000002.jsonl").read_text().splitlines()]
+    risultati = {}
+    for nome, modo in (("pred-troncato", "troncato"), ("pred-prefisso", "prefisso"), ("pred-estraneo", "troncato")):
+        dest = out_root / f"runs/{nome}"
+        codici[nome] = [esegui(nome, "8101", interrotto(nome, modo))]
+        pil, mm = (dest / f"predizioni/{n}-passo-000002.jsonl" for n in ("pilota-sviluppo", "mm-sviluppo"))
+        if nome == "pred-estraneo":  # stessi ID, ordine diverso: lo stesso numero di righe del pacchetto
+            mm.write_bytes(righe_predizioni([{"id": i, "testo": "estraneo"} for i in reversed(mm_ids)]))
+        morto = dest / f"predizioni/.{mm.name}.999999-deadbeef.tmp"
+        morto.write_bytes(b'{"id": "')
+        prima = {"pilota": pil.read_bytes(), "mm": mm.read_bytes(),
+                 "stato_mm": (dati.stato_predizioni(mm, mm_ids) if nome != "pred-estraneo" else None)}
+        del generati[:]
+        codici[nome].append(esegui(nome, "8102", osservato))
+        val = [v for v in dati.leggi_jsonl(dest / "valutazioni.jsonl") if v["passo"] == 2]
+        esiti = sorted(dest.glob("esito-*.json"), key=lambda x: x.stat().st_mtime_ns)
+        risultati[nome] = {"prima": prima, "generati": list(generati), "pil": pil.read_bytes(), "mm": mm.read_bytes(),
+                           "val": [(v["pacchetto"], bool(v.get("gia_presenti")), v.get("sostituito")) for v in val],
+                           "esito": json.loads(esiti[-1].read_text()), "dest": dest, "morto": morto,
+                           "temporanei": sorted(x.name for x in (dest / "predizioni").iterdir()
+                                                if x.name.endswith(".tmp"))}
+    finali = [pil_ids, mm_ids]  # valutazioni_finali della ricetta di prova: pilota-sviluppo, mm-sviluppo al passo 4
+    for nome, modo in (("pred-troncato", "troncato"), ("pred-prefisso", "prefisso")):
+        x = risultati[nome]
+        ok, nomi = checkpoint_uguali(x["dest"], cont)
+        check(f"ripresa con mm-sviluppo {modo} ({x['prima']['stato_mm']}): pilota-sviluppo identico byte per byte e non "
+              "rigenerato, mm-sviluppo rigenerato con gli ID attesi, sostituzione registrata; il run prosegue (uscite 1 e "
+              "0) ed è uguale al continuo in predizioni, checkpoint e loss; il temporaneo rimasto non blocca",
+              codici[nome] == [1, 0] and x["prima"]["stato_mm"]["stato"] == modo
+              and x["pil"] == x["prima"]["pilota"] and x["generati"] == [mm_ids] + finali
+              and dati.stato_predizioni(x["dest"] / "predizioni/mm-sviluppo-passo-000002.jsonl", mm_ids)["stato"]
+              == "completo"
+              and x["val"][-2:] == [("pilota-sviluppo", True, None), ("mm-sviluppo", False, x["prima"]["stato_mm"])]
+              and predizioni(x["dest"]) == predizioni(cont) and ok
+              and [r["loss"] for r in dati.leggi_jsonl(x["dest"] / "passi.jsonl")]
+              == [r["loss"] for r in dati.leggi_jsonl(cont / "passi.jsonl")]
+              and x["esito"]["esito"] == "conforme" and x["morto"].read_bytes() == b'{"id": "'
+              and x["temporanei"] == [x["morto"].name],
+              {"codici": codici[nome], "generati": [len(g) for g in x["generati"]], "val": x["val"], "nomi": nomi})
+    x = risultati["pred-estraneo"]
+    check("ripresa con un mm-sviluppo estraneo (stessi ID in un altro ordine, stesso numero di righe): run fermo con "
+          "l'errore (uscite 1 e 1), file intatto, nessuna generazione, nessun passo dopo il checkpoint 2",
+          codici["pred-estraneo"] == [1, 1] and "non è il file del pacchetto" in (x["esito"].get("errore") or "")
+          and x["mm"] == x["prima"]["mm"] and x["pil"] == x["prima"]["pilota"] and x["generati"] == []
+          and trainer.ultimo_checkpoint(x["dest"]).name == "passo-000002",
+          (codici["pred-estraneo"], x["esito"].get("errore"), x["generati"]))
+
+
 # ---------------------------------------------------------------- processi concorrenti e interruzioni vere
 
 def figlio(spec_path: str) -> None:
@@ -1792,6 +1993,8 @@ if __name__ == "__main__":
         test_diagnostica(amb)
         test_precisione_mista(amb)
         test_integrazione(amb)
+        test_scrittura_predizioni(tmp / "predizioni")
+        test_ripresa_predizioni(amb)
         test_processi(amb)
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

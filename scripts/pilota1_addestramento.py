@@ -55,8 +55,10 @@ pilota; ordine, lotti, parametri addestrabili, congelamento e registri sono gli 
 - dopo quei checkpoint, predizioni sui pacchetti di `valutazioni_intermedie`; dopo il checkpoint finale, su quelli di
   `valutazioni_finali`. I pacchetti F1 stanno nella cartella F1, quelli del pilota (`pilota-sviluppo`,
   `pilota-sviluppo-neutre`) negli insiemi del job 31880. Le predizioni vanno in predizioni/<pacchetto>-passo-<passo>.jsonl;
-  un file già completo non si rifà, quindi una ripresa completa solo quelle mancanti. Le chiavi non si aprono: il
-  punteggio si calcola dopo, con scripts/f1_punteggio.py.
+  un file già completo (una riga per ID del pacchetto, nell'ordine) non si rifà, quindi una ripresa completa solo quelle
+  mancanti; uno troncato o con un prefisso delle righe si rigenera, un file estraneo ferma il run. Il file definitivo
+  compare solo completo (pilota1_dati.scrivi_predizioni). Le chiavi non si aprono: il punteggio si calcola dopo, con
+  scripts/f1_punteggio.py.
 
 **Formato F1/2** (`limite-vl-f1/2`, continuazione del primo run F1): come F1, più due blocchi.
 - `ottimizzatore`: {"tipo": "adamw"} (AdamW su tutti i tensori addestrabili, lo stesso codice e lo stesso checkpoint
@@ -1095,10 +1097,23 @@ def verifica_dati_f1(cfg: dict, cartella: Path, insiemi: Path | None) -> tuple[d
     return out, scenes
 
 
+def predizioni_da_riprendere(out: Path, rows: list[dict]) -> dict:
+    """Ripresa di un file di predizioni di un pacchetto (le valutazioni di addestra e le predizioni di sviluppo a fine
+    run): dati.stato_predizioni con gli ID delle righe, nell'ordine. "completo" si riusa; un file troncato o con un
+    prefisso delle righe (tentativo interrotto durante la scrittura, col codice che scriveva direttamente nel file
+    definitivo) si toglie e il pacchetto si rigenera; "assente" si genera. Un file estraneo (ValueError) e gli errori di
+    lettura fermano il run."""
+    stato = dati.stato_predizioni(out, [r["id"] for r in rows])
+    if stato["stato"] in ("troncato", "prefisso"):
+        out.unlink()
+    return stato
+
+
 def valutatore(model, processor, cfg: dict, run: Path, dati_f1: Path, insiemi: Path, total: int, device, esito: dict,
                log=print, predici_fn=None):
     """La funzione valuta(passo) di addestra per il formato F1: predizioni sui pacchetti del passo (intermedi o
-    finali), un file per pacchetto e passo, saltando quelli già completi; registro in valutazioni.jsonl."""
+    finali), un file per pacchetto e passo, saltando quelli già completi (predizioni_da_riprendere: gli ID del pacchetto
+    nell'ordine) e rigenerando quelli incompleti, con lo stato sostituito nel registro; registro in valutazioni.jsonl."""
     predici_fn = predici_fn or predici_misurato
     cache: dict[str, tuple] = {}
 
@@ -1110,19 +1125,22 @@ def valutatore(model, processor, cfg: dict, run: Path, dati_f1: Path, insiemi: P
                 cache[nome] = pacchetto_valutazione(nome, dati_f1, insiemi)
             rows, images, ident = cache[nome]
             out = run / "predizioni" / f"{nome}-passo-{passo:06d}.jsonl"
-            if out.is_file() and len(dati.leggi_jsonl(out)) == len(rows):
+            stato = predizioni_da_riprendere(out, rows)
+            if stato["stato"] == "completo":
                 rec = {"passo": passo, "pacchetto": nome, "file": str(out), "righe": len(rows), "gia_presenti": True}
             else:
-                if out.exists():
-                    out.unlink()  # file incompleto di un tentativo interrotto: si rifà
                 preds, info = predici_fn(model, processor, rows, images, cfg, device)
                 dati.scrivi_predizioni(out, preds)
                 rec = {"passo": passo, "pacchetto": nome, "file": str(out), **info, "file_pacchetto": ident["file"]}
+                if stato["stato"] != "assente":
+                    rec["sostituito"] = stato
             esito.setdefault("valutazioni", []).append(rec)
             with open(run / "valutazioni.jsonl", "a", encoding="utf-8") as fh:
                 fh.write(json.dumps({**rec, "ora": ora()}) + "\n")
             log(f"valutazione passo {passo}: {nome}, {rec['righe']} righe" + (" (già presenti)" if rec.get("gia_presenti") else
-                                                                            f", {rec.get('secondi')} s"))
+                                                                            f", {rec.get('secondi')} s")
+                + (f" (rigenerato: file {stato['stato']} con {stato['righe_valide']} righe valide)"
+                   if "sostituito" in rec else ""))
 
     return valuta
 
@@ -1655,13 +1673,16 @@ def main() -> int:
                     rows, images, ident = pacchetto(args.insiemi, "sviluppo", neutre)
                     out = args.out / "predizioni" / f"sviluppo{'-neutre' if neutre else ''}-passo-{esito['addestramento']['passo_finale']:06d}.jsonl"
                     out.parent.mkdir(exist_ok=True)
-                    if out.is_file() and len(dati.leggi_jsonl(out)) == len(rows):  # ripresa: già scritte da un job precedente
+                    stato = predizioni_da_riprendere(out, rows)
+                    if stato["stato"] == "completo":  # ripresa: già scritte da un job precedente
                         esito.setdefault("predizioni", []).append({"file": str(out), "righe": len(rows), "gia_presenti": True,
                                                                    **ident["file"]})
                         continue
                     preds, info = predici_misurato(model, processor, rows, images, cfg, device)
                     dati.scrivi_predizioni(out, preds)
-                    esito.setdefault("predizioni", []).append({"file": str(out), **info, **ident["file"]})
+                    esito.setdefault("predizioni", []).append({"file": str(out), **info, **ident["file"],
+                                                               **({"sostituito": stato} if stato["stato"] != "assente"
+                                                                  else {})})
             esito["esito"] = "conforme" if esito["addestramento"]["ok"] else "non conforme"
         except Exception as exc:
             esito["errore"] = f"{type(exc).__name__}: {exc}"

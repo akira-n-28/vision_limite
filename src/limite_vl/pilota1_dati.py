@@ -11,6 +11,8 @@ addestramento, ciascuna esattamente una volta per epoca.
 ingressi.jsonl` (o `ingressi_neutri.jsonl`) e accetta solo i campi id, immagine e domanda; le immagini vengono dal tar
 del pacchetto, col solo ID nel nome. Le predizioni (`scrivi_predizioni`) hanno l'ID opaco e il testo generato, senza
 risposte; si uniscono alla chiave solo dopo l'inferenza (pilota1_correttore.metriche_esecuzione, scripts/pilota1_punteggio.py).
+Il file definitivo compare solo completo (temporaneo nella stessa cartella, poi un hard link che non sovrascrive);
+`stato_predizioni` dice in ripresa se un file è completo per gli ID attesi, troncato, un prefisso o estraneo.
 
 **Contratto di risposta** (`CONTRATTI`). `f1-prefill-vuoto` è quello del passo tecnico del job 31878: prefill
 `<think></think>` senza label, poi la risposta aperta del gold con label e `<|endoftext|>`; in valutazione lo stesso
@@ -20,10 +22,13 @@ Solo libreria standard, Pillow e numpy; il processore (LimiteVLProcessor) arriva
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
+import os
 import random
+import secrets
 import tarfile
 from collections import Counter
 from pathlib import Path
@@ -208,15 +213,69 @@ def immagini_tar(tar_path: Path, nomi: set[str]) -> dict[str, bytes]:
     return out
 
 
+CAMPI_PREDIZIONE = ("id", "testo", "eos", "token_generati")
+
+
+def campi_predizione_validi(r) -> bool:
+    return isinstance(r, dict) and not set(r) - set(CAMPI_PREDIZIONE) and {"id", "testo"} <= set(r)
+
+
 def scrivi_predizioni(path: Path, righe: list[dict]) -> None:
-    """predizioni.jsonl (file nuovo): una riga per ID con id, testo, eos e token_generati, nient'altro."""
-    allowed = {"id", "testo", "eos", "token_generati"}
-    with open(path, "x", encoding="utf-8") as fh:
-        for r in righe:
-            if set(r) - allowed or not {"id", "testo"} <= set(r):
-                raise ValueError(f"predizione con campi {sorted(r)}")
-            fh.write(json.dumps({k: r[k] for k in ("id", "testo", "eos", "token_generati") if k in r},
-                                ensure_ascii=False) + "\n")
+    """predizioni.jsonl (file nuovo): una riga per ID con id, testo, eos e token_generati, nient'altro. Le righe vanno in
+    un temporaneo nascosto della stessa cartella (.<nome>.<pid>-<casuale>.tmp, che non finisce in .jsonl); il nome
+    definitivo compare solo dopo che tutte le righe sono scritte e il temporaneo è sincronizzato e chiuso, con un hard
+    link che non sovrascrive. Un file definitivo già presente dà FileExistsError e resta com'è. Su ogni errore (campi,
+    serializzazione, I/O, pubblicazione) il temporaneo si toglie e il file definitivo non c'è; un temporaneo lasciato da
+    un processo ucciso ha un nome suo e non impedisce una nuova scrittura."""
+    path = Path(path)
+    if os.path.lexists(path):
+        raise FileExistsError(errno.EEXIST, "predizioni già presenti", str(path))
+    tmp = path.with_name(f".{path.name}.{os.getpid()}-{secrets.token_hex(4)}.tmp")
+    try:
+        with open(tmp, "x", encoding="utf-8") as fh:
+            for r in righe:
+                if not campi_predizione_validi(r):
+                    raise ValueError(f"predizione con campi {sorted(r)}")
+                fh.write(json.dumps({k: r[k] for k in CAMPI_PREDIZIONE if k in r}, ensure_ascii=False) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.link(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def stato_predizioni(path: Path, ids: list[str]) -> dict:
+    """Stato di un file di predizioni rispetto agli ID attesi del pacchetto, nell'ordine, per la ripresa:
+    - "assente": il file non c'è;
+    - "completo": una riga per ID atteso, nello stesso ordine, ciascuna coi campi di scrivi_predizioni e chiusa da a capo;
+    - "troncato": le righe chiuse da a capo sono valide e coi primi ID attesi, poi un record senza a capo (scrittura
+      interrotta, col codice che scriveva direttamente nel file definitivo);
+    - "prefisso": righe valide coi soli primi ID attesi (anche nessuna: file vuoto).
+    Un file che non è del pacchetto dà ValueError: righe in più, una riga chiusa da a capo che non si decodifica o con
+    campi o ID diversi da quelli attesi in quella posizione (anche con lo stesso numero di righe). Gli errori di lettura
+    (permessi, I/O) arrivano a chi chiama."""
+    path = Path(path)
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return {"stato": "assente", "righe_valide": 0}
+    righe = data.split(b"\n")
+    coda = righe.pop()  # dopo l'ultimo a capo: vuota se il file finisce con a capo
+    if len(righe) > len(ids) or (coda and len(righe) == len(ids)):
+        raise ValueError(f"{path}: {len(righe)} righe{' e un record in più' if coda else ''}, attese {len(ids)}: "
+                         "non è il file del pacchetto")
+    for i, b in enumerate(righe):
+        try:
+            r = json.loads(b.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"{path}: riga {i + 1} non decodificabile ({exc}): non è il file del pacchetto") from None
+        if not campi_predizione_validi(r):
+            raise ValueError(f"{path}: riga {i + 1} con campi {sorted(r) if isinstance(r, dict) else type(r).__name__}: "
+                             "non è il file del pacchetto")
+        if r["id"] != ids[i]:
+            raise ValueError(f"{path}: riga {i + 1} con ID {r['id']!r}, atteso {ids[i]!r}: non è il file del pacchetto")
+    stato = "troncato" if coda else "completo" if len(righe) == len(ids) else "prefisso"
+    return {"stato": stato, "righe_valide": len(righe)}
 
 
 def leggi_jsonl(path: Path) -> list[dict]:
