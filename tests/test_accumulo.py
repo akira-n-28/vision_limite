@@ -37,7 +37,9 @@ Controlla:
   darebbe); confronto conforme e criteri su casi noti;
 - verificatore del collaudo B32A: microbatch di ogni passo con pesi t_i / T e loss del passo coi pesi attesi su righe
   costruite (T = 0 compreso) e sulle 53 righe del training H100 (job 32452, se presenti), con la controprova dei pesi
-  0,5 e 0,5 che il vecchio controllo accettava; nome della soglia nei criteri B32A e MISTA.
+  0,5 e 0,5 che il vecchio controllo accettava; condizione del chiamante (controlli_microbatch_b32a) con l'ultimo lotto
+  da 12 senza token supervisionati (peso 0 accettato, peso 1 rifiutato) e sulle righe del 32452 (53 token, peso 1);
+  nome della soglia nei criteri B32A e MISTA.
 Importa torch e transformers: sul portatile o in un job CPU (slurm/tests_cpu.sbatch tests/test_accumulo.py). Con nomi di
 test come argomenti esegue solo quelli (per esempio test_registri_b32a test_criteri_b32a)."""
 from __future__ import annotations
@@ -1066,6 +1068,73 @@ def test_registri_b32a():
           and [(d["t_i"], d["T"]) for d in dq[:2]] == [(tok[0], sum(tok)), (tok[1], sum(tok))], motivi)
 
 
+def con_peso_finale(righe: list[dict], peso: float) -> list[dict]:
+    """Copia delle righe col peso dell'unico microbatch dell'ultima sostituito; loss e token invariati."""
+    q = copy.deepcopy(righe)
+    q[-1]["microbatch"][0]["peso"] = peso
+    return q
+
+
+def vecchia_condizione_ultimo_lotto(c: dict, righe: list[dict]) -> bool:
+    """Controllo della struttura in controlli_b32a prima di questa correzione: in più il peso 1 dell'ultimo microbatch,
+    anche con T = 0."""
+    return c["microbatch_di_ogni_passo_due_da_16_e_uno_nell_ultimo_lotto"] and righe[-1]["microbatch"][0]["peso"] == 1.0
+
+
+def test_ultimo_lotto_b32a():
+    """Condizione del chiamante (controlli_microbatch_b32a, usata da controlli_b32a in integrazione-confronto) sui passi
+    1.750-1.802 del piano a 32: il peso dell'ultimo microbatch si confronta con t_i / T in verifica_righe_b32a, mentre
+    struttura, numero di microbatch e posizioni restano nel controllo della struttura. Ultimo lotto da 12 senza token
+    supervisionati e loss 0: peso 0 accettato, peso 1 rifiutato per il peso. Le 53 righe reali del 32452 (ultimo lotto
+    con 53 token, peso 1), se presenti, sono accettate; con l'ultima riga senza token l'esito è quello delle righe
+    costruite."""
+    import f1_precisione_mista as PM
+
+    tot, p0 = M.PASSI_TOTALI_B32A, M.PASSO_B32A
+    struttura, pesi = ("microbatch_di_ogni_passo_due_da_16_e_uno_nell_ultimo_lotto",
+                       "pesi_t_i_su_T_e_loss_coi_pesi_attesi_in_ogni_passo")
+    zero = riga_b32a(tot - 1, [0], [0.0], [M.ULTIMO_LOTTO_B32A])
+
+    def esame(righe: list[dict]) -> tuple[dict, dict, list[tuple]]:
+        res, c = PM.controlli_microbatch_b32a(righe, tot, p0)
+        return res, c, [(d["passo"], d["microbatch"], d["controllo"], d["registrato"], d["atteso"])
+                        for d in res["discordanze"]]
+
+    def ultimo_senza_token(base: list[dict], tag: str) -> None:
+        r0, c0, d0 = esame(base)
+        r1, c1, d1 = esame(con_peso_finale(base, 1.0))
+        check(f"ultimo lotto B32A senza token ({tag}): 12 esempi, t_i = T = 0, loss 0; peso 0 accettato da entrambi i "
+              "controlli (il vecchio controllo con peso 1 lo rifiutava), peso 1 rifiutato solo per il peso "
+              "(registrato 1, atteso 0), struttura, conteggi e posizioni accettati in entrambi i casi",
+              len(base) == tot - p0 and base[-1]["passo"] == tot - 1 and base[-1]["esempi"] == M.ULTIMO_LOTTO_B32A
+              and base[-1]["token_supervisionati"] == 0 and base[-1]["loss"] == 0.0
+              and base[-1]["microbatch"][0]["peso"] == 0.0
+              and c0 == {struttura: True, pesi: True} and d0 == [] and not vecchia_condizione_ultimo_lotto(c0, base)
+              and c1 == {struttura: True, pesi: False} and d1 == [(tot - 1, 0, "peso_t_i_su_T", 1.0, 0.0)]
+              and r0["passi_per_numero_di_microbatch"] == r1["passi_per_numero_di_microbatch"] == {"2": tot - p0 - 1,
+                                                                                                    "1": 1},
+              (c0, d0, c1, d1, r0["passi_per_numero_di_microbatch"]))
+
+    # righe costruite: lotti pieni con t_1 != t_2 (pesi diversi da 0,5) e l'ultimo lotto senza token
+    costruite = [riga_b32a(p, [40 + p % 37, 90 - p % 23], [0.2 + (p % 5) / 100, 0.1]) for p in range(p0, tot - 1)]
+    ultimo_senza_token(costruite + [zero], "righe costruite")
+    if not PASSI_B32A_32452.exists():
+        print(f"saltato: righe reali del 32452 assenti ({PASSI_B32A_32452})")
+        return
+    righe = dati.leggi_jsonl(PASSI_B32A_32452)
+    res, c, d = esame(righe)
+    fin = righe[-1]["microbatch"][0]
+    check(f"ultimo lotto B32A, le {len(righe)} righe del 32452: entrambi i controlli del chiamante accettati, nessuna "
+          f"discordanza; ultimo lotto da 12 in un microbatch con {fin['token_supervisionati']} token supervisionati e "
+          "peso 1, posizioni nell'ordine del piano",
+          len(righe) == tot - p0 and c == {struttura: True, pesi: True} and d == [] and res["discordanze_totali"] == 0
+          and res["passi_per_numero_di_microbatch"] == {"2": tot - p0 - 1, "1": 1}
+          and fin["esempi"] == M.ULTIMO_LOTTO_B32A and fin["token_supervisionati"] == 53 and fin["peso"] == 1.0
+          and fin["posizioni"] == list(range(M.ULTIMO_LOTTO_B32A)) and vecchia_condizione_ultimo_lotto(c, righe),
+          (c, d, fin))
+    ultimo_senza_token(righe[:-1] + [zero], "52 righe del 32452 e l'ultima senza token")
+
+
 def test_criteri_b32a():
     """Nome della soglia dell'aggiornamento per gruppo nei criteri: entro_B32A_max nel criterio B32A (la chiave che
     confronto_b32a legge), entro_MISTA_max nel criterio MISTA; le altre tolleranze uguali; il JSON del 32453 invariato."""
@@ -1102,7 +1171,9 @@ TEST = {"test_logica": lambda tmp: test_logica(), "test_validazione": lambda tmp
         "test_equivalenza": lambda tmp: test_equivalenza(tmp / "equivalenza"),
         "test_ingresso": lambda tmp: test_ingresso(tmp / "ingresso"),
         "test_integrazione_b32a": lambda tmp: test_integrazione_b32a(tmp / "integrazione-b32a"),
-        "test_registri_b32a": lambda tmp: test_registri_b32a(), "test_criteri_b32a": lambda tmp: test_criteri_b32a()}
+        "test_registri_b32a": lambda tmp: test_registri_b32a(),
+        "test_ultimo_lotto_b32a": lambda tmp: test_ultimo_lotto_b32a(),
+        "test_criteri_b32a": lambda tmp: test_criteri_b32a()}
 
 if __name__ == "__main__":
     scelti = sys.argv[1:] or list(TEST)  # nomi dei test da eseguire; senza argomenti tutti, in quest'ordine
