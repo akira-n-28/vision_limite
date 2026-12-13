@@ -4181,3 +4181,44 @@ predizione del lotto osservata prima della registrazione.
 - **Costo osservato nella prova.** C3: 0,08-0,29 s per generazione, tempo al primo token 0,045-0,16 s, prompt di
   319-480 token di cui 272-400 d'immagine. Violetto: 32,7 token/s, 27-63 s per generazione. Caricamento dei modelli:
   60 s.
+
+### 28.9 Esito (job 32729-32731)
+
+Test 32729 conforme, inferenza 32730 e punteggio 32731 col commit `5ecfd7b`, H100 NVL. Digest del lotto e correttori
+verificati, checkpoint invariato, tutti i prompt chiusi da `<think></think>`. 192 generazioni in 1.416 s. Rapporto,
+predizioni per ID e tavola delle coppie in `rapporti/algebra-grafico-32727-32731/` sul Mac; output in
+`outputs/algebra-grafico/inferenza-32730` e `punteggio-32731` sul cluster.
+
+| compito | figura (C3) | neutra (C3) | trascritta (Violetto) |
+|---|---|---|---|
+| lettura | 11/32 | 0/32 | 0/32: troncate a 64 token, senza risposta |
+| somma | 0/16 | 0/16 | 16/16 |
+| prodotto | 2/16 | 0/16 | 16/16, una al limite col `\boxed` finale giusto |
+
+- **Numero principale:** fra i problemi algebrici risolti con le premesse trascritte, C3 ne risolve con la figura 2/32,
+  cioè 0/16 somme e 2/16 prodotti. Nel caso inverso, 2/2.
+- **Coppie controfattuali:**
+  - figura: entrambe giuste 0/8 nell'algebra e 0/8 nella lettura;
+  - trascritta: 8/8 nell'algebra;
+  - neutra: 0/8 e 0/8;
+  - la risposta della figura cambia in 2 coppie algebriche su 8 e in 7 di lettura su 8.
+- **C3 non deriva.** Risponde con 1-2 token da cinque valori per compito: prodotti sempre negativi, fra −6 e −2. I due
+  prodotti giusti (−4, −2) cadono in quell'intervallo. Il decoder è identico a Violetto. Con lo stesso prompt Violetto
+  senza immagine ragiona per 891-3.072 token, mediana 1.138, e chiude col `\boxed` in 32 casi su 32. I token visivi dei
+  proiettori, addestrati su risposte brevi, portano invece il decoder alla risposta immediata, anche con l'immagine
+  neutra (sempre `0`).
+- **Lettura approssimata.** 15 delle 21 letture errate sono spostate di un'unità, 11 solo in y. I punti sugli assi sono
+  0/6: sull'asse y x = 0 è letto 2 in 4 casi su 4. Il vertice è letto 1 volta su 8. Nelle coppie di lettura la risposta
+  segue lo spostamento in 7 su 8, nella direzione giusta, ma mai esatta in entrambe.
+- **Lettura trascritta.** Non è una misura di lettura: Violetto ripete le coordinate dal testo e poi discute la domanda
+  come mal posta.
+- **Costo:**
+  - C3: in media 0,09-0,25 s per risposta secondo condizione e compito; prompt di 303-480 token, di cui 256-400
+    d'immagine.
+  - Violetto sull'algebra: 41,6 s e 1.344 token per problema in media.
+  - Stessa velocità di decodifica, circa 32 token/s. Picco di memoria 6,06 GB.
+- **Prossimo passo proposto**, in sola inferenza sullo stesso lotto:
+  - premesse lette da C3 (quattro punti per figura) e risolte da Violetto, per misurare la perdita dovuta alla sola
+    percezione;
+  - figura con `<think>` aperto, per vedere se C3 deriva.
+  La scelta resta a Davide.
