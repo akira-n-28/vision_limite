@@ -3960,3 +3960,170 @@ coi run storici.
 - **Altri chiamanti:** il default resta la NUOVA, come dal `50b1afa`: `collate` del trainer chiamata senza coda, flusso
   impacchettato di `stream.py`, valutazioni e collaudi. La generazione delle predizioni nel trainer non passa dal
   `PackedCollator`.
+
+## 28. Algebra dal grafico: primo pilota su C3 (incarico di Davide del 2026-12-13)
+
+Domanda: quando Violetto risolve un problema dalle premesse scritte, quanto spesso C3 risolve lo stesso problema
+ricavando le premesse dalla figura? La risposta segue un cambiamento matematicamente rilevante della figura? Quanto costa
+ciascuna condizione in inferenza? È un pilota di sviluppo sul checkpoint esistente: C3, run 32194, passo 3.605, in sola
+lettura. Corpus definitivi, dimensioni, mix, fonti pubbliche e replay testuale restano aperti. Codice: generatore
+`src/limite_vl/algebra_grafico.py`, verifica indipendente `algebra_grafico_verifica.py`, correttore
+`algebra_grafico_correttore.py`, job `scripts/algebra_grafico.py` e `slurm/algebra_grafico_*.sbatch`, test
+`tests/test_algebra_grafico.py`. Revisione di partenza `85824c0`. synth e pilota1 non cambiano. Il riservato resta chiuso.
+
+### 28.1 Istanze
+
+- **Grafici.** Una parabola e una retta sul piano di synth: R = 6, grafici per |x|, |y| ≤ 7, 600 campioni, colori di
+  synth. La parabola è determinata dal vertice V(h, k) e da un punto P con xP ≠ h. Così a = (yP − k)/(xP − h)², con
+  a ∈ {±1/4, ±1/2, ±1, ±2}. La retta è determinata da due punti A e B con ascisse distinte e pendenza
+  m ∈ {±1/2, ±1, ±2, ±3}.
+- **Punti segnati.** I quattro punti hanno una lettera e coordinate intere entro le tacche. Non stanno mai
+  nell'origine, mai con ascissa −1 (l'unica tacca senza numero, vedi sotto) e mai a meno di 2,5 unità fra loro. Un punto
+  di un grafico non sta sull'altro.
+- **Intersezioni.** Due intersezioni reali distinte e irrazionali: il discriminante di f − g non è il quadrato di un
+  razionale, quindi le ascisse non si leggono dal disegno. Le intersezioni distano almeno 0,6. Somma = 2h + m/a e
+  prodotto = h² + (k − c)/a (Viète), calcolati esatti in `Fraction`, con denominatore ≤ 2 e modulo ≤ 30. Nel lotto 12
+  basi hanno entrambe le intersezioni nel tratto disegnato e 12 ne hanno una fuori. Al più 6 basi hanno il gold
+  algebrico non intero.
+- **Nomi, lettere e stile.** Le lettere vengono da synth.LETTERS senza F e G (i nomi dei grafici) e senza V, che compare
+  solo nel controllo, dove segna il vertice. f e g vanno a caso a parabola e retta. Lati di 512-640 pixel, multipli di
+  32. Caratteri di 13-16 pt, tacche 3 pt in meno, cioè ≥ 10 pt invece degli 8-9 storici. Tratto 1,0-2,2, DejaVu Sans o
+  Serif. Le tacche hanno il numero a ogni unità tranne x = −1, dove si sovrapporrebbe al −1 dell'asse y. Niente «O».
+  Lettere e nomi stanno nel primo posto libero da testi, marcatori, grafici, assi e bordo; se non c'è posto la scena si
+  scarta.
+- **Identità.** `digest_geometria` è lo sha256 della forma di pilota1.instance: la coppia non ordinata delle formule,
+  con int dove il valore è intero e float 0,5 e 0,25 come synth (altrimenti «p/q», assente da synth). Non dipende da
+  chiave, nomi, lettere, colori e stile, ed è confrontabile con gli indici del pilota e di synth. `digest_problema`
+  aggiunge i punti segnati col loro ruolo.
+
+### 28.2 Lotto, domande e coppie
+
+- **Basi.** 24 istanze di base. La base 0 è il controllo noto f(x) = (x − 1)² − 4, g(x) = 2x − 1, con V(1, −4),
+  P(4, 5), A(0, −1) e B(2, 3): somma 4, prodotto −2. Le altre vengono dalle chiavi `algebra-grafico/base-<i>`
+  (synth.rng_for), nell'ordine. Una chiave entra se l'istanza supera vincoli, verifica (§28.3) e quote e se la sua
+  geometria non è già vista o riservata (§28.4).
+- **Domande**, in inglese:
+  - lettura, uguale al compito coords del pilota: «What are the coordinates of point X?», su uno dei quattro punti, a
+    turno;
+  - somma sulle basi pari, prodotto sulle dispari: «What is the {sum|product} of the x-coordinates of the intersection
+    points of the graphs of f and g? Treat f and g as functions defined for all real x, including any intersection
+    outside the plotted area.»
+- **Coppie controfattuali.** 8 coppie, una per ciascuna delle basi 0-7. La variante cambia un solo fatto, l'ordinata di
+  un punto segnato: domanda identica, gold diverso. Si prende la prima ordinata valida, dalla più vicina. I tipi:
+  - pendenza: si sposta B, con A sull'asse y, quindi cambia solo m. Basi 0 e 2. Nel controllo B diventa (2, 1):
+    pendenza 1, somma 3, prodotto ancora −2;
+  - apertura: si sposta P, quindi cambia solo a. Basi 1, 3, 4 e 6;
+  - vertice: si sposta V, quindi cambiano k e a. Basi 5 e 7.
+  Lettere, nomi e stile restano quelli della base. La domanda di lettura della coppia chiede il punto spostato: anche le
+  letture formano coppie con domanda identica e gold diverso.
+- **Conteggi:**
+  - istanze e rese: 24 basi + 8 varianti = 32 istanze, una figura ciascuna;
+  - domande: 64, cioè 32 di lettura, 16 di somma e 16 di prodotto;
+  - coppie: 16, cioè 8 di lettura, 4 di somma e 4 di prodotto;
+  - generazioni: 192 nelle tre condizioni.
+- **Prova tecnica.** 6 istanze dalle chiavi `algebra-grafico/prova-<i>`, con geometrie diverse da quelle del lotto e le
+  tre domande ciascuna. Servono solo a scegliere il budget.
+- **Premesse trascritte.** Per il controllo: «f is a parabola with vertex V(1, -4) that also passes through P(4, 5). g
+  is a line through A(0, -1) and B(2, 3).» Senza equazioni, metodo né risposta.
+- **Soluzione breve verificabile**, registrata coi numeri intermedi: coefficienti, f − g, discriminante, somma e
+  prodotto.
+
+### 28.3 Verifica prima dell'inferenza
+
+- **Gold in due modi.** Il primo è lo stato esatto del generatore: coefficienti in `Fraction`. Il secondo sono le
+  premesse ricostruite dal solo layout disegnato (`algebra_grafico_verifica.ricostruisci`, che non legge la specifica):
+  - scala di ciascun asse dai riquadri delle tacche e dai numeri scritti, con i minimi quadrati: residuo ≤ 0,02 unità e
+    zero sugli assi disegnati;
+  - marcatori a coordinate intere entro 0,05, su una tacca col suo numero o su un asse;
+  - lettera assegnata al marcatore più vicino, con 12 pixel di margine sul secondo;
+  - retta e parabola riconosciute dai tracciati disegnati, con residuo ≤ 0,75 pixel;
+  - punto su un grafico entro 1,2 pixel, e a più di 6 dall'altro;
+  - vertice all'estremo della quadratica entro 1,5 pixel;
+  - nome assegnato al grafico più vicino, con 10 pixel di margine.
+  Da queste premesse si ricalcolano a, h, k, m, c, somma, prodotto e coordinate, e si confrontano col generatore e con
+  la soluzione registrata.
+- **Leggibilità alla risoluzione nativa:**
+  - marcatori ad almeno 2 token (64 pixel) l'uno dall'altro, con diametro ≥ 8 pixel;
+  - lettere alte ≥ 14 pixel e numeri ≥ 12, lettere che non toccano i grafici;
+  - numeri delle coordinate usate nella soluzione non attraversati dai grafici;
+  - synth_check.renderer_violations: testi sovrapposti, testo su marcatore, testo fuori, testo piccolo, marcatori
+    tagliati;
+  - centro di ogni marcatore scuro nei pixel.
+- **Preprocessing.** Le patch del processore alla risoluzione nativa (exact_patches), ricomposte, sono uguali
+  all'originale. L'immagine neutra ha la stessa griglia di patch.
+- **Scarti.** Un caso illeggibile o discorde si scarta col motivo, contato nel manifest, e il flusso delle chiavi
+  prosegue. Il controllo e la sua variante usano il primo stile, fra le chiavi `controllo-stile-<j>`, con cui passano
+  entrambi.
+- **Rilettura.** `verifica` rilegge il pacchetto dai file e ripete i controlli.
+- **Ingressi separati.** `ingressi.jsonl` ha solo id, condizione, immagine e testo; chiave, istanze, layout e manifest
+  stanno in file separati. ID opachi (limite_vl.cieco) in ordine mescolato, con le due varianti di una coppia a distanza
+  ≥ 2.
+
+### 28.4 Geometrie già viste e riservato
+
+- **Escluse dalla composizione** le geometrie function:
+  - di tutte le scene del corpus synth v4 (train, test e coppie), dalle specifiche negli shard;
+  - delle coppie del pilota (addestramento, sviluppo e riservato). Di sviluppo e riservato si leggono solo gli sha256
+    delle istanze, come in f1_mix.pilota_impronte.
+  Il controllo noto entra comunque e la sua esposizione si riporta.
+- **Esposizione a C3.** Si controllano le scene della selezione di addestramento `data/f1/mm-1` (una epoca nel run
+  32194): scene del corpus, anche come elenco, e coppie del pilota. Per ogni istanza si riportano anche la parabola e la
+  retta già viste singolarmente da C3.
+- **Non controllabili:** il pretraining testuale di Violetto; i grafici dei dati multimodali, che sono grafici a barre
+  e linee e non funzioni.
+
+### 28.5 Condizioni d'inferenza
+
+Stessi ID e stesse domande nelle tre condizioni. Contratto `f1-prefill-vuoto`: il prompt finisce con `<think></think>`,
+col system prompt canonico di Violetto («Please reason step by step, and put your final answer within \boxed{}»).
+Stesse istruzioni ovunque, greedy, batch 1, arresto su EOS o al limite, stesso budget per compito.
+
+| Condizione | Modello | Ingresso |
+|---|---|---|
+| Figura | C3, encoder SigLIP2 BF16, proiettori FP32 (config della condizione BF16, sha256 del §25) | figura e domanda |
+| Neutra | C3, come sopra | immagine bianca della stessa dimensione (stessa griglia) e domanda |
+| Trascritta | Violetto congelato, lo snapshot del decoder di C3, senza encoder | «premesse\n\ndomanda», senza immagine |
+
+- **Controlli.** A inizio e fine job si controllano sha256 e data dell'adapter e l'architettura del checkpoint
+  (riferimento di f1_encoder_bf16: `8b5e5c19…`). Poi config di C3 e della condizione BF16, precisione di encoder,
+  proiettori e decoder, uguaglianza del decoder di C3 con Violetto caricato a parte, digest del lotto e dei correttori
+  registrati. I prompt effettivi si salvano per condizione e compito.
+- **Registrato per generazione:** testo e token grezzi, risposta estratta (nel punteggio), arresto, token del prompt e
+  generati, tempo totale e tempo al primo token (sincronizzazione CUDA a ogni passo). Una generazione breve per
+  condizione, non registrata, scalda la GPU. Le tre condizioni si alternano per ID.
+- **Regola del budget**, fissata prima della prova tecnica. I gruppi sono lettura, e somma e prodotto insieme. Per
+  ciascun gruppo, M è il massimo dei token generati con arresto su EOS nella prova (limite 2048), sulle tre condizioni.
+  Il budget è il primo valore della scala 64, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096 non minore di
+  1,5·M e del minimo del gruppo: 64 per la lettura, 256 per l'algebra. Le uscite al limite della prova si riportano.
+
+### 28.6 Correttore e letture registrate
+
+- **Risposta finale:** la regola del pilota 1 (`pilota1_correttore.finale`). Testo dopo l'ultimo `</think>`; contenuto
+  dell'ultimo `\boxed{}`, altrimenti la prima riga non vuota.
+- **Lettura:** correttore coords del pilota.
+- **Somma e prodotto:** un solo razionale esatto (intero, decimale finito, «p/q» o `\frac`), dopo l'ultimo «=» o
+  l'ultimo « is », confrontato in `Fraction`. Conta solo la risposta finale: una soluzione corretta più breve vale come
+  quella registrata.
+- **Esiti:** corretto, errato, non interpretabile, mancante. Fra i non interpretabili si separano «senza risposta
+  finale» e «formato».
+- **Numero principale.** Fra i problemi algebrici risolti nella condizione trascritta, quanti sono risolti anche nella
+  figura (numeratore e denominatore).
+- **Altre letture:**
+  - il caso inverso;
+  - la neutra come controllo dei prior;
+  - sulle coppie controfattuali, le coppie con entrambe le risposte corrette per condizione. Nella neutra le due
+    varianti hanno lo stesso ingresso, quindi al più una è corretta. Si contano anche le coppie in cui la risposta della
+    figura cambia;
+  - la lettura come diagnosi del passaggio percettivo.
+- **Esposizione.** Troncamenti ed errori di formato si contano a parte. I denominatori sono piccoli: si riportano
+  conteggi, senza inferenza statistica.
+- **Costo** per condizione e gruppo di compiti: token del prompt (immagine compresa), token generati, tempo al primo
+  token, tempo totale, token al secondo dopo il primo; GPU e picco di memoria.
+
+### 28.7 Catena di job
+
+1. CPU `slurm/algebra_grafico_prepara_cpu.sbatch`: test, `prepara` in `data/algebra-grafico/sviluppo-1`, `verifica`.
+2. GPU `slurm/algebra_grafico_gpu.sbatch prova`: prova tecnica del budget, fuori dal lotto.
+3. Registrazione prima della misura, in un commit: digest del lotto, budget e sha256 dei correttori in
+   `config/algebra_grafico/sviluppo-1.json` e qui (§28.8).
+4. GPU `slurm/algebra_grafico_gpu.sbatch inferenza`, poi CPU `slurm/algebra_grafico_punteggio_cpu.sbatch <job>`.

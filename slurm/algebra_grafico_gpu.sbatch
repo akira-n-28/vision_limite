@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Pilota di algebra dal grafico (docs/SCHEDA_PILOTA_1.md §28), job GPU: C3 al passo 3.605 (run 32194, sola lettura,
+# encoder SigLIP2 BF16 e proiettori FP32) nelle condizioni figura e neutra e Violetto congelato nella condizione
+# trascritta, greedy a batch 1 col contratto f1-prefill-vuoto.
+# Uso: sbatch slurm/algebra_grafico_gpu.sbatch prova       (prova tecnica fuori dal lotto, limite largo di 2048 token)
+#      sbatch slurm/algebra_grafico_gpu.sbatch inferenza   (lotto, budget registrato in config/algebra_grafico/sviluppo-1.json)
+#SBATCH --job-name=lvl-algebra-gpu
+#SBATCH --partition=mat
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=96G
+#SBATCH --time=03:00:00
+#SBATCH --no-requeue
+#SBATCH --output=/home/lebone/vision_limite/outputs/logs/%x-%j.out
+#SBATCH --error=/home/lebone/vision_limite/outputs/logs/%x-%j.err
+
+set -euo pipefail
+: "${SLURM_JOB_ID:?Submit through SLURM}"
+mode=${1:?prova o inferenza}
+source /home/lebone/vision_limite/config/paths.env
+cfg=config/algebra_grafico/sviluppo-1.json
+if [[ $mode == inferenza ]]; then export CONFIG_PATH=$cfg; else export CONFIG_PATH=-; fi
+export SEED=0
+cd "$PROJECT_ROOT"
+test -x "$RUN_PYTHON"
+source slurm/prologue.sh
+lagrange_prologue gpu
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
+export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
+mkdir -p "$MPLCONFIGDIR" "$OUTPUT_ROOT/algebra-grafico"
+echo "venvs/current -> $(readlink "$VENVS_DIR/current")"
+nvidia-smi --query-gpu=pci.bus_id,name,uuid,clocks.max.sm,power.limit --format=csv,noheader || true
+pac="$DATA_ROOT/algebra-grafico/sviluppo-1"
+case $mode in
+  prova)
+    out="$OUTPUT_ROOT/algebra-grafico/prova-${SLURM_JOB_ID}"
+    if srun "$RUN_PYTHON" -u -B scripts/algebra_grafico.py prova --pacchetto "$pac" --out "$out" --max-nuovi 2048; then
+      ledger_note ok "algebra dal grafico: prova tecnica del budget (fuori dal lotto, 2048 token) -> $out/prova.json"
+    else
+      ledger_note failed "algebra dal grafico: prova tecnica non conforme o interrotta -> $out"
+      exit 1
+    fi ;;
+  inferenza)
+    out="$OUTPUT_ROOT/algebra-grafico/inferenza-${SLURM_JOB_ID}"
+    if srun "$RUN_PYTHON" -u -B scripts/algebra_grafico.py inferenza --config "$cfg" --out "$out"; then
+      ledger_note ok "algebra dal grafico: inferenza del lotto nelle tre condizioni -> $out/inferenza.json"
+    else
+      ledger_note failed "algebra dal grafico: inferenza non conforme o interrotta -> $out"
+      exit 1
+    fi ;;
+  *) echo "modo sconosciuto: $mode" >&2; exit 2 ;;
+esac
