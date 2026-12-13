@@ -181,6 +181,26 @@ def test_correttore():
         ("lettura", "\\boxed{(0, −1)}", "(0, -1)", "corretto", ""),
         ("lettura", "(-1, 0)", "(0, -1)", "errato", "coordinate invertite"),
         ("lettura", "<think>", "(0, -1)", "non interpretabile", C.SENZA_RISPOSTA),
+        ("lettura", "(2, 5)", "(1, 5)", "errato", "diversa"),
+        ("lettura", "We are given D(1, 5).", "(1, 5)", "corretto", ""),  # una riga sola: regola del pilota 1
+        # derivazioni troncate (prova 32728): la prima riga ripete le premesse
+        ("lettura", "We are given a parabola \\(f\\) with vertex \\(D(1,5)\\) and passing through point \\(Q(3,-3)\\).\n"
+                    "We are also given a line", "(1, 5)", "non interpretabile", C.SENZA_RISPOSTA),
+        ("lettura", "Point D is given as D(1, 5).\nBut wait, perhaps the problem", "(1, 5)", "non interpretabile",
+         C.SENZA_RISPOSTA),
+        ("lettura", "We are given:\n\n- Point B has coordinates \\((-6,0)\\).", "(1, 5)", "non interpretabile",
+         C.SENZA_RISPOSTA),
+        ("lettura", "Reasoning, so \\boxed{(1, 5)}.</think>The vertex of \\(f\\) is\n\\(D(1,5)\\), given", "(1, 5)",
+         "non interpretabile", C.SENZA_RISPOSTA),
+        # risposta in testa o in \boxed
+        ("lettura", "(1, 5)\n\nThe vertex is given in the statement.", "(1, 5)", "corretto", ""),
+        ("lettura", "D = (1, 5)\nsince D is the vertex.", "(1, 5)", "corretto", ""),
+        ("lettura", "\\(D(1, -5)\\)\nThis is stated.", "(1, -5)", "corretto", ""),
+        ("lettura", "(x, y) = (1, 5)\nas given.", "(1, 5)", "corretto", ""),
+        ("lettura", "x = 1, y = 5\nas given.", "(1, 5)", "corretto", ""),
+        ("lettura", "**(1, 5)**\nas given.", "(1, 5)", "corretto", ""),
+        ("lettura", "D is the vertex.\nSo the coordinates are \\boxed{(1, 5)}.", "(1, 5)", "corretto", ""),
+        ("lettura", "(2, 5)\nbecause", "(1, 5)", "errato", "diversa"),
     ]
     bad = []
     for task, text, gold, outcome, why in cases:

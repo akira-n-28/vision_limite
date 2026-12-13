@@ -1,0 +1,25 @@
+{
+  "pacchetto": "data/algebra-grafico/sviluppo-1",
+  "digest_lotto": "3a62cf5ee572924fb6d77bf76f6e7da5ecbecacb91d3f7b9c018a946fc12dc56",
+  "contratto": "f1-prefill-vuoto",
+  "max_nuovi_token": {
+    "lettura": 64,
+    "somma": 3072,
+    "prodotto": 3072
+  },
+  "correttori": {
+    "src/limite_vl/algebra_grafico_correttore.py": "906fc0a2268dd529a1167d4680bc6ee98e6116d11e4ada031be8385ed7f6a5fa",
+    "src/limite_vl/pilota1_correttore.py": "5fa78a31ba7d2ede7b31c329c796497860c70920e0ee02b9e1dfa1c5413a37e1"
+  },
+  "condizioni": [
+    "figura",
+    "neutra",
+    "trascritta"
+  ],
+  "provenienza": {
+    "scheda": "docs/SCHEDA_PILOTA_1.md §28.8",
+    "pacchetto": "job 32727, commit b12b9ba",
+    "digest_prova": "89aecdad502ea90479604682c9c222289d594192036580cd312917295a6dcf61",
+    "budget": "regola del §28.5 sulla prova tecnica del job 32728 (limite 2048): lettura M = 6, algebra M = 1769"
+  }
+}

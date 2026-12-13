@@ -4127,3 +4127,57 @@ Stesse istruzioni ovunque, greedy, batch 1, arresto su EOS o al limite, stesso b
 3. Registrazione prima della misura, in un commit: digest del lotto, budget e sha256 dei correttori in
    `config/algebra_grafico/sviluppo-1.json` e qui (§28.8).
 4. GPU `slurm/algebra_grafico_gpu.sbatch inferenza`, poi CPU `slurm/algebra_grafico_punteggio_cpu.sbatch <job>`.
+
+### 28.8 Registrazione prima della misura
+
+Pacchetto e prova tecnica col commit `b12b9ba`; correttore e config col commit che aggiunge questa sezione. Nessuna
+predizione del lotto osservata prima della registrazione.
+
+- **Pacchetto** (job 32727, CPU, conforme): `data/algebra-grafico/sviluppo-1`, digest del lotto
+  `3a62cf5ee572924fb6d77bf76f6e7da5ecbecacb91d3f7b9c018a946fc12dc56`, della prova
+  `89aecdad502ea90479604682c9c222289d594192036580cd312917295a6dcf61`. Conteggi:
+  - istanze: 32, cioè 24 basi e 8 varianti, con 12 basi a intersezioni entrambe nella finestra e 12 con una fuori;
+  - coppie: 16, di cui 8 di lettura, 4 di somma e 4 di prodotto;
+  - domande: 64, di cui 32 di lettura, 16 di somma e 16 di prodotto, con 4 gold non interi;
+  - ingressi: 192, con 15 immagini neutre;
+  - prova tecnica: 6 istanze fuori dal lotto.
+  Il manifest elenca 4741 scarti di composizione per motivo. I principali sono quota della finestra piena o intersezioni
+  non reali (3317) e punti a meno di 2,5 unità (904). Fra gli altri ci sono leggibilità dei numeri d'asse (51) e
+  geometrie escluse (10).
+- **Sovrapposizioni controllate.** Geometrie function del corpus synth v4 (15.225 scene, 5.393 geometrie) e delle
+  coppie del pilota (addestramento 3.600 scene; sviluppo 900 e riservato 1.800 istanze, solo sha256): 11.693 escluse.
+  Nella selezione mm-1 di C3, 4.371 geometrie function viste. Nessuna istanza del lotto ha una geometria già vista o
+  riservata, controllo compreso. Curve viste singolarmente da C3 in altre combinazioni: la parabola in 7 istanze, la
+  retta in 12. Nel controllo `(x−1)²−4`, `2x−1` e nella sua variante C3 ha già visto singolarmente sia la parabola sia
+  la retta.
+- **Prova tecnica** (job 32728, H100 NVL, 886 s di generazione, limite 2048, 54 generazioni). Tutti i prompt finiscono
+  con `<think></think>`. I controlli sono conformi: decoder di C3 uguale a Violetto su 599 tensori; encoder BF16,
+  proiettori FP32 e decoder BF16; checkpoint invariato.
+  - **C3** (figura e neutra) risponde con 1-2 token nell'algebra e 5-6 nella lettura, sempre chiusi da EOS e mai col
+    `\boxed`. Nella neutra dà sempre `0` nell'algebra e 5 volte su 6 `(0,0)` nella lettura. Nella figura indovina 1
+    lettura su 6 e 1 prodotto su 6; 4 delle 5 letture errate sono spostate di un'unità in una coordinata o in tutte e
+    due.
+  - **Violetto** (trascritta), algebra: 10 generazioni su 12 sono chiuse da EOS fra 891 e 1.769 token, tutte corrette.
+    Nonostante il prefill vuoto ragiona per esteso, chiude un secondo `</think>` e scrive una soluzione col `\boxed`.
+    Due prodotti arrivano al limite mentre scrivono la soluzione finale. In entrambi la derivazione prima del
+    `</think>` contiene già il `\boxed` giusto, che il correttore non conta.
+  - **Violetto, lettura:** 6 su 6 al limite. Ripete il punto dalle premesse, giudica la domanda banale e cerca un
+    enunciato diverso («D is already given as (1,5). That seems trivial. Perhaps there is a missing condition»).
+- **Budget** con la regola del §28.5. Lettura: M = 6, budget 64. Algebra: M = 1.769, 1,5·M = 2.653,5, budget 3.072.
+  Nella prova nessuna lettura trascritta si chiude entro 2.048 token. Il budget di 64 non cambia quindi l'esito
+  atteso e ne limita il costo. La lettura trascritta si riporta come troncata, non come errore di lettura.
+- **Correttore, modifica prima della misura.** Nella prova il correttore della lettura (sha256 `813f1799…`, quello del
+  manifest del pacchetto) dava due esiti impropri sulle derivazioni troncate di Violetto. Una prima riga che ripete due
+  punti delle premesse risultava errata per contraddizione. Una prima riga col solo punto chiesto sarebbe risultata
+  corretta senza risposta. La regola si allinea a quella dell'algebra: in un testo di più righe senza `\boxed` la
+  prima riga vale solo se è una coppia di coordinate, col nome del punto al più; altrimenti «senza risposta finale».
+  Le risposte di una riga di C3 e quelle col `\boxed` non cambiano. Con la nuova regola cambiano nella prova solo le 6
+  letture trascritte, tutte «senza risposta finale». Test: 46 casi dall'esito noto. Registrati:
+  `algebra_grafico_correttore.py` `906fc0a2268dd529a1167d4680bc6ee98e6116d11e4ada031be8385ed7f6a5fa` e
+  `pilota1_correttore.py` `5fa78a31ba7d2ede7b31c329c796497860c70920e0ee02b9e1dfa1c5413a37e1`.
+- **Config** `config/algebra_grafico/sviluppo-1.json`: pacchetto, digest del lotto, contratto `f1-prefill-vuoto`,
+  budget `{lettura: 64, somma: 3072, prodotto: 3072}`, sha256 dei correttori, condizioni. `inferenza` e `punteggio` si
+  fermano se il digest del lotto o i correttori non corrispondono.
+- **Costo osservato nella prova.** C3: 0,08-0,29 s per generazione, tempo al primo token 0,045-0,16 s, prompt di
+  319-480 token di cui 272-400 d'immagine. Violetto: 32,7 token/s, 27-63 s per generazione. Caricamento dei modelli:
+  60 s.

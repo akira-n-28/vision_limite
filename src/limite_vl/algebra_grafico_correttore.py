@@ -8,7 +8,11 @@ risposta mancante); poi la prima riga non vuota, senza virgolette e punteggiatur
 derivazione registrata, o senza derivazione, vale come quella lunga.
 
 **Lettura** (compito coords del pilota): `pilota1_correttore.valuta("coords", ...)`, cioè coppia di interi (x, y) fra
-parentesi o coordinate etichettate, ordine (x, y), alternative negate escluse, decimali non interpretabili.
+parentesi o coordinate etichettate, ordine (x, y), alternative negate escluse, decimali non interpretabili. In un testo
+di più righe senza \\boxed la prima riga vale come risposta solo se è una coppia di coordinate (`coppia_sola`: «(1, 5)»,
+«D(1, 5)», «D = (1, 5)», «(x, y) = (1, 5)», «x = 1, y = 5»); altrimenti è una derivazione senza conclusione e la
+risposta finale manca, come nell'algebra. Così una derivazione troncata che ripete le premesse non vale né errata per
+contraddizione né corretta perché la sua prima riga nomina il solo punto chiesto (prova tecnica 32728, scheda §28.8).
 
 **Somma e prodotto** (`valore_razionale`): la risposta finale deve indicare un solo numero razionale esatto.
 - Si tengono le parti dopo l'ultimo «=» (per esempio «x_1 + x_2 = 4») o, se non c'è «=», dopo l'ultimo « is »
@@ -39,6 +43,9 @@ SENZA_RISPOSTA = "senza risposta finale"
 FORMATO = "formato"
 
 _NUM = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)"
+_INT = r"[+-]?\d+"
+_COPPIA_SOLA = re.compile(rf"^(?:[a-z]\s*)?(?:\(\s*x\s*,\s*y\s*\)\s*)?[=:]?\s*\(\s*{_INT}\s*[,;]\s*{_INT}\s*\)$")
+_ETICHETTATE_SOLE = re.compile(rf"^x\s*[=:]\s*{_INT}\s*(?:[,;]|and|,\s*and)?\s*y\s*[=:]\s*{_INT}$")
 _RAZ_SEMPLICE = re.compile(rf"^({_NUM})(?:/({_NUM}))?$")
 _FRAC = re.compile(r"^([+-]?)\\[dt]?frac\{([^{}]+)\}\{([^{}]+)\}$")
 _FRAC_CIFRE = re.compile(r"^([+-]?)\\[dt]?frac(\d)(\d)$")  # \frac72
@@ -115,6 +122,15 @@ def righe(text: str) -> list[str]:
     return [r for r in _coda(text).splitlines() if r.strip()]
 
 
+def coppia_sola(answer: str) -> bool:
+    """La risposta estratta da `finale` è soltanto una coppia di coordinate, col nome del punto al più."""
+    text = P.normalizza(answer).lower()
+    for s in ("\\(", "\\)", "\\[", "\\]", "*", "$"):
+        text = text.replace(s, "")
+    text = text.strip().rstrip(".!;:").strip()
+    return bool(_COPPIA_SOLA.match(text) or _ETICHETTATE_SOLE.match(text))
+
+
 def valore_atteso(compito: str, gold: str):
     if compito == "lettura":
         return P.valore_atteso("coords", gold)
@@ -127,7 +143,11 @@ def valuta(compito: str, generated: str | None, gold: str) -> dict:
     """Esito della risposta generata (None = predizione mancante) rispetto al gold del compito."""
     if compito == "lettura":
         out = P.valuta("coords", generated, gold)
-        if out["esito"] == "non interpretabile" and out["estratta"] is None and generated is not None:
+        if (generated is not None and out["estratta"] is not None and not ha_boxed(generated)
+                and len(righe(generated)) > 1 and not coppia_sola(out["estratta"])):
+            out = {**out, "esito": "non interpretabile", "valore": None,
+                   "motivo": f"{SENZA_RISPOSTA} (nessun \\boxed e la prima riga non è una coppia di coordinate)"}
+        elif out["esito"] == "non interpretabile" and out["estratta"] is None and generated is not None:
             out = {**out, "motivo": f"{SENZA_RISPOSTA} ({out['motivo']})"}
         out["valore"] = None if out["valore"] is None else list(out["valore"])
         out["atteso"] = list(out["atteso"])
