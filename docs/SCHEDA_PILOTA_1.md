@@ -4252,3 +4252,67 @@ Revisione di partenza `40e6146`. Il pacchetto `sviluppo-1` resta com'è, con i d
   - Lettura: confronti appaiati con la neutra (stesso modello e immagine, più le premesse) e con la trascritta (stesso
     testo, più il percorso visivo con l'immagine neutra); le otto coppie algebriche; troncamenti, token e tempi. La
     misura riguarda l'intero percorso con l'immagine neutra, non i soli proiettori.
+
+**Esito (job 32770-32772, commit `3a89874`).** Rapporto e predizioni per ID in
+`rapporti/algebra-grafico-nt-32770-32772/` sul Mac; output in `outputs/algebra-grafico/` sul cluster.
+
+- **Verifiche** (32770, CPU, 2 min): 63 controlli conformi. Coi dati autentici il punteggio riproduce tabelle, coppie,
+  costo e `per_id.jsonl` del 32731, byte per byte. Quattro copie con gli stessi ID vengono rifiutate senza output:
+  - sha256 della config diverso;
+  - una riga col budget 2048;
+  - una generazione al limite troncata a 2048 token col budget 3072 dichiarato;
+  - un'intera inferenza con config e righe a 2048.
+- **Chiavi della prova tecnica** del pacchetto `sviluppo-1`, usate dal job 32728:
+
+  | istanza | registrata | effettiva |
+  |---|---|---|
+  | ag1-prova-00 | prova-0 | prova-00081 |
+  | ag1-prova-01 | prova-1 | prova-00093 |
+  | ag1-prova-02 | prova-2 | prova-00110 |
+  | ag1-prova-03 | prova-3 | prova-00191 |
+  | ag1-prova-04 | prova-4 | prova-00223 |
+  | ag1-prova-05 | prova-5 | prova-00342 |
+
+  Ogni chiave rigenera la specifica archiviata (punti per ruolo, lettere, nomi, coefficienti, stile) e la stessa PNG.
+  Fra le 343 chiavi tentate è l'unica a rigenerarla. La composizione rifatta dà le stesse 32 istanze del lotto con le
+  stesse chiavi; lo stile del controllo viene da `controllo-stile-50`. Pacchetto e digest invariati (`3a62cf5e…`,
+  `89aecdad…`).
+- **Ingressi:** 32 abbinamenti conformi, digest registrato. Prompt effettivi conformi 32 su 32: 256-400 token
+  d'immagine, poi il testo integrale; in tutto 382-526 token, cioè la trascritta più l'immagine e due delimitatori.
+  Per i due ID coi prompt archiviati, il prompt è identico a quello della neutra col testo integrale e a quello della
+  trascritta con l'immagine.
+- **Misura** (32771, H100 NVL; punteggio 32772). Corrispondenza senza problemi sia per la nuova inferenza sia per il
+  32730; gli esiti ricalcolati del 32730 sono uguali al 32731 in 96 righe su 96.
+
+  | compito | neutra_trascritta (C3) | neutra (C3) | trascritta (Violetto) | figura (C3) |
+  |---|---|---|---|---|
+  | somma | 1/16 | 0/16 | 16/16 | 0/16 |
+  | prodotto | 0/16 | 0/16 | 16/16 | 2/16 |
+  | algebra | 1/32 | 0/32 | 32/32 | 2/32 |
+
+  - Contro la neutra: un solo problema risolto in più (somma 2 per `YMCVK`), nessuno perso, 31 non risolti in
+    entrambe. Contro la trascritta: 1 risolto in entrambe e 31 solo da Violetto.
+  - Coppie algebriche: entrambe giuste 0/8 (Violetto 8/8). La risposta cambia fra le varianti in 1 coppia su 8.
+  - Arresti: 32 su 32 chiusi da EOS dopo 1-3 token, nessuno al limite. I 31 errori sono risposte brevi, non
+    derivazioni interrotte.
+  - Le risposte sono interi piccoli, somme fra −4 e 10 e prodotti fra −12 e 24, diversi da quelli della figura
+    (uguali in 1 caso su 32). Il `2` giusto è una delle risposte più frequenti, quindi è compatibile col caso.
+  - Costo: prompt di 461 token in media; 0,13 s per risposta, 4,1 s in tutto, contro i 41,6 s per problema di
+    Violetto.
+- **Lettura.** Col testo identico, Violetto risolve 32 problemi su 32 ragionando per circa 1.344 token. Con l'immagine
+  neutra davanti, C3 ne risolve 1 e risponde subito. Le premesse cambiano il valore della risposta rispetto alla neutra
+  (sempre `0`), ma non il modo di rispondere, e non la legano al problema. L'effetto misurato è quello dell'intero
+  percorso con l'immagine neutra: token del proiettore principale, reiniezione dei rami ausiliari dopo i blocchi 0 e 1,
+  presenza e posizione dell'immagine. Quale parte produca la risposta immediata resta da stabilire. L'addestramento dei
+  proiettori su risposte brevi è compatibile con l'esito, ma non è isolato. Per l'algebra dal grafico con C3 il primo
+  ostacolo misurato non è la percezione: anche con le premesse esatte nel testo, C3 non deriva.
+- **Raccomandazione** per la discussione. Finché C3 risponde in 1-3 token, nessun miglioramento della lettura può
+  comparire nell'accuratezza finale; misurare prima la percezione (premesse lette da C3 e risolte da Violetto) servirebbe
+  a poco. Conviene prima capire perché C3 abbandona il modo di ragionare di Violetto appena c'è un'immagine. La misura
+  più economica che lo distingue è la stessa condizione neutra_trascritta col `<think>` aperto: sola inferenza, stesso
+  lotto, stesso correttore.
+  - Se C3 deriva e ritrova i risultati, la risposta breve è legata al prefill chiuso.
+  - Se risponde ancora subito, il nodo è nell'addestramento del percorso visivo, e la scelta fra training, mix e replay
+    testuale rientra nelle decisioni lasciate aperte.
+
+  La scelta resta a Davide.
