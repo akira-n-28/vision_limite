@@ -1,0 +1,53 @@
+{
+  "misura": "neutra_trascritta_think",
+  "pacchetto": "data/algebra-grafico/sviluppo-1",
+  "digest_lotto": "3a62cf5ee572924fb6d77bf76f6e7da5ecbecacb91d3f7b9c018a946fc12dc56",
+  "contratto": "f1-think-aperto",
+  "prefill": "<think>",
+  "prefisso_correttore": "<think>",
+  "condizioni": [
+    "neutra_trascritta_think"
+  ],
+  "max_nuovi_token": {
+    "somma": 3072,
+    "prodotto": 3072
+  },
+  "correttori": {
+    "src/limite_vl/algebra_grafico_correttore.py": "906fc0a2268dd529a1167d4680bc6ee98e6116d11e4ada031be8385ed7f6a5fa",
+    "src/limite_vl/pilota1_correttore.py": "5fa78a31ba7d2ede7b31c329c796497860c70920e0ee02b9e1dfa1c5413a37e1"
+  },
+  "ingressi": {
+    "testo": "trascritta",
+    "immagine": "neutra",
+    "regola": "per ogni ID, testo integrale della riga trascritta e immagine della riga neutra dello stesso ID in ingressi.jsonl del pacchetto: gli stessi ingressi della misura neutra_trascritta (job 32771); il digest cambia solo per il nome della condizione",
+    "id": {
+      "somma": ["U7MDA", "9CECT", "TDRCJ", "YMCVK", "JQ4JD", "VAXCT", "JUHVD", "FT3YX", "KM9UJ", "WDD7K", "YW7MW", "9MEU4", "PYKHP", "WN34E", "CPY9H", "ARFF7"],
+      "prodotto": ["QJY3U", "9NDHX", "MHEAD", "CPTDE", "UPCKP", "DRAK4", "MW3NC", "YYFT7", "3T334", "KCJAM", "CVYDP", "MP93K", "D73XW", "K7XVA", "HRT4Q", "HXDVN"]
+    },
+    "digest": "be490166ab2f39ea35129700dda32c24d7f157c30621be387e21352a1083911a"
+  },
+  "modello": "C3, run 32194, passo 3.605 (adapter 8b5e5c19), encoder SigLIP2 BF16, proiettori FP32, decoder Violetto BF16; greedy, batch 1, system prompt canonico di Violetto, prompt che finisce con <think> (ragionamento aperto), arresto su EOS o al limite",
+  "riferimento": {
+    "config": "config/algebra_grafico/sviluppo-1.json",
+    "config_sha256": "9c55ae623be27f72815dc58c118f483264de0f398fcf034e03c79deeb4566eb4",
+    "inferenza": "outputs/algebra-grafico/inferenza-32730",
+    "inferenza_sha256": "4eb6ffbcf77c48e5e1a15bdcfe7d83fa73f5e0871033c59f16a007ccae78fa92",
+    "predizioni_sha256": "7158a935d901c15fe2e7f5718d1b9995d429d8fc7a0f3e1dd223309285dfaa82",
+    "punteggio": "outputs/algebra-grafico/punteggio-32731",
+    "per_id_sha256": "87ab0cfc9058ec74f89ef6827641cbeb8dc9d2861908d1ceff90c7035ba00ab7",
+    "neutra_trascritta": {
+      "config": "config/algebra_grafico/sviluppo-1-neutra-trascritta.json",
+      "config_sha256": "2a96ee67205af986a58a92c26a64e468d5e11b15d2ff5304deddd753f8e0d59f",
+      "inferenza": "outputs/algebra-grafico/neutra-trascritta-32771",
+      "inferenza_sha256": "0021f57e859c02f2334e7ed1ba8e85e063f1495a136619c41ac925f9618e0dfc",
+      "predizioni_sha256": "05f6bedf4b8a7f6c7bb64241497cf8517e572f4f6ac370430fbe2719d0a0db98",
+      "ingressi_sha256": "63cbc5c992eed4648c7734673c7f4650286f451626f7150df43bdbf7ab425e4e",
+      "punteggio": "outputs/algebra-grafico/punteggio-nt-32772",
+      "per_id_sha256": "d1bcc81c1ba80d23f36ff46f5d9708ea9d3279f21f81f348ffc4f249318d1f40"
+    }
+  },
+  "provenienza": {
+    "scheda": "docs/SCHEDA_PILOTA_1.md §28.11",
+    "incarico": "Davide, 2026-12-14: prova con <think> aperto sulla neutra_trascritta; neutra_trascritta dai grezzi del job 32771, figura, neutra e trascritta da quelli del job 32730"
+  }
+}

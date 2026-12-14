@@ -4316,3 +4316,39 @@ Revisione di partenza `40e6146`. Il pacchetto `sviluppo-1` resta com'è, con i d
     testuale rientra nelle decisioni lasciate aperte.
 
   La scelta resta a Davide.
+
+### 28.11 neutra_trascritta col `<think>` aperto (richiesta di Davide del 2026-12-14)
+
+Registrata prima della misura. Domanda: C3 risolve i problemi quando il prompt apre il ragionamento invece di chiuderlo?
+Nel job 32771 C3 risponde in 1-3 token anche con le premesse scritte; Violetto, col prefill vuoto, ragiona comunque per
+esteso e chiude un secondo `</think>` (§28.8).
+
+- **Condizione** `neutra_trascritta_think`, config `config/algebra_grafico/sviluppo-1-neutra-trascritta-think.json`:
+  - stessi 32 ingressi del job 32771 (bianca della neutra e testo integrale della trascritta), controllati ID per ID
+    contro il suo `ingressi.jsonl`; il digest degli ingressi cambia solo per il nome della condizione;
+  - stesso prompt del 32771 tranne il prefill: `<think>` al posto di `<think></think>` (contratto `f1-think-aperto`,
+    formato di Violetto senza a capo), cioè un token in meno;
+  - invariati: C3/32194 al passo 3.605, encoder SigLIP2 BF16, proiettori FP32, batch 1, greedy, system prompt, limite di
+    3.072 token, arresto su EOS o al limite, correttori registrati.
+- **Correttore:** valuta `<think>` + testo generato. Conta solo il testo dopo l'ultimo `</think>`; un ragionamento mai
+  chiuso, anche se finisce con un numero, resta senza risposta finale (non interpretabile), come nel §7.4. Col prefill
+  vuoto il ragionamento è già chiuso e si valuta il testo generato, come nei job 32731 e 32772.
+- **Lettura secondaria**, separata dal punteggio: generazioni che chiudono il ragionamento, token prima della prima
+  chiusura e dopo l'ultima, chiusure multiple; per i ragionamenti non chiusi, quante risposte sarebbero corrette leggendo
+  il testo generato come risposta.
+- **Confronti per ID:** contro `neutra_trascritta` del 32771 (stesso ingresso, prefill chiuso) e contro la trascritta di
+  Violetto del 32730 (stesso testo, senza immagine, prefill chiuso). Coppie, arresti, token e tempi per condizione.
+- **Verifiche prima della GPU** (job CPU):
+  - il codice generalizzato riproduce il punteggio del 32772 (righe, TSV e tabelle identiche byte per byte);
+  - il punteggio col `<think>` aperto dà gli esiti attesi su un'inferenza finta costruita dal 32771;
+  - un'inferenza col `<think>` aperto attribuita alla config chiusa, o con prompt registrati col prefill vuoto, viene
+    rifiutata;
+  - prompt effettivi col processore di C3 uguali a quelli del 32771 senza `</think>` finale, e ai prompt della neutra e
+    della trascritta del 32730 col testo integrale, l'immagine e il nuovo prefill.
+- **Costo atteso:** al più 32 × 3.072 token, circa 51 minuti di generazione a 32 token/s.
+- **Lettura prefissata:**
+  - se C3 ragiona a lungo e risolve buona parte dei problemi, la risposta breve del 32771 dipende dal prefill chiuso;
+  - se risponde ancora in pochi token, chiudendo subito il ragionamento o no, il percorso con l'immagine cambia il modo di
+    rispondere qualunque sia il prefill;
+  - esiti intermedi si riportano per compito, distinguendo le soluzioni interrotte al limite dalle risposte brevi. Il
+    confronto con Violetto non è a parità di prefill: Violetto è misurato solo col prefill vuoto.

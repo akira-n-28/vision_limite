@@ -20,7 +20,13 @@ dall'esito noto fissati prima di vedere le predizioni:
   LIMITE_ALGEBRA_DATI=1): il punteggio riproduce i conteggi e le righe del 32731; copie con gli stessi ID ma digest della
   config incompatibile, budget per riga alterato, generazione troncata o budget diverso in tutta l'inferenza sono
   rifiutate senza scrivere nulla; gli abbinamenti della condizione neutra_trascritta sono conformi e uno scambio di testi
-  o d'immagine è segnalato.
+  o d'immagine è segnalato;
+- `<think>` aperto (§28.11): prefill e prefisso del correttore; risposte dall'esito noto valutate dopo «<think>» (conta il
+  testo dopo l'ultimo </think>, un ragionamento non chiuso resta senza risposta finale); config registrata con lotto,
+  ID, budget e correttori della misura chiusa; lettura secondaria del ragionamento. Coi dati autentici (anche
+  inferenza 32771 e punteggio 32772): il codice generalizzato riproduce il punteggio del 32772; ingressi uguali a quelli
+  del 32771; punteggio completo su un'inferenza finta dall'esito noto; rifiuto di un'inferenza col <think> aperto
+  attribuita alla config chiusa e di prompt registrati col prefill vuoto.
 Il rendering usa matplotlib (in un job CPU o sul portatile)."""
 from __future__ import annotations
 
@@ -307,7 +313,9 @@ def inferenza_finta() -> tuple[dict, dict, list[dict], dict]:
             preds.append({"id": i, "condizione": c, "max_nuovi_token": mx, "token_ids": [7, 8, EOS_ID], "token_generati": 2,
                           "eos": True, "arresto": "eos"})
     inf = {"config": {"file": "cfg.json", "sha256": "S", **copy.deepcopy(cfg)}, "digest_lotto_verificato": True,
-           "generazioni": len(preds), "prompt_effettivi": {"figura/somma": {"finisce_col_prefill": True}},
+           "generazioni": len(preds),
+           "prompt_effettivi": {"figura/somma": {"finisce_col_prefill": True,
+                                                 "prompt": "<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think></think>"}},
            "checkpoint_invariato": True}
     return cfg, inf, preds, attese
 
@@ -344,6 +352,9 @@ def test_corrispondenza():
         ("sha256 delle predizioni diverso da quello del manifest",
          problemi(m=lambda c, i, p, a: i.update(predizioni_sha256="Q")), "sha256 delle predizioni"),
         ("checkpoint cambiato", problemi(m=lambda c, i, p, a: i.update(checkpoint_invariato=False)), "checkpoint"),
+        ("prompt registrato chiuso da un altro prefill (<think> aperto) col contratto del prefill vuoto",
+         problemi(m=lambda c, i, p, a: i["prompt_effettivi"]["figura/somma"].update(
+             prompt="<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>")), "non chiusi dal prefill"),
     ]
     bad_cases = [(name, got) for name, got, want in cases if not any(want in x for x in got)]
     check(f"corrispondenza: {len(cases)} alterazioni segnalate", not bad_cases, bad_cases)
@@ -351,12 +362,74 @@ def test_corrispondenza():
           summary["predizioni_sha256_nel_manifest"] == "non registrato")
 
 
+# ---------------------------------------------------------------- <think> aperto (§28.11)
+
+def test_think():
+    from limite_vl import pilota1_dati as D
+
+    check("think: il prefill vuoto è quello di pilota1_dati, il <think> aperto è un solo tag senza a capo",
+          S.PREFILL[S.CONTRATTO] == D.CONTRATTI[S.CONTRATTO] and S.PREFILL[S.CONTRATTO_THINK] == "<think>"
+          and S.PREFISSO_CORRETTORE == {S.CONTRATTO: "", S.CONTRATTO_THINK: "<think>"})
+    k = {"istanza": "x", "compito": "somma", "coppia": None, "variante": None, "domanda": "q", "risposta": "13/2"}
+
+    def esito(testo, prefisso="<think>"):
+        p = {"id": "A", "condizione": S.CONDIZIONE_THINK, "testo": testo, "arresto": "eos", "token_generati": 1,
+             "token_prompt": 1, "tempo_s": 0.1, "ttft_s": 0.05}
+        r = S.riga_punteggio(p, k, prefisso)
+        return r["esito"], r["motivo"], r["testo"] == testo
+
+    casi = [  # (testo generato dopo il prefill, prefisso, esito atteso, parola attesa nel motivo)
+        ("Solve the system.</think>The sum is \\boxed{\\frac{13}{2}}.", "<think>", "corretto", ""),
+        ("x</think>\\boxed{1} then again</think>\\boxed{6.5}", "<think>", "corretto", ""),
+        ("</think>13/2", "<think>", "corretto", ""),
+        ("</think>7", "<think>", "errato", "diversa"),
+        ("The roots give \\boxed{13/2}", "<think>", "non interpretabile", "ragionamento non chiuso"),
+        ("13/2", "<think>", "non interpretabile", "ragionamento non chiuso"),
+        ("13/2", "", "corretto", ""),  # prefill vuoto: il testo generato si valuta da solo, come nel 32772
+        ("Solve.</think>\\boxed{13/2}", "", "corretto", ""),
+    ]
+    bad = []
+    for testo, pre, want, why in casi:
+        e, m, kept = esito(testo, pre)
+        if e != want or why not in m or not kept:
+            bad.append((testo, pre, e, m))
+    check(f"think: {len(casi)} risposte dall'esito noto col prefisso del correttore", not bad, bad)
+    chiuso = "<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think></think>"
+    check("think: un prompt archiviato chiuso dal prefill vuoto diventa quello col <think> aperto, gli altri no",
+          S.col_prefill(chiuso, S.CONTRATTO_THINK) == chiuso[: -len("</think>")]
+          and S.col_prefill(chiuso, S.CONTRATTO) == chiuso and S.col_prefill(chiuso + "x", S.CONTRATTO_THINK) is None)
+    cfg = S.carica_config_nt(ROOT / S.CONFIG_THINK)
+    chiusa = S.carica_config_nt(ROOT / S.CONFIG_NT)
+    check("think: config registrata con stessi lotto, ID, regola degli ingressi, budget e correttori della misura chiusa",
+          cfg["misura"] == S.CONDIZIONE_THINK and cfg["contratto"] == S.CONTRATTO_THINK
+          and all(cfg[x] == chiusa[x] for x in ("pacchetto", "digest_lotto", "max_nuovi_token", "correttori"))
+          and all(cfg["ingressi"][x] == chiusa["ingressi"][x] for x in ("testo", "immagine", "id"))
+          and cfg["max_nuovi_token"] == {"somma": 3072, "prodotto": 3072}
+          and cfg["riferimento"]["neutra_trascritta"]["config_sha256"] == provenance.sha256_file(ROOT / S.CONFIG_NT))
+    preds = [
+        {"id": "A", "testo": "a</think>\\boxed{13/2}", "token_ids": [5, S.THINK_END_ID, 6, EOS_ID], "token_generati": 3,
+         "arresto": "eos"},
+        {"id": "B", "testo": "\\boxed{13/2}", "token_ids": [5, EOS_ID], "token_generati": 1, "arresto": "eos"},
+        {"id": "C", "testo": "b</think>c</think>7", "token_ids": [5, S.THINK_END_ID, 6, S.THINK_END_ID, 7, EOS_ID],
+         "token_generati": 5, "arresto": "eos"},
+        {"id": "D", "testo": "ragionamento lungo", "token_ids": [5] * 8, "token_generati": 8, "arresto": "limite"},
+    ]
+    d = S.diagnosi_think(preds, {i: k for i in "ABCD"})
+    check("think: lettura secondaria del ragionamento (chiusure, token prima e dopo, testo non chiuso)",
+          d["ragionamento_chiuso"] == "2/4" and d["non_chiusi_per_arresto"] == {"eos": 1, "limite": 1}
+          and d["chiusure_multiple"] == 1 and d["chiusure_col_token"] == 2
+          and d["token_prima_della_chiusura"]["somma"] == 2 and d["token_dopo_l_ultima_chiusura"]["somma"] == 2
+          and d["lettura_secondaria"] == {"non_chiusi": 2, "corretti_leggendo_il_testo_non_chiuso": 1, "id": ["B"]}, d)
+
+
 # ---------------------------------------------------------------- dati autentici del job 32730
 
 def dati_32730() -> dict | None:
     out_root = Path(os.environ.get("OUTPUT_ROOT", ROOT / "outputs"))
     paths = {"pacchetto": ROOT / S.PACCHETTO, "inferenza": out_root / "algebra-grafico" / "inferenza-32730",
-             "punteggio": out_root / "algebra-grafico" / "punteggio-32731"}
+             "punteggio": out_root / "algebra-grafico" / "punteggio-32731",
+             "inferenza_nt": out_root / "algebra-grafico" / "neutra-trascritta-32771",
+             "punteggio_nt": out_root / "algebra-grafico" / "punteggio-nt-32772"}
     if all(p.exists() for p in paths.values()):
         return paths
     if os.environ.get("LIMITE_ALGEBRA_DATI") == "1":
@@ -464,6 +537,118 @@ def test_punteggio_32730():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def inferenza_think_finta(paths: dict, d: Path, key: dict, prompt_aperti: bool = True) -> tuple[Path, dict]:
+    """Copia dell'inferenza 32771 rinominata neutra_trascritta_think, con la config, il digest degli ingressi e (se
+    `prompt_aperti`) i prompt col <think> aperto; quattro righe riscritte con esito noto. Restituisce cartella e righe
+    riscritte per ID: chiusa con la risposta giusta (A), non chiusa con la risposta giusta (B), chiusa subito con la
+    risposta giusta (C), al limite senza chiusura (D)."""
+    inf = json.loads((paths["inferenza_nt"] / "inferenza.json").read_text(encoding="utf-8"))
+    preds = S.leggi_jsonl(paths["inferenza_nt"] / "predizioni.jsonl")
+    cfg_path = ROOT / S.CONFIG_THINK
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    inf["config"] = {"file": S.CONFIG_THINK, "sha256": provenance.sha256_file(cfg_path), **cfg}
+    inf["ingressi"] = {**inf["ingressi"], "digest": cfg["ingressi"]["digest"]}
+    inf["prompt_effettivi"] = {k.replace(S.CONDIZIONE_NT, S.CONDIZIONE_THINK):
+                               {**v, "prompt": S.col_prefill(v["prompt"], S.CONTRATTO_THINK) if prompt_aperti else v["prompt"]}
+                               for k, v in inf["prompt_effettivi"].items()}
+    for p in preds:
+        p["condizione"] = S.CONDIZIONE_THINK
+    scelti = {}
+    for tag, p in zip("ABCD", [p for p in preds if p["id"] != "YMCVK"]):  # YMCVK: l'unica giusta nel 32771
+        g = key[p["id"]]["risposta"]
+        if tag == "A":
+            p.update(testo=f"Solve the system.</think>The sum is \\boxed{{{g}}}.", token_ids=[11, 12, S.THINK_END_ID, 13, EOS_ID],
+                     token_generati=4, eos=True, arresto="eos")
+        elif tag == "B":
+            p.update(testo=f"The result is \\boxed{{{g}}}", token_ids=[11, 12, 13, EOS_ID], token_generati=3, eos=True,
+                     arresto="eos")
+        elif tag == "C":
+            p.update(testo=f"</think>{g}", token_ids=[S.THINK_END_ID, 13, EOS_ID], token_generati=2, eos=True, arresto="eos")
+        else:
+            p.update(testo="x" * 50, token_ids=[7] * p["max_nuovi_token"], token_generati=p["max_nuovi_token"], eos=False,
+                     arresto="limite")
+        scelti[tag] = p["id"]
+    d.mkdir()
+    with open(d / "predizioni.jsonl", "w", encoding="utf-8") as fh:
+        for r in preds:
+            fh.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
+    inf.update(predizioni_sha256=provenance.sha256_file(d / "predizioni.jsonl"), al_limite={S.CONDIZIONE_THINK: 1})
+    (d / "inferenza.json").write_text(json.dumps(inf, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return d, scelti
+
+
+def test_think_dati():
+    """<think> aperto sui dati autentici: il codice generalizzato riproduce il punteggio del 32772 per la misura chiusa;
+    ingressi e riferimento della config registrata; percorso completo del punteggio su un'inferenza finta dall'esito
+    noto; rifiuti di un'inferenza col <think> aperto attribuita alla config chiusa e di prompt col prefill vuoto."""
+    paths = dati_32730()
+    if paths is None:
+        return
+    os.environ.setdefault("SLURM_JOB_ID", "test")
+    base = Path(tempfile.mkdtemp(prefix="algebra-grafico-think-", dir=os.environ.get("LIMITE_TEST_DIR") or None))
+    try:
+        key = {k["id"]: k for k in S.leggi_jsonl(paths["pacchetto"] / "chiave.jsonl")}
+        out = base / "chiusa"
+        rc = S.main(["nt-punteggio", "--config", S.CONFIG_NT, "--inferenza", str(paths["inferenza_nt"]), "--out", str(out)])
+        same = [f for f in ("per_id.jsonl", "predizioni_per_id.tsv", "tabelle.md")
+                if (out / f).read_bytes() == (paths["punteggio_nt"] / f).read_bytes()]
+        new = json.loads((out / "punteggio.json").read_text(encoding="utf-8"))
+        old = json.loads((paths["punteggio_nt"] / "punteggio.json").read_text(encoding="utf-8"))
+        varia = {"job_id", "codice", "inferenza", "riferimento"}
+        diff = [k for k in old if k not in varia and new.get(k) != old[k]] + sorted(set(new) ^ set(old))
+        diff += [k for k in ("inferenza", "riferimento")
+                 if {x: v for x, v in new[k].items() if x != "cartella"} != {x: v for x, v in old[k].items() if x != "cartella"}]
+        check("think, dati 32771: il codice generalizzato riproduce il punteggio del 32772 (righe, TSV e tabelle "
+              "identiche; punteggio.json uguale salvo job, codice e cartelle)", rc == 0 and len(same) == 3 and not diff,
+              (same, diff))
+        cfg = S.carica_config_nt(ROOT / S.CONFIG_THINK)
+        rows = S.ingressi_nt(paths["pacchetto"], list(S.ids_nt(cfg)), S.CONDIZIONE_THINK)
+        ref = S.riferimento_nt(cfg)
+        bad, _ = S.abbinamenti_nt(paths["pacchetto"], rows, cfg)
+        check("think: 32 abbinamenti conformi, digest registrato e stessi ingressi del job 32771",
+              not bad and len(rows) == 32 and "chiuso" in ref
+              and S.digest_ingressi_nt(paths["pacchetto"], rows) == cfg["ingressi"]["digest"]
+              and S.ingressi_come_32771(rows, ref) == [], bad[:2])
+        scambiati = copy.deepcopy(rows)
+        scambiati[0]["testo"], scambiati[1]["testo"] = scambiati[1]["testo"], scambiati[0]["testo"]
+        check("think: un testo scambiato rispetto al job 32771 segnalato", len(S.ingressi_come_32771(scambiati, ref)) == 1)
+        d, scelti = inferenza_think_finta(paths, base / "think", key)
+        out = base / "think-punteggio"
+        rc = S.main(["nt-punteggio", "--config", S.CONFIG_THINK, "--inferenza", str(d), "--out", str(out)])
+        res = json.loads((out / "punteggio.json").read_text(encoding="utf-8"))
+        righe = {(r["id"], r["condizione"]): r for r in S.leggi_jsonl(out / "per_id.jsonl")}
+        T, N = S.CONDIZIONE_THINK, S.CONDIZIONE_NT
+        tab, conf, rag = res["tabella"]["algebra/" + T], res["confronti"]["algebra"][f"{T}_contro_{N}"], res["ragionamento"]
+        esiti = {t: righe[(i, T)]["esito"] for t, i in scelti.items()}
+        check("think, inferenza finta: esiti noti col prefisso <think> (chiusa giusta e chiusa subito giuste, non chiusa e "
+              "al limite senza risposta finale; le 28 righe del 32771 senza chiusura senza risposta finale)",
+              rc == 0 and esiti == {"A": "corretto", "B": "non interpretabile", "C": "corretto", "D": "non interpretabile"}
+              and tab["corretti"] == 2 and tab["esiti"] == {"corretto": 2, "non interpretabile": 30} and tab["al_limite"] == 1,
+              (esiti, tab))
+        check("think, inferenza finta: confronto appaiato con neutra_trascritta e riferimenti ricalcolati",
+              conf["entrambe"] == 0 and conf[f"solo_{T}"] == 2 and conf[f"solo_{N}"] == 1 and conf[f"id_solo_{N}"] == ["YMCVK"]
+              and res["riferimento"]["esiti_uguali_al_32731"] == "96/96"
+              and res["riferimento_32771"]["esiti_uguali_al_32772"] == "128/128"
+              and res["tabella"]["algebra/" + N]["corretti"] == 1 and res["corrispondenza"]["problemi"] == 0
+              and res["prefisso_correttore"] == {T: "<think>", N: "", "figura": "", "neutra": "", "trascritta": ""},
+              (conf, res.get("riferimento_32771"), res["corrispondenza"]))
+        check("think, inferenza finta: lettura secondaria del ragionamento",
+              rag["ragionamento_chiuso"] == "2/32" and rag["non_chiusi_per_arresto"] == {"eos": 29, "limite": 1}
+              and rag["lettura_secondaria"]["id"] == sorted([scelti["B"], "YMCVK"]), {k: v for k, v in rag.items() if k != "per_id"})
+        o = base / "think-con-config-chiusa"
+        msg = rifiuto(["nt-punteggio", "--config", S.CONFIG_NT, "--inferenza", str(d), "--out", str(o)], o)
+        check("think: inferenza col <think> aperto attribuita alla config chiusa rifiutata senza output",
+              msg is not None and msg.startswith("punteggio rifiutato") and "digest della configurazione" in msg
+              and not o.exists(), (msg or "nessun rifiuto")[:600])
+        d2, _ = inferenza_think_finta(paths, base / "think-prompt-chiusi", key, prompt_aperti=False)
+        o = base / "think-prompt-chiusi-punteggio"
+        msg = rifiuto(["nt-punteggio", "--config", S.CONFIG_THINK, "--inferenza", str(d2), "--out", str(o)], o)
+        check("think: prompt registrati col prefill vuoto rifiutati per la config col <think> aperto",
+              msg is not None and "non chiusi dal prefill" in msg and not o.exists(), (msg or "nessun rifiuto")[:600])
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 if __name__ == "__main__":
     test_controllo()
     test_identita()
@@ -471,6 +656,8 @@ if __name__ == "__main__":
     test_correttore()
     test_componi()
     test_corrispondenza()
+    test_think()
     test_punteggio_32730()
+    test_think_dati()
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)
