@@ -4430,3 +4430,50 @@ neutra_trascritta_think del 32774. Manca Violetto col `<think>` aperto.
     prefill: resta valida la sola conclusione col prefill chiuso (32771 contro 32730);
   - esiti intermedi si riportano per compito, distinguendo le soluzioni interrotte al limite, le risposte brevi e i
     ragionamenti non chiusi.
+
+**Esito (job 32776-32778, commit `354ad34`).** Rapporto e predizioni per ID in
+`rapporti/algebra-grafico-violetto-think-32776-32778/` sul Mac; output in `outputs/algebra-grafico/` sul cluster.
+
+- **Verifiche** (32776, CPU, 1 min 23 s): 90 controlli conformi, comprese le riproduzioni byte per byte dei punteggi
+  del 32772 e del 32775. Testi uguali a quelli del 32771 e del 32774 in tutti i 32 ID, nessuna immagine. Prompt
+  effettivi conformi 32 su 32: 123 token, uno in meno della trascritta del 32730, uguali nel testo ai due prompt
+  archiviati col nuovo prefill.
+- **Misura** (32777, H100 NVL, 46 min; punteggio 32778). Corrispondenza senza problemi per la nuova inferenza e per
+  quelle del 32730, del 32771 e del 32774. Gli esiti ricalcolati sono uguali a quelli del 32731 (96/96), del 32772
+  (128/128) e del 32775 (160/160). Il punteggio rifatto sul Mac dalle predizioni copiate coincide byte per byte.
+  - **Violetto ragiona a lungo e non chiude subito il turno.** In 32 casi su 32 genera fra 1.205 e 3.072 token, in
+    media 2.792, contro 1.344 col prefill chiuso. Nessuna risposta sbagliata: 14/32 corrette (7/16 somme, 7/16
+    prodotti), tutte con `</think>` fra il token 921 e il 2.741 seguito da una soluzione di 283-468 token. Le altre 18
+    si fermano al limite di 3.072 token senza risposta finale.
+  - Dei 18 troncati, 14 non chiudono il ragionamento e 4 lo chiudono tardi (token 2.750-3.035), poi vengono interrotti
+    mentre scrivono la soluzione. La lettura secondaria registrata dà 11/14 sui non chiusi. A posteriori, col
+    correttore registrato: in 16 dei 18 il ragionamento contiene già il valore giusto in un `\boxed`, e il modello
+    continua a ricontrollare. Nessuno dei 32 testi contiene un `\boxed` sbagliato.
+  - Contro la trascritta del 32730 (stesso modello e stesso testo): 14 problemi risolti in entrambe le condizioni, 18
+    solo col prefill chiuso, nessuno solo col `<think>` aperto. Contro neutra_trascritta_think del 32774 (stesso testo
+    e stesso prefill): 14 risolti solo da Violetto. Coppie entrambe giuste 0/8: in 6 coppie è risolta una sola
+    variante, in 2 nessuna, sempre per troncamento.
+  - Costo: 84,7 s per domanda e 2.709 s di generazione in tutto, il doppio dei 1.330 s col prefill chiuso, a 33
+    token/s. Caricamento dei modelli 49,1 s, picco di memoria 6,06 GB.
+
+  Quadro 2×2 sullo stesso testo (corretti/totale; token generati):
+
+  | prompt | Violetto, senza immagine | C3, immagine neutra |
+  |---|---|---|
+  | chiuso, `<think></think>` | 32/32 (32730), 1.344 token in media | 1/32 (32771), 1-3 token |
+  | aperto, `<think>` | 14/32 (32777), 1.205-3.072 token, 18 al limite | 0/32 (32774), 0 token |
+
+- **Lettura.** Il `<think>` aperto da solo non porta il decoder a chiudere il turno. Sullo stesso testo e con lo stesso
+  prefill Violetto ragiona in tutti i 32 casi, per almeno 1.205 token, mentre C3 con l'immagine neutra emette subito
+  `<|endoftext|>`. La fine immediata del turno nel 32774 dipende quindi dal percorso di C3 con l'immagine. Lo stesso
+  vale col prefill chiuso (1-3 token contro 1.344): con entrambi i prompt il percorso con l'immagine sopprime la
+  derivazione. Il 14/32 di Violetto è limitato dal budget. I 3.072 token erano stati fissati con la prova tecnica col
+  prefill chiuso; col `<think>` aperto il ragionamento si allunga di circa il doppio e prosegue dopo aver trovato la
+  risposta. Il 14/32 misura quindi soprattutto il troncamento: le 16 risposte giuste nei testi troncati indicano che
+  la soluzione c'è. La misura riguarda l'intero percorso con l'immagine neutra; l'attribuzione all'addestramento dei
+  proiettori su risposte brevi seguite da EOS resta un'ipotesi compatibile con l'esito.
+- **Raccomandazione** per la discussione. Il quadro 2×2 è completo e rafforza la conclusione dei §§28.10-28.11: al
+  passo 3.605 è il percorso con l'immagine di C3, non il prompt, a impedire la derivazione. Altre varianti di prompt su
+  questo checkpoint non sembrano utili, e un budget maggiore per Violetto col `<think>` aperto non cambierebbe la
+  conclusione. La scelta passa all'addestramento (obiettivi con ragionamento, mix, replay testuale), riservato alla
+  discussione con Davide.
