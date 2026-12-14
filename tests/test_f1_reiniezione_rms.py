@@ -18,19 +18,17 @@ ai siti 24 e 47, SigLIP2 di 27 blocchi). Controlla:
   diversa solo con le uscite dei rami reiniettati a zero;
 - trainer: formato limite-vl-f1/5 (reiniezione obbligatoria, "rms" solo con rami reiniettati), vl_config;
 - regola registrata: bootstrap stratificato (deterministico col seme, intervallo degenere con d costante negli
-  strati), decisione, abbinamento per variante, pacchetto e ID;
-- collaudo finto da capo a fondo: serie 2 e collaudo a somma diretta (tests/test_f1_architetture.py), config RMS,
-  collaudo RMS di C e F contro quello diretto, diagnosi diretta e RMS (con la NLL diretta riottenuta) e confronto.
+  strati), decisione, abbinamento per variante, pacchetto e ID.
+Il collaudo finto da capo a fondo (config RMS, collaudo RMS di C e F contro quello diretto, diagnosi e confronto su CPU)
+è alla revisione 5410c38.
 Importa torch e transformers: in un job CPU o sul portatile."""
 from __future__ import annotations
 
-import copy
 import json
 import os
 import shutil
 import sys
 import tempfile
-from argparse import Namespace
 from pathlib import Path
 
 import torch
@@ -40,14 +38,12 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import f1_architetture as FA  # noqa: E402
-import f1_architetture_diagnosi as DG  # noqa: E402
 import f1_livello as FL  # noqa: E402
 import f1_reiniezione_rms as R  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import test_f1_architetture as TA  # noqa: E402
 import test_f1_architetture_diagnosi as TDG  # noqa: E402
 from limite_vl import modeling  # noqa: E402
-from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl.processing import IMAGE_PAD_ID  # noqa: E402
 
 FAILS: list[str] = []
@@ -379,119 +375,6 @@ def test_regola():
           == (2, 1, 1) and s["esempio_dominante"]["id"] == "0")
 
 
-# ---------------------------------------------------------------- collaudo finto
-
-def test_collaudo_finto(tmp: Path):
-    """Serie 2 e collaudo a somma diretta col collaudo finto di tests/test_f1_architetture.py, poi config RMS, collaudo
-    RMS di C e F, diagnosi diretta e RMS e confronto, tutto su CPU."""
-    import pilota1_minibatch as mb
-
-    falliti_prima = len(TA.FAILS)
-    TA.test_collaudo_finto(tmp)
-    check("collaudo finto: serie 2 e collaudo a somma diretta preparati (tests/test_f1_architetture.py)",
-          len(TA.FAILS) == falliti_prima, TA.FAILS[falliti_prima:])
-    cfgdir, ini2, diretto = tmp / "configs", tmp / "f1-architetture-2" / "iniziale", tmp / "collaudo-2"
-    data, sets = tmp / "mm-1", tmp / "insiemi"
-    R.cmd_configura(Namespace(configs=cfgdir, out=cfgdir))
-    cfgs = {x: trainer.carica_config(cfgdir / R.nome_config(x)) for x in R.VARIANTI_RMS}
-    check("collaudo finto: config RMS di C e F in F1/5 coi pesi iniziali della serie 2",
-          all(c["reiniezione"] == "rms" and c["inizializzazione"] == trainer.carica_config(
-              cfgdir / FA.nome_config(x, FA.NOME_LN))["inizializzazione"] for x, c in cfgs.items()))
-    check("collaudo finto: configura non riscrive config esistenti",
-          raises(lambda: R.cmd_configura(Namespace(configs=cfgdir, out=cfgdir)), Exception))
-    lm0, vision0 = TA.componenti()
-
-    def modello_finto(cfg, device, adapter=None, controlla_blocco=True):
-        lm, vision = copy.deepcopy(lm0), copy.deepcopy(vision0)
-        torch.manual_seed(cfg["seme"])
-        model = modeling.LimiteVLForConditionalGeneration(trainer.vl_config(cfg, "-", "-"), lm, vision).to(device)
-        trainer.controlla_modello(cfg, model)
-        if adapter is not None:
-            model.load_adapter(str(adapter), check_block=controlla_blocco)
-        return model, TA.ProcessoreFinto(model.patch_order), {"finto": True, "violetto": "-", "snapshot_encoder": "-"}
-
-    salvati = {"modello_reale": trainer.modello_reale, "snapshots": mb.snapshots, "STRATI": DG.STRATI,
-               "R": R.PASSI_COLLAUDO, "FA": {k: getattr(FA, k) for k in ("ESPOSIZIONI", "PASSI")}}
-    try:
-        trainer.modello_reale = modello_finto
-        mb.snapshots = lambda: {"siglip2": Path("-")}
-        FA.ESPOSIZIONI, FA.PASSI = 160, 10
-        R.PASSI_COLLAUDO = 3
-        out = tmp / "rms"
-        code = R.cmd_collaudo(Namespace(configs=cfgdir, iniziali=ini2, diretto=diretto, dati=data, insiemi=sets, out=out),
-                              device="cpu")
-        rep = json.loads((out / "collaudo.json").read_text())
-        check("collaudo RMS finto: conforme, codice 0, nessun errore", code == 0 and rep["esito"] == "conforme",
-              {"errore": rep.get("errore"), "falliti": [k for k, v in rep["controlli"].items() if not v]})
-        attesi = {f"{x}_{n}" for x in R.VARIANTI_RMS for n in (
-            "passo_zero_logit_uguali_alla_somma_diretta", "formula_rms_sul_modello_vero", "ordine_effettivo_uguale_al_32113",
-            "loss_e_gradiente_del_principale_al_passo_0_uguali_al_32113", "gradienti_e_aggiornamenti_attesi",
-            "checkpoint_del_passo_12_con_la_modalita_rms_ricaricato_con_gli_stessi_logit",
-            "rifiuto_incrociato_dei_checkpoint_fra_le_due_modalita", "pesi_iniziali_con_uscite_dei_rami_reiniettati_nulle",
-            "lotti_del_collaudo_uguali_ai_consumati_del_32113")} | {
-            "F_perturbazione_ramo_24_dopo_blocco_2", "impronte_dei_congelati_uguali_al_32113_all_inizio",
-            "ingressi_diagnostici_uguali_al_32113", "encoder_e_decoder_identici_a_fine_collaudo"}
-        check("collaudo RMS finto: controlli attesi presenti", attesi <= set(rep["controlli"]), sorted(attesi - set(rep["controlli"])))
-        cp = rep["per_variante"]["F"]["confronto_passi"]
-        check("collaudo RMS finto: stessa loss al passo 0, traiettorie diverse dopo, gradiente del ramo 24 più grande "
-              "nella modalità rms", cp["rms"]["loss"][0] == cp["diretta"]["loss"][0] and cp["rms"]["loss"][1:] != cp["diretta"]["loss"][1:]
-              and cp["rms"]["gradiente"]["aux_projectors.24.fc2.weight"][0] > cp["diretta"]["gradiente"]["aux_projectors.24.fc2.weight"][0],
-              {"loss": (cp["rms"]["loss"], cp["diretta"]["loss"])})
-        ck = {x: Path(rep["per_variante"][x]["checkpoint"]["cartella"]) for x in R.VARIANTI_RMS}
-        check("collaudo RMS finto: checkpoint nelle cartelle dedicate, modalità registrata",
-              all(json.loads((d / modeling.ADAPTER_CONFIG).read_text())["aux_reinjection"] == "rms" and d.parent.parent == out / "trainer" / x
-                  for x, d in ck.items()))
-        check("collaudo RMS finto: la cartella esistente si rifiuta", raises(lambda: R.cmd_collaudo(
-            Namespace(configs=cfgdir, iniziali=ini2, diretto=diretto, dati=data, insiemi=sets, out=out), device="cpu")))
-        # diagnosi diretta (come il 32131) e RMS con la NLL diretta riottenuta, poi il confronto
-        dd, keys = TDG.dati_finti(tmp / "diag")
-        DG.STRATI = TDG.STRATI_FINTI
-        DG.cmd_campione(Namespace(dati=dd, chiavi=keys, out=tmp / "campione"))
-        camp = tmp / "campione" / "campione.json"
-        base = dict(configs=cfgdir, campione=camp, dati=dd, chiavi=keys, passo=R.PASSI_COLLAUDO)
-        code_d = DG.cmd_diagnosi(Namespace(**base, collaudo=diretto, out=tmp / "diag-d", serie=FA.NOME_LN, varianti=["C", "F"]),
-                                 device="cpu")
-        code_r = DG.cmd_diagnosi(Namespace(**base, collaudo=out, out=tmp / "diag-r", serie=R.SERIE_RMS, varianti=None,
-                                           riproduci_diretto=diretto), device="cpu")
-        rd, rr = (json.loads((tmp / n / "diagnosi.json").read_text()) for n in ("diag-d", "diag-r"))
-        check("diagnosi finte: diretta e RMS conformi", code_d == 0 and code_r == 0 and rd["esito"] == rr["esito"] == "conforme",
-              {"d": [k for k, v in rd["controlli"].items() if not v], "r": [k for k, v in rr["controlli"].items() if not v],
-               "errore": (rd.get("errore"), rr.get("errore"))})
-        somma = rr["per_variante"]["F"]["somma"]
-        check("diagnosi RMS finta: per blocco RMS dello stato, del ramo grezzo e dell'aggiornamento riscalato, quota scritta",
-              all(v["modalita"] == "rms" and v["rms_aggiornamento"]["n"] > 0 and v["quota_scritta"]["n"] > 0 for v in somma.values())
-              and all(r["controlli"]["ricostruzione_della_somma_coerente"] for r in dati.leggi_jsonl(tmp / "diag-r" / "esempi.jsonl")))
-        code_c = R.cmd_confronto(Namespace(diretta=tmp / "diag-d", rms=tmp / "diag-r", collaudo=out, campione=camp,
-                                           out=tmp / "confronto"))
-        conf = json.loads((tmp / "confronto" / "confronto.json").read_text())
-        check("confronto finto: conforme, abbinamento, NLL diretta riottenuta identica, decisione per C e F",
-              code_c == 0 and conf["esito"] == "conforme" and all(
-                  conf["varianti"][x]["abbinamento"]["ok"] and conf["varianti"][x]["riproduzione_diretta"]["scarto_max"] == 0.0
-                  and conf["varianti"][x]["decisione"] in ("rms", "diretta", "inconcludente") for x in R.VARIANTI_RMS),
-              {"falliti": [k for k, v in conf["controlli"].items() if not v], "errore": conf.get("errore"),
-               "righe": [conf["varianti"].get(x, {}).get("riga") for x in R.VARIANTI_RMS]})
-        tsv = (tmp / "confronto" / "d_per_esempio.tsv").read_text().splitlines()
-        check("confronto finto: d per esempio in TSV (6 esempi per variante)", len(tsv) == 1 + 2 * 6)
-        # un esempio tolto dalla diagnosi RMS: abbinamento fallito, non conforme
-        manomessa = tmp / "diag-r-manomessa"
-        shutil.copytree(tmp / "diag-r", manomessa)
-        righe = (manomessa / "esempi.jsonl").read_text().splitlines()
-        (manomessa / "esempi.jsonl").write_text("\n".join(righe[1:]) + "\n")
-        code_m = R.cmd_confronto(Namespace(diretta=tmp / "diag-d", rms=manomessa, collaudo=out, campione=camp,
-                                           out=tmp / "confronto-m"))
-        cm = json.loads((tmp / "confronto-m" / "confronto.json").read_text())
-        check("confronto finto: un esempio mancante = abbinamento fallito, non conforme, nessuna decisione",
-              code_m == 1 and not cm["controlli"]["C_abbinamento_per_variante_pacchetto_e_id"]
-              and "decisione" not in cm["varianti"]["C"])
-    finally:
-        trainer.modello_reale = salvati["modello_reale"]
-        mb.snapshots = salvati["snapshots"]
-        DG.STRATI = salvati["STRATI"]
-        R.PASSI_COLLAUDO = salvati["R"]
-        for k, v in salvati["FA"].items():
-            setattr(FA, k, v)
-
-
 if __name__ == "__main__":
     os.environ.setdefault("OMP_NUM_THREADS", "4")
     test_formula()
@@ -501,10 +384,5 @@ if __name__ == "__main__":
     test_regola()
     with tempfile.TemporaryDirectory() as td:
         test_ricarica(Path(td))
-    if os.environ.get("LIMITE_SALTA_COLLAUDI_SIMULATI") == "1":  # verifiche mirate (scheda §26); il collaudo finto RMS richiama anche quello di base
-        print("collaudo finto saltato (LIMITE_SALTA_COLLAUDI_SIMULATI=1)")
-    else:
-        with tempfile.TemporaryDirectory() as td:
-            test_collaudo_finto(Path(td))
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

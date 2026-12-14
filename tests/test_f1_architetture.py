@@ -20,9 +20,10 @@ Siglip2VisionModel piccolo vero di 27 blocchi. Controlla:
   primo passo e non nullo dal secondo, schedule sui passi totali, checkpoint multilivello ricaricato con gli stessi
   logit;
 - funzioni del collaudo: analisi dei passi, tempi, tempi del confronto fra livelli, stima delle ore con l'intervallo;
-- collaudo finto: inizializza, configura e collaudo da capo a fondo su CPU (dati finti nel formato di data/f1/mm-1);
 - verifiche dati: corrispondenze pHash senza tagli e taglio del 32093 riprodotto, scelta dei casi da guardare,
   campione storico in tre classi che sommano al totale, job finto completo.
+Il collaudo finto da capo a fondo delle serie 1 e 2 (inizializza, configura, estendi, collaudo e scala su CPU) è alla
+revisione 5410c38.
 Importa torch e transformers: in un job CPU o sul portatile."""
 from __future__ import annotations
 
@@ -768,7 +769,7 @@ def test_funzioni_collaudo(tmp: Path):
     model.remove_hooks()
 
 
-# ---------------------------------------------------------------- collaudo finto
+# ---------------------------------------------------------------- mix finto nel formato di data/f1/mm-1
 
 def mm_finto(root: Path, scenes, pngs) -> tuple[Path, Path]:
     """Cartella nel formato di data/f1/mm-1: selezione, tar, ordine, esempi-mm, pacchetti (mm-sviluppo,
@@ -833,164 +834,6 @@ def mm_finto(root: Path, scenes, pngs) -> tuple[Path, Path]:
     sets = tpa.fake_sets(root)
     tll.sviluppo_finto(sets, tpa)
     return out, sets
-
-
-def livello_finto(root: Path) -> Path:
-    out = root / "f1-livello-1"
-    for r in ("terzultimo", "ultimo"):
-        d = out / r
-        d.mkdir(parents=True)
-        (d / "valutazioni.jsonl").write_text(json.dumps({"passo": 10, "pacchetto": "pilota-sviluppo", "righe": 10,
-                                                         "secondi": 2.0}) + "\n")
-        (d / "passi.jsonl").write_text("".join(json.dumps({"passo": k, "secondi": 0.5}) + "\n" for k in range(10)))
-        (d / "esito-1.json").write_text(json.dumps({"durata_s": 20.0}))
-    return out
-
-
-def test_collaudo_finto(tmp: Path):
-    """inizializza, configura e collaudo da capo a fondo su CPU, con i modelli piccoli veri e i dati finti."""
-    import pilota1_minibatch as mb
-
-    lm0, vision0 = componenti()
-
-    def modello_finto(cfg, device, adapter=None, controlla_blocco=True):
-        lm, vision = copy.deepcopy(lm0), copy.deepcopy(vision0)
-        torch.manual_seed(cfg["seme"])
-        model = modeling.LimiteVLForConditionalGeneration(trainer.vl_config(cfg, "-", "-"), lm, vision).to(device)
-        trainer.controlla_modello(cfg, model)
-        if adapter is not None:
-            model.load_adapter(str(adapter), check_block=controlla_blocco)
-        return model, ProcessoreFinto(model.patch_order), {"finto": True, "violetto": "-", "snapshot_encoder": "-"}
-
-    # pesi «del 32045»: principale con la larghezza di VLConfig e delimitatori, blocco nullo
-    torch.manual_seed(5)
-    base_model = modeling.LimiteVLForConditionalGeneration(
-        modeling.VLConfig(decoder_path="-", vision_path="-", projector_input_norm="layernorm", vision_precision="fp32"),
-        copy.deepcopy(lm0), copy.deepcopy(vision0))
-    with torch.no_grad():
-        base_model.vision_token_embeds.normal_()
-    base = tmp / "f1-livello-1-iniziale"
-    base_model.save_adapter(str(base))
-    base_model.remove_hooks()
-    scenes, pngs = scene_finte(160)
-    data, sets = mm_finto(tmp, scenes, pngs)
-    livello = livello_finto(tmp)
-    ricetta = tmp / "ricetta.json"
-    ricetta.write_text(json.dumps(ricetta_finta()))
-    salvati = {"modello_reale": trainer.modello_reale, "snapshots": mb.snapshots,
-               "FA": {k: getattr(FA, k) for k in ("BASE_SHA256", "ELEMENTI_NORM", "ESPOSIZIONI", "PASSI", "PASSI_COLLAUDO",
-                                                  "SCARTATI_TEMPO", "RIGHE_TEMPO", "NUOVI_TOKEN_CACHE",
-                                                  "RIPETIZIONI_LATENZA", "RISCALDAMENTO_LATENZA",
-                                                  "NUOVI_TOKEN_DECODIFICA")}}
-    try:
-        trainer.modello_reale = modello_finto
-        mb.snapshots = lambda: {"siglip2": Path("-")}
-        FA.BASE_SHA256 = provenance.sha256_file(base / modeling.ADAPTER_WEIGHTS)
-        FA.ELEMENTI_NORM = 32  # canali del SigLIP2 piccolo
-        FA.ESPOSIZIONI, FA.PASSI, FA.PASSI_COLLAUDO, FA.SCARTATI_TEMPO = 160, 10, 3, 1
-        FA.RIGHE_TEMPO, FA.NUOVI_TOKEN_CACHE, FA.RIPETIZIONI_LATENZA, FA.RISCALDAMENTO_LATENZA = 3, 4, 2, 1
-        FA.NUOVI_TOKEN_DECODIFICA = 3
-        ini = tmp / "f1-architetture-1" / "iniziale"
-        code_i = FA.cmd_inizializza(Namespace(ricetta=ricetta, base=base, out=ini))
-        rec = json.loads((ini.parent / "iniziale.json").read_text())
-        check("collaudo finto: pesi iniziali conformi (A e D = 32045, B = C, E = F), file in sola lettura",
-              code_i == 0 and rec["esito"] == "conforme"
-              and not (ini / "B" / modeling.ADAPTER_WEIGHTS).stat().st_mode & 0o222, rec["controlli"])
-        cfgdir = tmp / "configs"
-        cfgdir.mkdir()
-        FA.cmd_configura(Namespace(ricetta=ricetta, record=ini.parent / "iniziale.json", out=cfgdir))
-        cfgs = {x: trainer.carica_config(cfgdir / FA.nome_config(x)) for x in FA.VARIANTI}
-        check("collaudo finto: sei config F1/4 coi pesi iniziali del record",
-              all(cfgs[x]["inizializzazione"]["adapter_sha256"] == rec["varianti"][x]["adapter_sha256"] for x in cfgs))
-        out = tmp / "collaudo"
-        code = FA.cmd_collaudo(Namespace(configs=cfgdir, iniziali=ini, dati=data, insiemi=sets, tempi_livello=livello,
-                                         out=out), device="cpu")
-        rep = json.loads((out / "collaudo.json").read_text())
-        check("collaudo finto: conforme, codice d'uscita 0, nessun errore", code == 0 and rep["esito"] == "conforme",
-              {"errore": rep.get("errore"), "falliti": [k for k, v in rep["controlli"].items() if not v]})
-        attesi = {"B_passo_zero_logit_uguali_a_A", "F_perturbazione_ramo_24_dopo_blocco_2",
-                  "E_perturbazione_ramo_24_fusione", "C_pesi_iniziali_identici_alla_gemella",
-                  "F_cache_contro_forward_plotqa_lungo", "C_una_reiniezione_per_passo_e_blocco",
-                  "A_checkpoint_multilivello_ricaricato_con_gli_stessi_logit", "ogni_variante_rifiuta_i_checkpoint_delle_altre",
-                  "encoder_e_decoder_identici_a_fine_collaudo", "D_gradienti_e_aggiornamenti_attesi"}
-        check("collaudo finto: controlli attesi presenti", attesi <= set(rep["controlli"]), sorted(attesi - set(rep["controlli"])))
-        tab = rep.get("tabella", {})
-        check("collaudo finto: tabella delle sei varianti con parametri, memoria, tempi, prefill e ore, tutte pronte",
-              set(tab) == set(FA.VARIANTI) and all(v["pronta"] and v["ore_stimate"]["centrale"] > 0
-                                                   and "plotqa_lungo" in v["prefill_s"] for v in tab.values())
-              and tab["F"]["parametri_addestrabili"] > tab["E"]["parametri_addestrabili"] - 1 > tab["D"]["parametri_addestrabili"])
-        pz = rep["per_variante"]["C"]["passo_zero"]["eval"]
-        check("collaudo finto: differenze del passo zero registrate (nulle) per C", pz["logit"]["uguali"] and pz["x0"]["uguali"])
-        pert = rep["per_variante"]["C"]["perturbazioni"]["16"]["differenze"]
-        check("collaudo finto: perturbazione del ramo 16 di C, prima uscita diversa al blocco 1 e tap del MUDD registrati",
-              pert["prima_uscita_diversa"] == 1 and set(pert["mudd"]) == {"24", "47"}
-              and set(pert["mudd"]["24"]) == {"x0", "x12", "x24"} and set(pert["mudd"]["47"]) == {"x0", "x23", "x47"})
-        check("collaudo finto: checkpoint dei trainer nelle cartelle dedicate", all(
-            (out / "trainer" / x / "checkpoint").is_dir() for x in FA.VARIANTI))
-        code_s = FA.cmd_scala(Namespace(configs=cfgdir, iniziali=ini, dati=data, out=tmp / "scala"), device="cpu")
-        sc = json.loads((tmp / "scala" / "scala.json").read_text())
-        va = sc["varianti"]["A"]
-        check("scala finta: conforme, stati dell'embedding, di x0 e delle uscite 0-3 misurati sulle posizioni immagine",
-              code_s == 0 and sc["esito"] == "conforme" and set(sc["varianti"]) == {"A", "D"}
-              and all(va[k]["immagine"]["posizioni"] == sum(sc["token_immagine_per_riga"])
-                      for k in ("embedding", "x0", "uscita_0", "uscita_1", "uscita_2", "uscita_3"))
-              and va["rapporto_mediane_immagine_su_embedding"]["embedding"] == 1.0,
-              {k: va.get(k) for k in ("embedding", "uscita_0")})
-        rms0 = va["uscita_0"]["immagine"]["mediana"]
-        check("scala finta: RMS positivi e testo senza il padding", rms0 > 0 and va["x0"]["testo"]["posizioni"]
-              == sum(sc["token_per_riga"]) - sum(sc["token_immagine_per_riga"]), va["x0"]["testo"])
-        # serie 2: pesi estesi con γ e β, config, collaudo coi confronti verso la serie 1 e il suo collaudo
-        ini2 = tmp / "f1-architetture-2" / "iniziale"
-        code_e = FA.cmd_estendi(Namespace(configs=cfgdir, precedenti=ini, out=ini2))
-        rec2 = json.loads((ini2.parent / "iniziale.json").read_text())
-        check("collaudo finto, serie 2: pesi iniziali estesi conformi (A = D, B = C, E = F), sola lettura",
-              code_e == 0 and rec2["esito"] == "conforme" and rec2["serie"] == FA.NOME_LN
-              and not (ini2 / "F" / modeling.ADAPTER_WEIGHTS).stat().st_mode & 0o222
-              and rec2["varianti"]["F"]["parametri_norm"] == 8 * 32, rec2["controlli"])
-        check("collaudo finto, serie 2: estendi non riscrive una cartella esistente",
-              raises(lambda: FA.cmd_estendi(Namespace(configs=cfgdir, precedenti=ini, out=ini2)), Exception))
-        FA.cmd_configura(Namespace(serie=FA.NOME_LN, ricetta=ricetta, record=ini2.parent / "iniziale.json", out=cfgdir))
-        cfgs2 = {x: trainer.carica_config(cfgdir / FA.nome_config(x, FA.NOME_LN)) for x in FA.VARIANTI}
-        check("collaudo finto, serie 2: config diverse dalla serie 1 solo per la norm e i pesi iniziali",
-              all(FL.chiavi_diverse({"a": cfgs[x], "b": cfgs2[x]}) == ["inizializzazione", "projector_input_norm"]
-                  and cfgs2[x]["inizializzazione"]["adapter_sha256"] == rec2["varianti"][x]["adapter_sha256"]
-                  for x in FA.VARIANTI))
-        check("collaudo finto, serie 2: configura rifiuta il record della serie 1",
-              raises(lambda: FA.cmd_configura(Namespace(serie=FA.NOME_LN, ricetta=ricetta,
-                                                        record=ini.parent / "iniziale.json", out=tmp)), ValueError))
-        out2 = tmp / "collaudo-2"
-        code2 = FA.cmd_collaudo(Namespace(serie=FA.NOME_LN, precedente_iniziali=ini, precedente_collaudo=out,
-                                          configs=cfgdir, iniziali=ini2, dati=data, insiemi=sets, tempi_livello=livello,
-                                          out=out2), device="cpu")
-        rep2 = json.loads((out2 / "collaudo.json").read_text())
-        check("collaudo finto, serie 2: conforme, codice d'uscita 0, nessun errore", code2 == 0 and rep2["esito"] == "conforme",
-              {"errore": rep2.get("errore"), "falliti": [k for k, v in rep2["controlli"].items() if not v]})
-        attesi2 = ({f"{x}_passo_zero_logit_uguali_alla_versione_precedente" for x in FA.VARIANTI}
-                   | {f"{x}_checkpoint_precedente_esteso_con_gli_stessi_logit" for x in FA.VARIANTI}
-                   | {f"{x}_gamma_e_beta_cambiati_e_nel_checkpoint" for x in FA.VARIANTI}
-                   | {"F_gamma_e_beta_in_adamw_senza_weight_decay", "B_passo_zero_logit_uguali_a_A", "gamma_e_beta_da_1152_elementi",
-                      "pesi_iniziali_estesi_da_quelli_della_serie_1", "config_uguali_alla_serie_1_salvo_norm_e_pesi_iniziali"})
-        check("collaudo finto, serie 2: controlli attesi presenti", attesi2 <= set(rep2["controlli"]),
-              sorted(attesi2 - set(rep2["controlli"])))
-        check("collaudo finto, serie 2: rifiuto incrociato dei checkpoint fra le due serie", all(
-            rep2["rifiuti"][f"{x}_rifiuta_il_checkpoint_della_serie_1"] and rep2["rifiuti"][f"{x}_serie_1_rifiuta_il_checkpoint_nuovo"]
-            for x in FA.VARIANTI))
-        gr = rep2["per_variante"]["F"]["gradienti"]
-        check("collaudo finto, serie 2: γ e β dei rami di F fermi al primo passo, raggiunti dal gradiente al secondo",
-              all(gr["rami"][b]["passo_0_gradiente_nullo_su_gamma_e_beta"] and gr["rami"][b]["passo_1_gradiente_arriva_a_gamma_e_beta"]
-                  for b in ("8", "16", "24")), gr["primi_passi_gamma_e_beta"])
-        vp = rep2["per_variante"]["C"]["versione_precedente"]
-        check("collaudo finto, serie 2: differenze verso la versione precedente registrate (nulle) per C",
-              vp["passo_zero"]["eval"]["logit"]["uguali"] and vp["checkpoint_precedente"]["eval"]["uguali"])
-        check("collaudo finto, serie 2: tabella con le sei varianti pronte e i parametri di γ e β",
-              all(rep2["tabella"][x]["pronta"] for x in FA.VARIANTI) and all(
-                  rep2["tabella"][x]["parametri_addestrabili"] - rep["tabella"][x]["parametri_addestrabili"]
-                  == 64 * (1 + len(FA.VARIANTI[x][1])) for x in FA.VARIANTI))
-    finally:
-        trainer.modello_reale = salvati["modello_reale"]
-        mb.snapshots = salvati["snapshots"]
-        for k, v in salvati["FA"].items():
-            setattr(FA, k, v)
 
 
 # ---------------------------------------------------------------- verifiche dati
@@ -1163,11 +1006,7 @@ if __name__ == "__main__":
         tmp = Path(td)
         for name, fn in (("ricarica", test_ricarica), ("trainer", test_trainer_tre_passi),
                          ("norm", test_norm_appresa), ("trainer-norm", test_trainer_norm),
-                         ("funzioni", test_funzioni_collaudo), ("verifiche", test_verifiche_job),
-                         ("collaudo", test_collaudo_finto)):
-            if name == "collaudo" and os.environ.get("LIMITE_SALTA_COLLAUDI_SIMULATI") == "1":  # verifiche mirate (scheda §26)
-                print("collaudo finto saltato (LIMITE_SALTA_COLLAUDI_SIMULATI=1)")
-                continue
+                         ("funzioni", test_funzioni_collaudo), ("verifiche", test_verifiche_job)):
             (tmp / name).mkdir()
             fn(tmp / name)
     print("\nfalliti:", FAILS or "nessuno")

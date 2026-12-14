@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Precisione mista e batch per i training di C3 (docs/SCHEDA_PILOTA_1.md §26), CPU prima del collaudo GPU: verifiche
 # mirate (protocollo, prodotti bf16 dei proiettori con pesi master float32, esami dei dtype degli operatori, microbatch
-# e accumulo 2×16) più i test dei moduli riusati (lista della verifica 32241) senza i collaudi simulati da capo a fondo
-# (LIMITE_SALTA_COLLAUDI_SIMULATI=1, indicazione di Davide: architetture, RMS e serie 3, annidati fra loro, e quello
-# del §26, già superato sul Mac); poi scripts/f1_precisione_mista.py verifica:
+# e accumulo 2×16) più i test dei moduli riusati (lista della verifica 32241) senza il collaudo simulato da capo a fondo
+# del §26 (LIMITE_SALTA_COLLAUDI_SIMULATI=1, indicazione di Davide; già superato sul Mac); poi
+# scripts/f1_precisione_mista.py verifica:
 # config di C3, stato del passo 3.500 del run 32194 (sha256 della verifica 32241), minibatch del run uguali a
 # consumati.tsv e passi.jsonl, minibatch 3.500-3.507 uguali a quelli della verifica 32241, gruppi lunghi ricalcolati e
 # uguali ai registrati (gruppi.json, scritto qui prima del job GPU), letture su scenari noti. Esce con 0 solo se tutto è

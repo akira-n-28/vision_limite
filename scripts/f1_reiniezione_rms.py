@@ -45,8 +45,8 @@ Sottocomandi:
   controlli tecnici superati -> RMS; tutto sotto zero -> somma diretta; zero dentro -> inconcludente.
   -> DIR/confronto.json, DIR/d_per_esempio.tsv.
 
-Solo in job SLURM (slurm/f1_reiniezione_rms_*.sbatch); le funzioni e il collaudo intero, con modelli piccoli, si provano
-su CPU in tests/test_f1_reiniezione_rms.py.
+Solo in job SLURM (slurm/f1_reiniezione_rms_*.sbatch); le funzioni, con modelli piccoli, si provano su CPU in
+tests/test_f1_reiniezione_rms.py (il collaudo intero su CPU, con diagnosi e confronto, è alla revisione 5410c38).
 """
 from __future__ import annotations
 
@@ -206,7 +206,7 @@ def confronto_passi(rms: list[dict], diretti: list[dict], rami: list[int]) -> di
 
 
 def cmd_collaudo(args, device=None) -> int:
-    """device: CUDA 0 nel job; un altro dispositivo solo nel collaudo finto dei test CPU."""
+    """device: CUDA 0 nel job; un altro dispositivo solo nel collaudo finto dei test CPU (alla revisione 5410c38)."""
     import torch
     from safetensors.torch import load_file
 

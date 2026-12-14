@@ -55,8 +55,8 @@ sugli stessi pesi congelati, uno alla volta (gli hook del precedente si tolgono)
    prefill sugli stessi ingressi (anche il grafico PlotQA più lungo del supplemento), decodifica per token, tempo di
    generazione su campioni dei pacchetti; stima delle ore GPU dei run completi con l'intervallo.
 Esce con 1 se un controllo fallisce. Solo in un job SLURM (slurm/f1_architetture_prep_cpu.sbatch,
-f1_architetture_collaudo.sbatch); le funzioni e il collaudo intero, con modelli piccoli, si provano su CPU in
-tests/test_f1_architetture.py.
+f1_architetture_collaudo.sbatch); le funzioni, con modelli piccoli, si provano su CPU in tests/test_f1_architetture.py
+(il collaudo intero su CPU è alla revisione 5410c38).
 
 Ricetta del 2026-12-04 (serie f1-architetture-2, scheda §19; decisione di Davide): LayerNorm per patch prima del 2×2
 con γ e β appresi nel proiettore principale di tutte e sei le varianti e in ciascun ramo ausiliario (projector_input_norm
@@ -1041,7 +1041,7 @@ def scegli_diagnostici(scene: list[dict], pngs: dict[str, bytes]) -> dict:
 
 
 def cmd_collaudo(args, device=None) -> int:
-    """device: CUDA 0 nel job; un altro dispositivo solo nel collaudo finto dei test CPU."""
+    """device: CUDA 0 nel job; un altro dispositivo solo nel collaudo finto dei test CPU (alla revisione 5410c38)."""
     import torch
     from safetensors.torch import load_file
 

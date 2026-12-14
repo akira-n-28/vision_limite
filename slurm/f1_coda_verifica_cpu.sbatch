@@ -2,7 +2,7 @@
 # Coda di padding del collator su H100 (docs/SCHEDA_PILOTA_1.md §27), CPU prima del collaudo o della diagnosi GPU
 # (§27.2): test mirati (tests/test_f1_coda.py col suo collaudo e la sua diagnosi finti, già superati sul Mac; coda del collator, adapter e TF32; protocollo
 # del §26 riusato; trainer F1; test_vl_data resta fuori perché cerca gli shard di LLaVA-Pretrain, assenti dal cluster)
-# senza i collaudi simulati storici annidati (LIMITE_SALTA_COLLAUDI_SIMULATI=1 solo per quelli, indicazione di Davide);
+# senza il collaudo simulato del §26 (LIMITE_SALTA_COLLAUDI_SIMULATI=1 solo per quei test, indicazione di Davide);
 # poi scripts/f1_coda.py verifica: config di C3, stato del passo 3.500 del run 32194, verifica 32263 registrata,
 # minibatch 3.500-3.507 ricostruiti come nel trainer e uguali a consumati.tsv, passi.jsonl e verifica 32263, righe entro
 # la finestra di 1.024, regola delle code contro il PackedCollator corrente, letture su scenari noti (lotti.json, scritto

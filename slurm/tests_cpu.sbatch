@@ -28,8 +28,8 @@ for t in "${tests[@]}"; do
 done
 label=""
 if (( $# )); then label=" (${tests[*]})"; fi
-# LIMITE_SALTA_COLLAUDI_SIMULATI=1 (dall'ambiente di sbatch) salta i collaudi finti annidati delle architetture, della
-# reiniezione RMS, della serie 3 e della precisione mista (indicazione di Davide, scheda §26)
+# LIMITE_SALTA_COLLAUDI_SIMULATI=1 (dall'ambiente di sbatch) salta i collaudi finti della precisione mista e della coda
+# (tests/test_f1_precisione_mista.py e tests/test_f1_coda.py; indicazione di Davide, scheda §26)
 if [[ ${LIMITE_SALTA_COLLAUDI_SIMULATI:-} == 1 ]]; then label+=" con LIMITE_SALTA_COLLAUDI_SIMULATI=1"; fi
 source slurm/prologue.sh
 lagrange_prologue cpu

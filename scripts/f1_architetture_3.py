@@ -58,8 +58,8 @@ Sottocomandi:
   IC95 appaiati, pagine e coordinate per componente, PlotQA e UniMER (con le uscite senza EOS a 32 token), passi 500 e
   2.000, descrittive, costi e regola del §22.4 fra C3 e F3. Esce con 1 se il confronto non è valido.
 
-Solo in job SLURM (slurm/f1_architetture_3_*.sbatch), salvo `configura`; le funzioni e il collaudo intero, con modelli
-piccoli, si provano su CPU in tests/test_f1_architetture_3.py.
+Solo in job SLURM (slurm/f1_architetture_3_*.sbatch), salvo `configura`; le funzioni, con modelli piccoli, si provano su
+CPU in tests/test_f1_architetture_3.py (il collaudo intero su CPU è alla revisione 5410c38).
 """
 from __future__ import annotations
 
@@ -687,7 +687,7 @@ def lr_confrontabili(passi: list[dict], passi_st: list[dict]) -> bool:
 
 
 def cmd_collaudo(args, device=None) -> int:
-    """device: CUDA 0 nel job; un altro dispositivo solo nel collaudo finto dei test CPU."""
+    """device: CUDA 0 nel job; un altro dispositivo solo nel collaudo finto dei test CPU (alla revisione 5410c38)."""
     import torch
     from safetensors.torch import load_file
 
