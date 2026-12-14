@@ -311,7 +311,8 @@ def main() -> None:
 
     all_rows = list(manifest["sets"]["train"]["shards"])
     manifest["sets"]["train"]["shards"] = [strip(r) for r in all_rows]
-    manifest["shards"] = manifest["sets"]["train"]["shards"]  # per train_f1.shard_hashes
+    # letto da scripts/unimer_manifest.py; fino ad a2f4e4c anche da train_f1.shard_hashes
+    manifest["shards"] = manifest["sets"]["train"]["shards"]
     written = sum(r["samples"] for r in all_rows)
     manifest["counts"] = {"written": written, "unreadable": sum(len(r["unreadable"]) for r in all_rows),
                           "not_idempotent": sum(len(r["not_idempotent"]) for r in all_rows),

@@ -16,7 +16,9 @@ Sottocomandi:
     valore) confrontati con il riferimento; STEM: lettere dei punti, numeri e concetti geometrici; PixMo e LLaVA:
     parole di contenuto, colori e numeri. Ogni misura anche con l'immagine bianca, che dà il livello di quello che
     il decoder scrive senza vedere nulla.
-Ogni sottocomando stampa le tabelle e scrive il JSON completo in --out.
+Ogni sottocomando stampa le tabelle e scrive il JSON completo in --out. I due produttori degli ingressi,
+scripts/eval_f1_formulas.py e scripts/f1_error_gen.py, sono ritirati dopo a2f4e4c (si leggono con
+`git show a2f4e4c:scripts/<nome>.py`): il report legge le loro uscite storiche.
 
     python scripts/f1_error_report.py formulas --out OUT.json NOME=FILE.jsonl ...
     python scripts/f1_error_report.py captions --out OUT.json NOME=DIR ...

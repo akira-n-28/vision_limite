@@ -152,7 +152,8 @@ def main() -> None:
             manifest["sets"][name] = rows
             manifest["counts"][name] = dict(sorted(counts.items()))
     manifest["shards"] = manifest["sets"]["train"]
-    (args.out / "train" / "manifest.json").write_text(json.dumps(  # train_f1.shard_hashes lo cerca accanto agli shard
+    # accanto agli shard di training, per train_f1.shard_hashes (ritirato dopo a2f4e4c); formato degli shard invariato
+    (args.out / "train" / "manifest.json").write_text(json.dumps(
         {"source": "limite_vl.synth", "job_id": manifest["job_id"], "shards": manifest["sets"]["train"]}, indent=1))
     manifest["seconds"] = round(time.time() - t0, 1)
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=1, ensure_ascii=False))

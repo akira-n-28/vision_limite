@@ -104,6 +104,22 @@ def test_capped_size():
     check("capped_size: multipli di 32, al più 2x e 1024 patch, idempotente per il processor", ok, ", ".join(detail))
 
 
+def rescale(files: dict[str, bytes], max_scale: float, max_patches: int) -> dict[str, bytes]:
+    """Campione con l'immagine portata a capped_size(originale, max_scale, max_patches) e max_patches esatto.
+
+    Era il ridimensionamento di scripts/eval_f1_formulas.py --max-scale (job 29646-29648), ritirato dopo a2f4e4c con
+    train_f1.py: questo test ne è l'unico utilizzatore."""
+    meta = json.loads(files["json"])
+    h, w = capped_size(meta["orig_height"], meta["orig_width"], max_scale, max_patches)
+    with Image.open(io.BytesIO(files["png"])) as im:
+        im.load()
+        image = im if (im.width, im.height) == (w, h) else im.resize((w, h), Image.BICUBIC)
+        buf = io.BytesIO()
+        image.save(buf, format="PNG")
+    return {**files, "png": buf.getvalue(), "json": json.dumps({**meta, "width": w, "height": h,
+                                                                "max_patches": exact_patches(h, w)}).encode()}
+
+
 def test_unimer_example(proc):
     if not UNIMER.is_file():
         check("shard UniMER presente", False, str(UNIMER))
@@ -122,10 +138,8 @@ def test_unimer_example(proc):
           meta["label"][:80])
     text = proc.tokenizer.decode(ex.input_ids.tolist())
     check("UniMER: richiesta di trascrizione dalla lista", any(p in text for p in FORMULA_PROMPTS))
-    sys.path.insert(0, str(ROOT / "scripts"))
-    from eval_f1_formulas import rescale
     same = rescale(files, 2.0, 1024)
-    check("eval_f1_formulas.rescale: con 2x e 1024 patch l'immagine resta quella dello shard",
+    check("rescale: con 2x e 1024 patch l'immagine resta quella dello shard",
           json.loads(same["json"])["max_patches"] == meta["max_patches"])
     big = rescale(files, 4.0, 2304)
     big_meta = json.loads(big["json"])
@@ -133,7 +147,7 @@ def test_unimer_example(proc):
     rows, cols = ex_big.grids[0]
     with Image.open(io.BytesIO(big["png"])) as im:
         big_size = (im.height, im.width)
-    check("eval_f1_formulas.rescale: con 4x più patch, PNG alla dimensione finale, il processor non la tocca",
+    check("rescale: con 4x più patch, PNG alla dimensione finale, il processor non la tocca",
           meta["max_patches"] < big_meta["max_patches"] <= 2304 and big_meta["max_patches"] == rows * cols
           and (rows * PATCH_SIZE, cols * PATCH_SIZE) == big_size, f"{meta['max_patches']} -> {big_meta['max_patches']}")
 

@@ -256,7 +256,7 @@ class MixedRowStream(IterableDataset):
                  seed: int = 0, shuffle_buffer: int = 1024, pack_buffer: int = 512, val_count: int = 512,
                  resume: dict | None = None):
         super().__init__()
-        # fail-closed per ogni trainer (anche train_f1.py): le soluzioni F2 entrano nel flusso di training solo dopo la
+        # fail-closed per ogni utilizzatore del flusso: le soluzioni F2 entrano nel flusso di training solo dopo la
         # verifica del gate (certificato o uncertified_reason esplicito), che train_f2.py registra in Source.certification
         unchecked = [s.name for s in sources if s.kind == "f2_solution" and not s.certification]
         if unchecked:

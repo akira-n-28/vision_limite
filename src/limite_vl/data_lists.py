@@ -2,8 +2,9 @@
 famiglia di shard, e la provenienza di tutte le liste (sha256 e righe) per il manifest del run.
 
 Le liste di decontaminazione approvate (data/decontam/*/<sorgente>/exclude_final.txt) devono comparire nel campo
-`exclude` di ogni sorgente della loro famiglia: train_f1.py e check_train_config.py rifiutano una config che ne
-dimentica una. Le altre liste (qualità, incerti, duplicati della validazione, contaminazione di UniMER-Test,
+`exclude` di ogni sorgente della loro famiglia: missing_required elenca quelle che una config dimentica (la
+rifiutavano train_f1.py e check_train_config.py, ritirati dopo a2f4e4c). Le altre liste (qualità, incerti,
+duplicati della validazione, contaminazione di UniMER-Test,
 rietichettature) sono scelte della config: non obbligatorie, ma registrate nel manifest con hash e righe, così un run
 dice esattamente quali chiavi ha saltato o cambiato. Per UniMER, MAVIS e PixMo-Cap con un manifest delle ammissioni
 (MANIFEST_FAMILIES) le liste non servono: le evidenze storiche e la decontaminazione sono nel manifest, e make_sources

@@ -25,3 +25,5 @@ git archive --format=zip --output=../revisioni-081d761.zip 081d761 -- revisioni
 ```
 
 La stessa revisione conserva i comandi storici F1c, F2 e replay, i launcher del vecchio account e gli strumenti di backup e migrazione. Per consultare un singolo file si può usare, ad esempio, `git show 081d761:docs/BACKUP_RIPRISTINO.md`. Il [protocollo scientifico](PIPELINE_ADDESTRAMENTO_LIMITE_VL.md) e la [scheda del pilota](docs/SCHEDA_PILOTA_1.md) documentano l’evoluzione delle scelte.
+
+Il vecchio trainer a shard `scripts/train_f1.py`, con config piatte a `sources`, ripresa e checkpoint propri, è ritirato insieme agli strumenti che ne importavano le funzioni: `check_train_config`, `check_vision_padding`, `check_vision_precision`, `stream_stats`, `eval_f1_val`, `eval_f1_formulas` e `f1_error_gen`. Si leggono alla revisione `a2f4e4c`, per esempio con `git show a2f4e4c:scripts/train_f1.py`.
