@@ -4204,9 +4204,10 @@ predizioni per ID e tavola delle coppie in `rapporti/algebra-grafico-32727-32731
   - la risposta della figura cambia in 2 coppie algebriche su 8 e in 7 di lettura su 8.
 - **C3 non deriva.** Risponde con 1-2 token da cinque valori per compito: prodotti sempre negativi, fra −6 e −2. I due
   prodotti giusti (−4, −2) cadono in quell'intervallo. Il decoder è identico a Violetto. Con lo stesso prompt Violetto
-  senza immagine ragiona per 891-3.072 token, mediana 1.138, e chiude col `\boxed` in 32 casi su 32. I token visivi dei
-  proiettori, addestrati su risposte brevi, portano invece il decoder alla risposta immediata, anche con l'immagine
-  neutra (sempre `0`).
+  senza immagine ragiona per 891-3.072 token, mediana 1.138, e chiude col `\boxed` in 32 casi su 32. Con l'immagine C3
+  risponde invece subito, anche con quella neutra (sempre `0`). Che la brevità venga dall'addestramento dei proiettori
+  su risposte brevi è un'ipotesi, non una misura: fra le due condizioni cambiano sia l'ingresso visivo sia le premesse
+  (§28.10).
 - **Lettura approssimata.** 15 delle 21 letture errate sono spostate di un'unità, 11 solo in y. I punti sugli assi sono
   0/6: sull'asse y x = 0 è letto 2 in 4 casi su 4. Il vertice è letto 1 volta su 8. Nelle coppie di lettura la risposta
   segue lo spostamento in 7 su 8, nella direzione giusta, ma mai esatta in entrambe.
@@ -4222,3 +4223,32 @@ predizioni per ID e tavola delle coppie in `rapporti/algebra-grafico-32727-32731
     percezione;
   - figura con `<think>` aperto, per vedere se C3 deriva.
   La scelta resta a Davide.
+
+### 28.10 Chiavi, controllo del punteggio e condizione neutra_trascritta (incarico di Davide del 2026-12-14)
+
+Revisione di partenza `40e6146`. Il pacchetto `sviluppo-1` resta com'è, con i digest del §28.8.
+
+- **Chiavi della prova tecnica.** `componi` sceglie le istanze dal flusso delle chiavi `prova-<j>`, ma `prepara`
+  esportava la posizione fra le sei accettate: «prova-5» per l'istanza che deriva da «prova-00342». Ora `componi`
+  conserva la chiave all'accettazione (`chiavi_basi`, `chiavi_prova`, `chiave_stile_controllo`) e `righe_istanze` la
+  porta fino a `istanze.jsonl`. Le chiavi del lotto erano già giuste e non cambiano. Le basi con un controfattuale di
+  pendenza si rigenerano con `asse_y=True`. `chiavi` (CPU) recupera le chiavi della prova senza toccare il pacchetto.
+- **Controllo del punteggio.** Prima di scrivere, `punteggio` confronta la config richiesta, il manifest dell'inferenza
+  e le predizioni effettive (`corrispondenza_inferenza`). Controlla sha256 e contenuto della config, digest del lotto,
+  correttori, condizioni, ID e il budget di ogni riga. Controlla anche che la generazione sia coerente con quel budget:
+  EOS in coda, oppure arresto al limite con esattamente quel numero di token. Altrimenti rifiuta senza scrivere. Le
+  nuove inferenze registrano lo sha256 delle predizioni.
+- **Condizione neutra_trascritta.** C3 riceve la bianca della neutra e il testo integrale della trascritta, quindi
+  vede le stesse premesse di Violetto. Domanda: C3 usa le premesse scritte quando è attivo anche il percorso visivo?
+  Config registrata prima della misura: `config/algebra_grafico/sviluppo-1-neutra-trascritta.json`.
+  - Ingressi: i 16 ID di somma e i 16 di prodotto del lotto. Per ogni ID, testo della riga trascritta e immagine della
+    riga neutra di `ingressi.jsonl`; digest degli ingressi `56fc26a4…`.
+  - Modello e decodifica: C3 al passo 3.605, encoder BF16, proiettori FP32, batch 1, greedy, contratto
+    `f1-prefill-vuoto`, limite di 3.072 token, arresto su EOS o al limite. Correttore registrato del §28.8.
+  - Riferimento: figura, neutra e trascritta dai grezzi archiviati del job 32730, con gli sha256 nella config.
+  - Prima del job GPU, `nt-ingressi` controlla gli abbinamenti dei 32 ID e il digest. Controlla anche i prompt
+    effettivi col processore di C3: una serie di token immagine lunga quanto la griglia, seguita dal testo integrale;
+    in token, il prompt della trascritta del 32730 più l'immagine e i due delimitatori.
+  - Lettura: confronti appaiati con la neutra (stesso modello e immagine, più le premesse) e con la trascritta (stesso
+    testo, più il percorso visivo con l'immagine neutra); le otto coppie algebriche; troncamenti, token e tempi. La
+    misura riguarda l'intero percorso con l'immagine neutra, non i soli proiettori.

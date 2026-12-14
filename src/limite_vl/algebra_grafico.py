@@ -684,7 +684,13 @@ def componi(valida, escluse: set[str] = frozenset(), piano: Piano | None = None,
     escluse né già usata), quota della finestra e dei gold non interi libera; le basi con un controfattuale anche se
     esiste una variante del tipo previsto che cambia il gold del loro compito (prima ordinata valida in nuovi_valori).
     La prova tecnica prende poi PROVA istanze dalle chiavi «prova-<i>», con le stesse regole e geometrie diverse da
-    tutte quelle del lotto. Restituisce basi, varianti, prova e scarti contati per motivo."""
+    tutte quelle del lotto. Restituisce basi, varianti, prova e scarti contati per motivo.
+
+    **Chiavi.** La chiave del tentativo si conserva quando l'istanza viene accettata: `chiavi_basi[i]` per basi[i]
+    («controllo» per la base 0, il cui stile viene da `chiave_stile_controllo`), `chiavi_prova[i]` per prova[i]. Sono le
+    chiavi da esportare: `campiona(chiavi_prova[i])` rigenera prova[i]; `campiona(chiavi_basi[i], asse_y=True)` rigenera
+    una base con controfattuale di pendenza, `campiona(chiavi_basi[i])` le altre. Nel pacchetto sviluppo-1 (job 32727)
+    l'esportazione registrava per la prova la posizione («prova-5») invece della chiave («prova-00342»): scheda §28.10."""
     piano = piano or Piano()
     cf_of = dict(piano.controfattuali)
     used: set[str] = set()
@@ -720,11 +726,12 @@ def componi(valida, escluse: set[str] = frozenset(), piano: Piano | None = None,
                 return v
         return None
 
-    basi, varianti = [], {}
+    basi, varianti, chiavi_basi = [], {}, []
     # base 0: il controllo noto
-    c0 = None
+    c0, chiave_stile = None, None
     for j in range(200):
-        st = stile(synth.rng_for(f"{FAMIGLIA}/controllo-stile-{j}"))
+        chiave_stile = f"controllo-stile-{j}"
+        st = stile(synth.rng_for(f"{FAMIGLIA}/{chiave_stile}"))
         cand = Istanza(V=CONTROLLO["V"], P=CONTROLLO["P"], A=CONTROLLO["A"], B=CONTROLLO["B"], nome_parabola="f",
                        lettere=("V", "P", "A", "B"), stile=st)
         if ammessa(cand, controllo=True):
@@ -741,6 +748,7 @@ def componi(valida, escluse: set[str] = frozenset(), piano: Piano | None = None,
     if c0 is None:
         raise RuntimeError("nessuno stile ammette il controllo noto e la sua variante")
     basi.append(c0)
+    chiavi_basi.append("controllo")
     finestre[finestra(c0)] = finestre.get(finestra(c0), 0) + 1
     i = 0
     while len(basi) < piano.basi:
@@ -748,7 +756,8 @@ def componi(valida, escluse: set[str] = frozenset(), piano: Piano | None = None,
             raise RuntimeError(f"lotto incompleto dopo {i} tentativi: {len(basi)} basi")
         idx = len(basi)
         tipo = cf_of.get(idx)
-        ist = campiona(f"base-{i:05d}", asse_y=True if tipo == "pendenza" else None)
+        chiave = f"base-{i:05d}"
+        ist = campiona(chiave, asse_y=True if tipo == "pendenza" else None)
         i += 1
         if ist is None:
             scarta("estrazione senza punti validi")
@@ -776,19 +785,25 @@ def componi(valida, escluse: set[str] = frozenset(), piano: Piano | None = None,
             varianti[idx] = (tipo, v)
             used.add(digest_geometria(v))
         basi.append(ist)
+        chiavi_basi.append(chiave)
         finestre[w] += 1
         meta += q.denominator != 1
         if registro:
-            registro(f"base {idx}: chiave base-{i - 1:05d}, {compito}, finestra {w}" + (f", controfattuale {tipo}" if tipo else ""))
-    prova, j = [], 0
+            registro(f"base {idx}: chiave {chiave}, {compito}, finestra {w}" + (f", controfattuale {tipo}" if tipo else ""))
+    prova, chiavi_prova, j = [], [], 0
     while len(prova) < piano.prova:
         if j >= piano.tentativi:
             raise RuntimeError("prova tecnica incompleta")
-        ist = campiona(f"prova-{j:05d}")
+        chiave = f"prova-{j:05d}"
+        ist = campiona(chiave)
         j += 1
         if ist is None or ammessa(ist):
             continue
         used.add(digest_geometria(ist))
         prova.append(ist)
-    return {"basi": basi, "varianti": varianti, "prova": prova, "scarti": dict(sorted(scarti.items())),
+        chiavi_prova.append(chiave)
+        if registro:
+            registro(f"prova {len(prova) - 1}: chiave {chiave}")
+    return {"basi": basi, "varianti": varianti, "prova": prova, "chiavi_basi": chiavi_basi, "chiavi_prova": chiavi_prova,
+            "chiave_stile_controllo": chiave_stile, "scarti": dict(sorted(scarti.items())),
             "tentativi_basi": i, "tentativi_prova": j, "finestre": finestre, "gold_non_interi": meta}

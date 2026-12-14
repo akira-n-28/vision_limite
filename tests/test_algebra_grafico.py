@@ -11,21 +11,38 @@ dall'esito noto fissati prima di vedere le predizioni:
 - correttore: forme esatte equivalenti accettate, risposte errate, uscite senza risposta finale, soluzione corretta più
   breve della derivazione registrata;
 - composizione del lotto con una validazione finta: deterministica, controllo alla base 0, quote rispettate, varianti
-  che cambiano il gold del loro compito.
+  che cambiano il gold del loro compito; chiavi conservate all'accettazione ed esportate, che rigenerano le istanze
+  anche quando la validazione scarta tentativi (la posizione nell'insieme non è la chiave, scheda §28.10);
+- corrispondenza fra config, manifest dell'inferenza e predizioni prima del punteggio, su dati finti: ogni alterazione
+  (digest o contenuto della config, lotto, condizioni, ID, budget per riga, generazione incoerente col budget, sha256
+  delle predizioni) è segnalata;
+- con i dati autentici (pacchetto sviluppo-1, inferenza 32730 e punteggio 32731, se presenti; obbligatori con
+  LIMITE_ALGEBRA_DATI=1): il punteggio riproduce i conteggi e le righe del 32731; copie con gli stessi ID ma digest della
+  config incompatibile, budget per riga alterato, generazione troncata o budget diverso in tutta l'inferenza sono
+  rifiutate senza scrivere nulla; gli abbinamenti della condizione neutra_trascritta sono conformi e uno scambio di testi
+  o d'immagine è segnalato.
 Il rendering usa matplotlib (in un job CPU o sul portatile)."""
 from __future__ import annotations
 
 import copy
+import json
+import os
+import re
+import shutil
 import sys
+import tempfile
 from fractions import Fraction
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts"))
+import algebra_grafico as S  # noqa: E402  (scripts/algebra_grafico.py)
 from limite_vl import algebra_grafico as G  # noqa: E402
 from limite_vl import algebra_grafico_correttore as C  # noqa: E402
 from limite_vl import algebra_grafico_verifica as VF  # noqa: E402
-from limite_vl import pilota1  # noqa: E402
+from limite_vl import pilota1, provenance, synth  # noqa: E402
+from limite_vl.processing import EOS_ID  # noqa: E402
 
 FAILS = []
 STILE = {"lw": 1.8, "font": 15, "font_family": "DejaVu Sans", "width": 576, "height": 576}
@@ -236,6 +253,215 @@ def test_componi():
     check("composizione: geometria esclusa non usata", excluded.isdisjoint(G.digest_geometria(x) for x in c["basi"][1:]))
     c0 = G.componi(lambda ist: [], escluse={G.digest_geometria(k)}, piano=plan)
     check("composizione: il controllo entra anche se la sua geometria è esclusa", c0["basi"][0].V == (1, -4))
+    # chiavi: una validazione finta che scarta circa metà dei tentativi, così le chiavi accettate non sono le posizioni
+    def scarta_meta(ist):  # dipende anche dallo stile, così il controllo trova uno stile valido
+        return ["scartata dal finto"] if G.sha256_testo(G.canonico(G.specifica(ist)))[0] in "01234567" else []
+
+    d = G.componi(scarta_meta, piano=plan)
+    cf = dict(plan.controfattuali)
+    check("chiavi: una per base e una per istanza di prova",
+          len(d["chiavi_basi"]) == len(d["basi"]) and len(d["chiavi_prova"]) == len(d["prova"]) == plan.prova)
+    check("chiavi: controllo alla base 0, stile dalla sua chiave",
+          d["chiavi_basi"][0] == "controllo"
+          and G.stile(synth.rng_for(f"{G.FAMIGLIA}/{d['chiave_stile_controllo']}")) == d["basi"][0].stile,
+          d["chiave_stile_controllo"])
+    check("chiavi: ogni base rigenerata dalla sua chiave (asse_y per la pendenza)",
+          all(G.specifica(G.campiona(key, asse_y=True if cf.get(i) == "pendenza" else None)) == G.specifica(d["basi"][i])
+              for i, key in enumerate(d["chiavi_basi"]) if i), d["chiavi_basi"])
+    check("chiavi: ogni istanza di prova rigenerata dalla sua chiave",
+          all(G.specifica(G.campiona(key)) == G.specifica(x) for key, x in zip(d["chiavi_prova"], d["prova"])),
+          d["chiavi_prova"])
+    check("chiavi: la prova ha chiavi del flusso diverse dalle posizioni (il caso del job 32727)",
+          all(re.fullmatch(r"prova-\d{5}", key) for key in d["chiavi_prova"])
+          and any(key != f"prova-{i:05d}" for i, key in enumerate(d["chiavi_prova"])), d["chiavi_prova"])
+    rows = S.righe_istanze(d, "ag1-prova", prova=True)
+    check("esportazione: la prova porta la chiave conservata e la chiave rigenera l'istanza esportata",
+          [r["chiave_generatore"] for r in rows] == d["chiavi_prova"]
+          and all(G.specifica(G.campiona(r["chiave_generatore"])) == G.specifica(r["ist"]) for r in rows))
+    lot = S.righe_istanze(d, "ag1", prova=False)
+    want = {}
+    for i, key in enumerate(d["chiavi_basi"]):
+        want[f"ag1-{i:02d}"] = key
+        if i in d["varianti"]:
+            want[f"ag1-{i:02d}v"] = f"{key}/{d['varianti'][i][0]}"
+    check("esportazione: basi con la loro chiave, varianti con la chiave della base e il tipo",
+          {r["istanza"]: r["chiave_generatore"] for r in lot} == want, {r["istanza"]: r["chiave_generatore"] for r in lot})
+
+
+# ---------------------------------------------------------------- corrispondenza prima del punteggio
+
+def inferenza_finta() -> tuple[dict, dict, list[dict], dict]:
+    """Config, manifest, predizioni e budget attesi coerenti: ID A (lettura) e B (somma) nelle tre condizioni; B
+    trascritta arriva al limite, le altre chiudono con EOS."""
+    cfg = {"pacchetto": "p", "digest_lotto": "L", "contratto": S.CONTRATTO,
+           "max_nuovi_token": {"lettura": 4, "somma": 6, "prodotto": 6}, "correttori": {"c.py": "h"},
+           "condizioni": list(S.CONDIZIONI)}
+    compiti = {"A": "lettura", "B": "somma"}
+    attese = {(i, c): cfg["max_nuovi_token"][t] for i, t in compiti.items() for c in S.CONDIZIONI}
+    preds = []
+    for (i, c), mx in attese.items():
+        if (i, c) == ("B", "trascritta"):
+            preds.append({"id": i, "condizione": c, "max_nuovi_token": mx, "token_ids": [7] * mx, "token_generati": mx,
+                          "eos": False, "arresto": "limite"})
+        else:
+            preds.append({"id": i, "condizione": c, "max_nuovi_token": mx, "token_ids": [7, 8, EOS_ID], "token_generati": 2,
+                          "eos": True, "arresto": "eos"})
+    inf = {"config": {"file": "cfg.json", "sha256": "S", **copy.deepcopy(cfg)}, "digest_lotto_verificato": True,
+           "generazioni": len(preds), "prompt_effettivi": {"figura/somma": {"finisce_col_prefill": True}},
+           "checkpoint_invariato": True}
+    return cfg, inf, preds, attese
+
+
+def test_corrispondenza():
+    cfg, inf, preds, attese = inferenza_finta()
+    bad, summary = S.corrispondenza_inferenza(cfg, "S", inf, preds, attese, "P")
+    check("corrispondenza: dati coerenti accettati", bad == [] and summary["problemi"] == 0, bad)
+
+    def problemi(cfg_sha="S", preds_sha="P", **mod):
+        c, i, p, a = inferenza_finta()
+        for f in mod.values():
+            f(c, i, p, a)
+        return S.corrispondenza_inferenza(c, cfg_sha, i, p, a, preds_sha)[0]
+
+    def setp(k, cond, **kv):
+        def f(c, i, p, a):
+            next(r for r in p if (r["id"], r["condizione"]) == (k, cond)).update(kv)
+        return f
+
+    cases = [
+        ("digest della config diverso", problemi(cfg_sha="T"), "digest della configurazione"),
+        ("contenuto della config diverso (budget dell'inferenza)",
+         problemi(m=lambda c, i, p, a: i["config"]["max_nuovi_token"].update(somma=5)), "contenuto della configurazione"),
+        ("lotto non verificato", problemi(m=lambda c, i, p, a: i.update(digest_lotto_verificato=False)), "digest del lotto"),
+        ("budget per riga alterato", problemi(m=setp("B", "figura", max_nuovi_token=5)), "budget per riga"),
+        ("arresto al limite con meno token del budget",
+         problemi(m=setp("B", "trascritta", token_ids=[7] * 4, token_generati=4)), "generazione effettiva incoerente"),
+        ("EOS con token_generati sbagliati", problemi(m=setp("A", "neutra", token_generati=3)),
+         "generazione effettiva incoerente"),
+        ("ID mancante", problemi(m=lambda c, i, p, a: p.pop(0)), "ID:"),
+        ("condizione in più", problemi(m=lambda c, i, p, a: p.append({**p[0], "condizione": "altra"})),
+         "condizioni nelle predizioni"),
+        ("sha256 delle predizioni diverso da quello del manifest",
+         problemi(m=lambda c, i, p, a: i.update(predizioni_sha256="Q")), "sha256 delle predizioni"),
+        ("checkpoint cambiato", problemi(m=lambda c, i, p, a: i.update(checkpoint_invariato=False)), "checkpoint"),
+    ]
+    bad_cases = [(name, got) for name, got, want in cases if not any(want in x for x in got)]
+    check(f"corrispondenza: {len(cases)} alterazioni segnalate", not bad_cases, bad_cases)
+    check("corrispondenza: sha256 delle predizioni non registrato (job 32730) accettato e riportato",
+          summary["predizioni_sha256_nel_manifest"] == "non registrato")
+
+
+# ---------------------------------------------------------------- dati autentici del job 32730
+
+def dati_32730() -> dict | None:
+    out_root = Path(os.environ.get("OUTPUT_ROOT", ROOT / "outputs"))
+    paths = {"pacchetto": ROOT / S.PACCHETTO, "inferenza": out_root / "algebra-grafico" / "inferenza-32730",
+             "punteggio": out_root / "algebra-grafico" / "punteggio-32731"}
+    if all(p.exists() for p in paths.values()):
+        return paths
+    if os.environ.get("LIMITE_ALGEBRA_DATI") == "1":
+        check("dati autentici del 32730 presenti", False, {k: str(v) for k, v in paths.items()})
+    else:
+        print("salto: dati autentici del 32730 non presenti " + str({k: str(v) for k, v in paths.items()}))
+    return None
+
+
+def rifiuto(argv: list[str], out: Path) -> str | None:
+    """Messaggio del rifiuto (SystemExit con testo) di un punteggio, None se il punteggio è stato scritto."""
+    try:
+        S.main(argv)
+    except SystemExit as e:
+        return str(e.code) if not out.exists() else f"rifiutato ma con output scritto in {out}: {e.code}"
+    return None
+
+
+def test_punteggio_32730():
+    paths = dati_32730()
+    if paths is None:
+        return
+    os.environ.setdefault("SLURM_JOB_ID", "test")
+    base = Path(tempfile.mkdtemp(prefix="algebra-grafico-", dir=os.environ.get("LIMITE_TEST_DIR") or None))
+    try:
+        cfg = "config/algebra_grafico/sviluppo-1.json"
+        out = base / "autentici"
+        rc = S.main(["punteggio", "--config", cfg, "--inferenza", str(paths["inferenza"]), "--out", str(out)])
+        new = json.loads((out / "punteggio.json").read_text(encoding="utf-8"))
+        old = json.loads((paths["punteggio"] / "punteggio.json").read_text(encoding="utf-8"))
+        parts = ("tabella", "principale", "coppie", "costo", "digest_lotto", "max_nuovi_token")
+        check("dati 32730: il punteggio riproduce conteggi, coppie e costo del 32731",
+              rc == 0 and all(new[k] == old[k] for k in parts), [k for k in parts if new.get(k) != old.get(k)])
+        check("dati 32730: righe per ID uguali a quelle del 32731",
+              provenance.sha256_file(out / "per_id.jsonl") == provenance.sha256_file(paths["punteggio"] / "per_id.jsonl"))
+        check("dati 32730: corrispondenza registrata nel punteggio",
+              new["corrispondenza"]["problemi"] == 0 and new["corrispondenza"]["righe"] == 192, new.get("corrispondenza"))
+        inf = json.loads((paths["inferenza"] / "inferenza.json").read_text(encoding="utf-8"))
+        preds = S.leggi_jsonl(paths["inferenza"] / "predizioni.jsonl")
+        key = {k["id"]: k for k in S.leggi_jsonl(paths["pacchetto"] / "chiave.jsonl")}
+
+        def copia(name, inf_mod=None, preds_mod=None) -> Path:
+            d = base / name
+            d.mkdir()
+            i, p = copy.deepcopy(inf), copy.deepcopy(preds)
+            if inf_mod:
+                inf_mod(i)
+            if preds_mod:
+                preds_mod(p)
+            (d / "inferenza.json").write_text(json.dumps(i, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+            with open(d / "predizioni.jsonl", "w", encoding="utf-8") as fh:
+                for r in p:
+                    fh.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
+            return d
+
+        algebra = [r for r in preds if key[r["id"]]["compito"] != "lettura"]
+        limite = next(r for r in algebra if r["arresto"] == "limite")
+
+        def una_riga(p, **kv):
+            next(r for r in p if (r["id"], r["condizione"]) == (algebra[0]["id"], algebra[0]["condizione"])).update(kv)
+
+        def tronca(p):
+            r = next(r for r in p if (r["id"], r["condizione"]) == (limite["id"], limite["condizione"]))
+            r.update(token_ids=r["token_ids"][:2048], token_generati=2048)
+
+        def budget_2048(i):
+            i["config"]["max_nuovi_token"] = {"lettura": 64, "somma": 2048, "prodotto": 2048}
+            i["config"]["sha256"] = provenance.sha256_text("config con budget 2048")
+
+        def righe_2048(p):
+            for r in p:
+                if key[r["id"]]["compito"] != "lettura":
+                    r["max_nuovi_token"] = 2048
+
+        casi = [
+            ("digest della configurazione",
+             copia("config", inf_mod=lambda i: i["config"].update(sha256=provenance.sha256_text("altra config")))),
+            ("budget per riga", copia("budget-riga", preds_mod=lambda p: una_riga(p, max_nuovi_token=2048))),
+            ("generazione effettiva incoerente", copia("troncata", preds_mod=tronca)),
+            ("budget per riga", copia("budget-2048", inf_mod=budget_2048, preds_mod=righe_2048)),
+        ]
+        for want, d in casi:
+            o = base / f"{d.name}-punteggio"
+            msg = rifiuto(["punteggio", "--config", cfg, "--inferenza", str(d), "--out", str(o)], o)
+            check(f"dati 32730, copia «{d.name}» con gli stessi ID: rifiuto esplicito senza output",
+                  msg is not None and msg.startswith("punteggio rifiutato") and want in msg and not o.exists(),
+                  (msg or "nessun rifiuto")[:600])
+        # condizione neutra_trascritta: abbinamenti e digest sui dati autentici, scambi segnalati
+        cfg_nt = S.carica_config_nt(ROOT / S.CONFIG_NT)
+        rows = S.ingressi_nt(paths["pacchetto"], list(S.ids_nt(cfg_nt)))
+        bad, det = S.abbinamenti_nt(paths["pacchetto"], rows, cfg_nt)
+        check("neutra_trascritta: 32 abbinamenti conformi e digest registrato",
+              not bad and len(det) == 32 and S.digest_ingressi_nt(paths["pacchetto"], rows) == cfg_nt["ingressi"]["digest"],
+              bad[:2])
+        swapped = copy.deepcopy(rows)
+        j = next(n for n, r in enumerate(swapped) if key[r["id"]]["istanza"] != key[swapped[0]["id"]]["istanza"])
+        swapped[0]["testo"], swapped[j]["testo"] = swapped[j]["testo"], swapped[0]["testo"]
+        bad_s, _ = S.abbinamenti_nt(paths["pacchetto"], swapped, cfg_nt)
+        figura = copy.deepcopy(rows)
+        figura[1]["immagine"] = key[figura[1]["id"]]["immagine"]
+        bad_f, _ = S.abbinamenti_nt(paths["pacchetto"], figura, cfg_nt)
+        check("neutra_trascritta: testi scambiati fra due istanze segnalati", len(bad_s) == 2, len(bad_s))
+        check("neutra_trascritta: la figura al posto della bianca segnalata", len(bad_f) == 1, len(bad_f))
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
 
 
 if __name__ == "__main__":
@@ -244,5 +470,7 @@ if __name__ == "__main__":
     test_verifica()
     test_correttore()
     test_componi()
+    test_corrispondenza()
+    test_punteggio_32730()
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

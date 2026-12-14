@@ -15,7 +15,14 @@ Sottocomandi (tutti in un job SLURM):
   condizioni con un limite largo, per scegliere il budget con la regola BUDGET.
 - `inferenza --config K --out O` (GPU): il lotto nelle tre condizioni col budget registrato in K.
 - `punteggio --config K --inferenza O --out R` (CPU): correttore registrato, conteggi, numero principale, coppie,
-  costo, tavola di esempi e rapporto.
+  costo, tavola di esempi e rapporto. Prima di scrivere controlla la corrispondenza fra la config richiesta, il manifest
+  dell'inferenza e le predizioni effettive (`corrispondenza_inferenza`): digest della config e del lotto, correttori,
+  condizioni, ID e budget di ogni riga; altrimenti rifiuta.
+- `chiavi --out J` (CPU): chiavi effettive della prova tecnica del pacchetto storico, che registrava la posizione al
+  posto della chiave (scheda §28.10); il pacchetto si legge soltanto.
+- `nt-ingressi`, `nt-inferenza`, `nt-punteggio` (CPU, GPU, CPU): la condizione neutra_trascritta, cioè C3 con la bianca
+  della condizione neutra e il testo integrale della trascritta, sulle 32 domande algebriche registrate in CONFIG_NT;
+  figura, neutra e trascritta dai grezzi archiviati del job 32730.
 
 **Condizioni** (stessi ID, stesse domande, stesso contratto `f1-prefill-vuoto` col system prompt di Violetto, stesso
 budget per compito, greedy, batch 1, arresto solo su EOS o al limite):
@@ -292,26 +299,30 @@ class Rese:
 # ---------------------------------------------------------------- pacchetto
 
 def righe_istanze(lotto: dict, prefisso: str, prova: bool) -> list[dict]:
-    """Istanze (base e varianti) con compiti, punto letto e legame con l'origine."""
+    """Istanze (base e varianti) con compiti, punto letto, legame con l'origine e chiave del generatore: quella
+    conservata da componi all'accettazione (chiavi_prova, chiavi_basi), non la posizione nell'insieme. Una variante ha la
+    chiave della sua base col tipo di controfattuale."""
     rows = []
     if prova:
         for i, ist in enumerate(lotto["prova"]):
             rows.append({"istanza": f"{prefisso}-{i:02d}", "ruolo_istanza": "base", "origine": None, "tipo_controfattuale": None,
-                         "ist": ist, "compiti": list(G.COMPITI), "ruolo_letto": G.RUOLI[i % 4], "indice_base": i})
+                         "ist": ist, "compiti": list(G.COMPITI), "ruolo_letto": G.RUOLI[i % 4], "indice_base": i,
+                         "chiave_generatore": lotto["chiavi_prova"][i]})
         return rows
     for i, ist in enumerate(lotto["basi"]):
         tipo = lotto["varianti"].get(i, (None, None))[0]
         bid = f"{prefisso}-{i:02d}"
         common = {"compiti": ["lettura", G.compito_base(i)], "ruolo_letto": G.ruolo_letto(i, tipo), "indice_base": i,
                   "tipo_controfattuale": tipo}
-        rows.append({"istanza": bid, "ruolo_istanza": "base", "origine": None, "ist": ist, **common})
+        key = lotto["chiavi_basi"][i]
+        rows.append({"istanza": bid, "ruolo_istanza": "base", "origine": None, "ist": ist, "chiave_generatore": key, **common})
         if tipo:
             rows.append({"istanza": f"{bid}v", "ruolo_istanza": "variante", "origine": bid, "ist": lotto["varianti"][i][1],
-                         **common})
+                         "chiave_generatore": f"{key}/{tipo}", **common})
     return rows
 
 
-def scrivi_insieme(root: Path, rows: list[dict], rese: Rese, idx: dict | None, seed_text: str, chiavi: dict) -> dict:
+def scrivi_insieme(root: Path, rows: list[dict], rese: Rese, idx: dict | None, seed_text: str) -> dict:
     """Scrive figure, neutre, layout, istanze, chiave e ingressi di un insieme (lotto o prova) in root."""
     import numpy as np
     from PIL import Image
@@ -374,7 +385,7 @@ def scrivi_insieme(root: Path, rows: list[dict], rese: Rese, idx: dict | None, s
             "tipo_controfattuale": r["tipo_controfattuale"],
             "fatti_cambiati": (G.fatti_cambiati(next(x["ist"] for x in rows if x["istanza"] == r["origine"]), ist)
                                if r["origine"] else []),
-            "compiti": r["compiti"], "ruolo_letto": r["ruolo_letto"], "chiave_generatore": chiavi.get(r["istanza"]),
+            "compiti": r["compiti"], "ruolo_letto": r["ruolo_letto"], "chiave_generatore": r["chiave_generatore"],
             "specifica": G.specifica(ist), "geometria": G.geometria(ist), "digest_geometria": G.digest_geometria(ist),
             "digest_problema": G.digest_problema(ist), "premesse": G.premesse(ist),
             "gold": {"somma": G.gold(ist, "somma"), "prodotto": G.gold(ist, "prodotto"),
@@ -446,20 +457,9 @@ def cmd_prepara(args) -> int:
     final, out = out, out.with_name(f"{out.name}.parziale-{os.environ.get('SLURM_JOB_ID')}")
     provenance.refuse_existing(out)  # si scrive qui e si rinomina alla fine: niente pacchetti a metà col nome finale
     out.mkdir(parents=True)
-    keys = {}
-    for line in log:
-        m = re.match(r"base (\d+): chiave (base-\d+)", line)
-        if m:
-            keys[f"ag1-{int(m.group(1)):02d}"] = m.group(2)
-    keys["ag1-00"] = "controllo"
-    lot_rows = righe_istanze(lotto, "ag1", prova=False)
-    for r in lot_rows:
-        if r["ruolo_istanza"] == "variante":
-            keys[r["istanza"]] = f"{keys.get(r['origine'])}/{r['tipo_controfattuale']}"
-    counts = scrivi_insieme(out, lot_rows, rese, idx, SEME_ID, keys)
-    prova_rows = righe_istanze(lotto, "ag1-prova", prova=True)
-    counts_prova = scrivi_insieme(out / "prova", prova_rows, rese, idx, SEME_ID + "/prova",
-                                  {r["istanza"]: f"prova-{i}" for i, r in enumerate(prova_rows)})
+    counts = scrivi_insieme(out, righe_istanze(lotto, "ag1", prova=False), rese, idx, SEME_ID)
+    counts_prova = scrivi_insieme(out / "prova", righe_istanze(lotto, "ag1-prova", prova=True), rese, idx,
+                                  SEME_ID + "/prova")
     lot_files, prova_files = file_insieme(out), file_insieme(out, "prova")
     esposti = [x for x in leggi_jsonl(out / "istanze.jsonl") if x["esposizione"].get("vista_da_c3")
                or x["esposizione"].get("corpus_v4") or x["esposizione"].get("pilota_addestramento")
@@ -475,7 +475,7 @@ def cmd_prepara(args) -> int:
                   "controllo": {k: (list(v) if isinstance(v, tuple) else v) for k, v in G.CONTROLLO.items()}},
         "composizione": {"tentativi_basi": lotto["tentativi_basi"], "tentativi_prova": lotto["tentativi_prova"],
                          "finestre": lotto["finestre"], "gold_non_interi": lotto["gold_non_interi"],
-                         "scarti": lotto["scarti"]},
+                         "scarti": lotto["scarti"], "chiave_stile_controllo": lotto["chiave_stile_controllo"]},
         "domande": {"lettura": G.DOMANDA_LETTURA, "algebrica": G.DOMANDA_ALGEBRICA, "operazioni": G.OPERAZIONE,
                     "trascritta": "<premesse>\\n\\n<domanda>"},
         "contratto": CONTRATTO, "correttori": correttori(),
@@ -614,6 +614,119 @@ def cmd_verifica(args) -> int:
     return 0 if res["esito"] == "conforme" else 1
 
 
+# ---------------------------------------------------------------- chiavi effettive del pacchetto storico (CPU)
+
+def integrita_pacchetto(pac: Path, man: dict) -> dict:
+    """sha256 di ogni file del manifest, elenco completo e digest del lotto e della prova ricalcolati dai file."""
+    digests = {"digest_lotto": digest_file(pac, file_insieme(pac)), "digest_prova": digest_file(pac, file_insieme(pac, "prova"))}
+    return {"sha256_dei_file": all(provenance.sha256_file(pac / r) == s for r, s in man["file"].items()),
+            "file_elencati": sorted(man["file"]) == sorted(file_insieme(pac) + file_insieme(pac, "prova")),
+            "digest_ricalcolati": digests, "digest_uguali_al_manifest": digests == {k: man[k] for k in digests}}
+
+
+def campi_specifica(a: dict, b: dict) -> dict[str, bool]:
+    """Confronto per parti di due specifiche: punti per ruolo, lettere per ruolo, nomi, coefficienti, stile."""
+    return {"punti_per_ruolo": a["punti"] == b["punti"], "lettere_per_ruolo": a["lettere"] == b["lettere"],
+            "nomi": (a["nome_parabola"], a["nome_retta"]) == (b["nome_parabola"], b["nome_retta"]),
+            "coefficienti": a["coefficienti"] == b["coefficienti"], "stile": a["stile"] == b["stile"],
+            "specifica_intera": a == b}
+
+
+def cmd_chiavi(args) -> int:
+    """Chiavi effettive delle istanze della prova tecnica del pacchetto storico (job 32727, usate dal job 32728), che
+    registrava la posizione («prova-<i>») invece della chiave. Il pacchetto si legge soltanto: integrità e digest si
+    controllano all'inizio e alla fine. La composizione si rifà col codice corrente (stessi indici e stessa validazione
+    di `prepara`), che conserva la chiave all'accettazione; ogni chiave deve rigenerare la specifica archiviata (punti,
+    ruoli, lettere, nomi, coefficienti e stile). Controllo indipendente da componi: fra tutte le chiavi tentate
+    («prova-00000» … tentativi_prova − 1) una sola rigenera ciascuna specifica. Si confrontano anche le figure ridisegnate
+    (informativo) e, per il lotto, istanze e chiavi esportate, che non devono cambiare."""
+    nel_job("chiavi")
+    pac = ROOT / args.pacchetto if not Path(args.pacchetto).is_absolute() else Path(args.pacchetto)
+    out = Path(args.out)
+    provenance.refuse_existing(out)
+    cfg = carica_config(ROOT / args.config)
+    man = json.loads((pac / "manifest.json").read_text(encoding="utf-8"))
+    registrati = {"digest_lotto": cfg["digest_lotto"], "digest_prova": cfg["provenienza"]["digest_prova"]}
+    inizio = integrita_pacchetto(pac, man)
+    t0 = time.time()
+    idx = indici(args)
+    rese = Rese()
+    lotto = G.componi(rese.valida, escluse=idx["escluse"])
+    t_comp = time.time() - t0
+    arch_lot = {x["istanza"]: x for x in leggi_jsonl(pac / "istanze.jsonl")}
+    arch_prova = {x["istanza"]: x for x in leggi_jsonl(pac / "prova" / "istanze.jsonl")}
+    rows_lot = righe_istanze(lotto, "ag1", prova=False)
+    rows_prova = righe_istanze(lotto, "ag1-prova", prova=True)
+    lotto_res = {
+        "istanze": len(rows_lot), "stesse_istanze": sorted(r["istanza"] for r in rows_lot) == sorted(arch_lot),
+        "specifiche_uguali": all(r["istanza"] in arch_lot and G.specifica(r["ist"]) == arch_lot[r["istanza"]]["specifica"]
+                                 for r in rows_lot),
+        "chiavi_esportate_uguali": all(r["istanza"] in arch_lot
+                                       and r["chiave_generatore"] == arch_lot[r["istanza"]]["chiave_generatore"]
+                                       for r in rows_lot)}
+    regen_basi = []
+    for r in rows_lot:
+        if r["ruolo_istanza"] != "base":
+            continue
+        if r["chiave_generatore"] == "controllo":
+            st = G.stile(synth.rng_for(f"{G.FAMIGLIA}/{lotto['chiave_stile_controllo']}"))
+            ok = st == arch_lot[r["istanza"]]["specifica"]["stile"]
+        else:
+            ist = G.campiona(r["chiave_generatore"], asse_y=True if r["tipo_controfattuale"] == "pendenza" else None)
+            ok = ist is not None and G.specifica(ist) == arch_lot[r["istanza"]]["specifica"]
+        regen_basi.append(ok)
+    lotto_res["basi_rigenerate_dalla_chiave"] = frazione(sum(regen_basi), len(regen_basi))
+    lotto_res["chiave_stile_controllo"] = lotto["chiave_stile_controllo"]
+    tentate = {}
+    for j in range(lotto["tentativi_prova"]):
+        ist = G.campiona(f"prova-{j:05d}")
+        if ist is not None:
+            tentate[f"prova-{j:05d}"] = G.specifica(ist)
+    corr = []
+    for r in rows_prova:
+        a = arch_prova.get(r["istanza"])
+        if a is None:
+            corr.append({"istanza": r["istanza"], "archiviata": False})
+            continue
+        regen = G.campiona(r["chiave_generatore"])
+        spec = G.specifica(regen) if regen is not None else None
+        png_ok = None
+        if regen is not None:
+            image, _ = G.rendi(regen)
+            png_ok = sha_byte(synth.png_bytes(image)) == a["sha256_png"]
+        corr.append({"istanza": r["istanza"], "chiave_archiviata": a["chiave_generatore"],
+                     "chiave_effettiva": r["chiave_generatore"],
+                     "composta_uguale_all_archiviata": G.specifica(r["ist"]) == a["specifica"],
+                     "rigenerata_dalla_chiave": campi_specifica(spec, a["specifica"]) if spec else None,
+                     "digest_geometria_uguale": regen is not None and G.digest_geometria(regen) == a["digest_geometria"],
+                     "chiavi_tentate_che_rigenerano": [k for k, s in tentate.items() if s == a["specifica"]],
+                     "png_ridisegnato_uguale": png_ok})
+    fine = integrita_pacchetto(pac, man)
+    ok_prova = (len(corr) == len(arch_prova) == G.Piano().prova
+                and all(c.get("composta_uguale_all_archiviata") and c["rigenerata_dalla_chiave"]
+                        and all(c["rigenerata_dalla_chiave"].values()) and c["digest_geometria_uguale"]
+                        and c["chiavi_tentate_che_rigenerano"] == [c["chiave_effettiva"]] for c in corr))
+    ok_pac = all(x["sha256_dei_file"] and x["file_elencati"] and x["digest_uguali_al_manifest"]
+                 and x["digest_ricalcolati"] == registrati for x in (inizio, fine))
+    ok_lot = (lotto_res["stesse_istanze"] and lotto_res["specifiche_uguali"] and lotto_res["chiavi_esportate_uguali"]
+              and all(regen_basi))
+    res = {"job_id": os.environ.get("SLURM_JOB_ID"), "nodo": platform.node(), "codice": provenance.code_identity(ROOT),
+           "comando": sys.argv, "versioni": {"python": platform.python_version(), **versioni_librerie()},
+           "pacchetto": str(pac), "digest_registrati": registrati, "integrita_inizio": inizio, "integrita_fine": fine,
+           "composizione_s": round(t_comp, 1), "tentativi_prova": lotto["tentativi_prova"],
+           "tentativi_basi": lotto["tentativi_basi"], "lotto": lotto_res, "prova": corr,
+           "esito": "conforme" if ok_prova and ok_pac and ok_lot else "non conforme",
+           "esiti_parziali": {"pacchetto_invariato": ok_pac, "lotto_invariato": ok_lot, "chiavi_della_prova": ok_prova}}
+    provenance.write_new_json(out, res)
+    print(f"pacchetto invariato {ok_pac} (digest {registrati}); lotto invariato {ok_lot} {json.dumps(lotto_res)}", flush=True)
+    for c in corr:
+        print(f"  {c['istanza']}: archiviata {c.get('chiave_archiviata')} -> effettiva {c.get('chiave_effettiva')}; "
+              f"rigenerata {c.get('rigenerata_dalla_chiave')}; png uguale {c.get('png_ridisegnato_uguale')}; "
+              f"chiavi che la rigenerano {c.get('chiavi_tentate_che_rigenerano')}", flush=True)
+    print(f"chiavi: {res['esito']} -> {out}", flush=True)
+    return 0 if res["esito"] == "conforme" else 1
+
+
 # ---------------------------------------------------------------- modelli e generazione (GPU)
 
 def controlla_checkpoint(ck: Path) -> dict:
@@ -735,7 +848,8 @@ def genera(model, batch: dict, con_immagine: bool, max_new: int, tokenizer) -> d
             "tempo_s": round(t1 - t0, 4), "ttft_s": round(stamps[0] - t0, 4) if stamps else None, "passi": len(stamps)}
 
 
-def esegui(models: dict, root: Path, rows: list[dict], budget, device, log_every: int = 10) -> tuple[list[dict], dict]:
+def esegui(models: dict, root: Path, rows: list[dict], budget, device, log_every: int = 10,
+           condizioni: tuple[str, ...] = CONDIZIONI) -> tuple[list[dict], dict]:
     """Generazioni per gli ingressi `rows` (con compito), alternando le condizioni; prompt effettivi registrati."""
     tok = models["processor"].tokenizer
     by_id = defaultdict(dict)
@@ -744,8 +858,9 @@ def esegui(models: dict, root: Path, rows: list[dict], budget, device, log_every
     ids = list(dict.fromkeys(r["id"] for r in rows))
     preds, prompts = [], {}
     t0 = time.time()
+    n = len(condizioni)
     for k, i in enumerate(ids):
-        order = list(CONDIZIONI[k % 3:]) + list(CONDIZIONI[: k % 3])
+        order = list(condizioni[k % n:]) + list(condizioni[: k % n])
         for cond in order:
             r = by_id[i][cond]
             model, batch, img = lotto_modello(models, root, r, device)
@@ -911,6 +1026,7 @@ def cmd_inferenza(args) -> int:
            "checkpoint_invariato": ck_end["adapter_sha256"] == models["checkpoint"]["adapter_sha256"]
            and ck_end["mtime_ns"] == models["checkpoint"]["mtime_ns"],
            "prompt_effettivi": prompts, "generazioni": len(preds),
+           "predizioni_sha256": provenance.sha256_file(out / "predizioni.jsonl"),
            "al_limite": dict(Counter(f"{p['condizione']}" for p in preds if not p["eos"]))}
     provenance.write_new_json(out / "inferenza.json", res)
     print(f"inferenza: {len(preds)} generazioni in {gen_s:.0f} s; al limite {res['al_limite']}; "
@@ -932,6 +1048,111 @@ def statistiche(vals: list[float]) -> dict:
             "min": round(min(vals), 4), "max": round(max(vals), 4), "somma": round(sum(vals), 4)}
 
 
+def corrispondenza_inferenza(cfg: dict, cfg_sha: str, inf: dict, preds: list[dict], attese: dict[tuple[str, str], int],
+                             preds_sha: str) -> tuple[list[str], dict]:
+    """(problemi, riepilogo) fra la config richiesta, il manifest dell'inferenza e le predizioni effettive, prima di
+    attribuire un punteggio alla config. `attese`: (ID, condizione) -> budget della config per il compito dell'ID.
+    Nessun problema solo se:
+    - digest della config: lo sha256 del file richiesto è quello registrato dall'inferenza, e il contenuto è uguale;
+    - lotto: digest della config uguale a quello del manifest, verificato dall'inferenza;
+    - correttori, contratto e budget per compito del manifest uguali a quelli della config;
+    - condizioni: quelle della config, nel manifest e nelle predizioni;
+    - ID: una sola predizione per ogni (ID, condizione) atteso, nessuna in più; generazioni del manifest = righe;
+    - budget per riga: max_nuovi_token della riga uguale al budget atteso, e generazione effettiva coerente con quel
+      budget (arresto su EOS con l'EOS in coda e al più max_nuovi_token token, oppure al limite con esattamente
+      max_nuovi_token token);
+    - prompt chiusi dal prefill del contratto e checkpoint invariato durante l'inferenza;
+    - sha256 delle predizioni uguale a quello del manifest, se registrato (inferenze successive al job 32730)."""
+    from limite_vl.processing import EOS_ID
+
+    bad: list[str] = []
+    rec = inf.get("config") or {}
+    if rec.get("sha256") != cfg_sha:
+        bad.append(f"digest della configurazione: richiesta {cfg_sha}, inferenza {rec.get('sha256')}")
+    content = {k: v for k, v in rec.items() if k not in ("file", "sha256")}
+    if content != cfg:
+        diff = sorted(k for k in set(content) | set(cfg) if content.get(k) != cfg.get(k))
+        bad.append(f"contenuto della configurazione diverso da quello registrato dall'inferenza: {diff}")
+    if rec.get("digest_lotto") != cfg["digest_lotto"] or inf.get("digest_lotto_verificato") is not True:
+        bad.append(f"digest del lotto: config {cfg['digest_lotto']}, inferenza {rec.get('digest_lotto')} "
+                   f"(verificato {inf.get('digest_lotto_verificato')})")
+    for k in ("correttori", "contratto", "max_nuovi_token", "condizioni"):
+        if rec.get(k) != cfg.get(k):
+            bad.append(f"{k}: config {cfg.get(k)}, inferenza {rec.get(k)}")
+    conds = sorted({c for _, c in attese})
+    if sorted(cfg["condizioni"]) != conds:
+        bad.append(f"condizioni attese {conds} diverse da quelle della config {cfg['condizioni']}")
+    got = sorted({p.get("condizione") for p in preds}, key=str)
+    if got != conds:
+        bad.append(f"condizioni nelle predizioni {got}, attese {conds}")
+    seen = Counter((p.get("id"), p.get("condizione")) for p in preds)
+    extra, missing = set(seen) - set(attese), set(attese) - set(seen)
+    dup = [k for k, v in seen.items() if v > 1]
+    if extra or missing or dup:
+        bad.append(f"ID: {len(extra)} inattesi, {len(missing)} mancanti, {len(dup)} duplicati "
+                   f"(esempi {sorted(extra)[:3]} {sorted(missing)[:3]} {dup[:3]})")
+    if inf.get("generazioni") != len(preds):
+        bad.append(f"generazioni: manifest {inf.get('generazioni')}, predizioni {len(preds)}")
+    budget_bad, gen_bad = [], []
+    for p in preds:
+        k = (p.get("id"), p.get("condizione"))
+        if k not in attese:
+            continue
+        mx, ids, n = p.get("max_nuovi_token"), p.get("token_ids") or [], p.get("token_generati")
+        if mx != attese[k]:
+            budget_bad.append(f"{k[0]}/{k[1]}: max_nuovi_token {mx}, atteso {attese[k]}")
+            continue
+        eos = EOS_ID in ids
+        coherent = (eos == bool(p.get("eos")) and len(ids) <= mx
+                    and ((eos and p.get("arresto") == "eos" and ids.index(EOS_ID) == n == len(ids) - 1)
+                         or (not eos and p.get("arresto") == "limite" and n == len(ids) == mx)))
+        if not coherent:
+            gen_bad.append(f"{k[0]}/{k[1]}: arresto {p.get('arresto')}, {len(ids)} token, token_generati {n}, "
+                           f"max_nuovi_token {mx}")
+    if budget_bad:
+        bad.append(f"budget per riga diverso dalla config in {len(budget_bad)} righe: {budget_bad[:3]}")
+    if gen_bad:
+        bad.append(f"generazione effettiva incoerente col budget della riga in {len(gen_bad)} righe: {gen_bad[:3]}")
+    prompts = inf.get("prompt_effettivi") or {}
+    if not prompts or not all(v.get("finisce_col_prefill") for v in prompts.values()):
+        bad.append("prompt effettivi assenti o non chiusi dal prefill del contratto")
+    if inf.get("checkpoint_invariato") is not True:
+        bad.append(f"checkpoint invariato durante l'inferenza: {inf.get('checkpoint_invariato')}")
+    rec_sha = inf.get("predizioni_sha256")
+    if rec_sha is not None and rec_sha != preds_sha:
+        bad.append(f"sha256 delle predizioni {preds_sha}, nel manifest {rec_sha}")
+    summary = {"config_sha256": cfg_sha, "digest_lotto": cfg["digest_lotto"], "condizioni": conds,
+               "righe": len(preds), "righe_attese": len(attese),
+               "budget_per_riga": dict(sorted(Counter(f"{c}/{b}" for (_, c), b in attese.items()).items())),
+               "predizioni_sha256": preds_sha,
+               "predizioni_sha256_nel_manifest": rec_sha if rec_sha is not None else "non registrato",
+               "problemi": len(bad)}
+    return bad, summary
+
+
+def leggi_inferenza(cfg_path: Path, cfg: dict, inf_dir: Path, attese: dict[tuple[str, str], int]) -> tuple[dict, list[dict], dict]:
+    """Manifest e predizioni di un'inferenza, dopo la corrispondenza con la config richiesta: SystemExit con l'elenco
+    dei problemi se non corrispondono (prima di scrivere qualunque punteggio)."""
+    inf = json.loads((inf_dir / "inferenza.json").read_text(encoding="utf-8"))
+    preds = leggi_jsonl(inf_dir / "predizioni.jsonl")
+    bad, summary = corrispondenza_inferenza(cfg, provenance.sha256_file(cfg_path), inf, preds, attese,
+                                            provenance.sha256_file(inf_dir / "predizioni.jsonl"))
+    if bad:
+        raise SystemExit(f"punteggio rifiutato: l'inferenza {inf_dir} non corrisponde alla config {cfg_path}:\n- "
+                         + "\n- ".join(bad))
+    return inf, preds, summary
+
+
+def riga_punteggio(p: dict, k: dict) -> dict:
+    """Esito di una predizione col correttore registrato, con arresto, token e tempi della generazione."""
+    e = C.valuta(k["compito"], p["testo"], k["risposta"])
+    return {"id": p["id"], "condizione": p["condizione"], "istanza": k["istanza"], "compito": k["compito"],
+            "coppia": k["coppia"], "variante": k["variante"], "domanda": k["domanda"], "risposta": k["risposta"],
+            "esito": e["esito"], "motivo": e["motivo"], "estratta": e["estratta"], "valore": e["valore"],
+            "arresto": p["arresto"], "token_generati": p["token_generati"], "token_prompt": p["token_prompt"],
+            "tempo_s": p["tempo_s"], "ttft_s": p["ttft_s"], "testo": p["testo"]}
+
+
 def cmd_punteggio(args) -> int:
     nel_job("punteggio")
     cfg_path = ROOT / args.config
@@ -944,24 +1165,12 @@ def cmd_punteggio(args) -> int:
         raise SystemExit("lotto: digest diverso da quello registrato")
     if correttori() != cfg["correttori"]:
         raise SystemExit("correttori diversi da quelli registrati")
-    inf = json.loads((inf_dir / "inferenza.json").read_text(encoding="utf-8"))
     key = {k["id"]: k for k in leggi_jsonl(pac / "chiave.jsonl")}
     istanze = {x["istanza"]: x for x in leggi_jsonl(pac / "istanze.jsonl")}
-    preds = leggi_jsonl(inf_dir / "predizioni.jsonl")
-    seen = Counter((p["id"], p["condizione"]) for p in preds)
-    expected = {(i, c) for i in key for c in CONDIZIONI}
-    if set(seen) != expected or any(v != 1 for v in seen.values()):
-        raise SystemExit(f"predizioni: {len(set(seen) - expected)} inattese, {len(expected - set(seen))} mancanti, "
-                         f"{sum(v > 1 for v in seen.values())} duplicate")
-    per_id = []
-    for p in sorted(preds, key=lambda p: (key[p["id"]]["posizione"], CONDIZIONI.index(p["condizione"]))):
-        k = key[p["id"]]
-        e = C.valuta(k["compito"], p["testo"], k["risposta"])
-        per_id.append({"id": p["id"], "condizione": p["condizione"], "istanza": k["istanza"], "compito": k["compito"],
-                       "coppia": k["coppia"], "variante": k["variante"], "domanda": k["domanda"], "risposta": k["risposta"],
-                       "esito": e["esito"], "motivo": e["motivo"], "estratta": e["estratta"], "valore": e["valore"],
-                       "arresto": p["arresto"], "token_generati": p["token_generati"], "token_prompt": p["token_prompt"],
-                       "tempo_s": p["tempo_s"], "ttft_s": p["ttft_s"], "testo": p["testo"]})
+    attese = {(i, c): cfg["max_nuovi_token"][k["compito"]] for i, k in key.items() for c in cfg["condizioni"]}
+    inf, preds, corrispondenza = leggi_inferenza(cfg_path, cfg, inf_dir, attese)
+    per_id = [riga_punteggio(p, key[p["id"]])
+              for p in sorted(preds, key=lambda p: (key[p["id"]]["posizione"], CONDIZIONI.index(p["condizione"])))]
     ok = {(r["id"], r["condizione"]): r["esito"] == "corretto" for r in per_id}
     tabella = {}
     for t in G.COMPITI:
@@ -1019,6 +1228,7 @@ def cmd_punteggio(args) -> int:
                          "checkpoint_invariato": inf.get("checkpoint_invariato"),
                          "predizioni_sha256": provenance.sha256_file(inf_dir / "predizioni.jsonl")},
            "digest_lotto": cfg["digest_lotto"], "max_nuovi_token": cfg["max_nuovi_token"],
+           "corrispondenza": corrispondenza,
            "tabella": tabella, "principale": main, "coppie": coppie, "costo": costo,
            "istanze_con_geometria_vista_da_c3": esposte}
     out.mkdir(parents=True)
@@ -1103,6 +1313,444 @@ def tavola(pac: Path, per_id: list[dict], key: dict, istanze: dict, path: Path) 
     plt.close(fig)
 
 
+# ---------------------------------------------------------------- C3 con immagine neutra e premesse trascritte
+
+CONDIZIONE_NT = "neutra_trascritta"  # C3 con la bianca della neutra e il testo integrale della trascritta
+CONFIG_NT = "config/algebra_grafico/sviluppo-1-neutra-trascritta.json"
+TUTTE_NT = (CONDIZIONE_NT,) + CONDIZIONI  # la nuova e le tre del job 32730, dai grezzi archiviati
+
+
+def carica_config_nt(path: Path) -> dict:
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    need = {"misura", "pacchetto", "digest_lotto", "contratto", "max_nuovi_token", "correttori", "condizioni",
+            "ingressi", "riferimento"}
+    if not need <= set(cfg):
+        raise SystemExit(f"config {path}: mancano {sorted(need - set(cfg))}")
+    if cfg["contratto"] != CONTRATTO or cfg["condizioni"] != [CONDIZIONE_NT] or cfg["misura"] != CONDIZIONE_NT:
+        raise SystemExit(f"config {path}: contratto, misura o condizioni diversi da quelli del codice")
+    mx = cfg["max_nuovi_token"]
+    if set(mx) != set(G.ALGEBRICI) or mx["somma"] != mx["prodotto"]:
+        raise SystemExit(f"config {path}: budget per compito {mx}")
+    ing = cfg["ingressi"]
+    ids = [i for t in G.ALGEBRICI for i in ing.get("id", {}).get(t, [])]
+    if (ing.get("testo") != "trascritta" or ing.get("immagine") != "neutra" or set(ing.get("id", {})) != set(G.ALGEBRICI)
+            or len(set(ids)) != len(ids)):
+        raise SystemExit(f"config {path}: regola degli ingressi o ID non validi")
+    return cfg
+
+
+def ids_nt(cfg: dict) -> dict[str, str]:
+    """ID registrati nella config della misura -> compito."""
+    return {i: t for t in G.ALGEBRICI for i in cfg["ingressi"]["id"][t]}
+
+
+def ingressi_nt(root: Path, ids: list[str]) -> list[dict]:
+    """Ingressi della condizione neutra_trascritta presi direttamente da ingressi.jsonl: per ogni ID il testo integrale
+    della riga trascritta (premesse, domanda e formattazione) e l'immagine della riga neutra dello stesso ID, cioè la
+    bianca della dimensione della figura. Nell'ordine delle posizioni della chiave, col compito."""
+    key = {k["id"]: k for k in leggi_jsonl(root / "chiave.jsonl")}
+    by = defaultdict(lambda: defaultdict(list))
+    for r in leggi_jsonl(root / "ingressi.jsonl"):
+        by[r["id"]][r["condizione"]].append(r)
+    rows = []
+    for i in sorted(ids, key=lambda i: key[i]["posizione"]):
+        tr, ne = by[i]["trascritta"], by[i]["neutra"]
+        if len(tr) != 1 or len(ne) != 1 or tr[0]["immagine"] is not None or ne[0]["immagine"] is None:
+            raise SystemExit(f"{i}: righe trascritta {len(tr)} e neutra {len(ne)} in {root / 'ingressi.jsonl'}")
+        rows.append({"id": i, "condizione": CONDIZIONE_NT, "immagine": ne[0]["immagine"], "testo": tr[0]["testo"],
+                     "compito": key[i]["compito"]})
+    return rows
+
+
+def digest_ingressi_nt(root: Path, rows: list[dict]) -> str:
+    """sha256 delle righe d'ingresso (id, condizione, immagine, testo) e degli sha256 delle immagini usate."""
+    righe = [{k: r[k] for k in ("id", "condizione", "immagine", "testo")} for r in rows]
+    imgs = {p: provenance.sha256_file(root / p) for p in sorted({r["immagine"] for r in rows})}
+    return G.sha256_testo(G.canonico({"righe": righe, "immagini": imgs}))
+
+
+def abbinamenti_nt(root: Path, rows: list[dict], cfg: dict) -> tuple[list[str], list[dict]]:
+    """Per ogni ID: testo uguale a quello della riga trascritta, cioè premesse dell'istanza e domanda della chiave;
+    immagine uguale a quella della riga neutra e della chiave, bianca, della dimensione della figura, con la stessa
+    griglia di patch e gli stessi token visivi della figura. Gli ID sono quelli registrati nella config: 16 somme e 16
+    prodotti, cioè tutte le domande algebriche del lotto."""
+    import numpy as np
+    from PIL import Image
+
+    from limite_vl import processing
+
+    def griglia(path: Path) -> tuple[list[int], list[int], bool]:
+        im = Image.open(path)
+        im.load()
+        _, grid = processing.image_to_patches(processing.to_rgb(im), processing.exact_patches(im.height, im.width),
+                                              order="rows")
+        return list(im.size), list(grid), bool(np.asarray(im.convert("RGB")).min() == 255)
+
+    key = {k["id"]: k for k in leggi_jsonl(root / "chiave.jsonl")}
+    istanze = {x["istanza"]: x for x in leggi_jsonl(root / "istanze.jsonl")}
+    src = {(r["id"], r["condizione"]): r for r in leggi_jsonl(root / "ingressi.jsonl")}
+    want = ids_nt(cfg)
+    bad, det = [], []
+    algebrici = {i for i, k in key.items() if k["compito"] in G.ALGEBRICI}
+    if set(want) != algebrici or sorted(r["id"] for r in rows) != sorted(want):
+        bad.append(f"ID registrati {len(want)}, domande algebriche del lotto {len(algebrici)}, righe {len(rows)}")
+    if Counter(want.values()) != Counter({"somma": 16, "prodotto": 16}):
+        bad.append(f"compiti registrati {dict(Counter(want.values()))}")
+    for r in rows:
+        i = r["id"]
+        k = key[i]
+        inst = istanze[k["istanza"]]
+        tr, ne, fi = src[(i, "trascritta")], src[(i, "neutra")], src[(i, "figura")]
+        size_n, grid_n, white = griglia(root / r["immagine"])
+        size_f, grid_f, _ = griglia(root / fi["immagine"])
+        n_tok = processing.image_tokens(grid_n)
+        d = {"id": i, "istanza": k["istanza"], "compito": k["compito"], "coppia": k["coppia"], "variante": k["variante"],
+             "compito_registrato": want.get(i) == k["compito"] == r["compito"],
+             "testo_uguale_alla_trascritta": r["testo"] == tr["testo"],
+             "testo_premesse_e_domanda": r["testo"] == f"{inst['premesse']}\n\n{k['domanda']}",
+             "domanda_uguale_alla_neutra": ne["testo"] == k["domanda"] and r["testo"].endswith("\n\n" + ne["testo"]),
+             "immagine_uguale_alla_neutra": r["immagine"] == ne["immagine"] == k["immagine_neutra"] == inst["immagine_neutra"],
+             "immagine_diversa_dalla_figura": r["immagine"] != fi["immagine"],
+             "bianca": white, "stessa_dimensione_della_figura": size_n == size_f == inst["dimensioni"],
+             "stessa_griglia_della_figura": grid_n == grid_f, "stessi_token_visivi": n_tok == inst["token_visivi"],
+             "immagine": r["immagine"], "dimensioni": size_n, "griglia": grid_n, "token_visivi": n_tok}
+        d["ok"] = all(v for v in d.values() if isinstance(v, bool))
+        if not d["ok"]:
+            bad.append(f"{i}: abbinamento non conforme {d}")
+        det.append(d)
+    return bad, det
+
+
+def controlla_prompt_nt(proc, root: Path, rows: list[dict], archiviati: dict,
+                        token_trascritta: dict[str, int]) -> tuple[list[str], dict]:
+    """Prompt effettivo di ogni ingresso col processore di C3: una sola serie di <|image_pad|>, lunga quanto i token
+    della griglia, poi il testo integrale della trascritta e la chiusura del turno, e il prefill del contratto in coda.
+    In token è il prompt della trascritta dello stesso ID nel job 32730 (`token_trascritta`) più i token visivi e i due
+    delimitatori dell'immagine. Per gli ID di cui il job 32730 ha salvato i prompt (uno per condizione e compito), il
+    nuovo deve essere quello della neutra con la domanda sostituita dal testo integrale e quello della trascritta con
+    l'immagine inserita."""
+    from limite_vl import pilota1_dati as D
+    from limite_vl import processing
+
+    tok = proc.tokenizer
+    arch = {(v["id"], k.split("/")[0]): v["prompt"] for k, v in archiviati.items()}
+    bad, det, esempi = [], [], {}
+    for r in rows:
+        ex = D.esempio(proc, (root / r["immagine"]).read_bytes(), r["testo"], None, CONTRATTO)
+        runs = processing.image_pad_runs(ex.input_ids)
+        want_n = processing.image_tokens(ex.grids[0]) if len(ex.grids) == 1 else None
+        text = prompt_testo(tok, [int(x) for x in ex.input_ids])
+        block = f"{processing.VISION_START}{processing.IMAGE_PAD}×{runs[0] if runs else 0}{processing.VISION_END}"
+        d = {"id": r["id"], "compito": r["compito"], "token_prompt": len(ex.input_ids), "serie_image_pad": runs,
+             "token_visivi_della_griglia": want_n,
+             "una_immagine_coi_suoi_token": len(runs) == 1 and len(ex.grids) == 1 and runs[0] == want_n,
+             "immagine_poi_testo_integrale": f"<|im_start|>user\n{block}{r['testo']}<|im_end|>" in text,
+             "testo_una_volta": text.count(r["testo"]) == 1,
+             "finisce_col_prefill": text.endswith("<|im_start|>assistant\n<think></think>"),
+             "token_prompt_trascritta_32730": token_trascritta.get(r["id"]),
+             "token_trascritta_piu_immagine": want_n is not None
+             and len(ex.input_ids) == (token_trascritta.get(r["id"]) or -10 ** 6) + want_n + 2}
+        q = r["testo"].rsplit("\n\n", 1)[-1]
+        neu, tra = arch.get((r["id"], "neutra")), arch.get((r["id"], "trascritta"))
+        if neu is not None:
+            d["uguale_alla_neutra_32730_col_testo_integrale"] = text == neu.replace(
+                f"{processing.VISION_END}{q}<|im_end|>", f"{processing.VISION_END}{r['testo']}<|im_end|>", 1)
+        if tra is not None:
+            d["uguale_alla_trascritta_32730_con_l_immagine"] = text == tra.replace(
+                "<|im_start|>user\n", f"<|im_start|>user\n{block}", 1)
+        d["ok"] = all(v for v in d.values() if isinstance(v, bool))
+        if not d["ok"]:
+            bad.append(f"{r['id']}: prompt non conforme {d}")
+        esempi.setdefault(r["compito"], {"id": r["id"], "prompt": text})
+        det.append(d)
+    confrontati = sum(("uguale_alla_neutra_32730_col_testo_integrale" in d) + ("uguale_alla_trascritta_32730_con_l_immagine" in d)
+                      for d in det)
+    return bad, {"per_id": det, "esempi": esempi, "confronti_coi_prompt_del_32730": confrontati}
+
+
+def riferimento_nt(cfg: dict) -> dict:
+    """Config del lotto e inferenza archiviata del job 32730 registrate nella config della misura, controllate coi loro
+    sha256; SystemExit se un file è cambiato."""
+    ref = cfg["riferimento"]
+    paths = {"config": ROOT / ref["config"], "inferenza.json": ROOT / ref["inferenza"] / "inferenza.json",
+             "predizioni.jsonl": ROOT / ref["inferenza"] / "predizioni.jsonl",
+             "per_id.jsonl": ROOT / ref["punteggio"] / "per_id.jsonl"}
+    want = {"config": ref["config_sha256"], "inferenza.json": ref["inferenza_sha256"],
+            "predizioni.jsonl": ref["predizioni_sha256"], "per_id.jsonl": ref["per_id_sha256"]}
+    bad = [f"{k}: {paths[k]}" for k in paths if provenance.sha256_file(paths[k]) != want[k]]
+    if bad:
+        raise SystemExit(f"riferimento del job 32730 diverso da quello registrato: {bad}")
+    return {"config_path": paths["config"], "cfg": carica_config(paths["config"]), "inferenza": ROOT / ref["inferenza"],
+            "inf": json.loads(paths["inferenza.json"].read_text(encoding="utf-8")),
+            "token_trascritta": {p["id"]: p["token_prompt"] for p in leggi_jsonl(paths["predizioni.jsonl"])
+                                 if p["condizione"] == "trascritta"},
+            "per_id_32731": leggi_jsonl(paths["per_id.jsonl"])}
+
+
+def processore_cpu():
+    """Il processore di C3 senza il modello (tokenizer di Violetto, patch riga per riga come SigLIP2), per controllare i
+    prompt in un job CPU; nel job GPU si usa quello restituito da modello_reale."""
+    import pilota1_minibatch as mb
+    from limite_vl import modeling
+    from limite_vl.processing import LimiteVLProcessor
+
+    return LimiteVLProcessor.from_pretrained(str(mb.VIOLETTO), patch_order=modeling.PATCH_ORDER["siglip2"])
+
+
+def prepara_nt(cfg: dict) -> tuple[Path, list[dict], dict]:
+    """Pacchetto verificato (digest del lotto e correttori registrati), ingressi composti e abbinamenti controllati per
+    tutti gli ID, digest degli ingressi uguale a quello registrato; SystemExit altrimenti."""
+    pac = ROOT / cfg["pacchetto"]
+    man = json.loads((pac / "manifest.json").read_text(encoding="utf-8"))
+    if man["digest_lotto"] != cfg["digest_lotto"] or digest_file(pac, file_insieme(pac)) != cfg["digest_lotto"]:
+        raise SystemExit("lotto: digest diverso da quello registrato nella config della misura")
+    if correttori() != cfg["correttori"]:
+        raise SystemExit("correttori diversi da quelli registrati nella config della misura")
+    rows = ingressi_nt(pac, list(ids_nt(cfg)))
+    bad, det = abbinamenti_nt(pac, rows, cfg)
+    if bad:
+        raise SystemExit("abbinamenti non conformi:\n- " + "\n- ".join(bad[:10]))
+    digest = digest_ingressi_nt(pac, rows)
+    if digest != cfg["ingressi"]["digest"]:
+        raise SystemExit(f"ingressi: digest {digest}, registrato {cfg['ingressi']['digest']}")
+    return pac, rows, {"digest": digest, "righe": len(rows), "per_compito": dict(Counter(r["compito"] for r in rows)),
+                       "abbinamenti": det}
+
+
+def cmd_nt_ingressi(args) -> int:
+    """Prima del job GPU: ingressi della condizione neutra_trascritta composti da ingressi.jsonl e controllati per tutti
+    gli ID registrati, digest degli ingressi, riferimento del job 32730 e prompt effettivi col processore di C3."""
+    nel_job("nt-ingressi")
+    cfg_path = ROOT / args.config
+    cfg = carica_config_nt(cfg_path)
+    out = Path(args.out)
+    provenance.refuse_existing(out)
+    pac, rows, ing = prepara_nt(cfg)
+    ref = riferimento_nt(cfg)
+    bad, prompts = controlla_prompt_nt(processore_cpu(), pac, rows, ref["inf"]["prompt_effettivi"], ref["token_trascritta"])
+    res = {"job_id": os.environ.get("SLURM_JOB_ID"), "nodo": platform.node(), "codice": provenance.code_identity(ROOT),
+           "comando": sys.argv, "config": {"file": str(args.config), "sha256": provenance.sha256_file(cfg_path)},
+           "pacchetto": str(pac), "digest_lotto": cfg["digest_lotto"], "ingressi": ing, "prompt": prompts,
+           "problemi_dei_prompt": bad, "esito": "conforme" if not bad and prompts["confronti_coi_prompt_del_32730"] >= 4
+           else "non conforme"}
+    provenance.write_new_json(out, res)
+    for t, e in prompts["esempi"].items():
+        print(f"prompt effettivo ({t}, {e['id']}):\n{e['prompt']}\n", flush=True)
+    print(f"ingressi {ing['righe']} {ing['per_compito']}, digest {ing['digest']}; abbinamenti conformi "
+          f"{sum(d['ok'] for d in ing['abbinamenti'])}/{len(ing['abbinamenti'])}; prompt conformi "
+          f"{sum(d['ok'] for d in prompts['per_id'])}/{len(prompts['per_id'])}, confronti col 32730 "
+          f"{prompts['confronti_coi_prompt_del_32730']}; {res['esito']} -> {out}", flush=True)
+    return 0 if res["esito"] == "conforme" else 1
+
+
+def cmd_nt_inferenza(args) -> int:
+    """C3 al passo 3.605 sui 32 ingressi registrati: bianca della neutra e testo integrale della trascritta, greedy,
+    batch 1, contratto f1-prefill-vuoto, budget della config, arresto su EOS o al limite."""
+    nel_job("nt-inferenza")
+    import torch
+
+    if not torch.cuda.is_available():
+        sys.exit("CUDA non disponibile")
+    device = torch.device("cuda", 0)
+    cfg_path = ROOT / args.config
+    cfg = carica_config_nt(cfg_path)
+    out = Path(args.out)
+    provenance.refuse_existing(out)
+    pac, rows, ing = prepara_nt(cfg)
+    ref = riferimento_nt(cfg)
+    models = carica_modelli(device)
+    bad, prompts = controlla_prompt_nt(models["processor"], pac, rows, ref["inf"]["prompt_effettivi"],
+                                       ref["token_trascritta"])
+    if bad or prompts["confronti_coi_prompt_del_32730"] < 4:
+        raise SystemExit("prompt non conformi:\n- " + "\n- ".join(bad[:10]))
+    prova = pac / "prova"
+    prova_ids = [k["id"] for k in leggi_jsonl(prova / "chiave.jsonl") if k["compito"] in G.ALGEBRICI]
+    riscalda(models, prova, ingressi_nt(prova, prova_ids)[:1], device)
+    t_start = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    t0 = time.time()
+    preds, eff = esegui(models, pac, rows, lambda r: cfg["max_nuovi_token"][r["compito"]], device, log_every=4,
+                        condizioni=(CONDIZIONE_NT,))
+    gen_s = time.time() - t0
+    peak = torch.cuda.max_memory_allocated(device)
+    ck_end = controlla_checkpoint(models["cartella_checkpoint"])
+    out.mkdir(parents=True)
+    scrivi_jsonl(out / "ingressi.jsonl", [{k: r[k] for k in ("id", "condizione", "immagine", "testo")} for r in rows])
+    scrivi_jsonl(out / "predizioni.jsonl", preds)
+    res = {**identita_job(), "config": {"file": str(args.config), "sha256": provenance.sha256_file(cfg_path), **cfg},
+           "pacchetto": str(pac), "digest_lotto_verificato": True, "correttori_verificati": True,
+           "ingressi": {k: ing[k] for k in ("digest", "righe", "per_compito")}, "abbinamenti_verificati": True,
+           "controllo_prompt": prompts, "riferimento_verificato": True,
+           "batch": 1, "greedy": True, "inizio": t_start, "generazione_s": round(gen_s, 1),
+           "memoria_picco_allocata_byte": int(peak),
+           "modelli": {k: models[k] for k in ("controlli", "checkpoint", "decoder_uguale", "caricamento_s", "violetto_snapshot")},
+           "precisione": models["info"]["precisione"], "checkpoint_fine": ck_end,
+           "checkpoint_invariato": ck_end["adapter_sha256"] == models["checkpoint"]["adapter_sha256"]
+           and ck_end["mtime_ns"] == models["checkpoint"]["mtime_ns"],
+           "prompt_effettivi": eff, "generazioni": len(preds),
+           "predizioni_sha256": provenance.sha256_file(out / "predizioni.jsonl"),
+           "al_limite": dict(Counter(p["condizione"] for p in preds if not p["eos"]))}
+    provenance.write_new_json(out / "inferenza.json", res)
+    print(f"inferenza {CONDIZIONE_NT}: {len(preds)} generazioni in {gen_s:.0f} s; al limite {res['al_limite']}; "
+          f"checkpoint invariato {res['checkpoint_invariato']} -> {out}", flush=True)
+    ok = res["checkpoint_invariato"] and all(v["finisce_col_prefill"] for v in eff.values())
+    return 0 if ok else 1
+
+
+def appaiati(ok: dict, ids: list[str], a: str, b: str) -> dict:
+    """Confronto per ID fra due condizioni sugli stessi ID: entrambe corrette, solo a, solo b, nessuna."""
+    A = {i for i in ids if ok[(i, a)]}
+    B = {i for i in ids if ok[(i, b)]}
+    return {"totale": len(ids), a: len(A), b: len(B), "entrambe": len(A & B), f"solo_{a}": len(A - B),
+            f"solo_{b}": len(B - A), "nessuna": len(set(ids) - A - B), f"id_solo_{a}": sorted(A - B),
+            f"id_solo_{b}": sorted(B - A)}
+
+
+def cmd_nt_punteggio(args) -> int:
+    """Punteggio della condizione neutra_trascritta col correttore registrato, dopo la corrispondenza fra la config
+    della misura, il manifest e le predizioni; figura, neutra e trascritta dai grezzi archiviati del job 32730, dopo la
+    stessa corrispondenza con la config del lotto. Conteggi, confronti appaiati per ID, coppie, arresti e costo."""
+    nel_job("nt-punteggio")
+    cfg_path = ROOT / args.config
+    cfg = carica_config_nt(cfg_path)
+    pac = ROOT / cfg["pacchetto"]
+    inf_dir = Path(args.inferenza)
+    out = Path(args.out)
+    provenance.refuse_existing(out)
+    if digest_file(pac, file_insieme(pac)) != cfg["digest_lotto"]:
+        raise SystemExit("lotto: digest diverso da quello registrato")
+    if correttori() != cfg["correttori"]:
+        raise SystemExit("correttori diversi da quelli registrati")
+    key = {k["id"]: k for k in leggi_jsonl(pac / "chiave.jsonl")}
+    want = ids_nt(cfg)
+    inf, preds, corr = leggi_inferenza(cfg_path, cfg, inf_dir, {(i, CONDIZIONE_NT): cfg["max_nuovi_token"][t]
+                                                                for i, t in want.items()})
+    if (inf.get("ingressi") or {}).get("digest") != cfg["ingressi"]["digest"]:
+        raise SystemExit("punteggio rifiutato: ingressi dell'inferenza diversi da quelli registrati")
+    ref = riferimento_nt(cfg)
+    cref = ref["cfg"]
+    inf_ref, preds_ref, corr_ref = leggi_inferenza(
+        ref["config_path"], cref, ref["inferenza"],
+        {(i, c): cref["max_nuovi_token"][k["compito"]] for i, k in key.items() for c in cref["condizioni"]})
+    rows = [riga_punteggio(p, key[p["id"]]) for p in preds + [p for p in preds_ref if p["id"] in want]]
+    rows.sort(key=lambda r: (key[r["id"]]["posizione"], TUTTE_NT.index(r["condizione"])))
+    old = {(r["id"], r["condizione"]): r for r in ref["per_id_32731"]}
+    same_32731 = sum(old[(r["id"], r["condizione"])]["esito"] == r["esito"]
+                     and old[(r["id"], r["condizione"])]["estratta"] == r["estratta"]
+                     for r in rows if r["condizione"] != CONDIZIONE_NT)
+    ok = {(r["id"], r["condizione"]): r["esito"] == "corretto" for r in rows}
+    gruppi = {"somma": ("somma",), "prodotto": ("prodotto",), "algebra": G.ALGEBRICI}
+    tabella, confronti, arresti = {}, {}, {}
+    for g, comp in gruppi.items():
+        ids = [i for i, t in want.items() if t in comp]
+        for c in TUTTE_NT:
+            rs = [r for r in rows if r["condizione"] == c and r["id"] in ids]
+            tabella[f"{g}/{c}"] = {"corretti": sum(r["esito"] == "corretto" for r in rs), "totale": len(rs),
+                                   "esiti": dict(Counter(r["esito"] for r in rs)),
+                                   "motivi_non_interpretabili": dict(Counter(r["motivo"].split(" (")[0] for r in rs
+                                                                             if r["esito"] == "non interpretabile")),
+                                   "al_limite": sum(r["arresto"] == "limite" for r in rs)}
+        confronti[g] = {"neutra_trascritta_contro_neutra": appaiati(ok, ids, CONDIZIONE_NT, "neutra"),
+                        "neutra_trascritta_contro_trascritta": appaiati(ok, ids, CONDIZIONE_NT, "trascritta")}
+    for c in TUTTE_NT:
+        rs = [r for r in rows if r["condizione"] == c]
+        arresti[c] = {"esito_e_arresto": dict(Counter(f"{r['esito']}/{r['arresto']}" for r in rs)),
+                      "token_generati": {e: statistiche([r["token_generati"] for r in rs if r["esito"] == e])
+                                         for e in sorted({r["esito"] for r in rs})},
+                      "tempo_s": statistiche([r["tempo_s"] for r in rs])}
+    pairs = defaultdict(dict)
+    for i in want:
+        if key[i]["coppia"]:
+            pairs[key[i]["coppia"]][key[i]["variante"]] = i
+    value = {(r["id"], r["condizione"]): r["valore"] for r in rows}
+    coppie = {"coppie": len(pairs)}
+    for c in TUTTE_NT:
+        both = sorted(p for p, v in pairs.items() if ok[(v["a"], c)] and ok[(v["b"], c)])
+        changed = [p for p, v in pairs.items() if value[(v["a"], c)] is not None and value[(v["b"], c)] is not None
+                   and value[(v["a"], c)] != value[(v["b"], c)]]
+        coppie[c] = {"entrambe_corrette": frazione(len(both), len(pairs)), "coppie_entrambe": both,
+                     "risposta_cambiata": frazione(len(changed), len(pairs))}
+    costo = {}
+    for c in TUTTE_NT:
+        rs = [r for r in rows if r["condizione"] == c]
+        dec = [(r["token_generati"] / (r["tempo_s"] - r["ttft_s"])) for r in rs
+               if r["ttft_s"] is not None and r["tempo_s"] > r["ttft_s"] and r["token_generati"] > 1]
+        costo[c] = {"token_prompt": statistiche([r["token_prompt"] for r in rs]),
+                    "token_generati": statistiche([r["token_generati"] for r in rs]),
+                    "tempo_s": statistiche([r["tempo_s"] for r in rs]),
+                    "ttft_s": statistiche([r["ttft_s"] for r in rs if r["ttft_s"] is not None]),
+                    "token_al_secondo_dopo_il_primo": statistiche(dec)}
+    res = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT),
+           "config": {"file": str(args.config), "sha256": provenance.sha256_file(cfg_path)},
+           "inferenza": {"cartella": str(inf_dir), "job_id": inf.get("job_id"), "codice": inf.get("codice"),
+                         "gpu": inf.get("gpu"), "generazione_s": inf.get("generazione_s"),
+                         "memoria_picco_allocata_byte": inf.get("memoria_picco_allocata_byte"),
+                         "caricamento_s": (inf.get("modelli") or {}).get("caricamento_s")},
+           "corrispondenza": corr, "riferimento": {"cartella": str(ref["inferenza"]), "job_id": inf_ref.get("job_id"),
+                                                    "corrispondenza": corr_ref,
+                                                    "esiti_uguali_al_32731": frazione(same_32731, len(rows) - len(preds))},
+           "digest_lotto": cfg["digest_lotto"], "digest_ingressi": cfg["ingressi"]["digest"],
+           "max_nuovi_token": cfg["max_nuovi_token"], "tabella": tabella, "confronti": confronti, "coppie": coppie,
+           "arresti": arresti, "costo": costo}
+    out.mkdir(parents=True)
+    scrivi_jsonl(out / "per_id.jsonl", rows)
+    provenance.write_new_json(out / "punteggio.json", res)
+    by = {(r["id"], r["condizione"]): r for r in rows}
+    head = ["id", "istanza", "compito", "coppia", "variante", "gold"]
+    for c in TUTTE_NT:
+        head += [f"{c}_estratta", f"{c}_esito", f"{c}_arresto", f"{c}_token", f"{c}_tempo_s"]
+    lines = ["\t".join(head)]
+    for i in sorted(want, key=lambda i: key[i]["posizione"]):
+        k = key[i]
+        cells = [i, k["istanza"], k["compito"], k["coppia"] or "", k["variante"] or "", k["risposta"]]
+        for c in TUTTE_NT:
+            r = by[(i, c)]
+            cells += [str(r["estratta"]).replace("\t", " ").replace("\n", " "), r["esito"], r["arresto"],
+                      str(r["token_generati"]), f"{r['tempo_s']:.2f}"]
+        lines.append("\t".join(cells))
+    (out / "predizioni_per_id.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    md = tabelle_nt(res)
+    (out / "tabelle.md").write_text(md, encoding="utf-8")
+    print(md, flush=True)
+    return 0
+
+
+def tabelle_nt(res: dict) -> str:
+    L = ["| compito | neutra_trascritta (C3) | neutra (C3) | trascritta (Violetto) | figura (C3) |", "|---|---|---|---|---|"]
+    for g in ("somma", "prodotto", "algebra"):
+        cells = []
+        for c in (CONDIZIONE_NT, "neutra", "trascritta", "figura"):
+            x = res["tabella"][f"{g}/{c}"]
+            extra = []
+            ni = x["esiti"].get("non interpretabile", 0)
+            if ni:
+                extra.append(f"{ni} non interpr.")
+            if x["al_limite"]:
+                extra.append(f"{x['al_limite']} al limite")
+            cells.append(f"{x['corretti']}/{x['totale']}" + (f" ({', '.join(extra)})" if extra else ""))
+        L.append(f"| {g} | " + " | ".join(cells) + " |")
+    L += ["", "| confronto appaiato | gruppo | entrambe | solo neutra_trascritta | solo l'altra | nessuna |",
+          "|---|---|---|---|---|---|"]
+    for name, other in (("neutra_trascritta_contro_neutra", "neutra"), ("neutra_trascritta_contro_trascritta", "trascritta")):
+        for g in ("somma", "prodotto", "algebra"):
+            x = res["confronti"][g][name]
+            L.append(f"| contro {other} | {g} | {x['entrambe']} | {x[f'solo_{CONDIZIONE_NT}']} | {x[f'solo_{other}']} "
+                     f"| {x['nessuna']} |")
+    L += ["", "| coppie algebriche | neutra_trascritta | neutra | trascritta | figura |", "|---|---|---|---|---|"]
+    L.append("| entrambe corrette | " + " | ".join(res["coppie"][c]["entrambe_corrette"]
+                                                  for c in (CONDIZIONE_NT, "neutra", "trascritta", "figura")) + " |")
+    L.append("| risposta cambiata | " + " | ".join(res["coppie"][c]["risposta_cambiata"]
+                                                  for c in (CONDIZIONE_NT, "neutra", "trascritta", "figura")) + " |")
+    L += ["", "| condizione | esito/arresto | token prompt (media) | token generati (media; max) | tempo s (media; totale) "
+          "| token/s dopo il primo (mediana) |", "|---|---|---|---|---|---|"]
+    for c in (CONDIZIONE_NT, "neutra", "trascritta", "figura"):
+        x, a = res["costo"][c], res["arresti"][c]
+        ea = ", ".join(f"{k} {v}" for k, v in sorted(a["esito_e_arresto"].items()))
+        L.append(f"| {c} | {ea} | {x['token_prompt']['media']:.0f} | {x['token_generati']['media']:.1f}; "
+                 f"{x['token_generati']['max']:.0f} | {x['tempo_s']['media']:.2f}; {x['tempo_s']['somma']:.1f} "
+                 f"| {x['token_al_secondo_dopo_il_primo'].get('mediana', 0):.1f} |")
+    return "\n".join(L) + "\n"
+
+
 # ---------------------------------------------------------------- main
 
 def main(argv=None) -> int:
@@ -1133,6 +1781,27 @@ def main(argv=None) -> int:
     p.add_argument("--inferenza", required=True)
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_punteggio)
+    p = sub.add_parser("chiavi")
+    p.add_argument("--pacchetto", default=PACCHETTO)
+    p.add_argument("--config", default="config/algebra_grafico/sviluppo-1.json")
+    p.add_argument("--corpus", default=CORPUS_V4)
+    p.add_argument("--selezione", default=SELEZIONE_C3)
+    p.add_argument("--insiemi", default=COPPIE_PILOTA)
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_chiavi)
+    p = sub.add_parser("nt-ingressi")
+    p.add_argument("--config", default=CONFIG_NT)
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_nt_ingressi)
+    p = sub.add_parser("nt-inferenza")
+    p.add_argument("--config", default=CONFIG_NT)
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_nt_inferenza)
+    p = sub.add_parser("nt-punteggio")
+    p.add_argument("--config", default=CONFIG_NT)
+    p.add_argument("--inferenza", required=True)
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_nt_punteggio)
     args = ap.parse_args(argv)
     return args.func(args)
 

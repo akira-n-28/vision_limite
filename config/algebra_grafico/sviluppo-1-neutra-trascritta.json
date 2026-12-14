@@ -1,0 +1,41 @@
+{
+  "misura": "neutra_trascritta",
+  "pacchetto": "data/algebra-grafico/sviluppo-1",
+  "digest_lotto": "3a62cf5ee572924fb6d77bf76f6e7da5ecbecacb91d3f7b9c018a946fc12dc56",
+  "contratto": "f1-prefill-vuoto",
+  "condizioni": [
+    "neutra_trascritta"
+  ],
+  "max_nuovi_token": {
+    "somma": 3072,
+    "prodotto": 3072
+  },
+  "correttori": {
+    "src/limite_vl/algebra_grafico_correttore.py": "906fc0a2268dd529a1167d4680bc6ee98e6116d11e4ada031be8385ed7f6a5fa",
+    "src/limite_vl/pilota1_correttore.py": "5fa78a31ba7d2ede7b31c329c796497860c70920e0ee02b9e1dfa1c5413a37e1"
+  },
+  "ingressi": {
+    "testo": "trascritta",
+    "immagine": "neutra",
+    "regola": "per ogni ID, testo integrale della riga trascritta e immagine della riga neutra dello stesso ID in ingressi.jsonl del pacchetto",
+    "id": {
+      "somma": ["U7MDA", "9CECT", "TDRCJ", "YMCVK", "JQ4JD", "VAXCT", "JUHVD", "FT3YX", "KM9UJ", "WDD7K", "YW7MW", "9MEU4", "PYKHP", "WN34E", "CPY9H", "ARFF7"],
+      "prodotto": ["QJY3U", "9NDHX", "MHEAD", "CPTDE", "UPCKP", "DRAK4", "MW3NC", "YYFT7", "3T334", "KCJAM", "CVYDP", "MP93K", "D73XW", "K7XVA", "HRT4Q", "HXDVN"]
+    },
+    "digest": "56fc26a46708409644bb6b5f504895e830abb362b8a6af5544213709fe7c0492"
+  },
+  "modello": "C3, run 32194, passo 3.605 (adapter 8b5e5c19), encoder SigLIP2 BF16, proiettori FP32, decoder Violetto BF16; greedy, batch 1, arresto su EOS o al limite",
+  "riferimento": {
+    "config": "config/algebra_grafico/sviluppo-1.json",
+    "config_sha256": "9c55ae623be27f72815dc58c118f483264de0f398fcf034e03c79deeb4566eb4",
+    "inferenza": "outputs/algebra-grafico/inferenza-32730",
+    "inferenza_sha256": "4eb6ffbcf77c48e5e1a15bdcfe7d83fa73f5e0871033c59f16a007ccae78fa92",
+    "predizioni_sha256": "7158a935d901c15fe2e7f5718d1b9995d429d8fc7a0f3e1dd223309285dfaa82",
+    "punteggio": "outputs/algebra-grafico/punteggio-32731",
+    "per_id_sha256": "87ab0cfc9058ec74f89ef6827641cbeb8dc9d2861908d1ceff90c7035ba00ab7"
+  },
+  "provenienza": {
+    "scheda": "docs/SCHEDA_PILOTA_1.md §28.10",
+    "incarico": "Davide, 2026-12-14: C3 con immagine neutra e premesse trascritte; figura, neutra e trascritta dai grezzi del job 32730"
+  }
+}

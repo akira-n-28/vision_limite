@@ -2,7 +2,11 @@
 # Pilota di algebra dal grafico (docs/SCHEDA_PILOTA_1.md §28), job CPU: punteggio delle predizioni di un job di
 # inferenza col correttore registrato (scripts/algebra_grafico.py punteggio): conteggi per compito e condizione, numero
 # principale, coppie controfattuali, costo, tavola degli esempi.
+# Prima di scrivere controlla che config, manifest dell'inferenza e predizioni corrispondano (digest della config e del
+# lotto, condizioni, ID e budget per riga) e altrimenti rifiuta.
 # Uso: sbatch --dependency=afterok:<inferenza> --kill-on-invalid-dep=yes slurm/algebra_grafico_punteggio_cpu.sbatch <job inferenza>
+#      ... slurm/algebra_grafico_punteggio_cpu.sbatch <job inferenza> nt   (§28.10: neutra_trascritta contro le tre
+#                                                                         condizioni archiviate del job 32730)
 #SBATCH --job-name=lvl-algebra-punteggio
 #SBATCH --partition=mat
 #SBATCH --nodes=1
@@ -17,8 +21,10 @@
 set -euo pipefail
 : "${SLURM_JOB_ID:?Submit through SLURM}"
 job=${1:?job di inferenza}
+mode=${2:-tre}
 source /home/lebone/vision_limite/config/paths.env
 cfg=config/algebra_grafico/sviluppo-1.json
+if [[ $mode == nt ]]; then cfg=config/algebra_grafico/sviluppo-1-neutra-trascritta.json; fi
 export SEED=0 CONFIG_PATH=$cfg
 cd "$PROJECT_ROOT"
 test -x "$RUN_PYTHON"
@@ -26,11 +32,14 @@ source slurm/prologue.sh
 lagrange_prologue cpu
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
 mkdir -p "$MPLCONFIGDIR"
-inf="$OUTPUT_ROOT/algebra-grafico/inferenza-${job}"
-out="$OUTPUT_ROOT/algebra-grafico/punteggio-${SLURM_JOB_ID}"
-if srun "$RUN_PYTHON" -u -B scripts/algebra_grafico.py punteggio --config "$cfg" --inferenza "$inf" --out "$out"; then
-  ledger_note ok "algebra dal grafico: punteggio dell'inferenza $job -> $out/punteggio.json"
+case $mode in
+  tre) inf="$OUTPUT_ROOT/algebra-grafico/inferenza-${job}"; out="$OUTPUT_ROOT/algebra-grafico/punteggio-${SLURM_JOB_ID}"; cmd=punteggio ;;
+  nt) inf="$OUTPUT_ROOT/algebra-grafico/neutra-trascritta-${job}"; out="$OUTPUT_ROOT/algebra-grafico/punteggio-nt-${SLURM_JOB_ID}"; cmd=nt-punteggio ;;
+  *) echo "modo sconosciuto: $mode" >&2; exit 2 ;;
+esac
+if srun "$RUN_PYTHON" -u -B scripts/algebra_grafico.py "$cmd" --config "$cfg" --inferenza "$inf" --out "$out"; then
+  ledger_note ok "algebra dal grafico: punteggio ($mode) dell'inferenza $job -> $out/punteggio.json"
 else
-  ledger_note failed "algebra dal grafico: punteggio dell'inferenza $job non riuscito -> $out"
+  ledger_note failed "algebra dal grafico: punteggio ($mode) dell'inferenza $job non riuscito o rifiutato -> $out"
   exit 1
 fi
