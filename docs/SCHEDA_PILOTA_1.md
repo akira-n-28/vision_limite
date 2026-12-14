@@ -4389,3 +4389,44 @@ esteso e chiude un secondo `</think>` (§28.8).
   prima di decidere, se si vuole il quadro 2×2 completo: Violetto sulla trascritta col `<think>` aperto, sugli stessi 32
   ID, al più circa 50 minuti di GPU. Se Violetto ragiona e risolve, la fine immediata del turno è propria del percorso
   visivo di C3. La scelta resta a Davide.
+
+### 28.12 Violetto sulla trascritta col `<think>` aperto (richiesta di Davide del 2026-12-14)
+
+Registrata prima della misura. Domanda: il `<think>` aperto da solo porta il decoder a chiudere il turno? È il controllo
+indicato nel §28.11 e completa il quadro 2×2 prompt (chiuso o aperto) × percorso (Violetto senza immagine o C3 con la
+neutra) sullo stesso testo. Tre celle sono già misurate: trascritta del 32730, neutra_trascritta del 32771,
+neutra_trascritta_think del 32774. Manca Violetto col `<think>` aperto.
+
+- **Condizione** `trascritta_think`, config `config/algebra_grafico/sviluppo-1-trascritta-think.json`:
+  - Violetto congelato (lo snapshot del decoder di C3, senza encoder) sugli stessi 32 ID, col testo integrale della riga
+    trascritta di `ingressi.jsonl` e senza immagine. Il testo è uguale ID per ID a quello della trascritta del 32730 e a
+    quello delle misure del 32771 e del 32774, controllato contro i loro `ingressi.jsonl`;
+  - stesso prompt della trascritta del 32730 tranne il prefill: `<think>` al posto di `<think></think>` (contratto
+    `f1-think-aperto`), cioè un token in meno;
+  - invariati: decoder BF16, batch 1, greedy, system prompt, limite di 3.072 token, arresto su EOS o al limite,
+    correttori registrati.
+- **Correttore e lettura secondaria:** come nel §28.11. Il correttore valuta `<think>` + testo generato e conta solo il
+  testo dopo l'ultimo `</think>`; un ragionamento mai chiuso resta senza risposta finale. La lettura secondaria del
+  ragionamento resta separata dal punteggio.
+- **Confronti per ID:**
+  - contro la trascritta del 32730 (stesso modello e stesso testo, prefill chiuso): effetto del solo prefill su Violetto;
+  - contro neutra_trascritta_think del 32774 (stesso testo e stesso prefill, C3 con l'immagine neutra): effetto del
+    percorso visivo col `<think>` aperto.
+  - Il punteggio riporta anche il quadro 2×2, coppie, arresti, token e tempi per condizione.
+- **Verifiche prima della GPU** (job CPU):
+  - il codice generalizzato riproduce i punteggi del 32772 e del 32775 (righe, TSV e tabelle identiche byte per byte);
+  - il punteggio dà gli esiti attesi su un'inferenza finta costruita dalla trascritta del 32730;
+  - un'inferenza di Violetto attribuita alla config di neutra_trascritta_think, o con prompt registrati col prefill
+    vuoto, viene rifiutata;
+  - prompt effettivi col tokenizer di Violetto: nessun token d'immagine, testo integrale nel turno dell'utente, `<think>`
+    in coda, un token in meno della trascritta del 32730; per i due ID di cui il 32730 ha archiviato il prompt della
+    trascritta (somma e prodotto), testo uguale a quello col nuovo prefill.
+- **Costo atteso:** col prefill chiuso Violetto genera in media circa 1.344 token. Se ragiona allo stesso modo, la misura
+  richiede circa 22 minuti di generazione a 32 token/s, al più 51 minuti se tutte le risposte arrivano a 3.072 token.
+- **Lettura prefissata:**
+  - se Violetto ragiona e risolve buona parte dei problemi, la fine immediata del turno nel 32774 dipende dal percorso
+    con l'immagine di C3, perché il `<think>` aperto da solo non la produce;
+  - se anche Violetto chiude subito il turno o risponde in pochi token, il 32774 non separa il percorso visivo dal
+    prefill: resta valida la sola conclusione col prefill chiuso (32771 contro 32730);
+  - esiti intermedi si riportano per compito, distinguendo le soluzioni interrotte al limite, le risposte brevi e i
+    ragionamenti non chiusi.

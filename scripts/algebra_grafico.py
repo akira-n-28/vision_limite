@@ -24,7 +24,11 @@ Sottocomandi (tutti in un job SLURM):
   della condizione neutra e il testo integrale della trascritta, sulle 32 domande algebriche registrate in CONFIG_NT;
   figura, neutra e trascritta dai grezzi archiviati del job 32730. Con `--config CONFIG_THINK` la stessa condizione
   col `<think>` aperto (neutra_trascritta_think, scheda §28.11): stessi ingressi e stesso prompt del job 32771 tranne il
-  prefill, `<think>` invece di `<think></think>`; nel punteggio anche neutra_trascritta dai grezzi del job 32771.
+  prefill, `<think>` invece di `<think></think>`; nel punteggio anche neutra_trascritta dai grezzi del job 32771. Con
+  `--config CONFIG_TT` Violetto congelato sulla trascritta col `<think>` aperto (trascritta_think, scheda §28.12): solo
+  il testo della trascritta, senza immagine, e il prompt della trascritta del job 32730 col prefill `<think>`; nel
+  punteggio anche neutra_trascritta e neutra_trascritta_think dai grezzi dei job 32771 e 32774, col quadro 2×2 prompt
+  (chiuso o aperto) × percorso visivo (Violetto o C3 con la neutra).
 
 **Condizioni** (stessi ID, stesse domande, stesso contratto `f1-prefill-vuoto` col system prompt di Violetto, stesso
 budget per compito, greedy, batch 1, arresto solo su EOS o al limite):
@@ -77,6 +81,7 @@ PREFILL = {CONTRATTO: "<think></think>", CONTRATTO_THINK: "<think>"}
 # finale (regola del §7.4).
 PREFISSO_CORRETTORE = {CONTRATTO: "", CONTRATTO_THINK: "<think>"}
 FINE_PROMPT = "<|im_start|>assistant\n"  # il prefill segue subito il prompt di generazione del template
+CONDIZIONI_VIOLETTO = ("trascritta", "trascritta_think")  # solo testo: Violetto congelato, senza encoder
 THINK_END_ID = 151666  # </think>, token aggiunto non speciale di Violetto (processing.THINK_TOKENS)
 PACCHETTO = "data/algebra-grafico/sviluppo-1"
 CORPUS_V4 = "data/shards/synth/v4"
@@ -826,14 +831,22 @@ def esempio_c3(proc, data: bytes, testo: str, contratto: str = CONTRATTO):
                        add_generation_prompt=True, prefill=PREFILL[contratto])
 
 
+def esempio_violetto(proc, testo: str, contratto: str = CONTRATTO):
+    """Prompt di generazione di Violetto (solo testo, senza immagine) col prefill del contratto."""
+    return proc.encode([{"role": "user", "content": [{"type": "text", "text": testo}]}], [],
+                       add_generation_prompt=True, prefill=PREFILL[contratto])
+
+
 def lotto_modello(models: dict, root: Path, row: dict, device, contratto: str = CONTRATTO) -> tuple:
-    """(modello, batch sul device, chiavi immagine) per un ingresso, col prefill del contratto."""
+    """(modello, batch sul device, chiavi immagine) per un ingresso, col prefill del contratto: Violetto per le
+    condizioni di solo testo (CONDIZIONI_VIOLETTO), C3 per quelle con l'immagine."""
+    if row["condizione"] in CONDIZIONI_VIOLETTO and row.get("immagine") is not None:
+        raise ValueError(f"{row['id']}/{row['condizione']}: condizione di solo testo con un'immagine")
     from limite_vl.generation import left_pad
 
     proc = models["processor"]
-    if row["condizione"] == "trascritta":
-        ex = proc.encode([{"role": "user", "content": [{"type": "text", "text": row["testo"]}]}], [],
-                         add_generation_prompt=True, prefill=PREFILL[contratto])
+    if row["condizione"] in CONDIZIONI_VIOLETTO:
+        ex = esempio_violetto(proc, row["testo"], contratto)
         return models["violetto"], {k: t.to(device) for k, t in left_pad([ex]).items()}, False
     ex = esempio_c3(proc, (root / row["immagine"]).read_bytes(), row["testo"], contratto)
     return models["c3"], {k: t.to(device) for k, t in left_pad([ex]).items()}, True
@@ -1351,17 +1364,27 @@ CONFIG_NT = "config/algebra_grafico/sviluppo-1-neutra-trascritta.json"
 TUTTE_NT = (CONDIZIONE_NT,) + CONDIZIONI  # la nuova e le tre del job 32730, dai grezzi archiviati
 CONDIZIONE_THINK = "neutra_trascritta_think"  # come neutra_trascritta, col <think> aperto (§28.11)
 CONFIG_THINK = "config/algebra_grafico/sviluppo-1-neutra-trascritta-think.json"
-MISURE_NT = {CONDIZIONE_NT: CONTRATTO, CONDIZIONE_THINK: CONTRATTO_THINK}  # misura -> contratto
-ETICHETTE = {CONDIZIONE_THINK: "neutra_trascritta_think (C3)", CONDIZIONE_NT: "neutra_trascritta (C3)",
-             "neutra": "neutra (C3)", "trascritta": "trascritta (Violetto)", "figura": "figura (C3)"}
+CONDIZIONE_TT = "trascritta_think"  # Violetto sulla trascritta col <think> aperto, senza immagine (§28.12)
+CONFIG_TT = "config/algebra_grafico/sviluppo-1-trascritta-think.json"
+MISURE_NT = {CONDIZIONE_NT: CONTRATTO, CONDIZIONE_THINK: CONTRATTO_THINK, CONDIZIONE_TT: CONTRATTO_THINK}  # -> contratto
+# Misure precedenti che la config di ciascuna misura registra (sha256 dei file) e rilegge nel punteggio.
+PRECEDENTI_NT = {CONDIZIONE_NT: (), CONDIZIONE_THINK: (CONDIZIONE_NT,), CONDIZIONE_TT: (CONDIZIONE_NT, CONDIZIONE_THINK)}
+CAMPI_PRECEDENTE = {"config", "config_sha256", "inferenza", "inferenza_sha256", "predizioni_sha256", "ingressi_sha256",
+                    "punteggio", "per_id_sha256"}
+ETICHETTE = {CONDIZIONE_TT: "trascritta_think (Violetto)", CONDIZIONE_THINK: "neutra_trascritta_think (C3)",
+             CONDIZIONE_NT: "neutra_trascritta (C3)", "neutra": "neutra (C3)", "trascritta": "trascritta (Violetto)",
+             "figura": "figura (C3)"}
 
 
 def condizioni_nt(cond: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     """(condizioni nell'ordine delle righe, ordine delle tabelle, condizioni del confronto appaiato) per la misura."""
     if cond == CONDIZIONE_NT:
         return TUTTE_NT, (CONDIZIONE_NT, "neutra", "trascritta", "figura"), ("neutra", "trascritta")
-    return ((cond, CONDIZIONE_NT) + CONDIZIONI, (cond, CONDIZIONE_NT, "neutra", "trascritta", "figura"),
-            (CONDIZIONE_NT, "trascritta"))
+    if cond == CONDIZIONE_THINK:
+        return ((cond, CONDIZIONE_NT) + CONDIZIONI, (cond, CONDIZIONE_NT, "neutra", "trascritta", "figura"),
+                (CONDIZIONE_NT, "trascritta"))
+    return ((cond, CONDIZIONE_THINK, CONDIZIONE_NT) + CONDIZIONI,
+            (cond, "trascritta", CONDIZIONE_THINK, CONDIZIONE_NT, "neutra", "figura"), ("trascritta", CONDIZIONE_THINK))
 
 
 def carica_config_nt(path: Path) -> dict:
@@ -1373,19 +1396,20 @@ def carica_config_nt(path: Path) -> dict:
     if (cfg["misura"] not in MISURE_NT or cfg["contratto"] != MISURE_NT[cfg["misura"]]
             or cfg["condizioni"] != [cfg["misura"]]):
         raise SystemExit(f"config {path}: contratto, misura o condizioni diversi da quelli del codice")
-    if cfg["misura"] == CONDIZIONE_THINK and (
-            cfg.get("prefill") != PREFILL[CONTRATTO_THINK]
-            or cfg.get("prefisso_correttore") != PREFISSO_CORRETTORE[CONTRATTO_THINK]
-            or not {"config", "config_sha256", "inferenza", "inferenza_sha256", "predizioni_sha256", "ingressi_sha256",
-                    "punteggio", "per_id_sha256"} <= set(cfg["riferimento"].get(CONDIZIONE_NT) or {})):
-        raise SystemExit(f"config {path}: prefill, prefisso del correttore o riferimento del job 32771 non validi")
+    if cfg["contratto"] == CONTRATTO_THINK and (cfg.get("prefill") != PREFILL[CONTRATTO_THINK]
+                                                or cfg.get("prefisso_correttore") != PREFISSO_CORRETTORE[CONTRATTO_THINK]):
+        raise SystemExit(f"config {path}: prefill o prefisso del correttore diversi da quelli del contratto")
+    mancanti = [m for m in PRECEDENTI_NT[cfg["misura"]] if not CAMPI_PRECEDENTE <= set(cfg["riferimento"].get(m) or {})]
+    if mancanti:
+        raise SystemExit(f"config {path}: riferimento delle misure precedenti {mancanti} assente o incompleto")
     mx = cfg["max_nuovi_token"]
     if set(mx) != set(G.ALGEBRICI) or mx["somma"] != mx["prodotto"]:
         raise SystemExit(f"config {path}: budget per compito {mx}")
     ing = cfg["ingressi"]
     ids = [i for t in G.ALGEBRICI for i in ing.get("id", {}).get(t, [])]
-    if (ing.get("testo") != "trascritta" or ing.get("immagine") != "neutra" or set(ing.get("id", {})) != set(G.ALGEBRICI)
-            or len(set(ids)) != len(ids)):
+    immagine = None if cfg["misura"] in CONDIZIONI_VIOLETTO else "neutra"  # solo testo per Violetto
+    if (ing.get("testo") != "trascritta" or "immagine" not in ing or ing["immagine"] != immagine
+            or set(ing.get("id", {})) != set(G.ALGEBRICI) or len(set(ids)) != len(ids)):
         raise SystemExit(f"config {path}: regola degli ingressi o ID non validi")
     return cfg
 
@@ -1399,7 +1423,8 @@ def ingressi_nt(root: Path, ids: list[str], cond: str = CONDIZIONE_NT) -> list[d
     """Ingressi della condizione neutra_trascritta presi direttamente da ingressi.jsonl: per ogni ID il testo integrale
     della riga trascritta (premesse, domanda e formattazione) e l'immagine della riga neutra dello stesso ID, cioè la
     bianca della dimensione della figura. Nell'ordine delle posizioni della chiave, col compito; `cond` è il nome della
-    condizione nelle righe (neutra_trascritta o neutra_trascritta_think, stessi ingressi)."""
+    condizione nelle righe (neutra_trascritta o neutra_trascritta_think, stessi ingressi). Per trascritta_think, di solo
+    testo, lo stesso testo senza immagine."""
     key = {k["id"]: k for k in leggi_jsonl(root / "chiave.jsonl")}
     by = defaultdict(lambda: defaultdict(list))
     for r in leggi_jsonl(root / "ingressi.jsonl"):
@@ -1409,23 +1434,25 @@ def ingressi_nt(root: Path, ids: list[str], cond: str = CONDIZIONE_NT) -> list[d
         tr, ne = by[i]["trascritta"], by[i]["neutra"]
         if len(tr) != 1 or len(ne) != 1 or tr[0]["immagine"] is not None or ne[0]["immagine"] is None:
             raise SystemExit(f"{i}: righe trascritta {len(tr)} e neutra {len(ne)} in {root / 'ingressi.jsonl'}")
-        rows.append({"id": i, "condizione": cond, "immagine": ne[0]["immagine"], "testo": tr[0]["testo"],
-                     "compito": key[i]["compito"]})
+        rows.append({"id": i, "condizione": cond, "immagine": None if cond in CONDIZIONI_VIOLETTO else ne[0]["immagine"],
+                     "testo": tr[0]["testo"], "compito": key[i]["compito"]})
     return rows
 
 
 def digest_ingressi_nt(root: Path, rows: list[dict]) -> str:
-    """sha256 delle righe d'ingresso (id, condizione, immagine, testo) e degli sha256 delle immagini usate."""
+    """sha256 delle righe d'ingresso (id, condizione, immagine, testo) e degli sha256 delle immagini usate (nessuna per
+    le condizioni di solo testo)."""
     righe = [{k: r[k] for k in ("id", "condizione", "immagine", "testo")} for r in rows]
-    imgs = {p: provenance.sha256_file(root / p) for p in sorted({r["immagine"] for r in rows})}
+    imgs = {p: provenance.sha256_file(root / p) for p in sorted({r["immagine"] for r in rows if r["immagine"] is not None})}
     return G.sha256_testo(G.canonico({"righe": righe, "immagini": imgs}))
 
 
 def abbinamenti_nt(root: Path, rows: list[dict], cfg: dict) -> tuple[list[str], list[dict]]:
     """Per ogni ID: testo uguale a quello della riga trascritta, cioè premesse dell'istanza e domanda della chiave;
     immagine uguale a quella della riga neutra e della chiave, bianca, della dimensione della figura, con la stessa
-    griglia di patch e gli stessi token visivi della figura. Gli ID sono quelli registrati nella config: 16 somme e 16
-    prodotti, cioè tutte le domande algebriche del lotto."""
+    griglia di patch e gli stessi token visivi della figura. Per le condizioni di solo testo (trascritta_think) nessuna
+    immagine, né nella riga né nella riga trascritta di origine. Gli ID sono quelli registrati nella config: 16 somme e
+    16 prodotti, cioè tutte le domande algebriche del lotto."""
     import numpy as np
     from PIL import Image
 
@@ -1453,19 +1480,23 @@ def abbinamenti_nt(root: Path, rows: list[dict], cfg: dict) -> tuple[list[str], 
         k = key[i]
         inst = istanze[k["istanza"]]
         tr, ne, fi = src[(i, "trascritta")], src[(i, "neutra")], src[(i, "figura")]
-        size_n, grid_n, white = griglia(root / r["immagine"])
-        size_f, grid_f, _ = griglia(root / fi["immagine"])
-        n_tok = processing.image_tokens(grid_n)
         d = {"id": i, "istanza": k["istanza"], "compito": k["compito"], "coppia": k["coppia"], "variante": k["variante"],
              "compito_registrato": want.get(i) == k["compito"] == r["compito"],
              "testo_uguale_alla_trascritta": r["testo"] == tr["testo"],
              "testo_premesse_e_domanda": r["testo"] == f"{inst['premesse']}\n\n{k['domanda']}",
-             "domanda_uguale_alla_neutra": ne["testo"] == k["domanda"] and r["testo"].endswith("\n\n" + ne["testo"]),
-             "immagine_uguale_alla_neutra": r["immagine"] == ne["immagine"] == k["immagine_neutra"] == inst["immagine_neutra"],
-             "immagine_diversa_dalla_figura": r["immagine"] != fi["immagine"],
-             "bianca": white, "stessa_dimensione_della_figura": size_n == size_f == inst["dimensioni"],
-             "stessa_griglia_della_figura": grid_n == grid_f, "stessi_token_visivi": n_tok == inst["token_visivi"],
-             "immagine": r["immagine"], "dimensioni": size_n, "griglia": grid_n, "token_visivi": n_tok}
+             "domanda_uguale_alla_neutra": ne["testo"] == k["domanda"] and r["testo"].endswith("\n\n" + ne["testo"])}
+        if r["condizione"] in CONDIZIONI_VIOLETTO:
+            d["senza_immagine"] = r["immagine"] is None and tr["immagine"] is None
+        else:
+            size_n, grid_n, white = griglia(root / r["immagine"])
+            size_f, grid_f, _ = griglia(root / fi["immagine"])
+            n_tok = processing.image_tokens(grid_n)
+            d.update({"immagine_uguale_alla_neutra": r["immagine"] == ne["immagine"] == k["immagine_neutra"]
+                      == inst["immagine_neutra"],
+                      "immagine_diversa_dalla_figura": r["immagine"] != fi["immagine"],
+                      "bianca": white, "stessa_dimensione_della_figura": size_n == size_f == inst["dimensioni"],
+                      "stessa_griglia_della_figura": grid_n == grid_f, "stessi_token_visivi": n_tok == inst["token_visivi"],
+                      "immagine": r["immagine"], "dimensioni": size_n, "griglia": grid_n, "token_visivi": n_tok})
         d["ok"] = all(v for v in d.values() if isinstance(v, bool))
         if not d["ok"]:
             bad.append(f"{i}: abbinamento non conforme {d}")
@@ -1550,9 +1581,63 @@ def prompt_conformi(bad: list[str], prompts: dict, chiuso: dict | None) -> bool:
             and (chiuso is None or prompts.get("confronti_coi_prompt_del_32771", 0) >= 2))
 
 
+def controlla_prompt_testo(proc, rows: list[dict], archiviati: dict, token_trascritta: dict[str, int],
+                           contratto: str) -> tuple[list[str], dict]:
+    """Prompt effettivo di Violetto per ogni ingresso di solo testo (esempio_violetto, lo stesso di lotto_modello):
+    nessun token d'immagine, il testo integrale della trascritta una sola volta nel turno dell'utente e il prefill del
+    contratto in coda. In token è il prompt della trascritta dello stesso ID nel job 32730 più la differenza fra i token
+    del prefill e quelli del prefill vuoto; per gli ID di cui il 32730 ha salvato il prompt della trascritta (uno per
+    compito) è quel testo col prefill del contratto al posto di quello vuoto."""
+    from limite_vl import processing
+
+    tok = proc.tokenizer
+    prefill = PREFILL[contratto]
+    delta = (len(tok(prefill, add_special_tokens=False)["input_ids"])
+             - len(tok(PREFILL[CONTRATTO], add_special_tokens=False)["input_ids"]))
+    arch = {v["id"]: v["prompt"] for k, v in archiviati.items() if k.split("/")[0] == "trascritta"}
+    bad, det, esempi = [], [], {}
+    for r in rows:
+        ex = esempio_violetto(proc, r["testo"], contratto)
+        ids = [int(x) for x in ex.input_ids]
+        text = prompt_testo(tok, ids)
+        n = token_trascritta.get(r["id"])
+        d = {"id": r["id"], "compito": r["compito"], "token_prompt": len(ids),
+             "senza_immagine": not ex.grids and processing.IMAGE_PAD_ID not in ids and processing.VISION_START_ID not in ids,
+             "testo_integrale_nel_turno": f"<|im_start|>user\n{r['testo']}<|im_end|>" in text,
+             "testo_una_volta": text.count(r["testo"]) == 1,
+             "finisce_col_prefill": text.endswith(FINE_PROMPT + prefill),
+             "token_prompt_trascritta_32730": n, "token_32730_col_prefill": n is not None and len(ids) == n + delta}
+        if r["id"] in arch:
+            d["uguale_alla_trascritta_32730_col_prefill"] = text == col_prefill(arch[r["id"]], contratto)
+        d["ok"] = all(v for v in d.values() if isinstance(v, bool))
+        if not d["ok"]:
+            bad.append(f"{r['id']}: prompt non conforme {d}")
+        esempi.setdefault(r["compito"], {"id": r["id"], "prompt": text})
+        det.append(d)
+    return bad, {"per_id": det, "esempi": esempi, "prefill": prefill, "differenza_token_del_prefill": delta,
+                 "confronti_coi_prompt_del_32730": sum("uguale_alla_trascritta_32730_col_prefill" in d for d in det)}
+
+
+def verifica_prompt(proc, pac: Path, rows: list[dict], cfg: dict, ref: dict) -> tuple[list[str], dict, bool]:
+    """(problemi, dettaglio, conforme) dei prompt effettivi della misura: col processore di C3 per le condizioni con
+    l'immagine (controlla_prompt_nt; col <think> aperto anche contro il 32771), di Violetto per quelle di solo testo
+    (controlla_prompt_testo, almeno i due confronti testuali col 32730)."""
+    cond, contratto = cfg["misura"], cfg["contratto"]
+    arch, tok_tr = ref["inf"]["prompt_effettivi"], ref["token_trascritta"]
+    if cond in CONDIZIONI_VIOLETTO:
+        bad, prompts = controlla_prompt_testo(proc, rows, arch, tok_tr, contratto)
+        return bad, prompts, not bad and prompts["confronti_coi_prompt_del_32730"] >= 2
+    chiuso = ref["precedenti"].get(CONDIZIONE_NT) if cond == CONDIZIONE_THINK else None
+    bad, prompts = controlla_prompt_nt(proc, pac, rows, arch, tok_tr, contratto, chiuso)
+    return bad, prompts, prompt_conformi(bad, prompts, chiuso)
+
+
 def riferimento_nt(cfg: dict) -> dict:
     """Config del lotto e inferenza archiviata del job 32730 registrate nella config della misura, controllate coi loro
-    sha256; SystemExit se un file è cambiato."""
+    sha256, e le misure precedenti che la config registra (PRECEDENTI_NT: neutra_trascritta del 32771 col punteggio
+    del 32772, neutra_trascritta_think del 32774 col punteggio del 32775), con la loro config, inferenza, ingressi e
+    righe del punteggio; SystemExit se un file è cambiato o se una misura precedente usa lotto, ID, testi, budget o
+    correttori diversi."""
     ref = cfg["riferimento"]
     paths = {"config": ROOT / ref["config"], "inferenza.json": ROOT / ref["inferenza"] / "inferenza.json",
              "predizioni.jsonl": ROOT / ref["inferenza"] / "predizioni.jsonl",
@@ -1566,9 +1651,11 @@ def riferimento_nt(cfg: dict) -> dict:
            "inf": json.loads(paths["inferenza.json"].read_text(encoding="utf-8")),
            "token_trascritta": {p["id"]: p["token_prompt"] for p in leggi_jsonl(paths["predizioni.jsonl"])
                                 if p["condizione"] == "trascritta"},
-           "per_id_32731": leggi_jsonl(paths["per_id.jsonl"])}
-    if CONDIZIONE_NT in ref:  # col <think> aperto: la misura neutra_trascritta del job 32771 e il suo punteggio (32772)
-        r = ref[CONDIZIONE_NT]
+           "per_id_32731": leggi_jsonl(paths["per_id.jsonl"]), "precedenti": {}}
+    for m in MISURE_NT:
+        if m not in ref:
+            continue
+        r = ref[m]
         p = {"config": ROOT / r["config"], "inferenza.json": ROOT / r["inferenza"] / "inferenza.json",
              "predizioni.jsonl": ROOT / r["inferenza"] / "predizioni.jsonl",
              "ingressi.jsonl": ROOT / r["inferenza"] / "ingressi.jsonl", "per_id.jsonl": ROOT / r["punteggio"] / "per_id.jsonl"}
@@ -1576,34 +1663,38 @@ def riferimento_nt(cfg: dict) -> dict:
              "ingressi.jsonl": r["ingressi_sha256"], "per_id.jsonl": r["per_id_sha256"]}
         bad = [f"{k}: {p[k]}" for k in p if provenance.sha256_file(p[k]) != w[k]]
         if bad:
-            raise SystemExit(f"riferimento del job 32771 diverso da quello registrato: {bad}")
-        cfg_c = carica_config_nt(p["config"])
-        if cfg_c["misura"] != CONDIZIONE_NT:
-            raise SystemExit(f"riferimento del job 32771: misura {cfg_c['misura']}")
-        if (any(cfg_c[k] != cfg[k] for k in ("pacchetto", "digest_lotto", "max_nuovi_token", "correttori"))
-                or {k: cfg_c["ingressi"][k] for k in ("testo", "immagine", "id")}
-                != {k: cfg["ingressi"][k] for k in ("testo", "immagine", "id")}):
-            raise SystemExit("riferimento del job 32771: lotto, regola degli ingressi, ID, budget o correttori diversi "
-                             "da quelli della config della misura")
-        inf_c = json.loads(p["inferenza.json"].read_text(encoding="utf-8"))
-        out["chiuso"] = {"config_path": p["config"], "cfg": cfg_c, "inferenza": ROOT / r["inferenza"], "inf": inf_c,
-                         "prompt_effettivi": inf_c["prompt_effettivi"],
-                         "token_prompt": {x["id"]: x["token_prompt"] for x in leggi_jsonl(p["predizioni.jsonl"])},
-                         "ingressi": leggi_jsonl(p["ingressi.jsonl"]), "per_id_32772": leggi_jsonl(p["per_id.jsonl"])}
+            raise SystemExit(f"riferimento della misura {m} diverso da quello registrato: {bad}")
+        cfg_p = carica_config_nt(p["config"])
+        if cfg_p["misura"] != m:
+            raise SystemExit(f"riferimento della misura {m}: la config registra la misura {cfg_p['misura']}")
+        if (any(cfg_p[k] != cfg[k] for k in ("pacchetto", "digest_lotto", "max_nuovi_token", "correttori"))
+                or {k: cfg_p["ingressi"][k] for k in ("testo", "id")} != {k: cfg["ingressi"][k] for k in ("testo", "id")}):
+            raise SystemExit(f"riferimento della misura {m}: lotto, regola del testo, ID, budget o correttori diversi da "
+                             "quelli della config della misura")
+        inf_p = json.loads(p["inferenza.json"].read_text(encoding="utf-8"))
+        job = re.search(r"(\d+)$", r["punteggio"].rstrip("/"))
+        out["precedenti"][m] = {"config_path": p["config"], "cfg": cfg_p, "inferenza": ROOT / r["inferenza"], "inf": inf_p,
+                                "prompt_effettivi": inf_p["prompt_effettivi"],
+                                "token_prompt": {x["id"]: x["token_prompt"] for x in leggi_jsonl(p["predizioni.jsonl"])},
+                                "ingressi": leggi_jsonl(p["ingressi.jsonl"]), "per_id": leggi_jsonl(p["per_id.jsonl"]),
+                                "job_punteggio": job.group(1) if job else r["punteggio"]}
     return out
 
 
-def ingressi_come_32771(rows: list[dict], ref: dict) -> list[str]:
-    """Col <think> aperto: stessi ingressi della misura neutra_trascritta del job 32771 (ID, immagine e testo, nello
-    stesso ordine); nessun controllo per la misura neutra_trascritta stessa."""
-    if "chiuso" not in ref:
-        return []
-    old = [(r["id"], r["immagine"], r["testo"]) for r in ref["chiuso"]["ingressi"]]
-    new = [(r["id"], r["immagine"], r["testo"]) for r in rows]
-    if old == new:
-        return []
-    diff = [n for n, (a, b) in enumerate(zip(old, new)) if a != b]
-    return [f"ingressi diversi da quelli del job 32771: {len(old)} righe archiviate, {len(new)} nuove, posizioni {diff[:5]}"]
+def ingressi_come_precedenti(rows: list[dict], ref: dict) -> dict[str, list[str]]:
+    """Per ogni misura precedente registrata nella config: stessi ID e stessi testi nello stesso ordine, e la stessa
+    immagine quando entrambe le misure ne hanno una (neutra_trascritta col <think> aperto contro il 32771). Misura ->
+    problemi."""
+    out = {}
+    for m, p in ref["precedenti"].items():
+        img = all(r["immagine"] is not None for r in rows) and all(r["immagine"] is not None for r in p["ingressi"])
+        campi = ("id", "immagine", "testo") if img else ("id", "testo")
+        old = [tuple(r[c] for c in campi) for r in p["ingressi"]]
+        new = [tuple(r[c] for c in campi) for r in rows]
+        diff = [n for n, (a, b) in enumerate(zip(old, new)) if a != b]
+        out[m] = [] if old == new else [f"ingressi diversi da quelli della misura {m} ({', '.join(campi)}): {len(old)} "
+                                        f"righe archiviate, {len(new)} nuove, posizioni {diff[:5]}"]
+    return out
 
 
 def processore_cpu():
@@ -1637,9 +1728,9 @@ def prepara_nt(cfg: dict) -> tuple[Path, list[dict], dict]:
 
 
 def cmd_nt_ingressi(args) -> int:
-    """Prima del job GPU: ingressi della condizione neutra_trascritta composti da ingressi.jsonl e controllati per tutti
-    gli ID registrati, digest degli ingressi, riferimento del job 32730 e prompt effettivi col processore di C3. Col
-    <think> aperto anche ingressi e prompt uguali a quelli del job 32771 salvo il prefill."""
+    """Prima del job GPU: ingressi della misura composti da ingressi.jsonl e controllati per tutti gli ID registrati,
+    digest degli ingressi, riferimento del job 32730 e prompt effettivi (verifica_prompt). Con misure precedenti
+    registrate anche ingressi uguali ai loro (stessi ID e testi; stessa immagine fra le due misure di C3)."""
     nel_job("nt-ingressi")
     cfg_path = ROOT / args.config
     cfg = carica_config_nt(cfg_path)
@@ -1647,17 +1738,16 @@ def cmd_nt_ingressi(args) -> int:
     provenance.refuse_existing(out)
     pac, rows, ing = prepara_nt(cfg)
     ref = riferimento_nt(cfg)
-    bad_i = ingressi_come_32771(rows, ref)
-    bad, prompts = controlla_prompt_nt(processore_cpu(), pac, rows, ref["inf"]["prompt_effettivi"], ref["token_trascritta"],
-                                       cfg["contratto"], ref.get("chiuso"))
+    uguali = ingressi_come_precedenti(rows, ref)
+    bad_i = [x for v in uguali.values() for x in v]
+    bad, prompts, conformi = verifica_prompt(processore_cpu(), pac, rows, cfg, ref)
     bad = bad_i + bad
     res = {"job_id": os.environ.get("SLURM_JOB_ID"), "nodo": platform.node(), "codice": provenance.code_identity(ROOT),
            "comando": sys.argv, "config": {"file": str(args.config), "sha256": provenance.sha256_file(cfg_path)},
            "pacchetto": str(pac), "digest_lotto": cfg["digest_lotto"], "ingressi": ing, "prompt": prompts,
-           "problemi_dei_prompt": bad, "esito": "conforme" if prompt_conformi(bad, prompts, ref.get("chiuso"))
-           else "non conforme"}
-    if "chiuso" in ref:
-        res["ingressi_uguali_al_32771"] = not bad_i
+           "problemi_dei_prompt": bad, "esito": "conforme" if conformi and not bad_i else "non conforme"}
+    if uguali:
+        res["ingressi_uguali_ai_precedenti"] = {m: not v for m, v in uguali.items()}
     provenance.write_new_json(out, res)
     for t, e in prompts["esempi"].items():
         print(f"prompt effettivo ({t}, {e['id']}):\n{e['prompt']}\n", flush=True)
@@ -1665,16 +1755,17 @@ def cmd_nt_ingressi(args) -> int:
           f"{sum(d['ok'] for d in ing['abbinamenti'])}/{len(ing['abbinamenti'])}; prompt conformi "
           f"{sum(d['ok'] for d in prompts['per_id'])}/{len(prompts['per_id'])}, confronti col 32730 "
           f"{prompts['confronti_coi_prompt_del_32730']}"
-          + (f", col 32771 {prompts['confronti_coi_prompt_del_32771']}, ingressi uguali al 32771 "
-             f"{res['ingressi_uguali_al_32771']}" if "chiuso" in ref else "")
+          + (f", col 32771 {prompts['confronti_coi_prompt_del_32771']}" if "confronti_coi_prompt_del_32771" in prompts else "")
+          + (f", ingressi uguali ai precedenti {res['ingressi_uguali_ai_precedenti']}" if uguali else "")
           + f"; {res['esito']} -> {out}", flush=True)
     return 0 if res["esito"] == "conforme" else 1
 
 
 def cmd_nt_inferenza(args) -> int:
-    """C3 al passo 3.605 sui 32 ingressi registrati: bianca della neutra e testo integrale della trascritta, greedy,
-    batch 1, contratto della config (f1-prefill-vuoto o, per neutra_trascritta_think, f1-think-aperto), budget della
-    config, arresto su EOS o al limite."""
+    """Le 32 domande algebriche registrate nella misura della config, greedy, batch 1, contratto della config
+    (f1-prefill-vuoto, o f1-think-aperto per le misure *_think), budget della config, arresto su EOS o al limite: C3 al
+    passo 3.605 con la bianca della neutra e il testo integrale della trascritta (neutra_trascritta, _think), oppure
+    Violetto congelato col solo testo (trascritta_think)."""
     nel_job("nt-inferenza")
     import torch
 
@@ -1688,13 +1779,13 @@ def cmd_nt_inferenza(args) -> int:
     provenance.refuse_existing(out)
     pac, rows, ing = prepara_nt(cfg)
     ref = riferimento_nt(cfg)
-    bad_i = ingressi_come_32771(rows, ref)
+    uguali = ingressi_come_precedenti(rows, ref)
+    bad_i = [x for v in uguali.values() for x in v]
     if bad_i:
         raise SystemExit("ingressi non conformi:\n- " + "\n- ".join(bad_i))
     models = carica_modelli(device)
-    bad, prompts = controlla_prompt_nt(models["processor"], pac, rows, ref["inf"]["prompt_effettivi"],
-                                       ref["token_trascritta"], contratto, ref.get("chiuso"))
-    if not prompt_conformi(bad, prompts, ref.get("chiuso")):
+    bad, prompts, conformi = verifica_prompt(models["processor"], pac, rows, cfg, ref)
+    if not conformi:
         raise SystemExit("prompt non conformi:\n- " + "\n- ".join(bad[:10]))
     prova = pac / "prova"
     prova_ids = [k["id"] for k in leggi_jsonl(prova / "chiave.jsonl") if k["compito"] in G.ALGEBRICI]
@@ -1713,7 +1804,7 @@ def cmd_nt_inferenza(args) -> int:
            "pacchetto": str(pac), "digest_lotto_verificato": True, "correttori_verificati": True,
            "ingressi": {k: ing[k] for k in ("digest", "righe", "per_compito")}, "abbinamenti_verificati": True,
            "controllo_prompt": prompts, "riferimento_verificato": True,
-           **({"ingressi_uguali_al_32771": True} if "chiuso" in ref else {}),
+           **({"ingressi_uguali_ai_precedenti": {m: True for m in uguali}} if uguali else {}),
            "batch": 1, "greedy": True, "inizio": t_start, "generazione_s": round(gen_s, 1),
            "memoria_picco_allocata_byte": int(peak),
            "modelli": {k: models[k] for k in ("controlli", "checkpoint", "decoder_uguale", "caricamento_s", "violetto_snapshot")},
@@ -1776,10 +1867,12 @@ def diagnosi_think(preds: list[dict], key: dict) -> dict:
 def cmd_nt_punteggio(args) -> int:
     """Punteggio della condizione neutra_trascritta col correttore registrato, dopo la corrispondenza fra la config
     della misura, il manifest e le predizioni; figura, neutra e trascritta dai grezzi archiviati del job 32730, dopo la
-    stessa corrispondenza con la config del lotto. Conteggi, confronti appaiati per ID, coppie, arresti e costo. Con la
-    config di neutra_trascritta_think anche neutra_trascritta dai grezzi del job 32771 (stessa corrispondenza con la sua
-    config, esiti confrontati con quelli del 32772), il correttore applicato a «<think>» + testo generato e la lettura
-    secondaria del ragionamento (diagnosi_think)."""
+    stessa corrispondenza con la config del lotto. Conteggi, confronti appaiati per ID, coppie, arresti e costo. Le
+    misure precedenti registrate nella config (neutra_trascritta del 32771 per neutra_trascritta_think; anche
+    neutra_trascritta_think del 32774 per trascritta_think) si rileggono dai loro grezzi, dopo la stessa corrispondenza
+    con la loro config, e i loro esiti si confrontano con quelli del loro punteggio. Col <think> aperto il correttore
+    valuta «<think>» + testo generato e si aggiunge la lettura secondaria del ragionamento (diagnosi_think); per
+    trascritta_think le tabelle mostrano anche il quadro 2×2 prompt × percorso visivo."""
     nel_job("nt-punteggio")
     cfg_path = ROOT / args.config
     cfg = carica_config_nt(cfg_path)
@@ -1806,14 +1899,16 @@ def cmd_nt_punteggio(args) -> int:
         {(i, c): cref["max_nuovi_token"][k["compito"]] for i, k in key.items() for c in cref["condizioni"]})
     rows = [riga_punteggio(p, key[p["id"]], PREFISSO_CORRETTORE[contratto]) for p in preds]
     rows += [riga_punteggio(p, key[p["id"]]) for p in preds_ref if p["id"] in want]
-    ch = ref.get("chiuso")
-    if ch is not None:
-        cch = ch["cfg"]
-        inf_ch, preds_ch, corr_ch = leggi_inferenza(ch["config_path"], cch, ch["inferenza"],
-                                                    {(i, CONDIZIONE_NT): cch["max_nuovi_token"][t] for i, t in want.items()})
-        if (inf_ch.get("ingressi") or {}).get("digest") != cch["ingressi"]["digest"]:
-            raise SystemExit("punteggio rifiutato: ingressi del job 32771 diversi da quelli registrati")
-        rows += [riga_punteggio(p, key[p["id"]], PREFISSO_CORRETTORE[cch["contratto"]]) for p in preds_ch]
+    prec = {}
+    for m, pr in ref["precedenti"].items():
+        cpr = pr["cfg"]
+        inf_p, preds_p, corr_p = leggi_inferenza(pr["config_path"], cpr, pr["inferenza"],
+                                                 {(i, m): cpr["max_nuovi_token"][t] for i, t in want.items()})
+        if (inf_p.get("ingressi") or {}).get("digest") != cpr["ingressi"]["digest"]:
+            raise SystemExit(f"punteggio rifiutato: ingressi della misura {m} (job {inf_p.get('job_id')}) diversi da "
+                             "quelli registrati")
+        rows += [riga_punteggio(p, key[p["id"]], PREFISSO_CORRETTORE[cpr["contratto"]]) for p in preds_p]
+        prec[m] = (pr, inf_p, corr_p)
     rows.sort(key=lambda r: (key[r["id"]]["posizione"], tutte.index(r["condizione"])))
 
     def uguali(old_rows: list[dict], scelte: list[dict]) -> int:
@@ -1876,15 +1971,16 @@ def cmd_nt_punteggio(args) -> int:
            "digest_lotto": cfg["digest_lotto"], "digest_ingressi": cfg["ingressi"]["digest"],
            "max_nuovi_token": cfg["max_nuovi_token"], "tabella": tabella, "confronti": confronti, "coppie": coppie,
            "arresti": arresti, "costo": costo}
-    if ch is not None:
-        rifatte = [r for r in rows if r["condizione"] != cond]
-        res["riferimento_32771"] = {"cartella": str(ch["inferenza"]), "job_id": inf_ch.get("job_id"),
-                                    "corrispondenza": corr_ch,
-                                    "esiti_uguali_al_32772": frazione(uguali(ch["per_id_32772"], rifatte), len(rifatte))}
+    for m, (pr, inf_p, corr_p) in prec.items():
+        conds_p = {r["condizione"] for r in pr["per_id"]}
+        rifatte = [r for r in rows if r["condizione"] in conds_p]
+        res[f"riferimento_{inf_p.get('job_id')}"] = {
+            "cartella": str(pr["inferenza"]), "job_id": inf_p.get("job_id"), "corrispondenza": corr_p,
+            f"esiti_uguali_al_{pr['job_punteggio']}": frazione(uguali(pr["per_id"], rifatte), len(rifatte))}
     diag = None
     if contratto == CONTRATTO_THINK:
         diag = diagnosi_think(preds, key)
-        res["prefisso_correttore"] = {c: PREFISSO_CORRETTORE[contratto] if c == cond else "" for c in tutte}
+        res["prefisso_correttore"] = {c: PREFISSO_CORRETTORE[MISURE_NT.get(c, CONTRATTO)] for c in tutte}
         res["ragionamento"] = diag
     out.mkdir(parents=True)
     scrivi_jsonl(out / "per_id.jsonl", rows)
@@ -1933,6 +2029,12 @@ def tabelle_nt(res: dict) -> str:
                 extra.append(f"{x['al_limite']} al limite")
             cells.append(f"{x['corretti']}/{x['totale']}" + (f" ({', '.join(extra)})" if extra else ""))
         L.append(f"| {g} | " + " | ".join(cells) + " |")
+    if cond == CONDIZIONE_TT:
+        L += ["", "| quadro 2×2 (corretti/totale) | Violetto, prompt chiuso | Violetto, <think> aperto "
+              "| C3 neutra, prompt chiuso | C3 neutra, <think> aperto |", "|---|---|---|---|---|"]
+        for g in ("somma", "prodotto", "algebra"):
+            L.append(f"| {g} | " + " | ".join(f"{res['tabella'][f'{g}/{c}']['corretti']}/{res['tabella'][f'{g}/{c}']['totale']}"
+                                               for c in ("trascritta", CONDIZIONE_TT, CONDIZIONE_NT, CONDIZIONE_THINK)) + " |")
     L += ["", f"| confronto appaiato | gruppo | entrambe | solo {cond} | solo l'altra | nessuna |",
           "|---|---|---|---|---|---|"]
     for other in altre:

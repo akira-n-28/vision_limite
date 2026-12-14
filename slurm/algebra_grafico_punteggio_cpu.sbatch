@@ -9,6 +9,8 @@
 #                                                                         condizioni archiviate del job 32730)
 #      ... slurm/algebra_grafico_punteggio_cpu.sbatch <job inferenza> think (§28.11: col <think> aperto, contro
 #                                                                         neutra_trascritta del 32771 e le tre del 32730)
+#      ... slurm/algebra_grafico_punteggio_cpu.sbatch <job inferenza> tt    (§28.12: Violetto col <think> aperto, contro
+#                                                                         le misure del 32774, del 32771 e del 32730)
 #SBATCH --job-name=lvl-algebra-punteggio
 #SBATCH --partition=mat
 #SBATCH --nodes=1
@@ -28,6 +30,7 @@ source /home/lebone/vision_limite/config/paths.env
 cfg=config/algebra_grafico/sviluppo-1.json
 if [[ $mode == nt ]]; then cfg=config/algebra_grafico/sviluppo-1-neutra-trascritta.json; fi
 if [[ $mode == think ]]; then cfg=config/algebra_grafico/sviluppo-1-neutra-trascritta-think.json; fi
+if [[ $mode == tt ]]; then cfg=config/algebra_grafico/sviluppo-1-trascritta-think.json; fi
 export SEED=0 CONFIG_PATH=$cfg
 cd "$PROJECT_ROOT"
 test -x "$RUN_PYTHON"
@@ -39,6 +42,7 @@ case $mode in
   tre) inf="$OUTPUT_ROOT/algebra-grafico/inferenza-${job}"; out="$OUTPUT_ROOT/algebra-grafico/punteggio-${SLURM_JOB_ID}"; cmd=punteggio ;;
   nt) inf="$OUTPUT_ROOT/algebra-grafico/neutra-trascritta-${job}"; out="$OUTPUT_ROOT/algebra-grafico/punteggio-nt-${SLURM_JOB_ID}"; cmd=nt-punteggio ;;
   think) inf="$OUTPUT_ROOT/algebra-grafico/neutra-trascritta-think-${job}"; out="$OUTPUT_ROOT/algebra-grafico/punteggio-think-${SLURM_JOB_ID}"; cmd=nt-punteggio ;;
+  tt) inf="$OUTPUT_ROOT/algebra-grafico/trascritta-think-${job}"; out="$OUTPUT_ROOT/algebra-grafico/punteggio-tt-${SLURM_JOB_ID}"; cmd=nt-punteggio ;;
   *) echo "modo sconosciuto: $mode" >&2; exit 2 ;;
 esac
 if srun "$RUN_PYTHON" -u -B scripts/algebra_grafico.py "$cmd" --config "$cfg" --inferenza "$inf" --out "$out"; then

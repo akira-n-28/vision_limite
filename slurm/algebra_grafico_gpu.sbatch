@@ -10,6 +10,9 @@
 #      sbatch slurm/algebra_grafico_gpu.sbatch think       (§28.11: gli stessi ingressi col prompt che finisce con <think>
 #                                                           aperto, contratto f1-think-aperto, config
 #                                                           config/algebra_grafico/sviluppo-1-neutra-trascritta-think.json)
+#      sbatch slurm/algebra_grafico_gpu.sbatch tt          (§28.12: Violetto congelato col solo testo della trascritta e il
+#                                                           prompt che finisce con <think> aperto, config
+#                                                           config/algebra_grafico/sviluppo-1-trascritta-think.json)
 #SBATCH --job-name=lvl-algebra-gpu
 #SBATCH --partition=mat
 #SBATCH --nodes=1
@@ -24,12 +27,13 @@
 
 set -euo pipefail
 : "${SLURM_JOB_ID:?Submit through SLURM}"
-mode=${1:?prova, inferenza, nt o think}
+mode=${1:?prova, inferenza, nt, think o tt}
 source /home/lebone/vision_limite/config/paths.env
 cfg=config/algebra_grafico/sviluppo-1.json
 if [[ $mode == nt ]]; then cfg=config/algebra_grafico/sviluppo-1-neutra-trascritta.json; fi
 if [[ $mode == think ]]; then cfg=config/algebra_grafico/sviluppo-1-neutra-trascritta-think.json; fi
-if [[ $mode == inferenza || $mode == nt || $mode == think ]]; then export CONFIG_PATH=$cfg; else export CONFIG_PATH=-; fi
+if [[ $mode == tt ]]; then cfg=config/algebra_grafico/sviluppo-1-trascritta-think.json; fi
+if [[ $mode == inferenza || $mode == nt || $mode == think || $mode == tt ]]; then export CONFIG_PATH=$cfg; else export CONFIG_PATH=-; fi
 export SEED=0
 cd "$PROJECT_ROOT"
 test -x "$RUN_PYTHON"
@@ -72,6 +76,14 @@ case $mode in
       ledger_note ok "algebra dal grafico: inferenza neutra_trascritta col <think> aperto (32 domande algebriche) -> $out/inferenza.json"
     else
       ledger_note failed "algebra dal grafico: inferenza neutra_trascritta col <think> aperto non conforme o interrotta -> $out"
+      exit 1
+    fi ;;
+  tt)
+    out="$OUTPUT_ROOT/algebra-grafico/trascritta-think-${SLURM_JOB_ID}"
+    if srun "$RUN_PYTHON" -u -B scripts/algebra_grafico.py nt-inferenza --config "$cfg" --out "$out"; then
+      ledger_note ok "algebra dal grafico: inferenza trascritta di Violetto col <think> aperto (32 domande algebriche) -> $out/inferenza.json"
+    else
+      ledger_note failed "algebra dal grafico: inferenza trascritta di Violetto col <think> aperto non conforme o interrotta -> $out"
       exit 1
     fi ;;
   *) echo "modo sconosciuto: $mode" >&2; exit 2 ;;

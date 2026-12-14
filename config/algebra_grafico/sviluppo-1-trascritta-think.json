@@ -1,0 +1,63 @@
+{
+  "misura": "trascritta_think",
+  "pacchetto": "data/algebra-grafico/sviluppo-1",
+  "digest_lotto": "3a62cf5ee572924fb6d77bf76f6e7da5ecbecacb91d3f7b9c018a946fc12dc56",
+  "contratto": "f1-think-aperto",
+  "prefill": "<think>",
+  "prefisso_correttore": "<think>",
+  "condizioni": [
+    "trascritta_think"
+  ],
+  "max_nuovi_token": {
+    "somma": 3072,
+    "prodotto": 3072
+  },
+  "correttori": {
+    "src/limite_vl/algebra_grafico_correttore.py": "906fc0a2268dd529a1167d4680bc6ee98e6116d11e4ada031be8385ed7f6a5fa",
+    "src/limite_vl/pilota1_correttore.py": "5fa78a31ba7d2ede7b31c329c796497860c70920e0ee02b9e1dfa1c5413a37e1"
+  },
+  "ingressi": {
+    "testo": "trascritta",
+    "immagine": null,
+    "regola": "per ogni ID, testo integrale della riga trascritta in ingressi.jsonl del pacchetto, senza immagine: lo stesso testo delle misure neutra_trascritta (job 32771) e neutra_trascritta_think (job 32774)",
+    "id": {
+      "somma": ["U7MDA", "9CECT", "TDRCJ", "YMCVK", "JQ4JD", "VAXCT", "JUHVD", "FT3YX", "KM9UJ", "WDD7K", "YW7MW", "9MEU4", "PYKHP", "WN34E", "CPY9H", "ARFF7"],
+      "prodotto": ["QJY3U", "9NDHX", "MHEAD", "CPTDE", "UPCKP", "DRAK4", "MW3NC", "YYFT7", "3T334", "KCJAM", "CVYDP", "MP93K", "D73XW", "K7XVA", "HRT4Q", "HXDVN"]
+    },
+    "digest": "12502b03b7b5d1d7b248bf205ad95a0bf38f53ec94373f5d85acca5e8de60770"
+  },
+  "modello": "Violetto congelato (lo snapshot del decoder di C3, senza encoder), decoder BF16; greedy, batch 1, system prompt canonico di Violetto, prompt che finisce con <think> (ragionamento aperto), arresto su EOS o al limite",
+  "riferimento": {
+    "config": "config/algebra_grafico/sviluppo-1.json",
+    "config_sha256": "9c55ae623be27f72815dc58c118f483264de0f398fcf034e03c79deeb4566eb4",
+    "inferenza": "outputs/algebra-grafico/inferenza-32730",
+    "inferenza_sha256": "4eb6ffbcf77c48e5e1a15bdcfe7d83fa73f5e0871033c59f16a007ccae78fa92",
+    "predizioni_sha256": "7158a935d901c15fe2e7f5718d1b9995d429d8fc7a0f3e1dd223309285dfaa82",
+    "punteggio": "outputs/algebra-grafico/punteggio-32731",
+    "per_id_sha256": "87ab0cfc9058ec74f89ef6827641cbeb8dc9d2861908d1ceff90c7035ba00ab7",
+    "neutra_trascritta": {
+      "config": "config/algebra_grafico/sviluppo-1-neutra-trascritta.json",
+      "config_sha256": "2a96ee67205af986a58a92c26a64e468d5e11b15d2ff5304deddd753f8e0d59f",
+      "inferenza": "outputs/algebra-grafico/neutra-trascritta-32771",
+      "inferenza_sha256": "0021f57e859c02f2334e7ed1ba8e85e063f1495a136619c41ac925f9618e0dfc",
+      "predizioni_sha256": "05f6bedf4b8a7f6c7bb64241497cf8517e572f4f6ac370430fbe2719d0a0db98",
+      "ingressi_sha256": "63cbc5c992eed4648c7734673c7f4650286f451626f7150df43bdbf7ab425e4e",
+      "punteggio": "outputs/algebra-grafico/punteggio-nt-32772",
+      "per_id_sha256": "d1bcc81c1ba80d23f36ff46f5d9708ea9d3279f21f81f348ffc4f249318d1f40"
+    },
+    "neutra_trascritta_think": {
+      "config": "config/algebra_grafico/sviluppo-1-neutra-trascritta-think.json",
+      "config_sha256": "778e716d4534f8cd1be3a395bb96b3d44ecda638d5e408e67be131a4dd03c7aa",
+      "inferenza": "outputs/algebra-grafico/neutra-trascritta-think-32774",
+      "inferenza_sha256": "c245cfe3a0b2e9101600098df29af3d38c7dc3ed28ffdb400a29e02a355691c3",
+      "predizioni_sha256": "30e5607a40ed356fd0fbe3749e6cd7e170a11dab08d705f350f0aa276fb77a68",
+      "ingressi_sha256": "5112b281ef63880a124751ce4d5991bde16ff9688a0f7ca4ecdccca43aab25c3",
+      "punteggio": "outputs/algebra-grafico/punteggio-think-32775",
+      "per_id_sha256": "78d222e41203df207ecbfce9b22073042317ddbb61a8b2d5df6332ffeb340c5a"
+    }
+  },
+  "provenienza": {
+    "scheda": "docs/SCHEDA_PILOTA_1.md §28.12",
+    "incarico": "Davide, 2026-12-14: controllo con Violetto col <think> aperto sulla trascritta; neutra_trascritta e neutra_trascritta_think dai grezzi dei job 32771 e 32774, figura, neutra e trascritta da quelli del job 32730"
+  }
+}

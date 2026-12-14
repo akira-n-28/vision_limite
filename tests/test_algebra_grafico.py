@@ -37,6 +37,7 @@ import re
 import shutil
 import sys
 import tempfile
+from collections import Counter, defaultdict
 from fractions import Fraction
 from pathlib import Path
 
@@ -429,7 +430,9 @@ def dati_32730() -> dict | None:
     paths = {"pacchetto": ROOT / S.PACCHETTO, "inferenza": out_root / "algebra-grafico" / "inferenza-32730",
              "punteggio": out_root / "algebra-grafico" / "punteggio-32731",
              "inferenza_nt": out_root / "algebra-grafico" / "neutra-trascritta-32771",
-             "punteggio_nt": out_root / "algebra-grafico" / "punteggio-nt-32772"}
+             "punteggio_nt": out_root / "algebra-grafico" / "punteggio-nt-32772",
+             "inferenza_think": out_root / "algebra-grafico" / "neutra-trascritta-think-32774",
+             "punteggio_think": out_root / "algebra-grafico" / "punteggio-think-32775"}
     if all(p.exists() for p in paths.values()):
         return paths
     if os.environ.get("LIMITE_ALGEBRA_DATI") == "1":
@@ -606,12 +609,13 @@ def test_think_dati():
         ref = S.riferimento_nt(cfg)
         bad, _ = S.abbinamenti_nt(paths["pacchetto"], rows, cfg)
         check("think: 32 abbinamenti conformi, digest registrato e stessi ingressi del job 32771",
-              not bad and len(rows) == 32 and "chiuso" in ref
+              not bad and len(rows) == 32 and list(ref["precedenti"]) == [S.CONDIZIONE_NT]
               and S.digest_ingressi_nt(paths["pacchetto"], rows) == cfg["ingressi"]["digest"]
-              and S.ingressi_come_32771(rows, ref) == [], bad[:2])
+              and S.ingressi_come_precedenti(rows, ref) == {S.CONDIZIONE_NT: []}, bad[:2])
         scambiati = copy.deepcopy(rows)
         scambiati[0]["testo"], scambiati[1]["testo"] = scambiati[1]["testo"], scambiati[0]["testo"]
-        check("think: un testo scambiato rispetto al job 32771 segnalato", len(S.ingressi_come_32771(scambiati, ref)) == 1)
+        check("think: un testo scambiato rispetto al job 32771 segnalato",
+              len(S.ingressi_come_precedenti(scambiati, ref)[S.CONDIZIONE_NT]) == 1)
         d, scelti = inferenza_think_finta(paths, base / "think", key)
         out = base / "think-punteggio"
         rc = S.main(["nt-punteggio", "--config", S.CONFIG_THINK, "--inferenza", str(d), "--out", str(out)])
@@ -649,6 +653,222 @@ def test_think_dati():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def test_trascritta_think():
+    """Config di trascritta_think registrata prima della misura (§28.12): uguale a quella di neutra_trascritta_think su
+    lotto, contratto, prefill, budget, correttori e ID, senza immagine, con le misure precedenti fra i riferimenti;
+    ordine delle condizioni e confronti appaiati; rifiuti di config non valide e di una riga di solo testo con
+    un'immagine."""
+    tt_path, th_path = ROOT / S.CONFIG_TT, ROOT / S.CONFIG_THINK
+    tt = S.carica_config_nt(tt_path)
+    th = json.loads(th_path.read_text(encoding="utf-8"))
+    campi = ("pacchetto", "digest_lotto", "contratto", "prefill", "prefisso_correttore", "max_nuovi_token", "correttori")
+    check("trascritta_think: config uguale a quella di neutra_trascritta_think su lotto, contratto, prefill, prefisso del "
+          "correttore, budget, correttori e ID; testo della trascritta senza immagine; misura e condizioni proprie",
+          all(tt[k] == th[k] for k in campi) and tt["ingressi"]["id"] == th["ingressi"]["id"]
+          and tt["ingressi"]["testo"] == "trascritta" and tt["ingressi"]["immagine"] is None
+          and tt["misura"] == S.CONDIZIONE_TT and tt["condizioni"] == [S.CONDIZIONE_TT]
+          and tt["ingressi"]["digest"] != th["ingressi"]["digest"], [k for k in campi if tt[k] != th[k]])
+    base_rif = {k: v for k, v in th["riferimento"].items() if k not in S.MISURE_NT}
+    check("trascritta_think: riferimenti del 32730/32731 e del 32771/32772 uguali a quelli di neutra_trascritta_think; "
+          "riferimento del 32774/32775 con la config di neutra_trascritta_think e il suo sha256",
+          {k: v for k, v in tt["riferimento"].items() if k not in S.MISURE_NT} == base_rif
+          and tt["riferimento"][S.CONDIZIONE_NT] == th["riferimento"][S.CONDIZIONE_NT]
+          and tt["riferimento"][S.CONDIZIONE_THINK]["config"] == S.CONFIG_THINK
+          and tt["riferimento"][S.CONDIZIONE_THINK]["config_sha256"] == provenance.sha256_file(th_path)
+          and set(tt["riferimento"][S.CONDIZIONE_THINK]) == S.CAMPI_PRECEDENTE)
+    tutte, ordine, altre = S.condizioni_nt(S.CONDIZIONE_TT)
+    check("trascritta_think: Violetto col <think> aperto; righe, tabelle e confronti appaiati (stesso testo e modello col "
+          "prefill vuoto; stesso testo e prefill con l'immagine neutra in C3)",
+          S.MISURE_NT[S.CONDIZIONE_TT] == S.CONTRATTO_THINK and S.CONDIZIONE_TT in S.CONDIZIONI_VIOLETTO
+          and tutte == (S.CONDIZIONE_TT, S.CONDIZIONE_THINK, S.CONDIZIONE_NT) + S.CONDIZIONI
+          and ordine[:2] == (S.CONDIZIONE_TT, "trascritta") and set(ordine) == set(tutte)
+          and altre == ("trascritta", S.CONDIZIONE_THINK), (tutte, ordine, altre))
+    base = Path(tempfile.mkdtemp(prefix="algebra-grafico-tt-", dir=os.environ.get("LIMITE_TEST_DIR") or None))
+    try:
+        rifiuti = {}
+        for nome, muta in (("immagine neutra", lambda c: c["ingressi"].update(immagine="neutra")),
+                           ("senza la chiave immagine", lambda c: c["ingressi"].pop("immagine")),
+                           ("senza il riferimento del 32774", lambda c: c["riferimento"].pop(S.CONDIZIONE_THINK)),
+                           ("riferimento del 32774 incompleto",
+                            lambda c: c["riferimento"][S.CONDIZIONE_THINK].pop("per_id_sha256")),
+                           ("prefill chiuso", lambda c: c.update(prefill=S.PREFILL[S.CONTRATTO])),
+                           ("contratto chiuso", lambda c: c.update(contratto=S.CONTRATTO))):
+            c = json.loads(tt_path.read_text(encoding="utf-8"))
+            muta(c)
+            f = base / f"config-{len(rifiuti)}.json"
+            f.write_text(json.dumps(c), encoding="utf-8")
+            try:
+                S.carica_config_nt(f)
+                rifiuti[nome] = None
+            except SystemExit as e:
+                rifiuti[nome] = str(e.code)
+        check("trascritta_think: config con un'immagine, senza regola dell'immagine, senza riferimento del 32774 o con "
+              "riferimento incompleto, col prefill o col contratto chiusi rifiutate", all(rifiuti.values()), rifiuti)
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    try:
+        S.lotto_modello({}, ROOT, {"id": "X", "condizione": S.CONDIZIONE_TT, "immagine": "x.png", "testo": "t"}, None,
+                        S.CONTRATTO_THINK)
+        msg = None
+    except ValueError as e:
+        msg = str(e)
+    check("trascritta_think: una riga di solo testo con un'immagine rifiutata prima della generazione",
+          msg is not None and "solo testo" in msg, msg)
+
+
+def inferenza_tt_finta(paths: dict, d: Path, key: dict, prompt_aperti: bool = True) -> tuple[Path, dict]:
+    """Inferenza finta di trascritta_think dalle righe trascritta del 32730 sulle 32 domande algebriche, con la config,
+    il digest degli ingressi e (se `prompt_aperti`) i prompt della trascritta col <think> aperto. Le righe non scelte
+    hanno il loro testo del 32730 dopo un ragionamento chiuso («Work.</think>»), quindi l'esito del 32731 (corretto);
+    quattro righe riscritte con esito noto: chiusa con la risposta giusta (A), non chiusa con la risposta giusta (B),
+    chiusa con una risposta sbagliata (C), al limite senza chiusura (D)."""
+    inf = json.loads((paths["inferenza"] / "inferenza.json").read_text(encoding="utf-8"))
+    cfg_path = ROOT / S.CONFIG_TT
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    want = S.ids_nt(cfg)
+    preds = sorted((p for p in S.leggi_jsonl(paths["inferenza"] / "predizioni.jsonl")
+                    if p["condizione"] == "trascritta" and p["id"] in want), key=lambda p: key[p["id"]]["posizione"])
+    inf["config"] = {"file": S.CONFIG_TT, "sha256": provenance.sha256_file(cfg_path), **cfg}
+    inf["ingressi"] = {"digest": cfg["ingressi"]["digest"], "righe": len(preds),
+                       "per_compito": dict(Counter(want[p["id"]] for p in preds))}
+    inf["prompt_effettivi"] = {
+        f"{S.CONDIZIONE_TT}/{k.split('/')[1]}": {**v, "prompt": S.col_prefill(v["prompt"], S.CONTRATTO_THINK)
+                                                  if prompt_aperti else v["prompt"]}
+        for k, v in inf["prompt_effettivi"].items() if k.split("/")[0] == "trascritta" and k.split("/")[1] in G.ALGEBRICI}
+    scelti = {}
+    for n, p in enumerate(preds):
+        p["condizione"] = S.CONDIZIONE_TT
+        g = key[p["id"]]["risposta"]
+        tag = "ABCD"[n] if n < 4 else None
+        if tag == "A":
+            p.update(testo=f"Solve the system.</think>The sum is \\boxed{{{g}}}.", token_ids=[11, 12, S.THINK_END_ID, 13, EOS_ID],
+                     token_generati=4, eos=True, arresto="eos")
+        elif tag == "B":
+            p.update(testo=f"The result is \\boxed{{{g}}}", token_ids=[11, 12, 13, EOS_ID], token_generati=3, eos=True,
+                     arresto="eos")
+        elif tag == "C":
+            p.update(testo="Work.</think>\\boxed{12345}", token_ids=[11, S.THINK_END_ID, 13, EOS_ID], token_generati=3,
+                     eos=True, arresto="eos")
+        elif tag == "D":
+            p.update(testo="x" * 50, token_ids=[7] * p["max_nuovi_token"], token_generati=p["max_nuovi_token"], eos=False,
+                     arresto="limite")
+        else:
+            p["testo"] = "Work.</think>" + p["testo"]
+        if tag:
+            scelti[tag] = p["id"]
+    d.mkdir()
+    with open(d / "predizioni.jsonl", "w", encoding="utf-8") as fh:
+        for r in preds:
+            fh.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
+    inf.update(predizioni_sha256=provenance.sha256_file(d / "predizioni.jsonl"), generazioni=len(preds),
+               al_limite={S.CONDIZIONE_TT: sum(not p["eos"] for p in preds)})
+    (d / "inferenza.json").write_text(json.dumps(inf, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return d, scelti
+
+
+def test_trascritta_think_dati():
+    """trascritta_think sui dati autentici: il codice generalizzato riproduce il punteggio del 32775; ingressi senza
+    immagine con gli stessi testi del 32771 e del 32774; percorso completo del punteggio su un'inferenza finta dall'esito
+    noto, col quadro 2×2; rifiuti di un'inferenza di Violetto attribuita alla config di C3 e di prompt col prefill
+    vuoto."""
+    paths = dati_32730()
+    if paths is None:
+        return
+    os.environ.setdefault("SLURM_JOB_ID", "test")
+    base = Path(tempfile.mkdtemp(prefix="algebra-grafico-tt-dati-", dir=os.environ.get("LIMITE_TEST_DIR") or None))
+    try:
+        key = {k["id"]: k for k in S.leggi_jsonl(paths["pacchetto"] / "chiave.jsonl")}
+        out = base / "think-rifatto"
+        rc = S.main(["nt-punteggio", "--config", S.CONFIG_THINK, "--inferenza", str(paths["inferenza_think"]),
+                     "--out", str(out)])
+        same = [f for f in ("per_id.jsonl", "predizioni_per_id.tsv", "tabelle.md")
+                if (out / f).read_bytes() == (paths["punteggio_think"] / f).read_bytes()]
+        new = json.loads((out / "punteggio.json").read_text(encoding="utf-8"))
+        old = json.loads((paths["punteggio_think"] / "punteggio.json").read_text(encoding="utf-8"))
+        cartelle = ("inferenza", "riferimento", "riferimento_32771")
+        diff = [k for k in old if k not in {"job_id", "codice", *cartelle} and new.get(k) != old[k]]
+        diff += sorted(set(new) ^ set(old))
+        diff += [k for k in cartelle
+                 if {x: v for x, v in new[k].items() if x != "cartella"} != {x: v for x, v in old[k].items() if x != "cartella"}]
+        check("trascritta_think, dati 32774: il codice generalizzato riproduce il punteggio del 32775 (righe, TSV e tabelle "
+              "identiche; punteggio.json uguale salvo job, codice e cartelle)", rc == 0 and len(same) == 3 and not diff,
+              (same, diff))
+        cfg = S.carica_config_nt(ROOT / S.CONFIG_TT)
+        rows = S.ingressi_nt(paths["pacchetto"], list(S.ids_nt(cfg)), S.CONDIZIONE_TT)
+        ref = S.riferimento_nt(cfg)
+        bad, det = S.abbinamenti_nt(paths["pacchetto"], rows, cfg)
+        check("trascritta_think: 32 abbinamenti conformi senza immagine, digest registrato, stessi testi del 32771 e del "
+              "32774", not bad and len(rows) == 32 and all(r["immagine"] is None for r in rows)
+              and all(d["senza_immagine"] for d in det) and list(ref["precedenti"]) == [S.CONDIZIONE_NT, S.CONDIZIONE_THINK]
+              and S.digest_ingressi_nt(paths["pacchetto"], rows) == cfg["ingressi"]["digest"]
+              and S.ingressi_come_precedenti(rows, ref) == {S.CONDIZIONE_NT: [], S.CONDIZIONE_THINK: []}, bad[:2])
+        scambiati = copy.deepcopy(rows)
+        scambiati[0]["testo"], scambiati[1]["testo"] = scambiati[1]["testo"], scambiati[0]["testo"]
+        diverse = S.ingressi_come_precedenti(scambiati, ref)
+        check("trascritta_think: un testo scambiato segnalato rispetto al 32771 e al 32774",
+              [len(v) for v in diverse.values()] == [1, 1], diverse)
+        d, scelti = inferenza_tt_finta(paths, base / "tt", key)
+        out = base / "tt-punteggio"
+        rc = S.main(["nt-punteggio", "--config", S.CONFIG_TT, "--inferenza", str(d), "--out", str(out)])
+        res = json.loads((out / "punteggio.json").read_text(encoding="utf-8"))
+        righe = {(r["id"], r["condizione"]): r for r in S.leggi_jsonl(out / "per_id.jsonl")}
+        TT, TH, N = S.CONDIZIONE_TT, S.CONDIZIONE_THINK, S.CONDIZIONE_NT
+        tab = res["tabella"]["algebra/" + TT]
+        esiti = {t: righe[(i, TT)]["esito"] for t, i in scelti.items()}
+        limite_32731 = sum(r["condizione"] == "trascritta" and r["arresto"] == "limite" and r["id"] in S.ids_nt(cfg)
+                           and r["id"] not in scelti.values() for r in S.leggi_jsonl(paths["punteggio"] / "per_id.jsonl"))
+        check("trascritta_think, inferenza finta: esiti noti col prefisso <think> (chiusa giusta, non chiusa, chiusa "
+              "sbagliata, al limite); le altre 28 righe col testo del 32730 dopo la chiusura corrette come nel 32731, "
+              "con le loro righe al limite (KCJAM)",
+              rc == 0 and esiti == {"A": "corretto", "B": "non interpretabile", "C": "errato", "D": "non interpretabile"}
+              and tab["corretti"] == 29 and tab["esiti"] == {"corretto": 29, "errato": 1, "non interpretabile": 2}
+              and limite_32731 == 1 and tab["al_limite"] == 1 + limite_32731 and len(righe) == 32 * 6,
+              (esiti, tab, limite_32731))
+        ca = res["confronti"]["algebra"]
+        c_tr, c_th = ca[f"{TT}_contro_trascritta"], ca[f"{TT}_contro_{TH}"]
+        check("trascritta_think, inferenza finta: confronti appaiati con la trascritta (32730) e con "
+              "neutra_trascritta_think (32774)",
+              (c_tr["entrambe"], c_tr[f"solo_{TT}"], c_tr["solo_trascritta"], c_tr["nessuna"]) == (29, 0, 3, 0)
+              and c_tr["id_solo_trascritta"] == sorted(scelti[t] for t in "BCD")
+              and (c_th["entrambe"], c_th[f"solo_{TT}"], c_th[f"solo_{TH}"], c_th["nessuna"]) == (0, 29, 0, 3), (c_tr, c_th))
+        check("trascritta_think, inferenza finta: misure precedenti rilette dai grezzi con gli esiti dei loro punteggi e "
+              "prefisso del correttore per condizione",
+              res["riferimento"]["esiti_uguali_al_32731"] == "96/96"
+              and res["riferimento_32771"]["esiti_uguali_al_32772"] == "128/128"
+              and res["riferimento_32774"]["esiti_uguali_al_32775"] == "160/160"
+              and res["corrispondenza"]["problemi"] == 0
+              and res["prefisso_correttore"] == {TT: "<think>", TH: "<think>", N: "", "figura": "", "neutra": "",
+                                                 "trascritta": ""},
+              {k: res.get(k) for k in ("riferimento_32771", "riferimento_32774", "corrispondenza")})
+        coppie = defaultdict(dict)
+        for i, t in S.ids_nt(cfg).items():
+            if key[i]["coppia"]:
+                coppie[key[i]["coppia"]][key[i]["variante"]] = i
+        persi = {scelti[t] for t in "BCD"}
+        attese = sum(v["a"] not in persi and v["b"] not in persi for v in coppie.values())
+        md = (out / "tabelle.md").read_text(encoding="utf-8")
+        check("trascritta_think, inferenza finta: coppie con entrambe corrette, quadro 2×2 e lettura del ragionamento",
+              res["coppie"][TT]["entrambe_corrette"] == f"{attese}/{len(coppie)}"
+              and res["coppie"]["trascritta"]["entrambe_corrette"] == f"{len(coppie)}/{len(coppie)}"
+              and "| algebra | 32/32 | 29/32 | 1/32 | 0/32 |" in md
+              and res["ragionamento"]["ragionamento_chiuso"] == "30/32"
+              and res["ragionamento"]["non_chiusi_per_arresto"] == {"eos": 1, "limite": 1}
+              and res["ragionamento"]["lettura_secondaria"]["id"] == [scelti["B"]],
+              (res["coppie"][TT], {k: v for k, v in res["ragionamento"].items() if k != "per_id"}))
+        o = base / "tt-con-config-di-c3"
+        msg = rifiuto(["nt-punteggio", "--config", S.CONFIG_THINK, "--inferenza", str(d), "--out", str(o)], o)
+        check("trascritta_think: inferenza di Violetto attribuita alla config di neutra_trascritta_think rifiutata senza "
+              "output", msg is not None and msg.startswith("punteggio rifiutato") and "digest della configurazione" in msg
+              and not o.exists(), (msg or "nessun rifiuto")[:600])
+        d2, _ = inferenza_tt_finta(paths, base / "tt-prompt-chiusi", key, prompt_aperti=False)
+        o = base / "tt-prompt-chiusi-punteggio"
+        msg = rifiuto(["nt-punteggio", "--config", S.CONFIG_TT, "--inferenza", str(d2), "--out", str(o)], o)
+        check("trascritta_think: prompt registrati col prefill vuoto rifiutati per la config col <think> aperto",
+              msg is not None and "non chiusi dal prefill" in msg and not o.exists(), (msg or "nessun rifiuto")[:600])
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 if __name__ == "__main__":
     test_controllo()
     test_identita()
@@ -657,7 +877,9 @@ if __name__ == "__main__":
     test_componi()
     test_corrispondenza()
     test_think()
+    test_trascritta_think()
     test_punteggio_32730()
     test_think_dati()
+    test_trascritta_think_dati()
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)
