@@ -1693,3 +1693,6 @@ time	job_id	job_name	status	note
 2026-12-14T02:28:50+01:00	32776	lvl-algebra-verifiche	ok	algebra dal grafico: test (32772 e 32775 riprodotti, <think> aperto su dati finti) e ingressi trascritta_think di Violetto conformi -> /home/lebone/vision_limite/outputs/algebra-grafico/tt-ingressi-32776.json
 2026-12-14T03:15:01+01:00	32777	lvl-algebra-gpu	ok	algebra dal grafico: inferenza trascritta di Violetto col <think> aperto (32 domande algebriche) -> /home/lebone/vision_limite/outputs/algebra-grafico/trascritta-think-32777/inferenza.json
 2026-12-14T03:15:03+01:00	32778	lvl-algebra-punteggio	ok	algebra dal grafico: punteggio (tt) dell'inferenza 32777 -> /home/lebone/vision_limite/outputs/algebra-grafico/punteggio-tt-32778/punteggio.json
+2026-12-14T17:15:42+01:00	32790	lvl-algebra-gpu	failed	caricamento comune di C3: collaudo non conforme o interrotto -> /home/lebone/vision_limite/outputs/algebra-grafico/collaudo-caricamento-32790.json
+2026-12-14T17:17:01+01:00	32791	lvl-tests	ok	tests_cpu (tests/test_caricamento.py)
+2026-12-14T17:19:01+01:00	32792	lvl-algebra-gpu	ok	caricamento comune di C3: adapter 32194/3605, config e precisioni conformi, CVYDP/figura a batch 1 uguale al 32730 token per token con EOS, prompt di Violetto di QJY3U uguale al 32777 (solo C3 residente) -> /home/lebone/vision_limite/outputs/algebra-grafico/collaudo-caricamento-32792.json
