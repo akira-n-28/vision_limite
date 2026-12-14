@@ -13,11 +13,6 @@
 #      sbatch slurm/algebra_grafico_gpu.sbatch tt          (§28.12: Violetto congelato col solo testo della trascritta e il
 #                                                           prompt che finisce con <think> aperto, config
 #                                                           config/algebra_grafico/sviluppo-1-trascritta-think.json)
-#      sbatch --time=00:30:00 slurm/algebra_grafico_gpu.sbatch caricamento
-#                                                          (collaudo del caricamento comune: C3 da solo col percorso di
-#                                                           limite_vl.caricamento e riferimento_c3, impronta, config e
-#                                                           precisioni, CVYDP/figura a batch 1 contro il 32730, prompt
-#                                                           di Violetto di QJY3U contro il 32777)
 #SBATCH --job-name=lvl-algebra-gpu
 #SBATCH --partition=mat
 #SBATCH --nodes=1
@@ -32,13 +27,13 @@
 
 set -euo pipefail
 : "${SLURM_JOB_ID:?Submit through SLURM}"
-mode=${1:?prova, inferenza, nt, think, tt o caricamento}
+mode=${1:?prova, inferenza, nt, think o tt}
 source /home/lebone/vision_limite/config/paths.env
 cfg=config/algebra_grafico/sviluppo-1.json
 if [[ $mode == nt ]]; then cfg=config/algebra_grafico/sviluppo-1-neutra-trascritta.json; fi
 if [[ $mode == think ]]; then cfg=config/algebra_grafico/sviluppo-1-neutra-trascritta-think.json; fi
 if [[ $mode == tt ]]; then cfg=config/algebra_grafico/sviluppo-1-trascritta-think.json; fi
-if [[ $mode == inferenza || $mode == nt || $mode == think || $mode == tt || $mode == caricamento ]]; then export CONFIG_PATH=$cfg; else export CONFIG_PATH=-; fi
+if [[ $mode == inferenza || $mode == nt || $mode == think || $mode == tt ]]; then export CONFIG_PATH=$cfg; else export CONFIG_PATH=-; fi
 export SEED=0
 cd "$PROJECT_ROOT"
 test -x "$RUN_PYTHON"
@@ -89,14 +84,6 @@ case $mode in
       ledger_note ok "algebra dal grafico: inferenza trascritta di Violetto col <think> aperto (32 domande algebriche) -> $out/inferenza.json"
     else
       ledger_note failed "algebra dal grafico: inferenza trascritta di Violetto col <think> aperto non conforme o interrotta -> $out"
-      exit 1
-    fi ;;
-  caricamento)
-    out="$OUTPUT_ROOT/algebra-grafico/collaudo-caricamento-${SLURM_JOB_ID}.json"
-    if srun "$RUN_PYTHON" -u -B scripts/algebra_grafico.py collaudo-caricamento --out "$out"; then
-      ledger_note ok "caricamento comune di C3: adapter 32194/3605, config e precisioni conformi, CVYDP/figura a batch 1 uguale al 32730 token per token con EOS, prompt di Violetto di QJY3U uguale al 32777 (solo C3 residente) -> $out"
-    else
-      ledger_note failed "caricamento comune di C3: collaudo non conforme o interrotto -> $out"
       exit 1
     fi ;;
   *) echo "modo sconosciuto: $mode" >&2; exit 2 ;;

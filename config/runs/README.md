@@ -41,7 +41,7 @@ forward unico del lotto, e le ricette e le destinazioni registrate non cambiano.
   come passo 1.750 del piano a 32 (`prepara` con questa ricetta, poi `slurm/train.sbatch` e `confronto`). Non è una
   ricetta di training.
 
-**Config registrate** (formati del trainer, lanciate dai launcher storici). La [configurazione C3](f1-architetture-3-C.json)
+**Config registrate** (formati del trainer, lanciate dai launcher storici col sottocomando `addestra --config`, ritirati dopo la revisione `e295126`: `git show e295126:slurm/<launcher>`). La [configurazione C3](f1-architetture-3-C.json)
 identifica la ricetta del run 32194. La cartella conserva anche le configurazioni dei confronti precedenti. Gli esiti sono nella [scheda del pilota](../../docs/SCHEDA_PILOTA_1.md). Per le ricette precedenti alla migrazione del 28 ottobre, l’elenco con gli hash si consulta con `git show 081d761:archive/pipeline-precedente/MOVES.tsv`.
 
 Le config registrate usano formati precedenti a `limite-vl-f1/7` e quindi la coda di padding STORICA del collator,
@@ -64,8 +64,10 @@ Ricette approvate:
 - `pilota1-confronto-1-siglip2.json`, `pilota1-confronto-1-kanana-medium.json`, `pilota1-confronto-1-kanana-tiny.json`:
   i tre addestramenti comparativi del pilota 1 (`scripts/pilota1_addestramento.py`, formato `pilota1-addestramento/1`),
   identici salvo l'encoder. Configurazione proposta nella scheda §8 dopo il collaudo GPU (job 31907) e approvata da
-  Davide il 2026-12-01 col protocollo di valutazione (scheda §8); lanciati da `slurm/pilota1_run.sbatch <encoder>`.
+  Davide il 2026-12-01 col protocollo di valutazione (scheda §8); lanciati da `slurm/pilota1_run.sbatch <encoder>`
+  (ritirato, a `e295126`).
 - `f1-livello-1-ultimo.json`, `f1-livello-1-penultimo.json`, `f1-livello-1-terzultimo.json`: il confronto F1 fra livelli
   di SigLIP2 (scheda §15, formato `limite-vl-f1/3`), identici salvo `vision_feature_block` (26, 25 e 24), con la ricetta
   del run 31992 e i pesi iniziali comuni di `outputs/f1-livello-1/iniziale` (sha256 registrato dopo il job di
-  inizializzazione). Approvati da Davide il 2026-12-02; lanciati da `slurm/f1_livello_run.sbatch <ramo>`.
+  inizializzazione). Approvati da Davide il 2026-12-02; lanciati da `slurm/f1_livello_run.sbatch <ramo>`
+  (ritirato, a `e295126`).

@@ -36,6 +36,7 @@ scripts/pilota1_addestramento.py). Controlla:
   accettata), con interruzione e ripresa; ripresa con la scena giusta nel passo sbagliato rifiutata a registri intatti;
   registro alterato durante l'ultimo passo rilevato a fine run; ripresa rifiutata con una ricetta diversa; digest del
   corpus errato rifiutato in verifica e nell'avvio; main() con --verifica e il criterio, senza CUDA e senza criterio;
+  la CLI espone solo ricetta e predici, e il sottocomando ritirato addestra è rifiutato da argparse (uscita 2);
 - diagnostica per tensore (addestramento.diagnostica_tensori_ogni_passi): campo facoltativo, 0, 1 e 3 accettati, valori
   negativi, booleani, decimali, stringhe e null rifiutati dalla ricetta e da valida_config; nella config solo se
   dichiarato, quindi la ricetta del 32194 risolve la config di prima e una destinazione registrata con quella si
@@ -1037,6 +1038,17 @@ def test_ingresso(amb: dict):
             sys.argv = ["pilota1_addestramento.py", "ricetta", str(nuova), "--verifica", "--out", str(tmp / "verifiche/m3"),
                         "--riferimento-consumati", str(cons)]
             senza_criterio = raises(trainer.main, SystemExit, "vanno dati insieme")
+            cli = {}
+            for nome, args in (("aiuto", ["--help"]), ("ritirato", ["addestra", "--config", str(percorso), "--insiemi",
+                                                                    str(tmp), "--out", str(tmp / "ritirato")])):
+                sys.argv = ["pilota1_addestramento.py", *args]
+                testo = io.StringIO()
+                with contextlib.redirect_stdout(testo), contextlib.redirect_stderr(testo):
+                    try:
+                        trainer.main()
+                        cli[nome] = (None, testo.getvalue())
+                    except SystemExit as exc:
+                        cli[nome] = (exc.code, testo.getvalue())
         finally:
             sys.argv = argv
             for k, val in salvati.items():
@@ -1050,6 +1062,10 @@ def test_ingresso(amb: dict):
                   "rispettato"] is True and senza_cuda and not (out_root / "runs/prova-senza-cuda").exists()
               and not ricette.file_esclusiva(out_root / "runs/prova-senza-cuda").exists()
               and out_senza_verifica and senza_criterio and not (tmp / "verifiche/m3").exists())
+        check("main: la CLI espone solo ricetta e predici; il sottocomando ritirato addestra è rifiutato da argparse "
+              "(uscita 2) senza scrivere", cli["aiuto"][0] == 0 and "{predici,ricetta}" in cli["aiuto"][1]
+              and cli["ritirato"][0] == 2 and "invalid choice" in cli["ritirato"][1] and "'addestra'" in cli["ritirato"][1]
+              and not (tmp / "ritirato").exists(), {k: v[0] for k, v in cli.items()})
 
 
 # ---------------------------------------------------------------- cadenza della diagnostica per tensore

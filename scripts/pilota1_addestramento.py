@@ -23,20 +23,21 @@ ingressi_neutri.jsonl per il controllo T2) e scrive predizioni con l'ID opaco e 
 apre: il punteggio si calcola dopo, con scripts/pilota1_punteggio.py. Il riservato richiede --conferma-riservato.
 
 Sottocomandi:
-- `addestra --config C --insiemi D --out RUN [--riprendi]`: training con checkpoint ogni `checkpoint_ogni_passi` passi e
-  alla fine (adapter, ottimizzatore, schedule, passo), ripresa dall'ultimo checkpoint; a fine run, se la config lo
-  chiede, predizioni sullo sviluppo e sulle sue immagini neutre;
+- `ricetta RICETTA [--verifica --out DIR [--riferimento-consumati TSV --criterio coppie|sequenza]]`: l'ingresso unico
+  del training (`sbatch slurm/train.sbatch config/runs/<run>.json`), con checkpoint ogni `checkpoint_ogni_passi` passi
+  e alla fine (adapter, ottimizzatore, schedule, passo) e ripresa dall'ultimo checkpoint;
 - `predici --run RUN --insiemi D --insieme sviluppo|riservato [--neutre] --out FILE`;
 - `predici --run RUN --pacchetto DIR --out FILE`: stesse regole su un pacchetto diagnostico (ingressi.jsonl e
   immagini.tar in DIR), con gli sha256 registrati nel manifest.json della cartella madre, che deve essere conforme
-  (scripts/pilota1_coords_varianti.py prepara);
-- `ricetta RICETTA [--verifica --out DIR [--riferimento-consumati TSV --criterio coppie|sequenza]]`: l'ingresso unico
-  dei training nuovi (`sbatch slurm/train.sbatch config/runs/<run>.json`).
+  (scripts/pilota1_coords_varianti.py prepara).
+Il sottocomando storico `addestra --config` dei run registrati, 32194 compreso, e i suoi launcher sono ritirati: si
+leggono alla revisione e295126 (`git show e295126:scripts/pilota1_addestramento.py`). La funzione addestra resta il
+ciclo di training della ricetta e dei collaudi.
 
 **Ricetta** (`limite-vl-ricetta/1`, limite_vl.ricetta). Un JSON per run identifica modello e adapter iniziale, corpus,
 piano di consumo, addestramento, valutazioni e destinazione; i percorsi usano le radici di config/paths.env. La ricetta
 si traduce nella config piatta limite-vl-f1/7 (ricette.config_trainer, poi valida_config), quindi ciclo di training,
-ottimizzatori, checkpoint e valutazioni sono quelli di `addestra`. L'identità del corpus (sha256 del manifest nella
+ottimizzatori, checkpoint e valutazioni sono quelli di addestra. L'identità del corpus (sha256 del manifest nella
 ricetta, poi file, selezione e PNG col manifest originale) è separata dal piano di consumo (limite_vl.piano: seme,
 epoche, esempi per passo, con pilota1_dati.ordine e lotti): il batch o il seme cambiano nella sola ricetta. Il piano
 verificato si registra nella destinazione (piano.tsv, piano.json, nel formato di consumati.tsv) e si passa ad
@@ -49,9 +50,9 @@ insieme ricetta, config e piano. In ripresa consumati.tsv deve contenere, fino a
 preparazione (prepara_ricetta), scrive il rapporto e piano.tsv in DIR e si ferma prima di CUDA; con un riferimento
 valuta il criterio richiesto e distingue la preparazione valida dal criterio rispettato (uscite 0, 1 e 3).
 
-**Formato F1** (`limite-vl-f1/1`, docs/SCHEDA_PILOTA_1.md §11): `addestra --config C --dati F1 --insiemi D --out RUN`.
-Le scene vengono dalla selezione del mix (limite_vl.f1_dati, scripts/f1_mix.py prepara) invece che dagli insiemi del
-pilota; ordine, lotti, parametri addestrabili, congelamento e registri sono gli stessi. In più:
+**Formato F1** (`limite-vl-f1/1`, docs/SCHEDA_PILOTA_1.md §11): le scene vengono dalla selezione del mix
+(limite_vl.f1_dati, scripts/f1_mix.py prepara) invece che dagli insiemi del pilota; ordine, lotti, parametri
+addestrabili, congelamento e registri sono gli stessi. In più:
 - checkpoint anche ai passi di `valuta_ai_passi`;
 - dopo quei checkpoint, predizioni sui pacchetti di `valutazioni_intermedie`; dopo il checkpoint finale, su quelli di
   `valutazioni_finali`. I pacchetti F1 stanno nella cartella F1, quelli del pilota (`pilota-sviluppo`,
@@ -68,9 +69,9 @@ pilota; ordine, lotti, parametri addestrabili, congelamento e registri sono gli 
   matrici addestrabili, e AdamW con lr, betas, eps e weight decay della config sugli altri. Ogni tensore addestrabile
   compare esattamente una volta; una LambdaLR per ottimizzatore con la stessa funzione; clipping globale su tutti i
   tensori prima dei due passi; checkpoint e ripresa con lo stato di entrambi.
-- `inizializzazione`: sha256 di vl_adapter.safetensors dei pesi iniziali, passati con `--parti-da`. Il run parte da
-  quei pesi con ottimizzatore e schedule nuovi; una ripresa (`--riprendi`) parte invece dall'ultimo checkpoint del run,
-  con gli stati salvati. La selezione è nel formato 2 (limite_vl.f1_dati) e il flusso dei lotti deve essere quello
+- `inizializzazione`: sha256 di vl_adapter.safetensors dei pesi iniziali (l'adapter iniziale della ricetta). Il run
+  parte da quei pesi con ottimizzatore e schedule nuovi; una ripresa parte invece dall'ultimo checkpoint del run, con
+  gli stati salvati. La selezione è nel formato 2 (limite_vl.f1_dati) e il flusso dei lotti deve essere quello
   registrato dalla preparazione (`ordine` nel manifest dei dati).
 Per ogni passo passi.jsonl registra anche, per tensore, il learning rate del suo gruppo, ||ΔW||_F, ||W||_F prima del
 passo e il loro rapporto, e il tempo di clipping e ottimizzatore. Norme dei gradienti, ||ΔW||_F, ||W||_F e rapporto si
@@ -80,7 +81,7 @@ misurano ai passi della cadenza della config (diagnostica_tensori, a ogni passo 
 l'indice da zero del blocco di SigLIP2 la cui uscita, dopo la post_layernorm congelata, alimenta il proiettore
 (VLConfig.vision_feature_block; 26 = ultimo blocco di SO400M, il percorso storico). Il modello si costruisce con quel
 blocco in training, ripresa e `predici`; i checkpoint lo registrano in vl_config.json e load_adapter rifiuta un
-checkpoint di un altro blocco. I pesi iniziali di `--parti-da`, comuni ai rami, hanno il blocco nullo o uguale.
+checkpoint di un altro blocco. I pesi iniziali, comuni ai rami, hanno il blocco nullo o uguale.
 
 **Formato F1/4** (`limite-vl-f1/4`, sei architetture, scheda §18): come F1/3, più `rami_ausiliari`, l'elenco dei rami
 ausiliari (VLConfig.vision_aux: [{"blocco_vit": k, "inserimento": "ingresso" | j}], vuoto per il solo principale). Il
@@ -1140,7 +1141,7 @@ def pacchetto_valutazione(nome: str, dati_f1: Path, insiemi: Path) -> tuple[list
 
 
 def verifica_dati_f1(cfg: dict, cartella: Path, insiemi: Path | None) -> tuple[dict, list[dict]]:
-    """Controlli dei dati del formato F1 comuni a `addestra` e `ricetta`: manifest della preparazione conforme e sha256
+    """Controlli dei dati del formato F1 di `ricetta`: manifest della preparazione conforme e sha256
     di selezione, PNG e pacchetti F1 della config (f1_dati.verifica_file); file di valutazione degli insiemi del pilota
     (se dati); scene della selezione (f1_dati.scene_selezione). ({"dati_f1", "insiemi", "dati"}, scene)."""
     packs = sorted({p for p in cfg["valutazioni_intermedie"] + cfg["valutazioni_finali"] if p in f1_dati.PACCHETTI_F1})
@@ -1206,7 +1207,7 @@ def modello_reale(cfg: dict, device, adapter: Path | None = None, controlla_bloc
     """Modello della config (encoder, precisione, norm del proiettore e, nei formati F1/3 e F1/4, blocco di SigLIP2 e
     rami ausiliari) con l'adapter dato, dal percorso comune a training e inferenza (caricamento.costruisci: snapshot,
     seme della config, from_pretrained, controlla_modello, processore). controlla_blocco=False solo per i pesi iniziali
-    comuni ai rami (--parti-da, adapter iniziale della ricetta), verificati da verifica_inizializzazione; checkpoint di
+    comuni ai rami (adapter iniziale della ricetta), verificati da verifica_inizializzazione; checkpoint di
     ripresa e di `predici` devono avere il blocco della config. I rami ausiliari dell'adapter devono essere sempre
     quelli della config (load_adapter). Con prodotti_proiettori "bf16" (precisione mista) il modello esce col modo dei
     prodotti del training (applica_prodotti); la torre BF16 la carica from_pretrained da vision_precision."""
@@ -1534,14 +1535,6 @@ def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, de
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    a = sub.add_parser("addestra")
-    a.add_argument("--config", type=Path, required=True)
-    a.add_argument("--insiemi", type=Path, required=True, help="data/pilota-1/insiemi-1")
-    a.add_argument("--dati", type=Path, help="formato F1: cartella di scripts/f1_mix.py prepara")
-    a.add_argument("--out", type=Path, required=True, help="cartella del run (nuova, o esistente con --riprendi)")
-    a.add_argument("--riprendi", action="store_true")
-    a.add_argument("--parti-da", type=Path, help="limite-vl-f1/2 e /3: checkpoint con i pesi iniziali (vl_adapter.safetensors "
-                                                 "con lo sha256 di inizializzazione.adapter_sha256); stati nuovi")
     p = sub.add_parser("predici")
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--checkpoint", help="nome della cartella in checkpoint/ (default: l'ultimo)")
@@ -1580,113 +1573,43 @@ def main() -> int:
         sys.exit("CUDA non disponibile")
     device = torch.device("cuda", 0)
     t0 = time.time()
-    if args.cmd == "addestra":
-        cfg = carica_config(args.config)
-        if args.out.exists() and not args.riprendi:
-            sys.exit(f"{args.out} esiste già: usare --riprendi o una cartella nuova")
-        args.out.mkdir(parents=True, exist_ok=True)
-        if args.riprendi and (args.out / "config.json").is_file():
-            if json.loads((args.out / "config.json").read_text()) != cfg:
-                sys.exit("config diversa da quella del run da riprendere")
-        else:
-            provenance.write_new_json(args.out / "config.json", cfg)
-        report = identita(args, cfg)
-        report["coda_collator"] = coda_del_collator(cfg)
-        f1 = cfg["formato"] in FORMATI_F1
-        if f1 != bool(args.dati):
-            sys.exit("--dati serve con il formato F1 e solo con quello")
-        if ("inizializzazione" in cfg) != bool(args.parti_da):
-            sys.exit("--parti-da serve con inizializzazione nella config (limite-vl-f1/2 e /3) e solo con quella")
-        report["pesi"] = pesi(cfg)
-        if args.parti_da:
-            report["inizializzazione"] = verifica_inizializzazione(cfg, args.parti_da)
-        if f1:
-            dati_f1, scenes = verifica_dati_f1(cfg, args.dati, args.insiemi)
-            report.update(dati_f1)
-            if cfg["formato"] in FORMATI_INIZIALIZZAZIONE:
-                report["ordine"] = f1_dati.verifica_ordine(args.dati, scenes, cfg)
-            pngs = dati.carica_png(args.dati / "png/addestramento.tar", scenes)
-        else:
-            report["insiemi"] = verifica_file_insiemi(args.insiemi)
-            scenes, counts = dati.scene_addestramento(args.insiemi / "coppie.jsonl")
-            report["dati"] = {**counts, "tar": "png/addestramento.tar"}
-            pngs = dati.carica_png(args.insiemi / "png/addestramento.tar", scenes)
-        model, processor, report["modello"] = modello_reale(cfg, device, adapter=args.parti_da,
-                                                            controlla_blocco=args.parti_da is None)
-        provenance.write_new_json(args.out / f"manifest-{job}.json", report)
-        esito: dict = {"job_id": job}
-        try:
-            if not all(w["ok"] for w in report["pesi"]):
-                raise RuntimeError(f"pesi non verificati: {report['pesi']}")
-            valuta = None
-            if f1:
-                total = len(dati.lotti(dati.ordine(scenes, cfg["seme"], cfg["epoche"]), cfg["esempi_per_passo"]))
-                valuta = valutatore(model, processor, cfg, args.out, args.dati, args.insiemi, total, device, esito,
-                                    log=lambda s: print(s, flush=True))
-            esito["addestramento"] = addestra(model, processor, scenes, pngs, cfg, args.out, device, riprendi=args.riprendi,
-                                              log=lambda s: print(s, flush=True), valuta=valuta)
-            if args.parti_da and esito["addestramento"]["passo_iniziale"] == 0:
-                same = esito["addestramento"]["impronta_addestrabili_iniziale"] == report["inizializzazione"]["impronta_tensori"]
-                esito["addestramento"]["inizializzazione_verificata"] = same
-                esito["addestramento"]["ok"] = esito["addestramento"]["ok"] and same
-            if esito["addestramento"]["completo"] and not f1 and cfg["valuta_sviluppo_alla_fine"]:
-                for neutre in (False, True):  # prima le immagini reali, poi quelle bianche (T2), sugli stessi ID
-                    rows, images, ident = pacchetto(args.insiemi, "sviluppo", neutre)
-                    out = args.out / "predizioni" / f"sviluppo{'-neutre' if neutre else ''}-passo-{esito['addestramento']['passo_finale']:06d}.jsonl"
-                    out.parent.mkdir(exist_ok=True)
-                    stato = predizioni_da_riprendere(out, rows)
-                    if stato["stato"] == "completo":  # ripresa: già scritte da un job precedente
-                        esito.setdefault("predizioni", []).append({"file": str(out), "righe": len(rows), "gia_presenti": True,
-                                                                   **ident["file"]})
-                        continue
-                    preds, info = predici_misurato(model, processor, rows, images, cfg, device)
-                    dati.scrivi_predizioni(out, preds)
-                    esito.setdefault("predizioni", []).append({"file": str(out), **info, **ident["file"],
-                                                               **({"sostituito": stato} if stato["stato"] != "assente"
-                                                                  else {})})
-            esito["esito"] = "conforme" if esito["addestramento"]["ok"] else "non conforme"
-        except Exception as exc:
-            esito["errore"] = f"{type(exc).__name__}: {exc}"
-            esito["esito"] = "non conforme"
-            traceback.print_exc()
+    cfg = valida_config(json.loads((args.run / "config.json").read_text()))
+    if bool(args.pacchetto) == bool(args.insiemi and args.insieme) or (args.pacchetto and args.neutre):
+        sys.exit("servono --insiemi e --insieme, oppure solo --pacchetto (senza --neutre)")
+    if args.insieme == "riservato" and not args.conferma_riservato:
+        sys.exit("il riservato si valuta una volta per run: serve --conferma-riservato")
+    ck = args.run / CHECKPOINT_DIR / args.checkpoint if args.checkpoint else ultimo_checkpoint(args.run)
+    if ck is None or not ck.is_dir():
+        sys.exit(f"checkpoint assente in {args.run}")
+    provenance.refuse_existing(args.out)
+    report = identita(args, cfg)
+    report["checkpoint"] = str(ck)
+    if args.pacchetto:
+        rows, images, report["pacchetto"] = pacchetto_diagnostico(args.pacchetto)
     else:
-        cfg = valida_config(json.loads((args.run / "config.json").read_text()))
-        if bool(args.pacchetto) == bool(args.insiemi and args.insieme) or (args.pacchetto and args.neutre):
-            sys.exit("servono --insiemi e --insieme, oppure solo --pacchetto (senza --neutre)")
-        if args.insieme == "riservato" and not args.conferma_riservato:
-            sys.exit("il riservato si valuta una volta per run: serve --conferma-riservato")
-        ck = args.run / CHECKPOINT_DIR / args.checkpoint if args.checkpoint else ultimo_checkpoint(args.run)
-        if ck is None or not ck.is_dir():
-            sys.exit(f"checkpoint assente in {args.run}")
-        provenance.refuse_existing(args.out)
-        report = identita(args, cfg)
-        report["checkpoint"] = str(ck)
-        if args.pacchetto:
-            rows, images, report["pacchetto"] = pacchetto_diagnostico(args.pacchetto)
-        else:
-            rows, images, report["pacchetto"] = pacchetto(args.insiemi, args.insieme, args.neutre)
-        if args.solo_id:
-            wanted = [x for x in args.solo_id.read_text().split() if x]
-            known = {r["id"] for r in rows}
-            if set(wanted) - known:
-                sys.exit(f"ID non presenti negli ingressi: {sorted(set(wanted) - known)[:5]}")
-            rows = [r for r in rows if r["id"] in set(wanted)]
-            report["solo_id"] = {"file": str(args.solo_id), "id": len(rows)}
-        if args.generazione_batch:
-            cfg = {**cfg, "generazione_batch": args.generazione_batch}
-            report["generazione_batch"] = args.generazione_batch
-        model, processor, report["modello"] = modello_reale(cfg, device, adapter=ck)
-        provenance.write_new_json(args.out.with_suffix(f".manifest-{job}.json"), report)
-        esito = {"job_id": job}
-        try:
-            preds, info = predici_misurato(model, processor, rows, images, cfg, device)
-            dati.scrivi_predizioni(args.out, preds)
-            esito.update(esito="conforme", predizioni=str(args.out), **info)
-        except Exception as exc:
-            esito.update(esito="non conforme", errore=f"{type(exc).__name__}: {exc}")
-            traceback.print_exc()
+        rows, images, report["pacchetto"] = pacchetto(args.insiemi, args.insieme, args.neutre)
+    if args.solo_id:
+        wanted = [x for x in args.solo_id.read_text().split() if x]
+        known = {r["id"] for r in rows}
+        if set(wanted) - known:
+            sys.exit(f"ID non presenti negli ingressi: {sorted(set(wanted) - known)[:5]}")
+        rows = [r for r in rows if r["id"] in set(wanted)]
+        report["solo_id"] = {"file": str(args.solo_id), "id": len(rows)}
+    if args.generazione_batch:
+        cfg = {**cfg, "generazione_batch": args.generazione_batch}
+        report["generazione_batch"] = args.generazione_batch
+    model, processor, report["modello"] = modello_reale(cfg, device, adapter=ck)
+    provenance.write_new_json(args.out.with_suffix(f".manifest-{job}.json"), report)
+    esito = {"job_id": job}
+    try:
+        preds, info = predici_misurato(model, processor, rows, images, cfg, device)
+        dati.scrivi_predizioni(args.out, preds)
+        esito.update(esito="conforme", predizioni=str(args.out), **info)
+    except Exception as exc:
+        esito.update(esito="non conforme", errore=f"{type(exc).__name__}: {exc}")
+        traceback.print_exc()
     esito["durata_s"] = round(time.time() - t0, 1)
-    target = args.out / f"esito-{job}.json" if args.cmd == "addestra" else args.out.with_suffix(f".esito-{job}.json")
+    target = args.out.with_suffix(f".esito-{job}.json")
     provenance.write_new_json(target, esito)
     print(f"ESITO: {esito['esito']} ({esito['durata_s']} s) -> {target}", flush=True)
     return 0 if esito["esito"] == "conforme" else 1

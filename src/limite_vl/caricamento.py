@@ -7,7 +7,9 @@ script dei collaudi precedenti. Le funzioni vengono dal trainer e i valori degli
 
 - **Snapshot.** Violetto alla revisione limite_code.SOURCE_REVISION, SigLIP2 so400m NaFlex a SIGLIP_REVISION, Kanana-2
   alle revisioni di kanana_code.REVISIONS, nella cache Hugging Face del progetto: $HF_HOME/hub, altrimenti <repo>/hf/hub
-  (config/paths.env definisce HF_HOME). La cartella si risolve a ogni chiamata.
+  (config/paths.env definisce HF_HOME). La cartella si risolve a ogni chiamata. Modello e pesi risolvono solo Violetto
+  e l'encoder della config (snapshot_encoder): con SigLIP2 Kanana-2 non si consulta, e lo snapshot di Kanana-2
+  (kanana_code.snapshot) richiede HF_HOME.
 - **Modello** (`costruisci`). VLConfig dalla config (vl_config), torch.manual_seed col seme della config subito prima di
   LimiteVLForConditionalGeneration.from_pretrained (Violetto BF16, encoder FP32 o BF16 secondo vision_precision,
   attenzione sdpa), adapter facoltativo caricato da from_pretrained con load_adapter (`controlla_blocco` è check_block),
@@ -57,19 +59,26 @@ def snapshot_violetto() -> Path:
     return snapshot(limite_code.SOURCE_REPO, limite_code.SOURCE_REVISION)
 
 
+def snapshot_encoder(nome: str) -> Path:
+    """Snapshot del solo encoder `nome` della config: SigLIP2 dalla cache del progetto (hf_hub), Kanana-2 da
+    kanana_code.snapshot, che richiede HF_HOME."""
+    if nome == "siglip2":
+        return snapshot(SIGLIP_REPO, SIGLIP_REVISION)
+    return kanana_code.snapshot(KANANA[nome])
+
+
 def snapshots() -> dict[str, Path]:
-    """Snapshot degli encoder per nome della config. Kanana-2 da kanana_code.snapshot, che richiede HF_HOME."""
-    out = {"siglip2": snapshot(SIGLIP_REPO, SIGLIP_REVISION)}
-    out.update({name: kanana_code.snapshot(repo) for name, repo in KANANA.items()})
-    return out
+    """Snapshot di tutti gli encoder per nome della config, Kanana-2 compreso (richiede HF_HOME): passo tecnico del
+    31878 (scripts/pilota1_minibatch.py)."""
+    return {name: snapshot_encoder(name) for name in ("siglip2", *KANANA)}
 
 
 def pesi(cfg: dict) -> list[dict]:
     """sha256 di model.safetensors di Violetto e dell'encoder della config, uguale al nome del blob della cache HF (file
     LFS) e, per Kanana, al valore fissato in kanana_code."""
-    snaps = snapshots()
     files = [("violetto", snapshot_violetto(), None),
-             (cfg["encoder"], snaps[cfg["encoder"]], kanana_code.WEIGHTS_SHA256.get(KANANA.get(cfg["encoder"], "")))]
+             (cfg["encoder"], snapshot_encoder(cfg["encoder"]),
+              kanana_code.WEIGHTS_SHA256.get(KANANA.get(cfg["encoder"], "")))]
     out = []
     for name, snap, pinned in files:
         path = snap / "model.safetensors"
@@ -120,7 +129,7 @@ def costruisci(cfg: dict, device, adapter: Path | None = None, controlla_blocco:
 
     from .modeling import LimiteVLForConditionalGeneration
 
-    violetto, snap = snapshot_violetto(), snapshots()[cfg["encoder"]]
+    violetto, snap = snapshot_violetto(), snapshot_encoder(cfg["encoder"])
     config = vl_config(cfg, str(violetto), str(snap))
     torch.manual_seed(cfg["seme"])
     model = LimiteVLForConditionalGeneration.from_pretrained(config, dtype=torch.bfloat16, device=str(device),

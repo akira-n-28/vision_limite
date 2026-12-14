@@ -4,14 +4,15 @@ test dall'esito noto, solo CPU, coi modelli ridotti di tests/test_f1_architettur
 disposizione della cache Hugging Face (blob per sha256, model.safetensors collegato) in un HF_HOME temporaneo.
 
 1. Costanti: snapshot e revisioni, ordine delle patch e blocchi uguali ai valori del passo tecnico del job 31878 e del
-   trainer; checkpoint, impronta, architettura e config del riferimento uguali a quelli registrati dalle serie
-   f1-encoder-bf16 e f1-efficienza (§§24-25); script operativi senza import dei collaudi e dei moduli sperimentali.
-2. Config di valutazione dalla config registrata del repository: sha256 registrati e stessa config del percorso
-   precedente (f1_encoder_bf16.config_condizione sulla config del trainer).
-3. costruisci: snapshot risolti a ogni chiamata, seme della config subito prima di from_pretrained (stessa
-   inizializzazione a ogni costruzione, diversa con un altro seme), adapter caricato tensore per tensore, blocco
-   controllato salvo controlla_blocco=False, processore col tokenizer di Violetto e l'ordine delle patch, pesi contro il
-   nome del blob, ordine delle patch e blocchi controllati.
+   trainer; run, passo e checkpoint del riferimento; script operativi senza import dei collaudi e dei moduli
+   sperimentali.
+2. Config di valutazione dalla config registrata del repository: sha256 registrati, sola vision_precision diversa,
+   valida per il trainer.
+3. costruisci: snapshot risolti a ogni chiamata, solo quelli di Violetto e dell'encoder della config (con SigLIP2
+   Kanana-2 non si consulta), da $HF_HOME/hub e, senza HF_HOME, dalla cache di riserva <repo>/hf/hub; seme della config
+   subito prima di from_pretrained (stessa inizializzazione a ogni costruzione, diversa con un altro seme), adapter
+   caricato tensore per tensore, blocco controllato salvo controlla_blocco=False, processore col tokenizer di Violetto e
+   l'ordine delle patch, pesi contro il nome del blob, ordine delle patch e blocchi controllati.
 4. Ingresso ricetta col vero modello_reale e i veri pesi sui modelli ridotti: verifica CPU e avvio conformi,
    inizializzazione verificata (tensori addestrabili all'ingresso di addestra uguali all'adapter iniziale), decoder
    uguale a Violetto caricato da solo, ripresa dopo un'interruzione con checkpoint, loss e consumati uguali al run
@@ -20,6 +21,8 @@ disposizione della cache Hugging Face (blob per sha256, model.safetensors colleg
    riferimento: controlli, precisioni (encoder BF16, proiettori FP32, decoder BF16), stesso modello di
    trainer.modello_reale con la config di valutazione, checkpoint diverso rifiutato; caricamento selettivo con i
    residenti registrati, confronto dei decoder solo con entrambi i modelli, modello mancante rifiutato.
+I confronti una tantum col percorso precedente alla migrazione (moduli delle serie f1-encoder-bf16, f1-efficienza e
+pilota1_minibatch) sono alla revisione e295126.
 """
 from __future__ import annotations
 
@@ -43,7 +46,7 @@ import algebra_grafico as S  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import test_f1_architetture as TA  # noqa: E402
 import test_ricetta as TR  # noqa: E402
-from limite_vl import caricamento, limite_code, modeling, processing, provenance  # noqa: E402
+from limite_vl import caricamento, kanana_code, limite_code, modeling, processing, provenance  # noqa: E402
 from limite_vl import riferimento_c3 as R  # noqa: E402
 from limite_vl import ricetta as ricette  # noqa: E402
 
@@ -163,18 +166,9 @@ def uguali(a: dict, b: dict) -> bool:
 # ---------------------------------------------------------------- 1. costanti e dipendenze
 
 def test_costanti():
-    from limite_vl import f1_efficienza as F
-    from limite_vl import f1_encoder_bf16 as E
-    from limite_vl import f1_selezione_3 as S3
-
-    check("riferimento: run, job, passo, checkpoint, impronta, architettura e config uguali a f1_encoder_bf16 (§24)",
-          (R.RUN, R.JOB_RUN, R.PASSO, R.CHECKPOINT, R.ADAPTER_SHA256, R.ARCHITETTURA, R.CONFIG, R.CONFIG_SHA256)
-          == (E.RUN, E.JOB_RUN, E.PASSO, E.CHECKPOINT, E.ADAPTER_SHA256, E.ARCHITETTURA, E.CONFIG, E.CONFIG_SHA256)
-          and R.PASSO == S3.PASSO_FINALE == 3605 and R.JOB_RUN == 32194
+    check("riferimento: run 32194, passo 3.605 e cartella del checkpoint, encoder BF16 in valutazione",
+          R.JOB_RUN == 32194 and R.PASSO == 3605 and R.PRECISIONE_ENCODER == "bf16"
           and R.CHECKPOINT == "outputs/f1-architetture-3/run/C/checkpoint/passo-003605")
-    check("riferimento: config di valutazione col sha256 della condizione BF16 (f1_efficienza, job 32238)",
-          R.CONFIG_VALUTAZIONE_SHA256 == F.CONFIG_P_SHA256 and R.PRECISIONE_ENCODER == "bf16"
-          and R.sha256_config({"b": 1, "a": "è"}) == E.sha256_config({"b": 1, "a": "è"}))
     check("caricamento: revisioni, repository, ordine delle patch e blocchi uguali al passo tecnico del 31878",
           caricamento.SIGLIP_REVISION == "cc24074f717b612951c2dead130904ab9b65a81e"
           and caricamento.SIGLIP_REPO == "google/siglip2-so400m-patch16-naflex"
@@ -182,12 +176,6 @@ def test_costanti():
           and caricamento.ORDINE_PATCH["siglip2"] == modeling.PATCH_ORDER["siglip2"]
           and caricamento.BLOCCHI_ENCODER == {"siglip2": 27} and caricamento.BLOCCHI_DECODER == 48
           and limite_code.SOURCE_REVISION == "b1f3d572ccacb6919f4d64c321b70ba034ddaef2")
-    import pilota1_minibatch as mb
-
-    check("pilota1_minibatch riprende snapshot e ordine dal percorso comune (nessun duplicato)",
-          mb.snapshots is caricamento.snapshots and mb.EXPECTED_ORDER is caricamento.ORDINE_PATCH
-          and mb.KANANA is caricamento.KANANA and mb.SIGLIP_REVISION == caricamento.SIGLIP_REVISION
-          and mb.VIOLETTO == caricamento.snapshot_violetto() and mb.HF_HUB == caricamento.hf_hub())
     check("trainer: nomi del caricamento dal modulo comune (vl_config, controlla_modello, pesi, blocchi, gpu)",
           all(getattr(trainer, n) is getattr(caricamento, n) for n in (
               "vl_config", "controlla_modello", "pesi", "norm_adapter", "precisione_effettiva", "gpu",
@@ -200,15 +188,12 @@ def test_costanti():
 # ---------------------------------------------------------------- 2. config di valutazione registrata
 
 def test_config_valutazione():
-    from limite_vl import f1_encoder_bf16 as E
-
     cfg, controlli = R.config_valutazione()
-    vecchia = trainer.valida_config(E.config_condizione(trainer.carica_config(ROOT / E.CONFIG), "BF16"))
     check("config di valutazione dal repository: sha256 della config registrata e della condizione BF16, sola "
           "vision_precision diversa", controlli == {"config_C3_registrata": True, "config_condizione_bf16_registrata": True,
                                                     "diversa_solo_per_vision_precision": True}, controlli)
-    check("config di valutazione uguale a quella del percorso precedente e valida per il trainer",
-          cfg == vecchia and trainer.valida_config(cfg) == vecchia and cfg["vision_precision"] == "bf16")
+    check("config di valutazione valida per il trainer, con l'encoder BF16",
+          not raises(lambda: trainer.valida_config(json.loads(json.dumps(cfg)))) and cfg["vision_precision"] == "bf16")
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / R.CONFIG).parent.mkdir(parents=True)
@@ -226,10 +211,67 @@ def cfg_c3() -> dict:
     return trainer.carica_config(ROOT / R.CONFIG)
 
 
+def test_snapshot(tmp: Path, home: Path):
+    """Snapshot dell'encoder richiesto: con SigLIP2 costruisci e pesi non consultano Kanana-2. HF_HOME precede la
+    cache di riserva <repo>/hf/hub; senza HF_HOME C3 si costruisce dalla riserva (una radice di prova il cui hf/ è la
+    cache ridotta), mentre Kanana-2 continua a richiedere HF_HOME."""
+    cfg = cfg_c3()
+    siglip = Path(f"models--{caricamento.SIGLIP_REPO.replace('/', '--')}") / "snapshots" / caricamento.SIGLIP_REVISION
+    tiny = "kakaocorp/kanana-2-vision-encoder-tiny"
+    riserva = tmp / "radice-riserva"
+    riserva.mkdir()
+    (riserva / "hf").symlink_to(home)
+    chiamate: list[str] = []
+    originali = (kanana_code.snapshot, caricamento.ROOT)
+
+    def osserva(repo, hf_home=None):
+        chiamate.append(repo)
+        return originali[0](repo, hf_home)
+
+    def costruisci_e_pesi() -> tuple:
+        try:
+            m, _, info = caricamento.costruisci(cfg, "cpu")
+            out = (stato(m), info, caricamento.pesi(cfg), None)
+            m.remove_hooks()
+            return out
+        except RuntimeError as exc:
+            return None, {}, [], str(exc)
+
+    kanana_code.snapshot = osserva
+    try:
+        with ambiente_hf(home):
+            caricamento.ROOT = tmp / "radice-senza-cache"
+            s = caricamento.snapshot_encoder("siglip2")
+            st_hf, info, pesi, err = costruisci_e_pesi()
+            check("HF_HOME impostata: SigLIP2 da $HF_HOME/hub, prima della cache di riserva; costruisci e pesi senza "
+                  "consultare Kanana-2", s == home / "hub" / siglip and err is None and not chiamate
+                  and info.get("snapshot_encoder") == str(s) and [p["ok"] for p in pesi] == [True, True],
+                  err or chiamate)
+            k = caricamento.snapshot_encoder("kanana-tiny")
+            check("HF_HOME impostata: Kanana-2 si risolve solo se richiesto, alla revisione fissata",
+                  chiamate == [tiny] and k == (home / "hub/models--kakaocorp--kanana-2-vision-encoder-tiny/snapshots"
+                                               / kanana_code.REVISIONS[tiny]), chiamate)
+            os.environ.pop("HF_HOME")  # ambiente_hf la ripristina all'uscita
+            chiamate.clear()
+            caricamento.ROOT = riserva
+            v, s = caricamento.snapshot_violetto(), caricamento.snapshot_encoder("siglip2")
+            st_ris, info, pesi, err = costruisci_e_pesi()
+            check("senza HF_HOME: Violetto e SigLIP2 dalla cache di riserva <repo>/hf/hub, stesso modello, pesi "
+                  "contro il nome del blob, Kanana-2 non consultato",
+                  v == riserva / "hf/hub/models--paradigma-inc--limite-1b-violetto/snapshots" / limite_code.SOURCE_REVISION
+                  and s == riserva / "hf/hub" / siglip and err is None and not chiamate
+                  and info.get("violetto") == str(v) and info.get("snapshot_encoder") == str(s) and st_ris == st_hf
+                  and [p["ok"] for p in pesi] == [True, True], err or chiamate)
+            check("senza HF_HOME: Kanana-2 richiede ancora HF_HOME (kanana_code.snapshot)",
+                  raises(lambda: caricamento.snapshot_encoder("kanana-tiny"), RuntimeError, "HF_HOME"))
+    finally:
+        kanana_code.snapshot, caricamento.ROOT = originali
+
+
 def test_costruisci(home: Path, sha: dict[str, str]):
     cfg = cfg_c3()
     with ambiente_hf(home):
-        v, s = caricamento.snapshot_violetto(), caricamento.snapshots()["siglip2"]
+        v, s = caricamento.snapshot_violetto(), caricamento.snapshot_encoder("siglip2")
         check("snapshot risolti da HF_HOME a ogni chiamata, alle revisioni fissate",
               v == home / "hub/models--paradigma-inc--limite-1b-violetto/snapshots" / limite_code.SOURCE_REVISION
               and s == home / "hub/models--google--siglip2-so400m-patch16-naflex/snapshots" / caricamento.SIGLIP_REVISION)
@@ -342,7 +384,7 @@ def test_ingresso_ricetta(tmp: Path, home: Path, sha: dict[str, str]):
               bool(e0) and e0["decoder"] == stato(violetto))
         check("ricetta: manifest con gli snapshot del percorso comune, precisioni e pesi verificati",
               man["modello"]["violetto"] == str(caricamento.snapshot_violetto())
-              and man["modello"]["snapshot_encoder"] == str(caricamento.snapshots()["siglip2"])
+              and man["modello"]["snapshot_encoder"] == str(caricamento.snapshot_encoder("siglip2"))
               and man["modello"]["ordine_patch"] == "rows" and man["modello"]["prodotti_proiettori"] == "fp32"
               and man["precisione"]["addestramento"] == man["precisione"]["attesa"]
               and man["pesi_ricetta"]["uguali_alla_ricetta"], man.get("pesi_ricetta"))
@@ -425,9 +467,6 @@ def test_riferimento(tmp: Path, home: Path):
         check("riferimento: stesso modello e stesse info di trainer.modello_reale con la config di valutazione",
               stato(c3) == stato(vecchio) and info_v == ref["info"])
         vecchio.remove_hooks()
-        conf = S.configurazione_checkpoint(c3, ck)
-        check("collaudo: config del modello uguale al vl_config.json del checkpoint salvo vision_precision",
-              conf["ok"] and conf["vision_precision"] == {"checkpoint": "fp32", "modello": "bf16"}, conf)
         c3.remove_hooks()
         # caricamento selettivo dell'algebra
         tutti = S.carica_modelli("cpu")
@@ -483,6 +522,7 @@ if __name__ == "__main__":
         tmp = Path(d)
         home = tmp / "hf"
         sha = hub_piccolo(home)
+        test_snapshot(tmp, home)
         test_costruisci(home, sha)
         test_ingresso_ricetta(tmp, home, sha)
         test_riferimento(tmp, home)
