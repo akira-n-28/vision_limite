@@ -4352,3 +4352,40 @@ esteso e chiude un secondo `</think>` (§28.8).
     rispondere qualunque sia il prefill;
   - esiti intermedi si riportano per compito, distinguendo le soluzioni interrotte al limite dalle risposte brevi. Il
     confronto con Violetto non è a parità di prefill: Violetto è misurato solo col prefill vuoto.
+
+**Esito (job 32773-32775, commit `f41828f`).** Rapporto e predizioni per ID in
+`rapporti/algebra-grafico-think-32773-32775/` sul Mac; output in `outputs/algebra-grafico/` sul cluster.
+
+- **Verifiche** (32773, CPU, 1 min 31 s): 76 controlli conformi, compresa la riproduzione byte per byte del punteggio del
+  32772. Ingressi uguali a quelli del 32771 in tutti i 32 ID. Prompt effettivi conformi 32 su 32: quelli del 32771 senza
+  il `</think>` finale (381-525 token), uguali nel testo per i due ID archiviati del 32771 e per i quattro confronti
+  col 32730.
+- **Misura** (32774, H100 NVL; punteggio 32775). Corrispondenza senza problemi per la nuova inferenza, per il 32771 e
+  per il 32730. Gli esiti ricalcolati sono uguali al 32772 in 128 righe su 128.
+  - **C3 chiude il turno subito.** In 32 casi su 32 il primo token dopo `<think>` è `<|endoftext|>`: 0 token generati,
+    nessun `</think>`, nessuna generazione al limite. Il correttore registrato dà 0/32, tutte senza risposta finale
+    (ragionamento non chiuso). Anche la lettura secondaria non trova risposte: il testo generato è vuoto.
+  - Contro neutra_trascritta: nessun problema risolto in più; si perde YMCVK, l'unico risolto nel 32771. Contro la
+    trascritta: 32 problemi risolti solo da Violetto. Coppie entrambe giuste 0/8.
+  - Costo: 0,07 s per domanda, 2,4 s in tutto; picco di memoria 6,06 GB.
+
+  | compito | neutra_trascritta_think (C3) | neutra_trascritta (C3) | trascritta (Violetto) |
+  |---|---|---|---|
+  | somma | 0/16, 0 token | 1/16, 1-2 token | 16/16, 1.244 token in media |
+  | prodotto | 0/16, 0 token | 0/16, 1-3 token | 16/16, 1.445 token in media, 1 al limite |
+  | algebra | 0/32 | 1/32 | 32/32 |
+
+- **Lettura.** Aprire il ragionamento non fa derivare C3: con la stessa immagine neutra e lo stesso testo, C3 passa da
+  un numero di 1-3 token (prefill chiuso) alla fine immediata del turno (`<think>` aperto). La brevità del 32771 non
+  dipende quindi dal prefill chiuso. Con entrambi i prefill il percorso con l'immagine sposta il decoder verso la fine
+  del turno, mentre Violetto, sullo stesso testo e col prefill chiuso, ragiona per circa 1.344 token. Resta un limite
+  già registrato: Violetto non è misurato col `<think>` aperto, quindi non si può escludere che il `<think>` aperto da
+  solo porti il decoder a chiudere il turno. La conclusione principale non dipende da questa cella: col prefill
+  chiuso, dove Violetto ragiona, C3 non deriva. L'addestramento dei proiettori su risposte brevi seguite da EOS resta
+  un'ipotesi compatibile con l'esito.
+- **Raccomandazione** per la discussione. Al checkpoint 3.605 i cambi di prompt non recuperano la derivazione: né il
+  prefill chiuso né il `<think>` aperto la producono con l'immagine attiva. La scelta passa all'addestramento (obiettivi
+  con ragionamento, mix, replay testuale), già riservata alla discussione. Un solo controllo d'inferenza resta utile
+  prima di decidere, se si vuole il quadro 2×2 completo: Violetto sulla trascritta col `<think>` aperto, sugli stessi 32
+  ID, al più circa 50 minuti di GPU. Se Violetto ragiona e risolve, la fine immediata del turno è propria del percorso
+  visivo di C3. La scelta resta a Davide.
