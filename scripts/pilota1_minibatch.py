@@ -49,28 +49,21 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from limite_vl import kanana_code, limite_code, modeling, provenance  # noqa: E402
+from limite_vl import caricamento, kanana_code, modeling, provenance  # noqa: E402
+from limite_vl.caricamento import KANANA, SIGLIP_REPO, SIGLIP_REVISION, snapshots  # noqa: E402,F401
 from limite_vl.collator import PackedCollator  # noqa: E402
 from limite_vl.processing import F1_PREFILL, IMAGE_PAD_ID, MERGE, exact_patches, image_to_patches  # noqa: E402
 
-HF_HUB = Path(os.environ.get("HF_HOME", str(ROOT / "hf"))) / "hub"
-VIOLETTO = HF_HUB / "models--paradigma-inc--limite-1b-violetto" / "snapshots" / limite_code.SOURCE_REVISION
-SIGLIP_REPO = "google/siglip2-so400m-patch16-naflex"
-SIGLIP_REVISION = "cc24074f717b612951c2dead130904ab9b65a81e"
-KANANA = {"kanana-medium": "kakaocorp/kanana-2-vision-encoder-medium", "kanana-tiny": "kakaocorp/kanana-2-vision-encoder-tiny"}
-EXPECTED_ORDER = {"siglip2": "rows", "kanana-medium": "blocks", "kanana-tiny": "blocks"}
+# Snapshot, revisioni e ordine delle patch dal percorso comune (limite_vl.caricamento), risolti all'import come prima.
+HF_HUB = caricamento.hf_hub()
+VIOLETTO = caricamento.snapshot_violetto()
+EXPECTED_ORDER = caricamento.ORDINE_PATCH
 # entro 1024 patch (griglia 34x30, verticale) e oltre (36x40, orizzontale): rettangolari e diverse
 SCENES = ("pilota1-sviluppo-coords-01-b", "pilota1-sviluppo-intersections-03-b")
 LR, BETAS, EPS, WEIGHT_DECAY, GRAD_CLIP = 1e-4, (0.9, 0.95), 1e-8, 0.0, 1.0
 TOL_PIXELS = 1e-6  # processore del progetto contro quello ufficiale, valori normalizzati
 TOL_FP32_BATCH = 1e-4  # scarto relativo massimo fra immagine da sola e nel minibatch in fp32 (job 29445-29447: 1e-5)
 SEED = 0
-
-
-def snapshots() -> dict[str, Path]:
-    out = {"siglip2": HF_HUB / f"models--{SIGLIP_REPO.replace('/', '--')}" / "snapshots" / SIGLIP_REVISION}
-    out.update({name: kanana_code.snapshot(repo) for name, repo in KANANA.items()})
-    return out
 
 
 def sync(device: torch.device) -> None:

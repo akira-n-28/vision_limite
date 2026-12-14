@@ -29,6 +29,14 @@ Sottocomandi (tutti in un job SLURM):
   il testo della trascritta, senza immagine, e il prompt della trascritta del job 32730 col prefill `<think>`; nel
   punteggio anche neutra_trascritta e neutra_trascritta_think dai grezzi dei job 32771 e 32774, col quadro 2×2 prompt
   (chiuso o aperto) × percorso visivo (Violetto o C3 con la neutra).
+- `collaudo-caricamento --out J` (GPU): collaudo del percorso comune con C3 caricato da solo. Controlla impronta,
+  config e precisioni, poi genera CVYDP/figura a batch 1 e confronta i token, EOS compreso, col job 32730; il prompt
+  di Violetto di QJY3U col `<think>` aperto si confronta col job 32777 (COLLAUDO).
+
+**Caricamento.** C3 di riferimento con limite_vl.riferimento_c3.carica: checkpoint 32194/3.605, config e precisioni
+della valutazione scientifica, costruito col percorso del trainer, limite_vl.caricamento.costruisci. Violetto si carica
+con caricamento.carica_violetto e il processore con caricamento.processore. carica_modelli carica entrambi i modelli
+salvo richiesta diversa, e i risultati registrano i residenti (`modelli.residenti`) con cui vale il picco di memoria.
 
 **Condizioni** (stessi ID, stesse domande, stesso contratto `f1-prefill-vuoto` col system prompt di Violetto, stesso
 budget per compito, greedy, batch 1, arresto solo su EOS o al limite):
@@ -63,11 +71,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "scripts"))
 from limite_vl import algebra_grafico as G  # noqa: E402
 from limite_vl import algebra_grafico_correttore as C  # noqa: E402
 from limite_vl import algebra_grafico_verifica as VF  # noqa: E402
-from limite_vl import cieco, pilota1, provenance, synth, synth_check  # noqa: E402
+from limite_vl import caricamento, cieco, pilota1, provenance, synth, synth_check  # noqa: E402
+from limite_vl import riferimento_c3 as R  # noqa: E402
 
 CONDIZIONI = ("figura", "neutra", "trascritta")
 CONTRATTO = "f1-prefill-vuoto"
@@ -747,56 +755,46 @@ def cmd_chiavi(args) -> int:
 
 # ---------------------------------------------------------------- modelli e generazione (GPU)
 
-def controlla_checkpoint(ck: Path) -> dict:
-    from limite_vl import f1_encoder_bf16 as E
-
-    vl = json.loads((ck / "vl_config.json").read_text(encoding="utf-8"))
-    rami = tuple((int(r["blocco_vit"]), r["inserimento"]) for r in (vl.get("vision_aux") or []))
-    arch = (vl.get("vision_feature_block"), rami, vl.get("aux_reinjection", "diretta"), vl.get("aux_norm_order", "pre-shuffle"))
-    path = ck / "vl_adapter.safetensors"
-    st = path.stat()
-    sha = provenance.sha256_file(path)
-    return {"cartella": str(ck), "adapter_sha256": sha, "architettura": list(arch), "mtime_ns": st.st_mtime_ns,
-            "byte": st.st_size, "ok": sha == E.ADAPTER_SHA256 and arch == E.ARCHITETTURA and ck.name == f"passo-{E.PASSO:06d}"}
+MODELLI = ("c3", "violetto")  # residenti in tutti i job registrati del pilota (32728-32777)
 
 
-def carica_modelli(device) -> dict:
-    """C3 al passo 3.605 con l'encoder BF16 e i proiettori FP32 (config della condizione BF16 del §24, sha256
-    registrato nel §25) e Violetto congelato per la condizione trascritta."""
-    import torch
+def carica_modelli(device, modelli: tuple[str, ...] = MODELLI) -> dict:
+    """I modelli richiesti, residenti insieme sul dispositivo:
+    - "c3": C3 di riferimento al passo 3.605 con l'encoder BF16 e i proiettori FP32 (riferimento_c3.carica: sha256
+      dell'adapter, architettura, config registrata, config della condizione BF16 del §24 col sha256 registrato nel §25,
+      precisioni effettive), col percorso comune di caricamento.costruisci;
+    - "violetto": Violetto congelato per le condizioni di solo testo (caricamento.carica_violetto, lo snapshot del decoder
+      di C3).
+    Il processore viene sempre dal percorso comune (con C3 quello di costruisci, senza caricamento.processore). Il
+    default carica entrambi, come tutti i job registrati, i cui picchi di memoria valgono con entrambi i modelli
+    residenti. `residenti` registra i modelli caricati e va nei risultati (registro_modelli); il confronto fra i due
+    decoder (decoder_uguale) si fa solo con entrambi residenti, altrimenti è None."""
+    if not modelli or set(modelli) - set(MODELLI) or len(set(modelli)) != len(modelli):
+        raise ValueError(f"modelli {modelli!r}, ammessi {MODELLI}")
+    out = {"residenti": [m for m in MODELLI if m in modelli], "violetto_snapshot": str(caricamento.snapshot_violetto())}
+    load_s = 0.0  # costruzione dei modelli, senza i controlli di checkpoint e config che la precedono
+    if "c3" in modelli:
+        ref = R.carica(device)
+        out.update(c3=ref["modello"], processor=ref["processore"], info=ref["info"], cfg=ref["cfg"],
+                   controlli=ref["controlli"], checkpoint=ref["checkpoint"], cartella_checkpoint=ref["cartella"],
+                   precisione_effettiva=ref["precisione_effettiva"])
+        load_s += ref["costruzione_s"]
+    else:
+        out["processor"] = caricamento.processore("siglip2")
+    if "violetto" in modelli:
+        t1 = time.time()
+        out["violetto"] = caricamento.carica_violetto(device)
+        load_s += time.time() - t1
+    out["decoder_uguale"] = decoder_uguale(out["c3"], out["violetto"]) if len(out["residenti"]) == 2 else None
+    out["caricamento_s"] = round(load_s, 1)
+    return out
 
-    import pilota1_addestramento as trainer
-    import pilota1_minibatch as mb
-    from limite_vl import f1_efficienza as F
-    from limite_vl import f1_encoder_bf16 as E
-    from limite_vl import limite_code
 
-    ck = ROOT / E.CHECKPOINT
-    ck_info = controlla_checkpoint(ck)
-    if not ck_info["ok"]:
-        raise SystemExit(f"checkpoint C3 non conforme: {ck_info}")
-    base = trainer.carica_config(ROOT / E.CONFIG)
-    cfg = trainer.valida_config(E.config_condizione(base, "BF16"))
-    checks = {"config_C3_registrata": provenance.sha256_file(ROOT / E.CONFIG) == E.CONFIG_SHA256,
-              "config_condizione_bf16_registrata": E.sha256_config(cfg) == F.CONFIG_P_SHA256,
-              "diversa_solo_per_vision_precision": E.differenze_config(cfg, base) == ["vision_precision"]
-              and cfg["vision_precision"] == "bf16"}
-    t0 = time.time()
-    model, processor, info = trainer.modello_reale(cfg, device, adapter=ck)
-    model.eval()
-    proj = sorted({str(p.dtype) for m in model.projector_modules().values() for p in m.parameters()})
-    checks.update({"encoder_bf16": info["precisione"]["encoder_pesi"] == "torch.bfloat16",
-                   "proiettori_fp32": proj == ["torch.float32"] and model.projector_precision == "fp32",
-                   "decoder_bf16": info["precisione"]["decoder"] == "torch.bfloat16"})
-    modeling = limite_code.load()
-    violetto = modeling.LimiteForCausalLM.from_pretrained(str(mb.VIOLETTO), local_files_only=True, dtype=torch.bfloat16,
-                                                          attn_implementation="sdpa").to(device).eval()
-    load_s = time.time() - t0
-    if not all(checks.values()):
-        raise SystemExit(f"controlli del modello non superati: {checks}")
-    return {"c3": model, "violetto": violetto, "processor": processor, "info": info, "cfg": cfg, "controlli": checks,
-            "checkpoint": ck_info, "decoder_uguale": decoder_uguale(model, violetto), "caricamento_s": round(load_s, 1),
-            "violetto_snapshot": str(mb.VIOLETTO), "cartella_checkpoint": ck}
+def registro_modelli(models: dict) -> dict:
+    """Sezione `modelli` dei risultati: controlli, checkpoint, confronto dei decoder, caricamento, snapshot di Violetto e
+    modelli residenti durante la misura (il picco di memoria vale con quelli)."""
+    return {k: models.get(k) for k in ("controlli", "checkpoint", "decoder_uguale", "caricamento_s", "violetto_snapshot",
+                                       "residenti")}
 
 
 def decoder_uguale(model, violetto) -> dict:
@@ -842,6 +840,9 @@ def lotto_modello(models: dict, root: Path, row: dict, device, contratto: str = 
     condizioni di solo testo (CONDIZIONI_VIOLETTO), C3 per quelle con l'immagine."""
     if row["condizione"] in CONDIZIONI_VIOLETTO and row.get("immagine") is not None:
         raise ValueError(f"{row['id']}/{row['condizione']}: condizione di solo testo con un'immagine")
+    serve = "violetto" if row["condizione"] in CONDIZIONI_VIOLETTO else "c3"
+    if models.get(serve) is None:
+        raise ValueError(f"{row['id']}/{row['condizione']}: serve {serve}, residenti {models.get('residenti')}")
     from limite_vl.generation import left_pad
 
     proc = models["processor"]
@@ -930,10 +931,8 @@ def identita_job() -> dict:
     import torch
     import transformers
 
-    import pilota1_addestramento as trainer
-
     return {"job_id": os.environ.get("SLURM_JOB_ID"), "nodo": platform.node(), "codice": provenance.code_identity(ROOT),
-            "comando": sys.argv, "gpu": trainer.gpu(),
+            "comando": sys.argv, "gpu": caricamento.gpu(),
             "versioni": {"python": platform.python_version(), "torch": torch.__version__, "cuda": torch.version.cuda,
                          "transformers": transformers.__version__},
             "tf32_globale": {"matmul": torch.backends.cuda.matmul.allow_tf32, "cudnn": torch.backends.cudnn.allow_tf32}}
@@ -989,7 +988,7 @@ def cmd_prova(args) -> int:
     t0 = time.time()
     preds, prompts = esegui(models, root, rows, lambda r: args.max_nuovi, device, log_every=6)
     gen_s = time.time() - t0
-    ck_end = controlla_checkpoint(models["cartella_checkpoint"])
+    ck_end = R.controlla_checkpoint(models["cartella_checkpoint"])
     out.mkdir(parents=True)
     scrivi_jsonl(out / "predizioni.jsonl", preds)
     key = {k["id"]: k for k in leggi_jsonl(root / "chiave.jsonl")}
@@ -1000,7 +999,7 @@ def cmd_prova(args) -> int:
     compiti = {i: k["compito"] for i, k in key.items()}
     res = {**identita_job(), "pacchetto": str(pac), "digest_prova": man["digest_prova"], "contratto": CONTRATTO,
            "max_nuovi_token": args.max_nuovi, "batch": 1, "greedy": True, "condizioni": list(CONDIZIONI),
-           "modelli": {k: models[k] for k in ("controlli", "checkpoint", "decoder_uguale", "caricamento_s", "violetto_snapshot")},
+           "modelli": registro_modelli(models),
            "checkpoint_fine": ck_end, "checkpoint_invariato": ck_end["adapter_sha256"] == models["checkpoint"]["adapter_sha256"]
            and ck_end["mtime_ns"] == models["checkpoint"]["mtime_ns"],
            "prompt_effettivi": prompts, "generazione_s": round(gen_s, 1),
@@ -1053,14 +1052,14 @@ def cmd_inferenza(args) -> int:
     preds, prompts = esegui(models, pac, rows, lambda r: cfg["max_nuovi_token"][r["compito"]], device)
     gen_s = time.time() - t0
     peak = torch.cuda.max_memory_allocated(device)
-    ck_end = controlla_checkpoint(models["cartella_checkpoint"])
+    ck_end = R.controlla_checkpoint(models["cartella_checkpoint"])
     out.mkdir(parents=True)
     scrivi_jsonl(out / "predizioni.jsonl", preds)
     res = {**identita_job(), "config": {"file": str(args.config), "sha256": provenance.sha256_file(cfg_path), **cfg},
            "pacchetto": str(pac), "digest_lotto_verificato": True, "correttori_verificati": True,
            "batch": 1, "greedy": True, "inizio": t_start, "generazione_s": round(gen_s, 1),
            "memoria_picco_allocata_byte": int(peak),
-           "modelli": {k: models[k] for k in ("controlli", "checkpoint", "decoder_uguale", "caricamento_s", "violetto_snapshot")},
+           "modelli": registro_modelli(models),
            "precisione": models["info"]["precisione"], "checkpoint_fine": ck_end,
            "checkpoint_invariato": ck_end["adapter_sha256"] == models["checkpoint"]["adapter_sha256"]
            and ck_end["mtime_ns"] == models["checkpoint"]["mtime_ns"],
@@ -1699,12 +1698,8 @@ def ingressi_come_precedenti(rows: list[dict], ref: dict) -> dict[str, list[str]
 
 def processore_cpu():
     """Il processore di C3 senza il modello (tokenizer di Violetto, patch riga per riga come SigLIP2), per controllare i
-    prompt in un job CPU; nel job GPU si usa quello restituito da modello_reale."""
-    import pilota1_minibatch as mb
-    from limite_vl import modeling
-    from limite_vl.processing import LimiteVLProcessor
-
-    return LimiteVLProcessor.from_pretrained(str(mb.VIOLETTO), patch_order=modeling.PATCH_ORDER["siglip2"])
+    prompt in un job CPU: lo stesso percorso del job GPU (caricamento.processore)."""
+    return caricamento.processore("siglip2")
 
 
 def prepara_nt(cfg: dict) -> tuple[Path, list[dict], dict]:
@@ -1796,7 +1791,7 @@ def cmd_nt_inferenza(args) -> int:
                         condizioni=(cond,), contratto=contratto)
     gen_s = time.time() - t0
     peak = torch.cuda.max_memory_allocated(device)
-    ck_end = controlla_checkpoint(models["cartella_checkpoint"])
+    ck_end = R.controlla_checkpoint(models["cartella_checkpoint"])
     out.mkdir(parents=True)
     scrivi_jsonl(out / "ingressi.jsonl", [{k: r[k] for k in ("id", "condizione", "immagine", "testo")} for r in rows])
     scrivi_jsonl(out / "predizioni.jsonl", preds)
@@ -1807,7 +1802,7 @@ def cmd_nt_inferenza(args) -> int:
            **({"ingressi_uguali_ai_precedenti": {m: True for m in uguali}} if uguali else {}),
            "batch": 1, "greedy": True, "inizio": t_start, "generazione_s": round(gen_s, 1),
            "memoria_picco_allocata_byte": int(peak),
-           "modelli": {k: models[k] for k in ("controlli", "checkpoint", "decoder_uguale", "caricamento_s", "violetto_snapshot")},
+           "modelli": registro_modelli(models),
            "precisione": models["info"]["precisione"], "checkpoint_fine": ck_end,
            "checkpoint_invariato": ck_end["adapter_sha256"] == models["checkpoint"]["adapter_sha256"]
            and ck_end["mtime_ns"] == models["checkpoint"]["mtime_ns"],
@@ -2073,6 +2068,187 @@ def tabelle_nt(res: dict) -> str:
 
 # ---------------------------------------------------------------- main
 
+# ---------------------------------------------------------------- collaudo del caricamento comune (GPU)
+
+# Riproduzioni del collaudo del percorso comune (consolidamento del 2026-12-14): archivi del cluster con gli sha256 delle
+# copie sul Mac (rapporti/*/SHA256SUMS); per il 32730 sono anche quelli registrati nelle config delle misure successive.
+COLLAUDO = {
+    "c3": {"config": "config/algebra_grafico/sviluppo-1.json", "inferenza": "outputs/algebra-grafico/inferenza-32730",
+           "sha256": {"inferenza.json": "4eb6ffbcf77c48e5e1a15bdcfe7d83fa73f5e0871033c59f16a007ccae78fa92",
+                      "predizioni.jsonl": "7158a935d901c15fe2e7f5718d1b9995d429d8fc7a0f3e1dd223309285dfaa82"},
+           "id": "CVYDP", "condizione": "figura"},
+    "violetto": {"config": CONFIG_TT, "inferenza": "outputs/algebra-grafico/trascritta-think-32777",
+                 "sha256": {"inferenza.json": "3033dbf6200a92d203efe852b2b6ececcbc0a01e96a1b17f1b426828f170125e",
+                            "ingressi.jsonl": "6b7beefc433be6848699015e840bff3de12d8cd7a5313d16b9812fb248ea427a",
+                            "predizioni.jsonl": "803e1da8df10edce25ebe04e0f99f3ea9cb796ed88ed8afc6b87d600c33f0d4d"},
+                 "id": "QJY3U"}}
+
+
+CAMPI_CHECKPOINT = ("cartella", "adapter_sha256", "architettura", "byte", "mtime_ns", "ok")
+
+
+def archivio_collaudo(voce: dict) -> dict[str, Path]:
+    """File dell'inferenza archiviata della voce, con lo sha256 registrato; SystemExit se uno è diverso."""
+    files = {n: ROOT / voce["inferenza"] / n for n in voce["sha256"]}
+    bad = [str(p) for n, p in files.items() if provenance.sha256_file(p) != voce["sha256"][n]]
+    if bad:
+        raise SystemExit(f"archivio diverso da quello registrato: {bad}")
+    return files
+
+
+def configurazione_checkpoint(model, ck: Path) -> dict:
+    """Config del modello costruito contro il vl_config.json del checkpoint: chiavi diverse (attesa solo
+    vision_precision: il run addestrava con l'encoder FP32, la valutazione lo usa BF16)."""
+    from dataclasses import asdict
+
+    from limite_vl.modeling import aux_json
+
+    vl = json.loads((ck / "vl_config.json").read_text(encoding="utf-8"))
+    mod = {**asdict(model.config), "vision_aux": aux_json(model.aux)}
+    diverse = sorted(k for k in set(vl) | set(mod) if vl.get(k) != mod.get(k))
+    return {"diverse": diverse, "vision_precision": {"checkpoint": vl.get("vision_precision"),
+                                                     "modello": mod["vision_precision"]},
+            "ok": diverse == ["vision_precision"] and mod["vision_precision"] == R.PRECISIONE_ENCODER}
+
+
+def prompt_violetto_collaudo(proc) -> dict:
+    """Prompt di Violetto per l'ID della voce "violetto" (trascritta_think, <think> aperto) col processore del percorso
+    comune, contro l'inferenza archiviata del 32777: testo uguale all'ingresso archiviato, prompt uguale all'esempio
+    archiviato dello stesso ID, stessa lunghezza in token, nessun token d'immagine, prefill <think> in coda."""
+    from limite_vl import processing
+    from limite_vl.generation import left_pad
+
+    voce = COLLAUDO["violetto"]
+    files = archivio_collaudo(voce)
+    cfg = carica_config_nt(ROOT / voce["config"])
+    pac = ROOT / cfg["pacchetto"]
+    if digest_file(pac, file_insieme(pac)) != cfg["digest_lotto"]:
+        raise SystemExit(f"lotto di {voce['config']}: digest diverso da quello registrato")
+    inf = json.loads(files["inferenza.json"].read_text(encoding="utf-8"))
+    esempi = [v for v in inf["prompt_effettivi"].values() if v["id"] == voce["id"]]
+    ing = [r for r in leggi_jsonl(files["ingressi.jsonl"]) if r["id"] == voce["id"]]
+    tok_arch = [p["token_prompt"] for p in leggi_jsonl(files["predizioni.jsonl"]) if p["id"] == voce["id"]]
+    if len(esempi) != 1 or len(ing) != 1 or len(tok_arch) != 1:
+        raise SystemExit(f"{voce['id']}: esempi {len(esempi)}, ingressi {len(ing)}, predizioni {len(tok_arch)} nel 32777")
+    row = ingressi_nt(pac, [voce["id"]], cfg["misura"])[0]
+    ex = esempio_violetto(proc, row["testo"], cfg["contratto"])
+    ids = [int(x) for x in ex.input_ids]
+    text = prompt_testo(proc.tokenizer, ids)
+    immagine = {processing.IMAGE_PAD_ID, processing.VISION_START_ID, processing.VISION_END_ID}
+    d = {"id": voce["id"], "condizione": cfg["misura"], "contratto": cfg["contratto"], "token_prompt": len(ids),
+         "token_prompt_32777": tok_arch[0], "prompt": text,
+         "testo_uguale_all_ingresso_32777": row["testo"] == ing[0]["testo"] and ing[0]["immagine"] is None
+         and row["immagine"] is None,
+         "prompt_uguale_all_esempio_32777": text == esempi[0]["prompt"],
+         "stessa_lunghezza_in_token": len(ids) == tok_arch[0],
+         "senza_token_immagine": not ex.grids and not immagine & set(ids),
+         "finisce_col_think_aperto": text.endswith(FINE_PROMPT + PREFILL[cfg["contratto"]]),
+         "lotto_uguale_al_prompt": left_pad([ex])["input_ids"][0].tolist() == ids}
+    d["ok"] = all(v for v in d.values() if isinstance(v, bool))
+    return d
+
+
+def cmd_collaudo_caricamento(args) -> int:
+    """Collaudo del percorso comune (GPU): C3 di riferimento caricato da solo (residenti ["c3"]) con
+    riferimento_c3.carica, controlli di impronta dell'adapter, architettura, config e precisioni effettive, confronti
+    con quanto registrato dal job 32730 (checkpoint, precisione, snapshot di Violetto); generazione greedy a batch 1
+    della voce "c3" di COLLAUDO col budget della config del 32730, dopo il riscaldamento come nel 32730, e confronto
+    dell'intera sequenza di token, EOS compreso, con la predizione archiviata; prompt di Violetto della voce "violetto"
+    contro il 32777 (prompt_violetto_collaudo), senza caricare Violetto. Il picco di memoria vale col solo C3."""
+    nel_job("collaudo-caricamento")
+    import torch
+
+    if not torch.cuda.is_available():
+        sys.exit("CUDA non disponibile")
+    return collaudo_caricamento(torch.device("cuda", 0), Path(args.out))
+
+
+def collaudo_caricamento(device, out: Path) -> int:
+    """Corpo di cmd_collaudo_caricamento sul dispositivo dato; 0 se tutti i controlli sono superati."""
+    import torch
+
+    from limite_vl.processing import EOS_ID
+
+    provenance.refuse_existing(out)
+    voce = COLLAUDO["c3"]
+    files = archivio_collaudo(voce)
+    cfg_path = ROOT / voce["config"]
+    cfg = carica_config(cfg_path)
+    pac = ROOT / cfg["pacchetto"]
+    man = json.loads((pac / "manifest.json").read_text(encoding="utf-8"))
+    if man["digest_lotto"] != cfg["digest_lotto"] or digest_file(pac, file_insieme(pac)) != cfg["digest_lotto"]:
+        raise SystemExit("lotto: digest diverso da quello registrato nella config")
+    rows = [r for r in ingressi_con_compito(pac) if r["id"] == voce["id"] and r["condizione"] == voce["condizione"]]
+    arch = [p for p in leggi_jsonl(files["predizioni.jsonl"]) if p["id"] == voce["id"]
+            and p["condizione"] == voce["condizione"]]
+    if len(rows) != 1 or len(arch) != 1:
+        raise SystemExit(f"{voce['id']}/{voce['condizione']}: {len(rows)} ingressi e {len(arch)} predizioni archiviate")
+    inf = json.loads(files["inferenza.json"].read_text(encoding="utf-8"))
+    torch.cuda.reset_peak_memory_stats(device)
+    models = carica_modelli(device, ("c3",))
+    mem_caricati = torch.cuda.memory_allocated(device)
+    ck = models["checkpoint"]
+    controlli = {
+        "solo_c3_residente": models["residenti"] == ["c3"] and models.get("violetto") is None,
+        "impronta_adapter_32194_3605": ck["ok"] and ck["adapter_sha256"] == R.ADAPTER_SHA256
+        == inf["modelli"]["checkpoint"]["adapter_sha256"],
+        "checkpoint_come_32730": json.loads(json.dumps({k: ck[k] for k in CAMPI_CHECKPOINT}))  # architettura: tuple
+        == {k: inf["modelli"]["checkpoint"][k] for k in CAMPI_CHECKPOINT},
+        "config_C3_e_di_valutazione": all(models["controlli"][k] for k in (
+            "config_C3_registrata", "config_condizione_bf16_registrata", "diversa_solo_per_vision_precision")),
+        "precisioni_effettive": all(models["controlli"][k] for k in ("encoder_bf16", "proiettori_fp32", "decoder_bf16")),
+        "precisione_come_32730": models["info"]["precisione"] == inf["precisione"],
+        "snapshot_di_violetto_come_32730": models["violetto_snapshot"] == inf["modelli"]["violetto_snapshot"]}
+    conf = configurazione_checkpoint(models["c3"], models["cartella_checkpoint"])
+    controlli["configurazione_del_checkpoint"] = conf["ok"]
+    violetto = prompt_violetto_collaudo(models["processor"])
+    controlli["prompt_di_violetto_come_32777"] = violetto["ok"]
+    prova = pac / "prova"
+    riscalda(models, prova, [r for r in ingressi_con_compito(prova) if r["condizione"] == voce["condizione"]][:1], device)
+    row = rows[0]
+    model, batch, img = lotto_modello(models, pac, row, device)
+    res = genera(model, batch, img, cfg["max_nuovi_token"][row["compito"]], models["processor"].tokenizer)
+    peak = torch.cuda.max_memory_allocated(device)
+    a = arch[0]
+    gen = {"token_ids": res["token_ids"], "token_ids_32730": a["token_ids"],
+           "sequenza_uguale": res["token_ids"] == a["token_ids"],
+           "finisce_con_eos": res["token_ids"][-1:] == [EOS_ID] and res["eos"],
+           "testo": res["testo"], "testo_32730": a["testo"],
+           "stessi_testo_eos_token_e_prompt": (res["testo"], res["eos"], res["arresto"], res["token_generati"],
+                                               res["token_prompt"], cfg["max_nuovi_token"][row["compito"]])
+           == (a["testo"], a["eos"], a["arresto"], a["token_generati"], a["token_prompt"], a["max_nuovi_token"]),
+           "max_nuovi_token": cfg["max_nuovi_token"][row["compito"]], "tempo_s": res["tempo_s"], "ttft_s": res["ttft_s"]}
+    controlli["sequenza_di_token_come_32730"] = gen["sequenza_uguale"] and gen["finisce_con_eos"]
+    controlli["testo_eos_e_lunghezze_come_32730"] = gen["stessi_testo_eos_token_e_prompt"]
+    ck_end = R.controlla_checkpoint(models["cartella_checkpoint"])
+    controlli["checkpoint_invariato"] = (ck_end["adapter_sha256"] == ck["adapter_sha256"]
+                                         and ck_end["mtime_ns"] == ck["mtime_ns"])
+    res_json = {**identita_job(), "config": {"file": voce["config"], "sha256": provenance.sha256_file(cfg_path)},
+                "pacchetto": str(pac), "archivi": {k: {"inferenza": v["inferenza"], "sha256": v["sha256"]}
+                                                   for k, v in COLLAUDO.items()},
+                "modelli": registro_modelli(models), "precisione": models["info"]["precisione"],
+                "precisione_effettiva": models["precisione_effettiva"], "configurazione_del_checkpoint": conf,
+                "riferimento": {"run": R.RUN, "job": R.JOB_RUN, "passo": R.PASSO, "config": R.CONFIG,
+                                "config_valutazione_sha256": R.CONFIG_VALUTAZIONE_SHA256},
+                "info_modello": models["info"], "generazione": {"id": row["id"], "condizione": row["condizione"],
+                                                                "compito": row["compito"], "batch": 1, "greedy": True,
+                                                                **gen},
+                "prompt_violetto": violetto, "checkpoint_fine": ck_end,
+                "memoria": {"residenti": models["residenti"], "allocata_dopo_il_caricamento_byte": int(mem_caricati),
+                            "picco_allocato_byte": int(peak),
+                            "nota": "solo C3 residente: i job del pilota avevano C3 e Violetto residenti insieme"},
+                "controlli": controlli}
+    res_json["esito"] = "conforme" if all(controlli.values()) else "non conforme"
+    provenance.write_new_json(out, res_json)
+    breve = len(gen["token_ids"]) <= 32  # nel log la sequenza intera solo se breve; nel JSON sempre
+    print(json.dumps({"controlli": controlli, "token_ids": gen["token_ids"] if breve else len(gen["token_ids"]),
+                      "token_ids_32730": gen["token_ids_32730"], "testo": gen["testo"] if breve else gen["testo"][:200],
+                      "prompt_violetto": {k: v for k, v in violetto.items() if k != "prompt"}},
+                     ensure_ascii=False), flush=True)
+    print(f"collaudo del caricamento: {res_json['esito']} -> {out}", flush=True)
+    return 0 if res_json["esito"] == "conforme" else 1
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -2122,6 +2298,9 @@ def main(argv=None) -> int:
     p.add_argument("--inferenza", required=True)
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_nt_punteggio)
+    p = sub.add_parser("collaudo-caricamento")
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_collaudo_caricamento)
     args = ap.parse_args(argv)
     return args.func(args)
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Trainer comune ai tre encoder del pilota 1 (docs/SCHEDA_PILOTA_1.md §8): SigLIP2 so400m NaFlex, Kanana-2 medium e
-Kanana-2 tiny con lo stesso Violetto, sugli insiemi del job 31880. Riusa il percorso del passo tecnico del job 31878
-(scripts/pilota1_minibatch.py): LimiteVLProcessor con patch_order=model.patch_order, max_patches = patch esatte
-dell'immagine, PackedCollator con un esempio per riga, set_trainable("f1"), AdamW sui soli parametri addestrabili.
+Kanana-2 tiny con lo stesso Violetto, sugli insiemi del job 31880. Riusa il percorso del passo tecnico del job 31878:
+LimiteVLProcessor con l'ordine delle patch del modello, max_patches = patch esatte dell'immagine, PackedCollator con un
+esempio per riga, set_trainable("f1"), AdamW sui soli parametri addestrabili. Modello e processore vengono dal percorso
+comune a training e inferenza (limite_vl.caricamento, modello_reale), con gli snapshot e le revisioni del job 31878.
 
 **Scelte comuni del primo confronto** (la config le dichiara e il manifest le registra):
 - risoluzione nativa, ordine delle patch proprio di ogni encoder;
@@ -169,12 +170,16 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
-from limite_vl import f1_dati  # noqa: E402
+from limite_vl import caricamento, f1_dati  # noqa: E402
 from limite_vl import piano as piani  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 from limite_vl import ricetta as ricette  # noqa: E402
 from limite_vl import train_utils  # noqa: E402
+# Blocchi, norm apprese, pesi, precisione e GPU dal percorso comune; vl_config e controlla_modello restano anche nomi
+# del trainer per i collaudi e i test che costruiscono il modello da sé.
+from limite_vl.caricamento import (BLOCCHI_DECODER, BLOCCHI_ENCODER, controlla_modello, gpu, norm_adapter,  # noqa: E402,F401
+                                   pesi, precisione_effettiva, vl_config)
 from limite_vl.collator import CODA_NUOVA, CODA_STORICA, CODE, PackedCollator  # noqa: E402
 from limite_vl.processing import IGNORE, IMAGE_PAD_ID  # noqa: E402
 
@@ -236,9 +241,6 @@ PRODOTTI_VALUTAZIONE = "fp32"
 MICROBATCH = "esempi_per_microbatch"
 FORMATI_MICROBATCH = (FORMATO_F1_7,)
 PRECISIONI_ENCODER = ("fp32", "tf32", "bf16")  # vision_precision ammesse
-# Blocchi dell'encoder per vision_feature_block (num_hidden_layers dello snapshot, ricontrollato sul modello costruito).
-BLOCCHI_ENCODER = {"siglip2": 27}
-BLOCCHI_DECODER = 48  # Violetto (num_hidden_layers), per gli inserimenti dei rami; ricontrollato sul modello costruito
 OTTIMIZZATORI = ("adamw", "normuon")
 CAMPI_NORMUON = {"tensori": list, "lr": float, "momentum": float, "beta2": float, "weight_decay": float, "reduce": str,
                  "shape_lr_mult": bool}
@@ -453,15 +455,6 @@ class ScheduleComposto:
             s.load_state_dict(parts[k])
 
 
-def norm_adapter(names) -> list[str]:
-    """γ e β delle LayerNorm apprese del proiettore e dei rami ausiliari, nell'ordine dato: AdamW con weight decay
-    zero. norm.* è la norm per patch (projector_input_norm "layernorm-affine"), block_norm.* quella dopo il 2×2 dei rami
-    (norma_rami "post-shuffle")."""
-    import re
-
-    return [n for n in names if re.fullmatch(r"(projector|aux_projectors\.\d+)\.(norm|block_norm)\.(weight|bias)", n)]
-
-
 def gruppi_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Parameter]]) -> dict[str, str]:
     """nome del tensore -> ottimizzatore ("adamw" o "normuon"). Senza blocco `ottimizzatore` (formati precedenti) tutto
     in AdamW. Ogni tensore addestrabile compare esattamente una volta; i tensori di NorMuon devono essere matrici
@@ -648,17 +641,6 @@ def prodotti_in_valutazione(model, cfg: dict):
             yield visti
     finally:
         model.set_projector_matmul(prima)
-
-
-def precisione_effettiva(model) -> dict:
-    """Precisione del modello costruito: dtype dei pesi dell'encoder e suo calcolo, modo dei prodotti del modello e di
-    ciascuna fc1 e fc2 dei proiettori, dtype dei tensori dell'adapter."""
-    adapter = model.adapter_parameter_names()
-    return {"encoder_pesi": sorted({str(p.dtype) for p in model.vision.parameters()}),
-            "encoder_calcolo": model.config.vision_precision, "prodotti_proiettori": model.projector_matmul,
-            "prodotti_strati": {f"{k}.{s}": getattr(p, s).matmul for k, p in model.projector_modules().items()
-                                for s in ("fc1", "fc2")},
-            "adapter": sorted({str(p.dtype) for n, p in model.named_parameters() if n in adapter})}
 
 
 def precisione_attesa(cfg: dict, strati) -> dict:
@@ -1220,105 +1202,17 @@ def valutatore(model, processor, cfg: dict, run: Path, dati_f1: Path, insiemi: P
 
 # ---------------------------------------------------------------- modello reale (GPU)
 
-def vl_config(cfg: dict, decoder_path: str, vision_path: str):
-    """VLConfig della config del trainer: precisione dell'encoder, norm del proiettore e, nei formati F1/3-F1/6, blocco
-    di SigLIP2, rami ausiliari, modalità della reiniezione (assente = somma diretta) e ordine della norm nei rami
-    (norma_rami, assente nei formati precedenti a F1/6 = "pre-shuffle", il comportamento originale)."""
-    from limite_vl.modeling import AUX_NORM_ORDER_LEGACY, VLConfig
-
-    return VLConfig(decoder_path=decoder_path, vision_path=vision_path, vision_precision=cfg["vision_precision"],
-                    projector_input_norm=cfg["projector_input_norm"], vision_feature_block=cfg.get("vision_feature_block"),
-                    vision_aux=cfg.get("rami_ausiliari") or None, aux_reinjection=cfg.get("reiniezione", "diretta"),
-                    aux_norm_order=cfg.get("norma_rami", AUX_NORM_ORDER_LEGACY))
-
-
-def controlla_modello(cfg: dict, model) -> None:
-    """Ordine delle patch, blocchi dell'encoder (formati con il blocco) e del decoder (formato con i rami)."""
-    import pilota1_minibatch as mb
-
-    if model.patch_order != mb.EXPECTED_ORDER[cfg["encoder"]]:
-        raise RuntimeError(f"ordine delle patch {model.patch_order} per {cfg['encoder']}")
-    if "vision_feature_block" in cfg and model.vision_blocks != BLOCCHI_ENCODER[cfg["encoder"]]:
-        raise RuntimeError(f"{cfg['encoder']}: {model.vision_blocks} blocchi, attesi {BLOCCHI_ENCODER[cfg['encoder']]}")
-    if "rami_ausiliari" in cfg and model.decoder_layers != BLOCCHI_DECODER:
-        raise RuntimeError(f"decoder con {model.decoder_layers} blocchi, attesi {BLOCCHI_DECODER}")
-
-
 def modello_reale(cfg: dict, device, adapter: Path | None = None, controlla_blocco: bool = True):
     """Modello della config (encoder, precisione, norm del proiettore e, nei formati F1/3 e F1/4, blocco di SigLIP2 e
-    rami ausiliari) con l'adapter dato. controlla_blocco=False solo per i pesi iniziali comuni ai rami (--parti-da),
-    verificati da verifica_inizializzazione; checkpoint di ripresa e di `predici` devono avere il blocco della config.
-    I rami ausiliari dell'adapter devono essere sempre quelli della config (load_adapter). Con prodotti_proiettori "bf16"
-    (precisione mista) il modello esce col modo dei prodotti del training (applica_prodotti); la torre BF16 la carica
-    from_pretrained da vision_precision."""
-    import pilota1_minibatch as mb  # snapshot e revisioni del job 31878
-    from limite_vl.modeling import LimiteVLForConditionalGeneration
-    from limite_vl.processing import LimiteVLProcessor
-
-    snap = mb.snapshots()[cfg["encoder"]]
-    config = vl_config(cfg, str(mb.VIOLETTO), str(snap))
-    torch.manual_seed(cfg["seme"])
-    model = LimiteVLForConditionalGeneration.from_pretrained(config, dtype=torch.bfloat16, device=str(device),
-                                                             adapter_dir=str(adapter) if adapter else None,
-                                                             check_block=controlla_blocco)
-    controlla_modello(cfg, model)
+    rami ausiliari) con l'adapter dato, dal percorso comune a training e inferenza (caricamento.costruisci: snapshot,
+    seme della config, from_pretrained, controlla_modello, processore). controlla_blocco=False solo per i pesi iniziali
+    comuni ai rami (--parti-da, adapter iniziale della ricetta), verificati da verifica_inizializzazione; checkpoint di
+    ripresa e di `predici` devono avere il blocco della config. I rami ausiliari dell'adapter devono essere sempre
+    quelli della config (load_adapter). Con prodotti_proiettori "bf16" (precisione mista) il modello esce col modo dei
+    prodotti del training (applica_prodotti); la torre BF16 la carica from_pretrained da vision_precision."""
+    model, processor, info = caricamento.costruisci(cfg, device, adapter=adapter, controlla_blocco=controlla_blocco)
     applica_prodotti(cfg, model)
-    processor = LimiteVLProcessor.from_pretrained(str(mb.VIOLETTO), patch_order=model.patch_order)
-    return model, processor, info_modello(model, snap, mb.VIOLETTO)
-
-
-def info_modello(model, snap, violetto) -> dict:
-    """Precisioni, proiettore, blocco dell'encoder e rami ausiliari del modello costruito."""
-    info = {"snapshot_encoder": str(snap), "violetto": str(violetto), "ordine_patch": model.patch_order,
-            "precisione": {"decoder": str(next(model.language_model.parameters()).dtype),
-                           "encoder_pesi": str(next(model.vision.parameters()).dtype),
-                           "encoder_calcolo": model.config.vision_precision,
-                           "proiettore": str(model.projector.fc1.weight.dtype),
-                           "norm_proiettore": model.projector.input_norm,
-                           "attenzione_decoder": model.language_model.config._attn_implementation},
-            "proiettore": {"ingresso": model.projector.fc1.in_features, "nascosto": model.projector.fc1.out_features,
-                           "uscita": model.projector.fc2.out_features,
-                           "parametri": sum(p.numel() for p in model.projector.parameters()),
-                           "norm": model.projector.input_norm,
-                           "norm_apprese": norm_adapter(n for n, _ in model.named_parameters())},
-            "blocco_encoder": {"vision_feature_block": model.config.vision_feature_block,
-                               "blocchi_encoder": model.vision_blocks,
-                               "blocco_effettivo": (None if model.vision_blocks is None else
-                                                    model.vision_blocks - 1 if model.feature_block() is None
-                                                    else model.feature_block())},
-            "tf32_globale": {"matmul": torch.backends.cuda.matmul.allow_tf32, "cudnn": torch.backends.cudnn.allow_tf32}}
-    if getattr(model, "aux", ()):
-        info["rami_ausiliari"] = [{"blocco_vit": b, "inserimento": d,
-                                   "parametri": sum(p.numel() for p in model.aux_projectors[str(b)].parameters()),
-                                   "norm": model.aux_projectors[str(b)].input_norm,
-                                   "ingresso": model.aux_projectors[str(b)].fc1.in_features,
-                                   "nascosto": model.aux_projectors[str(b)].fc1.out_features,
-                                   "uscita": model.aux_projectors[str(b)].fc2.out_features} for b, d in model.aux]
-        for r, (b, _) in zip(info["rami_ausiliari"], model.aux):
-            r["ordine_norm"] = model.aux_projectors[str(b)].norm_order
-            r["elementi_norm_blocco"] = (None if model.aux_projectors[str(b)].block_norm is None
-                                         else model.aux_projectors[str(b)].block_norm.normalized_shape[0])
-        info["blocchi_decoder"] = model.decoder_layers
-        info["reiniezione"] = model.config.aux_reinjection
-        info["norma_rami"] = model.config.aux_norm_order
-    info["parametri_adapter"] = sum(v.numel() for v in model.adapter_state_dict().values())
-    return info
-
-
-def pesi(cfg: dict) -> list[dict]:
-    import pilota1_minibatch as mb
-    from limite_vl import kanana_code
-
-    snaps = mb.snapshots()
-    files = [("violetto", mb.VIOLETTO, None), (cfg["encoder"], snaps[cfg["encoder"]],
-                                               kanana_code.WEIGHTS_SHA256.get(mb.KANANA.get(cfg["encoder"], "")))]
-    out = []
-    for name, snap, pinned in files:
-        path = snap / "model.safetensors"
-        digest = provenance.sha256_file(path)
-        out.append({"modello": name, "sha256": digest, "blob": path.resolve().name, "fissato": pinned,
-                    "ok": digest == path.resolve().name and (pinned is None or digest == pinned)})
-    return out
+    return model, processor, info
 
 
 def impronta_file_adapter(path: Path) -> str:
@@ -1397,15 +1291,6 @@ def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int |
             "reiniezione": {"pesi_iniziali": modo_file, "config": modo_cfg,
                             "uscite_dei_rami_reiniettati_nulle": nulle},
             "norma_rami": {"pesi_iniziali": ordine_file, "config": ordine_cfg}, "precisione_encoder": precisione}
-
-
-def gpu() -> dict | None:
-    """Nome, memoria e identificativi della GPU 0 (tempi e memoria dipendono dalla GPU assegnata)."""
-    if not torch.cuda.is_available():
-        return None
-    p = torch.cuda.get_device_properties(0)
-    return {"nome": p.name, "memoria_totale_byte": int(p.total_memory),
-            **{k: str(getattr(p, k)) for k in ("uuid", "pci_bus_id") if getattr(p, k, None) is not None}}
 
 
 def identita(args, cfg: dict | None, con_gpu: bool = True) -> dict:
