@@ -2184,8 +2184,7 @@ def collaudo_caricamento(device, out: Path) -> int:
     if len(rows) != 1 or len(arch) != 1:
         raise SystemExit(f"{voce['id']}/{voce['condizione']}: {len(rows)} ingressi e {len(arch)} predizioni archiviate")
     inf = json.loads(files["inferenza.json"].read_text(encoding="utf-8"))
-    torch.cuda.reset_peak_memory_stats(device)
-    models = carica_modelli(device, ("c3",))
+    models = carica_modelli(device, ("c3",))  # picco dall'avvio del processo, come negli altri sottocomandi
     mem_caricati = torch.cuda.memory_allocated(device)
     ck = models["checkpoint"]
     controlli = {
