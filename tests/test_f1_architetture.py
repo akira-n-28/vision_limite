@@ -19,11 +19,11 @@ Siglip2VisionModel piccolo vero di 27 blocchi. Controlla:
   mancante, estraneo o nell'ottimizzatore sbagliato = errore), tre passi veri con gradiente nullo sulla prima matrice al
   primo passo e non nullo dal secondo, schedule sui passi totali, checkpoint multilivello ricaricato con gli stessi
   logit;
-- funzioni del collaudo: analisi dei passi, tempi, tempi del confronto fra livelli, stima delle ore con l'intervallo;
+- analisi dei passi: attese del ramo e schedule, gradiente fuori posto e schedule su un altro totale segnalati;
 - verifiche dati: corrispondenze pHash senza tagli e taglio del 32093 riprodotto, scelta dei casi da guardare,
   campione storico in tre classi che sommano al totale, job finto completo.
 Il collaudo finto da capo a fondo delle serie 1 e 2 (inizializza, configura, estendi, collaudo e scala su CPU) è alla
-revisione 5410c38.
+revisione 5410c38; il collaudo GPU, coi controlli delle sue funzioni di tempo, stima e latenza, alla revisione 3a7b6b1.
 Importa torch e transformers: in un job CPU o sul portatile."""
 from __future__ import annotations
 
@@ -606,13 +606,6 @@ def test_norm_appresa(tmp: Path):
           and raises(lambda: FA.estendi_stato({}, ["projector.fc1.weight"], 32), ValueError))
     check("norm appresa: i rami non accettano la norm assente",
           raises(lambda: modeling.aux_projector(8, 8, 8, "rows", "none"), ValueError))
-    try:
-        FA.main(["collaudo", "--serie", FA.NOME_LN, "--configs", "c", "--iniziali", "i", "--dati", "d", "--insiemi", "s",
-                 "--tempi-livello", "t", "--out", "o"])
-        senza_prec = False
-    except SystemExit as e:
-        senza_prec = e.code == 2
-    check("norm appresa: il collaudo della serie 2 richiede pesi iniziali e collaudo della serie 1", senza_prec)
 
 
 def test_gruppi_norm():
@@ -695,7 +688,7 @@ def test_trainer_norm(tmp: Path):
         nuovo.remove_hooks()
 
 
-# ---------------------------------------------------------------- funzioni del collaudo
+# ---------------------------------------------------------------- pesi dei rami e analisi dei passi
 
 def test_pesi_ausiliari():
     w = FA.pesi_ausiliario(16, 4608, 1280, 1280)
@@ -709,35 +702,7 @@ def test_pesi_ausiliari():
           and not w["fc2.weight"].any() and not w["fc2.bias"].any() and w["fc1.weight"].dtype == torch.float32)
 
 
-def test_funzioni_collaudo(tmp: Path):
-    passi = [{"secondi": s, "secondi_dati": 0.1, "memoria_picco_byte": 2 ** 30 * m, "token_totali": 100, "token_immagine": 40}
-             for s, m in ((5.0, 3), (1.2, 2), (1.0, 2), (1.1, 2), (0.9, 2))]
-    t = FA.tempi_passi(passi, scartati=1)
-    check("tempi: primi passi esclusi, mediana, estremi e memoria di picco", t["passi_misurati"] == 4
-          and math.isclose(t["mediana_s"], 1.05) and t["min_s"] == 0.9 and t["max_s"] == 1.2
-          and t["memoria_picco_gib"] == 3.0, t)
-    liv = tmp / "terzultimo"
-    liv.mkdir()
-    (liv / "valutazioni.jsonl").write_text("".join(json.dumps(r) + "\n" for r in (
-        {"passo": 500, "pacchetto": "pilota-sviluppo", "righe": 900, "secondi": 150.0},
-        {"passo": 2000, "pacchetto": "pilota-sviluppo", "righe": 900, "secondi": 160.0},
-        {"passo": 3605, "pacchetto": "f1-sviluppo", "righe": 2608, "secondi": 400.0})))
-    (liv / "passi.jsonl").write_text("".join(json.dumps({"passo": k, "secondi": 1.0}) + "\n" for k in range(10)))
-    (liv / "esito-1.json").write_text(json.dumps({"durata_s": 1000.0}))
-    lv = FA.tempi_livello(liv)
-    check("tempi del confronto fra livelli: secondi per riga medi per pacchetto, tempo fuori da passi e valutazioni",
-          math.isclose(lv["secondi_per_riga"]["pilota-sviluppo"], 310 / 1800) and lv["altro_s"] == 1000 - 710 - 10, lv)
-    cfg = {"valuta_ai_passi": [500], "valutazioni_intermedie": ["pilota-sviluppo"],
-           "valutazioni_finali": ["pilota-sviluppo", "f1-sviluppo", "mm-sviluppo"]}
-    camp = {"pilota-sviluppo": {"secondi_per_riga": 0.1}, "mm-sviluppo": {"secondi_per_riga": 0.2}}
-    st = FA.stima_ore(cfg, {"pilota-sviluppo": 900, "f1-sviluppo": 2608, "mm-sviluppo": 756},
-                      {"mediana_s": 1.0, "min_s": 0.9, "max_s": 1.2}, lv, camp, None)
-    rapporto = (310 / 1800) / 0.1
-    val_c = 900 * 310 / 1800 * 2 + 400 / 2608 * 2608 + 756 * 0.2 * rapporto
-    check("stima: passi × mediana, pacchetti noti dal confronto fra livelli, nuovi dal campione corretto",
-          math.isclose(st["ore"]["centrale"], (FA.PASSI * 1.0 + val_c + lv["altro_s"]) / 3600)
-          and st["ore"]["basso"] < st["ore"]["centrale"] < st["ore"]["alto"] and not st["pacchetti_senza_stima"],
-          st["ore"])
+def test_analisi_passi():
     righe = {"aux_projectors.8.fc1.weight": [0.0, 0.5, 0.4], "aux_projectors.8.fc1.bias": [0.0, 0.1, 0.1],
              "aux_projectors.8.fc2.weight": [0.3, 0.2, 0.2], "aux_projectors.8.fc2.bias": [0.1, 0.1, 0.1],
              "projector.fc1.weight": [1.0, 1.0, 1.0], "projector.fc2.weight": [1.0, 1.0, 1.0]}
@@ -759,14 +724,6 @@ def test_funzioni_collaudo(tmp: Path):
           not FA.analisi_passi(rec, cfgn, [8], totale=10)["ok"])
     rec[0]["norme_gradiente_tensori"]["aux_projectors.8.fc1.weight"] = 0.0
     check("analisi dei passi: schedule su un altro totale segnalata", not FA.analisi_passi(rec, cfgn, [8], totale=20)["ok"])
-    model = variante("F")
-    proc = ProcessoreFinto()
-    ins = {"uno": dati.esempio(proc, png(64, 96, 1), "Where?", None, "f1-prefill-vuoto")}
-    lat = FA.latenze(model, ins, "cpu", ripetizioni=2, riscaldamento=1, decodifica="uno", nuovi=3)
-    check("latenze: prefill con patch e griglie, decodifica per token", lat["uno"]["patch"] == 24
-          and lat["uno"]["min_s"] <= lat["uno"]["mediana_s"] <= lat["uno"]["max_s"] and lat["decodifica"]["s_per_token"] >= 0,
-          lat)
-    model.remove_hooks()
 
 
 # ---------------------------------------------------------------- mix finto nel formato di data/f1/mm-1
@@ -1002,11 +959,12 @@ if __name__ == "__main__":
     test_testo_cache_e_residui()
     test_verifiche_funzioni()
     test_pesi_ausiliari()
+    test_analisi_passi()
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         for name, fn in (("ricarica", test_ricarica), ("trainer", test_trainer_tre_passi),
                          ("norm", test_norm_appresa), ("trainer-norm", test_trainer_norm),
-                         ("funzioni", test_funzioni_collaudo), ("verifiche", test_verifiche_job)):
+                         ("verifiche", test_verifiche_job)):
             (tmp / name).mkdir()
             fn(tmp / name)
     print("\nfalliti:", FAILS or "nessuno")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Sei architetture F1 per passare le informazioni visive da SigLIP2 SO400M NaFlex a Limite-1B Violetto
-(docs/SCHEDA_PILOTA_1.md §18; incarico di Davide del 2026-12-03): pesi iniziali, config e collaudo GPU breve.
+(docs/SCHEDA_PILOTA_1.md §18; incarico di Davide del 2026-12-03): pesi iniziali e config.
 
 Varianti (config/runs/f1-architetture-1-<X>.json, formato limite-vl-f1/4; blocchi indicizzati da zero):
 - A: principale 24 da solo;
@@ -28,35 +28,10 @@ Record in DIR.json: sha256 dei pesi e di vl_config per variante, impronte, semi,
 `configura --ricetta R --record DIR.json --out config/runs` (Mac): le sei config dalla ricetta
 (config/runs/f1-mm-1-collaudo.json), coi rami, il blocco, i tensori di NorMuon e lo sha256 dei pesi iniziali.
 
-`collaudo --configs config/runs --iniziali DIR --dati data/f1/mm-1 --insiemi D --tempi-livello outputs/f1-livello-1
---out OUT` (GPU). Encoder e decoder si caricano una volta (modello_reale della variante A); ogni variante è un modello
-sugli stessi pesi congelati, uno alla volta (gli hook del precedente si tolgono). Controlli e misure:
-1. config uguali salvo blocco, rami, tensori di NorMuon e pesi iniziali; rami come in VARIANTI; pesi iniziali con lo
-   sha256 delle config e del record; mix e ordine registrati (57.676 esposizioni, 3.605 passi);
-2. per variante: adapter uguale al file, gruppi effettivi dell'ottimizzatore (ogni tensore una volta, NorMuon su tutte
-   e sole le matrici), estrazione in una passata del ViT (blocchi 0..principale una volta per gruppo; ingressi dei rami
-   uguali a hidden_states[k + 1] e del principale a post_layernorm(hidden_states[25]) o a last_hidden_state);
-3. passo zero: logit di B e C uguali bit per bit a quelli di A, di E e F a quelli di D, in valutazione e in
-   addestramento (tolleranza dichiarata 0), sul lotto diagnostico (griglia rettangolare, padding, una riga con due
-   immagini); A e D uguali al modello costruito dal trainer;
-4. MUDD: perturbazione N(0, σ²) della seconda matrice di un ramo alla volta. Fusione: cambia x0 (stato dopo la
-   RMSNorm iniziale) nelle sole posizioni immagine. Reiniezione: x0 uguale, uscite dei blocchi precedenti uguali,
-   prima differenza all'uscita del blocco assegnato (solo posizioni immagine; uscita grezza del blocco uguale). Si
-   registra ciò che MUDD riceve ai siti 24 (x0, x12, x24) e 47 (x0, x23, x47), coerente con gli stati del decoder;
-5. solo testo: logit uguali a Violetto senza hook; generazione con cache contro forward completo con residui non nulli
-   (seconde matrici dei rami N(0, SIGMA_CACHE²); token greedy uguali salvo quasi-pareggi, differenza massima entro
-   TOLLERANZA_CACHE; si registra anche l'effetto dei residui sugli stessi passi); reiniezione una sola volta, nel
-   prefill;
-6. PASSI_COLLAUDO passi reali del trainer (addestra con max_passi, stessi lotti e stesso ordine, schedule su 3.605
-   passi): gradiente e aggiornamento delle due matrici di ogni ramo (al primo passo gradiente nullo sulla prima, non
-   nullo sulla seconda; dopo il primo aggiornamento della seconda il gradiente arriva alla prima), congelamento,
-   checkpoint multilivello ricaricato con gli stessi logit, rifiuto dei checkpoint delle altre varianti;
-7. misure: parametri addestrabili, picco di memoria, secondi per passo senza i primi SCARTATI_TEMPO, latenza di
-   prefill sugli stessi ingressi (anche il grafico PlotQA più lungo del supplemento), decodifica per token, tempo di
-   generazione su campioni dei pacchetti; stima delle ore GPU dei run completi con l'intervallo.
-Esce con 1 se un controllo fallisce. Solo in un job SLURM (slurm/f1_architetture_prep_cpu.sbatch,
-f1_architetture_collaudo.sbatch); le funzioni, con modelli piccoli, si provano su CPU in tests/test_f1_architetture.py
-(il collaudo intero su CPU è alla revisione 5410c38).
+Esce con 1 se un controllo fallisce. Solo in un job SLURM, salvo `configura`; le funzioni, con modelli piccoli, si
+provano su CPU in tests/test_f1_architetture.py. Il collaudo GPU breve delle due serie (`collaudo`, job 32110 e 32113)
+e i launcher slurm/f1_architetture_*.sbatch sono ritirati: si leggono alla revisione 3a7b6b1, per esempio con
+`git show 3a7b6b1:scripts/f1_architetture.py`.
 
 Ricetta del 2026-12-04 (serie f1-architetture-2, scheda §19; decisione di Davide): LayerNorm per patch prima del 2×2
 con γ e β appresi nel proiettore principale di tutte e sei le varianti e in ciascun ramo ausiliario (projector_input_norm
@@ -68,14 +43,6 @@ come sono e si rileggono col codice nuovo.
   la sola norm cambiata; A = D, B = C, E = F byte per byte. Record in DIR.json.
 - `configura --serie f1-architetture-2 --ricetta R --record DIR.json --out config/runs` (Mac): le sei config della
   serie 2, uguali a quelle della serie 1 salvo projector_input_norm e pesi iniziali.
-- `collaudo --serie f1-architetture-2 ... --precedente-iniziali outputs/f1-architetture-1/iniziale
-  --precedente-collaudo outputs/f1-architetture-1/collaudo-32110` (GPU): tutti i controlli della serie 1 sulle config
-  nuove, più, per variante: logit e stati al passo zero uguali bit per bit alla versione precedente (modello della serie
-  1 coi suoi pesi iniziali, stessi ingressi); checkpoint del 32110 riletto dal modello della serie 1 col codice nuovo
-  e, esteso con γ = 1 e β = 0, dal modello nuovo con gli stessi logit; γ e β in AdamW senza weight decay; gradiente
-  nullo su γ e β dei rami al primo passo, non nullo dopo il primo aggiornamento della seconda matrice; primo passo con
-  un aggiornamento effettivo di ogni γ e β (il valore float32 cambia) entro i 12 passi; checkpoint ricaricato con γ e β
-  addestrati; rifiuto incrociato dei checkpoint fra le due serie.
 """
 from __future__ import annotations
 
@@ -85,10 +52,8 @@ import json
 import math
 import os
 import shutil
-import statistics
 import sys
 import time
-import traceback
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -116,26 +81,16 @@ BASE_SHA256 = "5a0d619a18d2ea95b2a6751a53bdfe07b0c218f0f74ee7a09870088eb2d145d9"
 SEME_AUSILIARI = 20261203
 PROIETTORE_NASCOSTO = 2560
 AUSILIARIO_NASCOSTO = 1280
-ESPOSIZIONI, PASSI = 57676, 3605
+PASSI = 3605
 PASSI_COLLAUDO = 12
-SCARTATI_TEMPO = 2  # passi iniziali esclusi dal tempo per passo (avvio, allocazioni)
 SITI_MUDD = {24: (0, 12, 24), 47: (0, 23, 47)}
 SIGMA_PERTURBAZIONE = 0.02
 SIGMA_CACHE = 0.1  # residui ben diversi da zero nel controllo della cache
 SEME_PERTURBAZIONE = 7
-TOLLERANZA_PASSO_ZERO = 0.0  # uguaglianza bit per bit
 TOLLERANZA_CACHE = 1.0  # |Δ logit| massima (logit dopo il softcap, 0..23; in bf16 l'ulp vale 0,125 sopra 16) fra cache e
 # forward completo; si registra anche la stessa misura senza residui (termine di confronto numerico)
 NUOVI_TOKEN_CACHE = 8
-RIPETIZIONI_LATENZA, RISCALDAMENTO_LATENZA = 5, 2
-NUOVI_TOKEN_DECODIFICA = 16
-RIGHE_TEMPO = 16  # righe per pacchetto nel campione di generazione (solo varianti A e D)
-PACCHETTI_TEMPO = ("pilota-sviluppo", "mm-sviluppo", "mm-sviluppo-stile-nuovo", "supplemento-32090")
-PACCHETTO_LUNGO = "supplemento-32090"  # il grafico con più patch: PlotQA
 NUOVE = ("grafici", "formule", "pagine")
-RAMO_TEMPI = {24: "terzultimo", 26: "ultimo"}  # run del confronto fra livelli col blocco del principale
-DOMANDA_DUE_IMMAGINI = "Describe the two images."
-RISPOSTA_DUE_IMMAGINI = "Two images."
 DOMANDA_TESTO = "What is 2 + 3?"
 
 
@@ -782,64 +737,6 @@ def parita_cache(model, esempio, device, nuovi: int = NUOVI_TOKEN_CACHE, tollera
             "sequenza": seq[0].tolist(), "logit_cache": passi}
 
 
-def latenze(model, esempi: dict, device, ripetizioni: int = RIPETIZIONI_LATENZA,
-            riscaldamento: int = RISCALDAMENTO_LATENZA, decodifica: str | None = None,
-            nuovi: int = NUOVI_TOKEN_DECODIFICA) -> dict:
-    """Prefill a batch 1 (encoder, proiettori e decoder con la cache, logit dell'ultimo token): mediana, minimo e
-    massimo di `ripetizioni` dopo `riscaldamento`. Con decodifica: secondi per token della generazione greedy di
-    `nuovi` token sull'esempio indicato, tolto il prefill."""
-    import torch
-
-    from limite_vl.generation import left_pad
-    from limite_vl.processing import EOS_ID
-
-    cuda = torch.device(device).type == "cuda"
-
-    def sync():
-        if cuda:
-            torch.cuda.synchronize(device)
-
-    model.eval()
-    out = {}
-    for nome, ex in esempi.items():
-        batch = {k: v.to(device) for k, v in left_pad([ex]).items()}
-        tempi = []
-        for k in range(riscaldamento + ripetizioni):
-            sync()
-            t = time.perf_counter()
-            with torch.no_grad():
-                o = model(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"],
-                          pixel_values=batch.get("pixel_values"), pixel_attention_mask=batch.get("pixel_attention_mask"),
-                          spatial_shapes=batch.get("spatial_shapes"), use_cache=True)
-                model.logits(o.hidden_states[:, -1:])
-            sync()
-            if k >= riscaldamento:
-                tempi.append(time.perf_counter() - t)
-        grids = batch.get("spatial_shapes")
-        out[nome] = {"token": int(batch["input_ids"].shape[1]),
-                     "patch": int((grids[:, 0] * grids[:, 1]).sum()) if grids is not None else 0,
-                     "griglie": grids.tolist() if grids is not None else [],
-                     "mediana_s": statistics.median(tempi), "min_s": min(tempi), "max_s": max(tempi)}
-    if decodifica is not None:
-        batch = {k: v.to(device) for k, v in left_pad([esempi[decodifica]]).items()}
-        tempi = []
-        for k in range(riscaldamento + 2):
-            sync()
-            t = time.perf_counter()
-            with torch.no_grad():
-                model.generate(batch["input_ids"], attention_mask=batch["attention_mask"],
-                               pixel_values=batch.get("pixel_values"), pixel_attention_mask=batch.get("pixel_attention_mask"),
-                               spatial_shapes=batch.get("spatial_shapes"), max_new_tokens=nuovi, min_new_tokens=nuovi,
-                               do_sample=False, use_cache=True, pad_token_id=EOS_ID)
-            sync()
-            if k >= riscaldamento:
-                tempi.append(time.perf_counter() - t)
-        gen = statistics.median(tempi)
-        out["decodifica"] = {"esempio": decodifica, "nuovi_token": nuovi, "generazione_s": gen,
-                             "s_per_token": max(0.0, gen - out[decodifica]["mediana_s"]) / max(1, nuovi - 1)}
-    return out
-
-
 def analisi_passi(passi: list[dict], cfg: dict, rami: list[int], totale: int = PASSI) -> dict:
     """Dai registri del trainer: gradiente (prima del clipping) e aggiornamento delle due matrici e dei due bias di ogni
     ramo e del principale per passo; attese del primo passo (gradiente nullo sulla prima matrice e sul primo bias,
@@ -907,91 +804,7 @@ def analisi_passi(passi: list[dict], cfg: dict, rami: list[int], totale: int = P
     return out
 
 
-def tempi_passi(passi: list[dict], scartati: int = SCARTATI_TEMPO) -> dict:
-    s = [r["secondi"] for r in passi[scartati:]]
-    mem = [r.get("memoria_picco_byte", 0) for r in passi]
-    return {"passi_misurati": len(s), "scartati": scartati, "mediana_s": statistics.median(s), "media_s": statistics.fmean(s),
-            "min_s": min(s), "max_s": max(s), "dev_std_s": statistics.stdev(s) if len(s) > 1 else 0.0,
-            "secondi_dati_mediana": statistics.median(r["secondi_dati"] for r in passi[scartati:]),
-            "memoria_picco_gib": round(max(mem) / 2 ** 30, 3), "token_totali": [r["token_totali"] for r in passi],
-            "token_immagine": [r["token_immagine"] for r in passi], "secondi": [r["secondi"] for r in passi]}
-
-
-def tempi_livello(cartella: Path) -> dict:
-    """Dal run del confronto fra livelli: secondi per riga di ogni pacchetto a ogni passo di valutazione, secondi dei
-    passi, durata del job (esito-<job>.json) e quindi il tempo fuori da passi e valutazioni."""
-    from limite_vl import pilota1_dati as dati
-
-    val = dati.leggi_jsonl(cartella / "valutazioni.jsonl")
-    passi = dati.leggi_jsonl(cartella / "passi.jsonl")
-    esiti = sorted(cartella.glob("esito-*.json"))
-    durata = json.loads(esiti[-1].read_text(encoding="utf-8")).get("durata_s") if esiti else None
-    s_val = sum(r.get("secondi") or 0 for r in val)
-    s_passi = sum(r["secondi"] for r in passi)
-    return {"cartella": str(cartella),
-            "per_pacchetto": {f"{r['pacchetto']}@{r['passo']}": {"righe": r.get("righe"), "secondi": r.get("secondi")}
-                              for r in val if r.get("secondi") is not None},
-            "secondi_per_riga": {p: sum(r["secondi"] for r in val if r["pacchetto"] == p and r.get("secondi"))
-                                    / sum(r["righe"] for r in val if r["pacchetto"] == p and r.get("secondi"))
-                                 for p in {r["pacchetto"] for r in val if r.get("secondi") and r.get("righe")}},
-            "secondi_valutazioni": s_val, "secondi_passi": s_passi, "passi": len(passi),
-            "mediana_s_passo": statistics.median(r["secondi"] for r in passi), "durata_job_s": durata,
-            "altro_s": (durata - s_val - s_passi) if durata is not None else None}
-
-
-def stima_ore(cfg: dict, righe: dict[str, int], tempi: dict, livello: dict, campione: dict | None,
-              campione_rif: dict | None, prefill_delta_s: float = 0.0, rapporto_token: float | None = None) -> dict:
-    """Ore GPU di un run completo: passi (PASSI × mediana, intervallo minimo-massimo dei passi misurati), valutazioni
-    (pacchetti già valutati nel confronto fra livelli: secondi per riga misurati in quel run; pacchetti nuovi: secondi
-    per riga del campione di generazione, centrale corretto col rapporto fra run e campione su pilota-sviluppo, alto
-    senza correzione), più il tempo fuori dai passi del confronto fra livelli e la differenza di prefill dalla
-    variante di riferimento. rapporto_token: token immagine medi per lotto in tutto il run diviso quelli dei lotti
-    misurati; allarga l'intervallo dei passi al caso di un tempo proporzionale ai token immagine."""
-    camp = campione or campione_rif or {}
-    rapporto = None
-    if "pilota-sviluppo" in camp and "pilota-sviluppo" in livello["secondi_per_riga"]:
-        rapporto = livello["secondi_per_riga"]["pilota-sviluppo"] / camp["pilota-sviluppo"]["secondi_per_riga"]
-    punti = [(p, cfg["valutazioni_intermedie"]) for p in cfg["valuta_ai_passi"]] + [(PASSI, cfg["valutazioni_finali"])]
-    val_c = val_hi = val_lo = 0.0
-    voci, mancanti = [], []
-    for passo, nomi in punti:
-        for nome in nomi:
-            n = righe.get(nome)
-            if n is None:
-                mancanti.append(nome)
-                continue
-            if nome in livello["secondi_per_riga"]:
-                s = livello["secondi_per_riga"][nome] * n
-                c = lo = hi = s
-                fonte = "confronto fra livelli"
-            elif nome in camp:
-                s_camp = camp[nome]["secondi_per_riga"] * n
-                c = s_camp * rapporto if rapporto else s_camp
-                lo, hi = min(c, s_camp), max(c, s_camp)
-                fonte = "campione" + (" corretto" if rapporto else "")
-            else:
-                mancanti.append(nome)
-                continue
-            extra = prefill_delta_s * n
-            val_c, val_lo, val_hi = val_c + c + extra, val_lo + lo + extra, val_hi + hi + extra
-            voci.append({"passo": passo, "pacchetto": nome, "righe": n, "secondi": c + extra, "fonte": fonte})
-    passi_c, passi_lo, passi_hi = PASSI * tempi["mediana_s"], PASSI * tempi["min_s"], PASSI * tempi["max_s"]
-    passi_proporzionale = None
-    if rapporto_token:
-        passi_proporzionale = passi_c * rapporto_token
-        passi_lo, passi_hi = min(passi_lo, passi_lo * rapporto_token), max(passi_hi, passi_hi * rapporto_token)
-    altro = livello.get("altro_s") or 0.0
-    return {"passi_s": {"centrale": passi_c, "basso": passi_lo, "alto": passi_hi,
-                        "proporzionale_ai_token_immagine": passi_proporzionale, "rapporto_token": rapporto_token},
-            "valutazioni_s": {"centrale": val_c, "basso": val_lo, "alto": val_hi}, "altro_s": altro,
-            "ore": {"centrale": (passi_c + val_c + altro) / 3600, "basso": (passi_lo + val_lo + altro) / 3600,
-                    "alto": (passi_hi + val_hi + altro) / 3600},
-            "rapporto_run_su_campione_pilota": rapporto, "voci": voci, "pacchetti_senza_stima": mancanti,
-            "nota": "intervallo dai passi misurati e dalla correzione del campione; la GPU assegnata e la composizione "
-                    "dei lotti oltre i primi passi sono incertezze in più, non incluse"}
-
-
-# ---------------------------------------------------------------- collaudo GPU
+# ---------------------------------------------------------------- esempi e lotto diagnostico
 
 def esempio_due_immagini(processor, png1: bytes, png2: bytes, domanda: str, risposta: str | None, contratto: str):
     from limite_vl import pilota1_dati as dati
@@ -1038,447 +851,6 @@ def scegli_diagnostici(scene: list[dict], pngs: dict[str, bytes]) -> dict:
         fam = s["famiglia"] if s["famiglia"] in NUOVE else "geometria"
         famiglie.setdefault(fam, s)
     return {"rettangolare": rett, "due": (formula, geo), "famiglie": famiglie}
-
-
-def cmd_collaudo(args, device=None) -> int:
-    """device: CUDA 0 nel job; un altro dispositivo solo nel collaudo finto dei test CPU (alla revisione 5410c38)."""
-    import torch
-    from safetensors.torch import load_file
-
-    import f1_livello as FL
-    import pilota1_addestramento as trainer
-    from limite_vl import f1_dati
-    from limite_vl import pilota1_dati as dati
-    from limite_vl.generation import left_pad
-    from limite_vl.modeling import ADAPTER_CONFIG, ADAPTER_WEIGHTS, AUX_INPUT
-
-    t0 = time.time()
-    provenance.refuse_existing(args.out)
-    args.out.mkdir(parents=True)
-    device = torch.device("cuda", 0) if device is None else torch.device(device)
-    cuda = device.type == "cuda"
-    serie = getattr(args, "serie", NOME)
-    ln = serie == NOME_LN  # serie 2: confronti con la serie 1 (pesi iniziali e checkpoint del collaudo precedente)
-
-    def svuota() -> None:
-        if cuda:
-            torch.cuda.empty_cache()
-
-    res: dict = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT), "gpu": trainer.gpu(),
-                 "versioni": {"torch": torch.__version__, "cuda": torch.version.cuda}, "dispositivo": str(device),
-                 "serie": serie, "norm": NORM_SERIE[serie],
-                 "varianti": {x: {"principale": b, "rami_ausiliari": rami_json(x)} for x, (b, _) in VARIANTI.items()},
-                 "tolleranze": {"passo_zero": TOLLERANZA_PASSO_ZERO, "cache": TOLLERANZA_CACHE,
-                                "nota_cache": "logit dopo il softcap (0..23), bf16; token greedy uguali salvo quasi-pareggi"},
-                 "perturbazione": {"sigma": SIGMA_PERTURBAZIONE, "sigma_cache": SIGMA_CACHE, "seme": SEME_PERTURBAZIONE,
-                                   "regola": "seconda matrice del ramo N(0, σ²), generatore CPU col seme seme·100 + blocco"}}
-    controlli: dict[str, bool] = {}
-    per_variante: dict[str, dict] = {x: {} for x in VARIANTI}
-    pronte: dict[str, list[str]] = {x: [] for x in VARIANTI}  # controlli falliti per variante
-
-    def segna(x: str | None, nome: str, ok: bool) -> None:
-        key = f"{x}_{nome}" if x else nome
-        controlli[key] = bool(ok)
-        if x and not ok:
-            pronte[x].append(nome)
-
-    try:
-        files = {x: args.configs / nome_config(x, serie) for x in VARIANTI}
-        cfgs = {x: trainer.carica_config(f) for x, f in files.items()}
-        res["config"] = {x: {"file": str(f), "sha256": provenance.sha256_file(f)} for x, f in files.items()}
-        diverse = FL.chiavi_diverse(cfgs)
-        senza = {x: {**c, "ottimizzatore": {**c["ottimizzatore"], "normuon": {
-            k: v for k, v in c["ottimizzatore"]["normuon"].items() if k != "tensori"}}} for x, c in cfgs.items()}
-        segna(None, "config_uguali_salvo_blocco_rami_normuon_e_pesi_iniziali",
-              set(diverse) <= {"vision_feature_block", "rami_ausiliari", "ottimizzatore", "inizializzazione"}
-              and set(FL.chiavi_diverse(senza)) <= {"vision_feature_block", "rami_ausiliari", "inizializzazione"})
-        for x, c in cfgs.items():
-            segna(x, "config_della_variante", c["formato"] == trainer.FORMATO_F1_4 and c["vision_feature_block"] == VARIANTI[x][0]
-                  and c["rami_ausiliari"] == rami_json(x) and c["projector_input_norm"] == NORM_SERIE[serie]
-                  and sorted(c["ottimizzatore"]["normuon"]["tensori"]) == sorted(trainer.matrici_adapter(rami_json(x))))
-        segna(None, "pesi_iniziali_gemelli_nelle_config",
-              all(cfgs[a]["inizializzazione"]["adapter_sha256"] == cfgs[b]["inizializzazione"]["adapter_sha256"]
-                  for a, b in GEMELLE) and (ln or cfgs["A"]["inizializzazione"]["adapter_sha256"] == BASE_SHA256))
-        cfg_a = cfgs["A"]
-
-        # pesi iniziali
-        record_path = args.iniziali.parent / f"{args.iniziali.name}.json"
-        record = json.loads(record_path.read_text(encoding="utf-8"))
-        ini = {x: trainer.verifica_inizializzazione(c, args.iniziali / x) for x, c in cfgs.items()}
-        res["inizializzazione"] = {"record": str(record_path), "record_sha256": provenance.sha256_file(record_path),
-                                   "record_esito": record.get("esito"), "record_job": record.get("job_id"),
-                                   "varianti": {x: {k: v[k] for k in ("cartella", "adapter_sha256", "impronta_tensori")}
-                                                for x, v in ini.items()}}
-        segna(None, "pesi_iniziali_conformi_e_uguali_al_record", record.get("esito") == "conforme" and all(
-            record["varianti"][x]["adapter_sha256"] == ini[x]["adapter_sha256"] for x in VARIANTI))
-        file_ini = {x: load_file(str(args.iniziali / x / ADAPTER_WEIGHTS)) for x in VARIANTI}
-        if ln:  # serie 1: config, pesi iniziali (job 32108) e checkpoint del collaudo precedente, col codice nuovo
-            files_prec = {x: args.configs / nome_config(x, NOME) for x in VARIANTI}
-            cfgs_prec = {x: trainer.carica_config(f) for x, f in files_prec.items()}
-            ini_prec = {x: trainer.verifica_inizializzazione(cfgs_prec[x], args.precedente_iniziali / x) for x in VARIANTI}
-            ck_prec = {x: trainer.ultimo_checkpoint(args.precedente_collaudo / "trainer" / x) for x in VARIANTI}
-            mancanti = sorted(x for x, c in ck_prec.items() if c is None)
-            if mancanti:
-                raise ValueError(f"{args.precedente_collaudo}: nessun checkpoint del trainer per {mancanti}")
-            res["precedente"] = {"serie": NOME, "iniziali": str(args.precedente_iniziali),
-                                 "collaudo": str(args.precedente_collaudo),
-                                 "config": {x: {"file": str(f), "sha256": provenance.sha256_file(f)} for x, f in files_prec.items()},
-                                 "pesi_iniziali_sha256": {x: v["adapter_sha256"] for x, v in ini_prec.items()},
-                                 "checkpoint": {x: str(c) for x, c in ck_prec.items()}}
-            segna(None, "config_uguali_alla_serie_1_salvo_norm_e_pesi_iniziali", all(
-                FL.chiavi_diverse({"prima": cfgs_prec[x], "dopo": cfgs[x]}) == ["inizializzazione", "projector_input_norm"]
-                for x in VARIANTI))
-            segna(None, "pesi_iniziali_estesi_da_quelli_della_serie_1", record.get("serie") == NOME_LN and all(
-                record["varianti"][x]["precedente_sha256"] == ini_prec[x]["adapter_sha256"] for x in VARIANTI))
-
-        # mix e ordine
-        nomi_dati = ["selezione.jsonl", "png/addestramento.tar"]
-        manifest = json.loads((args.dati / "manifest.json").read_text(encoding="utf-8"))
-        if "ordine.tsv" in {f["file"] for f in manifest["file"]}:
-            nomi_dati.append("ordine.tsv")
-        dati_f1 = f1_dati.verifica_file(args.dati, nomi_dati)
-        scenes, counts = f1_dati.scene_selezione(args.dati / "selezione.jsonl")
-        ordine = {x: f1_dati.verifica_ordine(args.dati, scenes, c) for x, c in cfgs.items()}
-        batches = dati.lotti(dati.ordine(scenes, cfg_a["seme"], cfg_a["epoche"]), cfg_a["esempi_per_passo"])
-        esposizioni = sum(len(b) for b in batches)
-        res["mix"] = {"cartella": str(args.dati), "manifest_sha256": dati_f1["manifest_sha256"], "file": dati_f1["file"],
-                      "job_preparazione": dati_f1["job_preparazione"], "conteggi": counts, "ordine": ordine["A"],
-                      "esposizioni": esposizioni, "passi": len(batches),
-                      "sha256_flusso_completo": dati.sha256_bytes("\n".join(s for b in batches for s in b).encode())}
-        dims = {s["scena"]: s["dimensioni"] for s in scenes}
-        per_lotto = [sum((dims[n][0] // 32) * (dims[n][1] // 32) for n in b) for b in batches]
-        res["mix"]["token_immagine_per_lotto"] = {
-            "media_tutti": statistics.fmean(per_lotto), "media_collaudo": statistics.fmean(per_lotto[:PASSI_COLLAUDO]),
-            "min": min(per_lotto), "max": max(per_lotto),
-            "rapporto_tutti_su_collaudo": statistics.fmean(per_lotto) / statistics.fmean(per_lotto[:PASSI_COLLAUDO])}
-        segna(None, "mix_57676_esposizioni_in_3605_passi", (esposizioni, len(batches)) == (ESPOSIZIONI, PASSI))
-        segna(None, "stesso_ordine_registrato_nelle_sei_varianti", all(ordine[x] == ordine["A"] for x in VARIANTI))
-        by_name = {s["scena"]: s for s in scenes}
-        primi = [by_name[n] for b in batches[:PASSI_COLLAUDO] for n in b]
-        pngs = dati.carica_png(args.dati / "png/addestramento.tar", primi)
-
-        # encoder e decoder una volta, dal trainer (variante A); riferimenti di Violetto senza hook
-        model0, processor, info0 = trainer.modello_reale(cfg_a, device, adapter=args.iniziali / "A", controlla_blocco=False)
-        res["modello"] = info0
-        lm, vision = model0.language_model, model0.vision
-        dim_norm = int(vision.config.hidden_size)  # elementi di γ e β
-        if ln:
-            segna(None, "gamma_e_beta_da_1152_elementi", dim_norm == ELEMENTI_NORM)
-        percorsi = (info0.get("violetto", "-"), info0.get("snapshot_encoder", "-"))
-        siti = {int(k): v for k, v in lm.config.mudd_tap_idx.items()} if hasattr(lm.config, "mudd_tap_idx") else {}
-        segna(None, "siti_mudd_di_violetto_24_e_47", {k: tuple(v) for k, v in siti.items()} == SITI_MUDD)
-        sel = scegli_diagnostici(primi, pngs)
-        rett, (s1, s2) = sel["rettangolare"], sel["due"]
-        ex_rett = dati.esempio(processor, pngs[rett["scena"]], rett["domanda"], rett["risposta"], cfg_a["contratto"])
-        ex_due = esempio_due_immagini(processor, pngs[s1["scena"]], pngs[s2["scena"]], DOMANDA_DUE_IMMAGINI,
-                                      RISPOSTA_DUE_IMMAGINI, cfg_a["contratto"])
-        diag = lotto_su(trainer.collate([ex_rett, ex_due]), device)
-        prompt_due = esempio_due_immagini(processor, pngs[s1["scena"]], pngs[s2["scena"]], DOMANDA_DUE_IMMAGINI, None,
-                                          cfg_a["contratto"])
-        rows_l, images_l, _ = trainer.pacchetto_valutazione(PACCHETTO_LUNGO, args.dati, args.insiemi)
-        lunga = max(rows_l, key=lambda r: (lambda g: g[0] * g[1])(patch_png(images_l[r["immagine"]])))
-        prompt_lungo = dati.esempio(processor, images_l[lunga["immagine"]], lunga["domanda"], None, cfg_a["contratto"])
-        latenza_in = {f: dati.esempio(processor, pngs[s["scena"]], s["domanda"], None, cfg_a["contratto"])
-                      for f, s in sel["famiglie"].items()}
-        latenza_in["plotqa_lungo"] = prompt_lungo
-        testo = lotto_su({"input_ids": torch.as_tensor(esempio_testo(processor, DOMANDA_TESTO, cfg_a["contratto"]).input_ids,
-                                                       dtype=torch.long)[None]}, device)
-        res["ingressi_diagnostici"] = {
-            "lotto": {"righe": 2, "token": list(diag["input_ids"].shape), "griglie": diag["spatial_shapes"].tolist(),
-                      "token_immagine_per_riga": (diag["input_ids"] == trainer.IMAGE_PAD_ID).sum(1).tolist(),
-                      "padding_per_riga": [int(diag["input_ids"].shape[1]) - len(e) for e in (ex_rett, ex_due)],
-                      "scene": [rett["scena"], s1["scena"], s2["scena"]]},
-            "plotqa_lungo": {"id": lunga["id"], "griglia": list(patch_png(images_l[lunga["immagine"]])),
-                             "token_prompt": len(prompt_lungo)},
-            "latenza": {k: len(v) for k, v in latenza_in.items()}, "testo_token": int(testo["input_ids"].shape[1])}
-        segna(None, "lotto_diagnostico_con_griglia_rettangolare_padding_e_due_immagini",
-              diag["spatial_shapes"].shape[0] == 3 and any(int(r) != int(c) for r, c in diag["spatial_shapes"].tolist())
-              and len(ex_rett) != len(ex_due) and len(ex_due.grids) == 2)
-        logit_trainer = {m: logit_su(model0, diag, m) for m in ("eval", "train")}
-        model0.remove_hooks()
-        del model0
-        svuota()
-        logit_testo_violetto = logit_su_lm(lm, testo)
-        impronta_iniziale = {k: trainer.impronta_sintetica(trainer.impronta(m)) for k, m in
-                             (("vision", vision), ("language_model", lm))}
-
-        riferimenti: dict[str, dict] = {}
-        checkpoint: dict[str, Path] = {}
-        for x in VARIANTI:
-            cfg = cfgs[x]
-            pv = per_variante[x]
-            print(f"=== variante {x}: principale {VARIANTI[x][0]}, rami {rami_json(x)}", flush=True)
-            if ln:  # versione precedente, prima del modello nuovo (gli hook stanno sugli stessi encoder e decoder)
-                m_old = costruisci(cfgs_prec[x], lm, vision, device, adapter=args.precedente_iniziali / x,
-                                   controlla_blocco=True, percorsi=percorsi)
-                prec_traccia = cattura(m_old, diag, "eval")
-                prec_train = logit_su(m_old, diag, "train")
-                m_old.load_adapter(str(ck_prec[x]))  # checkpoint del collaudo precedente, riletto col codice nuovo
-                prec_ck = {m: logit_su(m_old, diag, m) for m in ("eval", "train")}
-                m_old.remove_hooks()
-                del m_old
-                svuota()
-            model = costruisci(cfg, lm, vision, device, adapter=args.iniziali / x, controlla_blocco=True, percorsi=percorsi)
-            rami = [b for b, _ in model.aux]
-            sd = FL.adapter_cpu(model)
-            segna(x, "adapter_uguale_ai_pesi_iniziali", FL.adapter_uguali(sd, file_ini[x]))
-            segna(x, "principale_e_delimitatori_uguali_al_32045", all(
-                torch.equal(sd[k], file_ini["A"][k]) for k in file_ini["A"]))
-            model.set_trainable("f1")
-            trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
-            pv["parametri_addestrabili"] = sum(p.numel() for _, p in trainable)
-            pv["parametri_rami"] = {str(b): sum(p.numel() for p in model.aux_projectors[str(b)].parameters()) for b in rami}
-            segna(x, "addestrabili_solo_adapter", {n for n, _ in trainable} == model.adapter_parameter_names())
-            segna(x, "backbone_congelati", not any(p.requires_grad for p in lm.parameters())
-                  and not any(p.requires_grad for p in vision.parameters()))
-            opt, _, groups = trainer.costruisci_ottimizzatore(cfg, trainable, PASSI, device)
-            eff = trainer.gruppi_effettivi(opt, trainable, groups)
-            pv["gruppi_effettivi"] = eff
-            matrici = sorted(trainer.matrici_adapter(rami_json(x)))  # i delimitatori (2, 1280) restano in AdamW
-            segna(x, "ogni_tensore_in_un_solo_gruppo_e_normuon_sulle_matrici", eff["una_volta"] and sorted(
-                n for n, o in groups.items() if o == "normuon") == matrici
-                  and all(o == "adamw" for n, o in groups.items() if n not in matrici))
-            segna(x, "gamma_e_beta_in_adamw_senza_weight_decay", eff["norm_apprese_in_adamw_senza_weight_decay"]
-                  and sorted(eff["norm_apprese"]) == sorted(nomi_norm(x) if ln else []))
-            del opt
-            # estrazione in una passata e tracce al passo zero
-            traccia = cattura(model, diag, "eval")
-            pv["estrazione"] = estrazione_una_passata(model, traccia)
-            segna(x, "estrazione_in_una_passata", pv["estrazione"]["ok"])
-            pv["coerenza_mudd"] = coerenza_mudd(traccia)
-            segna(x, "tap_del_mudd_coerenti_con_gli_stati", pv["coerenza_mudd"]["ok"])
-            logit_train = logit_su(model, diag, "train")
-            ref = RIFERIMENTO[x]
-            if x == ref:
-                riferimenti[x] = {"traccia": traccia, "eval": traccia["logits"], "train": logit_train}
-                pv["ripetizione"] = {m: FL.diff_max(riferimenti[x][m], logit_su(model, diag, m)) for m in ("eval", "train")}
-                if x == "A":
-                    segna(x, "logit_uguali_al_modello_del_trainer", FL.uguali(traccia["logits"], logit_trainer["eval"])
-                          and FL.uguali(logit_train, logit_trainer["train"]))
-                segna(x, "logit_ripetibili", all(v == 0.0 for v in pv["ripetizione"].values()))
-            else:
-                conf = confronta_tracce(riferimenti[ref]["traccia"], traccia)
-                pv["passo_zero"] = {"riferimento": ref, "eval": sintesi_traccia(conf),
-                                    "train_logit": differenze(riferimenti[ref]["train"], logit_train, traccia["img_mask"])}
-                uguali = (conf["logit"]["uguali"] and pv["passo_zero"]["train_logit"]["uguali"]
-                          and conf["prima_uscita_diversa"] is None and conf["x0"]["uguali"]
-                          and all(d["uguali"] for site in conf["mudd"].values() for d in site.values()))
-                segna(x, f"passo_zero_logit_uguali_a_{ref}", uguali)
-                if x in ("C", "F"):
-                    segna(x, "pesi_iniziali_identici_alla_gemella",
-                          FL.adapter_uguali(sd, riferimenti[{"C": "B", "F": "E"}[x]]["adapter"]))
-                del conf
-            if x in ("B", "E"):
-                riferimenti[x] = {"adapter": sd}
-            if ln:  # passo zero e checkpoint del 32110 contro la versione precedente
-                conf = confronta_tracce(prec_traccia, traccia)
-                vp = {"passo_zero": {"eval": sintesi_traccia(conf),
-                                     "train_logit": differenze(prec_train, logit_train, traccia["img_mask"])}}
-                segna(x, "passo_zero_logit_uguali_alla_versione_precedente",
-                      conf["logit"]["uguali"] and vp["passo_zero"]["train_logit"]["uguali"]
-                      and conf["prima_uscita_diversa"] is None and conf["x0"]["uguali"] and conf["embedding"]["uguali"]
-                      and all(d["uguali"] for site in conf["mudd"].values() for d in site.values()))
-                del conf, prec_traccia
-                stato = estendi_stato(load_file(str(ck_prec[x] / ADAPTER_WEIGHTS)), nomi_norm(x), dim_norm)
-                model.load_adapter_state(stato, str(ck_prec[x]))
-                nuovi = {m: logit_su(model, diag, m) for m in ("eval", "train")}
-                vp["checkpoint_precedente"] = {"cartella": str(ck_prec[x]),
-                                               **{m: differenze(prec_ck[m], nuovi[m], traccia["img_mask"]) for m in nuovi}}
-                segna(x, "checkpoint_precedente_esteso_con_gli_stessi_logit",
-                      all(vp["checkpoint_precedente"][m]["uguali"] for m in nuovi))
-                model.load_adapter_state(file_ini[x], str(args.iniziali / x))
-                segna(x, "pesi_iniziali_ripristinati_dopo_il_confronto", FL.adapter_uguali(FL.adapter_cpu(model), file_ini[x]))
-                pv["versione_precedente"] = vp
-                del stato, nuovi, prec_ck
-            # perturbazioni, un ramo alla volta
-            pert = {}
-            for b, dest in model.aux:
-                with perturbato(model, [b]):
-                    tp = cattura(model, diag, "eval")
-                conf = confronta_tracce(traccia, tp)
-                del tp
-                esito = esito_perturbazione(model, b, dest, conf)
-                pert[str(b)] = {"inserimento": dest, "controlli": esito, "differenze": sintesi_traccia(conf)}
-                segna(x, f"perturbazione_ramo_{b}_{'fusione' if dest == AUX_INPUT else f'dopo_blocco_{dest}'}", esito["ok"])
-            pv["perturbazioni"] = pert
-            segna(x, "adapter_invariato_dopo_le_perturbazioni", FL.adapter_uguali(FL.adapter_cpu(model), file_ini[x]))
-            del traccia
-            # solo testo, cache contro forward completo, reiniezione una volta
-            segna(x, "solo_testo_uguale_a_violetto", FL.uguali(logit_su(model, testo, "eval"), logit_testo_violetto))
-            cache = {}
-            reinj = sorted(d for _, d in model.aux if d != AUX_INPUT)
-            for nome, ex in (("due_immagini", prompt_due), ("plotqa_lungo", prompt_lungo)):
-                senza_residui = parita_cache(model, ex, device)
-                with perturbato(model, rami, sigma=SIGMA_CACHE):
-                    p = parita_cache(model, ex, device)
-                p["senza_residui"] = {k: senza_residui[k] for k in ("diff_max", "diff_media", "token_diversi",
-                                                                    "token_diversi_quasi_pareggi")}
-                n_img = p["token_immagine_prompt"]
-                p["reiniezioni_una_volta_nel_prefill"] = all(
-                    sorted(r[0] for r in p[k]) == reinj and all(r[1] == n_img for r in p[k])
-                    for k in ("reiniezioni_generazione", "reiniezioni_forward"))
-                seq = torch.tensor([p["sequenza"]], device=device)
-                if rami:  # effetto della perturbazione sugli stessi passi: la parità deve discriminarlo
-                    b = {k: v.to(device) for k, v in left_pad([ex]).items()}
-                    with torch.no_grad():
-                        model.eval()
-                        o = model(input_ids=seq, pixel_values=b.get("pixel_values"),
-                                  pixel_attention_mask=b.get("pixel_attention_mask"), spatial_shapes=b.get("spatial_shapes"))
-                        senza = model.logits(o.hidden_states)[0, p["token_prompt"] - 1: p["token_prompt"] - 1 + p["passi"]].float().cpu()
-                    p["effetto_perturbazione_max"] = float((senza - p["logit_cache"]).abs().max())
-                    p["discrimina"] = p["effetto_perturbazione_max"] >= 4 * p["diff_max"]
-                p.pop("logit_cache")
-                p.pop("sequenza")
-                cache[nome] = p
-                # «discrimina» (effetto dei residui ≥ 4 volte la differenza fra i due percorsi) si registra soltanto
-                segna(x, f"cache_contro_forward_{nome}", p["entro_tolleranza"] and p["token_uguali_salvo_quasi_pareggi"]
-                      and p["reiniezioni_una_volta_nel_prefill"])
-            pv["cache"] = cache
-            segna(x, "adapter_invariato_prima_dei_passi", FL.adapter_uguali(FL.adapter_cpu(model), file_ini[x]))
-            # latenze sugli stessi ingressi
-            pv["latenza"] = latenze(model, latenza_in, device, decodifica="plotqa_lungo")
-            svuota()
-            # PASSI_COLLAUDO passi del trainer
-            run_dir = args.out / "trainer" / x
-            run_dir.mkdir(parents=True)
-            model.reinjection_log.clear()
-            out = trainer.addestra(model, processor, scenes, pngs, cfg, run_dir, device, max_passi=PASSI_COLLAUDO,
-                                   log=lambda s: print(s, flush=True))
-            passi = dati.leggi_jsonl(run_dir / "passi.jsonl")
-            pv["trainer"] = {"ok": out["ok"], "congelati_identici": out["congelati_identici"],
-                             "impronta_iniziale_uguale_al_file": out["impronta_addestrabili_iniziale"] == ini[x]["impronta_tensori"],
-                             "passi": len(passi), "gruppi_effettivi": out["gruppi_effettivi"],
-                             "reiniezioni_per_blocco": {str(d): sum(1 for r in model.reinjection_log if r[0] == d) for d in reinj}}
-            segna(x, "trainer_passi_conformi", out["ok"] and all(out["congelati_identici"].values())
-                  and pv["trainer"]["impronta_iniziale_uguale_al_file"] and len(passi) == PASSI_COLLAUDO)
-            segna(x, "una_reiniezione_per_passo_e_blocco", all(v == PASSI_COLLAUDO for v in pv["trainer"]["reiniezioni_per_blocco"].values()))
-            pv["gradienti"] = analisi_passi(passi, cfg, rami)
-            segna(x, "gradienti_e_aggiornamenti_attesi", pv["gradienti"]["ok"])
-            pv["tempi"] = tempi_passi(passi)
-            segna(x, "nessun_gradiente_nei_backbone", all(p.grad is None for p in lm.parameters())
-                  and all(p.grad is None for p in vision.parameters()))
-            # checkpoint multilivello: logit prima e dopo la ricarica in un modello nuovo
-            ck = trainer.ultimo_checkpoint(run_dir)
-            checkpoint[x] = ck
-            vl_ck = json.loads((ck / ADAPTER_CONFIG).read_text(encoding="utf-8"))
-            prima = logit_su(model, diag, "eval")
-            addestrato = FL.adapter_cpu(model)
-            if ln:  # γ e β dopo i passi, salvati nel checkpoint
-                tensori_ck = set(load_file(str(ck / ADAPTER_WEIGHTS)))
-                pv["norm_apprese_dopo_i_passi"] = {
-                    n: {"elementi": addestrato[n].numel(),
-                        "elementi_cambiati": int((addestrato[n] != (1.0 if n.endswith(".weight") else 0.0)).sum()),
-                        "scarto_max": float((addestrato[n] - (1.0 if n.endswith(".weight") else 0.0)).abs().max())}
-                    for n in nomi_norm(x)}
-                segna(x, "gamma_e_beta_cambiati_e_nel_checkpoint",
-                      all(v["elementi_cambiati"] > 0 for v in pv["norm_apprese_dopo_i_passi"].values())
-                      and set(nomi_norm(x)) <= tensori_ck)
-            model.remove_hooks()
-            del model
-            svuota()
-            nuovo = costruisci(cfg, lm, vision, device, adapter=ck, controlla_blocco=True, percorsi=percorsi)
-            dopo = logit_su(nuovo, diag, "eval")
-            pv["checkpoint"] = {"cartella": str(ck), "vl_config_rami": vl_ck.get("vision_aux"),
-                                "vl_config_blocco": vl_ck.get("vision_feature_block"),
-                                "tensori": sorted(load_file(str(ck / ADAPTER_WEIGHTS))), "diff_logit": FL.diff_max(prima, dopo)}
-            segna(x, "checkpoint_multilivello_ricaricato_con_gli_stessi_logit",
-                  FL.uguali(prima, dopo) and FL.adapter_uguali(FL.adapter_cpu(nuovo), addestrato)
-                  and (vl_ck.get("vision_aux") or []) == rami_json(x) and vl_ck.get("vision_feature_block") == VARIANTI[x][0])
-            # tempo di generazione su campioni dei pacchetti (A e D)
-            if x == RIFERIMENTO[x]:
-                camp = {}
-                for nome in PACCHETTI_TEMPO:
-                    rows, images, _ = trainer.pacchetto_valutazione(nome, args.dati, args.insiemi)
-                    passo = max(1, len(rows) // RIGHE_TEMPO)
-                    sample = rows[::passo][:RIGHE_TEMPO]
-                    _, info = trainer.predici_misurato(nuovo, processor, sample, images, cfg, device)
-                    camp[nome] = {"righe": len(sample), "secondi": info["secondi"],
-                                  "secondi_per_riga": info["secondi"] / len(sample),
-                                  "token_generati_totali": info["token_generati_totali"], "senza_eos": info["senza_eos"]}
-                pv["campione_generazione"] = camp
-            nuovo.remove_hooks()
-            del nuovo
-            if x == "C":
-                riferimenti.pop("A", None)
-            svuota()
-            pronta = not pronte[x]
-            pv["pronta"] = pronta
-            print(f"variante {x}: {'pronta' if pronta else 'non pronta: ' + ', '.join(pronte[x])}", flush=True)
-
-        # rifiuto dei checkpoint delle altre varianti
-        rifiuti = {}
-        for x in VARIANTI:
-            m = costruisci(cfgs[x], lm, vision, device, percorsi=percorsi)
-            for y in VARIANTI:
-                if y != x:
-                    rifiuti[f"{x}_rifiuta_{y}"] = FL.raises(lambda m=m, y=y: m.load_adapter(str(checkpoint[y])), ValueError)
-            if ln:
-                rifiuti[f"{x}_rifiuta_il_checkpoint_della_serie_1"] = FL.raises(
-                    lambda m=m, x=x: m.load_adapter(str(ck_prec[x])), ValueError)
-            m.remove_hooks()
-            del m
-            if ln:
-                m = costruisci(cfgs_prec[x], lm, vision, device, percorsi=percorsi)
-                rifiuti[f"{x}_serie_1_rifiuta_il_checkpoint_nuovo"] = FL.raises(
-                    lambda m=m, x=x: m.load_adapter(str(checkpoint[x])), ValueError)
-                m.remove_hooks()
-                del m
-        res["rifiuti"] = rifiuti
-        segna(None, "ogni_variante_rifiuta_i_checkpoint_delle_altre", all(rifiuti.values()))
-        impronta_finale = {k: trainer.impronta_sintetica(trainer.impronta(m)) for k, m in
-                           (("vision", vision), ("language_model", lm))}
-        res["impronta_congelati"] = {"inizio": impronta_iniziale, "fine": impronta_finale}
-        segna(None, "encoder_e_decoder_identici_a_fine_collaudo", impronta_iniziale == impronta_finale)
-
-        # stima dei costi
-        righe = {}
-        for nome in sorted(set(cfg_a["valutazioni_intermedie"]) | set(cfg_a["valutazioni_finali"])):
-            righe[nome] = len(trainer.pacchetto_valutazione(nome, args.dati, args.insiemi)[0])
-        livello = {b: tempi_livello(args.tempi_livello / r) for b, r in RAMO_TEMPI.items()}
-        res["tempi_confronto_fra_livelli"] = livello
-        stime = {}
-        for x in VARIANTI:
-            ref = RIFERIMENTO[x]
-            delta = statistics.fmean(per_variante[x]["latenza"][k]["mediana_s"] - per_variante[ref]["latenza"][k]["mediana_s"]
-                                     for k in latenza_in)
-            stime[x] = stima_ore(cfgs[x], righe, per_variante[x]["tempi"], livello[VARIANTI[x][0]],
-                                 per_variante[x].get("campione_generazione"), per_variante[ref].get("campione_generazione"),
-                                 prefill_delta_s=delta,
-                                 rapporto_token=res["mix"]["token_immagine_per_lotto"]["rapporto_tutti_su_collaudo"])
-            per_variante[x]["stima"] = stime[x]
-        res["righe_dei_pacchetti"] = righe
-        res["tabella"] = {x: {"principale": VARIANTI[x][0], "rami": rami_json(x),
-                              "parametri_addestrabili": per_variante[x]["parametri_addestrabili"],
-                              "memoria_picco_gib": per_variante[x]["tempi"]["memoria_picco_gib"],
-                              "s_passo_mediana": per_variante[x]["tempi"]["mediana_s"],
-                              "s_passo_min_max": [per_variante[x]["tempi"]["min_s"], per_variante[x]["tempi"]["max_s"]],
-                              "prefill_s": {k: v["mediana_s"] for k, v in per_variante[x]["latenza"].items() if k != "decodifica"},
-                              "decodifica_s_per_token": per_variante[x]["latenza"]["decodifica"]["s_per_token"],
-                              "ore_stimate": stime[x]["ore"], "pronta": per_variante[x]["pronta"],
-                              "blocchi": pronte[x]} for x in VARIANTI}
-    except Exception as exc:
-        res["errore"] = f"{type(exc).__name__}: {exc}"
-        traceback.print_exc()
-    comuni = [k for k, v in controlli.items() if not v and not any(k.startswith(f"{x}_") for x in VARIANTI)]
-    if comuni or "errore" in res or set(per_variante) != {x for x in VARIANTI if "pronta" in per_variante[x]}:
-        for x in VARIANTI:
-            if comuni:
-                pronte[x].append("controlli comuni falliti: " + ", ".join(comuni))
-            if "pronta" not in per_variante[x]:
-                pronte[x].append("collaudo interrotto prima della fine della variante")
-            per_variante[x]["pronta"] = not pronte[x]
-            if "tabella" in res:
-                res["tabella"][x].update(pronta=not pronte[x], blocchi=pronte[x])
-    res["per_variante"] = per_variante
-    res["controlli"] = controlli
-    res["non_pronte"] = {x: v for x, v in pronte.items() if v}
-    res["durata_s"] = round(time.time() - t0, 1)
-    res["esito"] = "conforme" if controlli and all(controlli.values()) and "errore" not in res else "non conforme"
-    provenance.write_new_json(args.out / "collaudo.json", res)
-    print(json.dumps({"controlli_falliti": [k for k, v in controlli.items() if not v], "errore": res.get("errore"),
-                      "tabella": res.get("tabella")}, ensure_ascii=False, indent=1, default=str))
-    print(f"ESITO: {res['esito']} ({res['durata_s']} s) -> {args.out / 'collaudo.json'}", flush=True)
-    return 0 if res["esito"] == "conforme" else 1
 
 
 def logit_su_lm(lm, batch: dict):
@@ -1594,39 +966,17 @@ def main(argv=None) -> int:
     q.add_argument("--ricetta", type=Path, required=True)
     q.add_argument("--record", type=Path, required=True, help="record di inizializza (<out>.json)")
     q.add_argument("--out", type=Path, required=True, help="config/runs")
-    c = sub.add_parser("collaudo")
-    c.add_argument("--serie", choices=tuple(NORM_SERIE), default=NOME)
-    c.add_argument("--precedente-iniziali", type=Path, help=f"serie {NOME_LN}: outputs/{NOME}/iniziale")
-    c.add_argument("--precedente-collaudo", type=Path, help=f"serie {NOME_LN}: outputs/{NOME}/collaudo-32110")
-    c.add_argument("--configs", type=Path, required=True, help="config/runs")
-    c.add_argument("--iniziali", type=Path, required=True, help=f"outputs/{NOME}/iniziale")
-    c.add_argument("--dati", type=Path, required=True, help="data/f1/mm-1")
-    c.add_argument("--insiemi", type=Path, required=True, help="data/pilota-1/insiemi-1")
-    c.add_argument("--tempi-livello", type=Path, required=True, help="outputs/f1-livello-1 (run 32047-32049)")
-    c.add_argument("--out", type=Path, required=True)
     sc = sub.add_parser("scala")
     sc.add_argument("--configs", type=Path, required=True, help="config/runs")
     sc.add_argument("--iniziali", type=Path, required=True, help=f"outputs/{NOME}/iniziale")
     sc.add_argument("--dati", type=Path, required=True, help="data/f1/mm-1")
     sc.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
-    if args.cmd == "collaudo" and args.serie == NOME_LN and not (args.precedente_iniziali and args.precedente_collaudo):
-        ap.error(f"collaudo della serie {NOME_LN}: servono --precedente-iniziali e --precedente-collaudo")
     if args.cmd == "configura":
         return cmd_configura(args)
     if not os.environ.get("SLURM_JOB_ID"):
-        sys.exit("f1_architetture.py inizializza, estendi, collaudo e scala vanno eseguiti in un job SLURM")
-    if args.cmd == "inizializza":
-        return cmd_inizializza(args)
-    if args.cmd == "estendi":
-        return cmd_estendi(args)
-    if args.cmd == "scala":
-        return cmd_scala(args)
-    import torch
-
-    if not torch.cuda.is_available():
-        sys.exit("CUDA non disponibile")
-    return cmd_collaudo(args)
+        sys.exit("f1_architetture.py inizializza, estendi e scala vanno eseguiti in un job SLURM")
+    return {"inizializza": cmd_inizializza, "estendi": cmd_estendi, "scala": cmd_scala}[args.cmd](args)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Latenza fino al primo token delle sei architetture F1 (docs/SCHEDA_PILOTA_1.md §22), col metodo registrato in
-limite_vl.f1_selezione.LATENZA prima dei sei run. Solo in un job GPU (slurm/f1_architetture_latenza.sbatch).
+limite_vl.f1_selezione.LATENZA prima dei sei run. Solo in un job GPU; il launcher ritirato si legge alla revisione
+3a7b6b1: `git show 3a7b6b1:slurm/f1_architetture_latenza.sbatch`.
 
 Uso:
   python scripts/f1_architetture_latenza.py --checkpoint A=DIR ... F=DIR --campione FILE --dati data/f1/mm-1 --out DIR

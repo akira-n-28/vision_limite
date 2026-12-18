@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Latenza fino al primo token di C e F con la norm dei rami dopo il 2×2 (docs/SCHEDA_PILOTA_1.md §23), col metodo del
-§22.5 registrato in limite_vl.f1_selezione_3.LATENZA. Solo in un job GPU (slurm/f1_architetture_3_latenza.sbatch).
+§22.5 registrato in limite_vl.f1_selezione_3.LATENZA. Solo in un job GPU; il launcher ritirato si legge alla revisione
+3a7b6b1: `git show 3a7b6b1:slurm/f1_architetture_3_latenza.sbatch`.
 
 Uso:
   python scripts/f1_architetture_3_latenza.py --checkpoint C3=DIR --checkpoint F3=DIR --checkpoint C2=DIR

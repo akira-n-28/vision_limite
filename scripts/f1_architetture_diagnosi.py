@@ -32,7 +32,8 @@ Sottocomandi:
   esso; con --riproduci-diretto COLLAUDO32113 ogni record riporta anche la NLL a tutti i rami accesi del checkpoint a
   somma diretta della stessa variante, riottenuta nello stesso job (controllo della NLL del 32131).
 
-Uso (Lagrange, in job CPU: slurm/f1_architetture_diagnosi_*.sbatch):
+Uso (Lagrange, in job CPU; i launcher ritirati slurm/f1_architetture_diagnosi*.sbatch e
+slurm/f1_reiniezione_rms_diagnosi.sbatch si leggono alla revisione 3a7b6b1):
   python scripts/f1_architetture_diagnosi.py campione --dati data/f1/mm-1 --chiavi data/f1/mm-1-chiave --out OUT
   python scripts/f1_architetture_diagnosi.py diagnosi --configs config/runs --collaudo COLLAUDO --campione FILE \
       --dati data/f1/mm-1 --chiavi data/f1/mm-1-chiave --out OUT

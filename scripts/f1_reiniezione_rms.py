@@ -14,39 +14,21 @@ sono i checkpoint e le misure del 32113 e della diagnosi 32131.
 Sottocomandi:
 - `configura --configs config/runs --out config/runs` (Mac): config/runs/f1-architetture-2-rms-{C,F}.json, formato
   limite-vl-f1/5, uguali alla serie 2 salvo `formato` e `reiniezione: "rms"` (stessi pesi iniziali e stesso sha256).
-- `collaudo --configs config/runs --iniziali outputs/f1-architetture-2/iniziale --diretto COLLAUDO32113 --dati
-  data/f1/mm-1 --insiemi data/pilota-1/insiemi-1 --out OUT` (GPU). Encoder e decoder si caricano una volta; per
-  variante:
-  1. config RMS uguale alla serie 2 salvo formato e reiniezione; config della serie 2 con lo sha256 registrato dal
-     32113; pesi iniziali con lo sha256 delle config, del record del 32112 e del 32113, modalità diversa ammessa
-     perché le uscite dei rami reiniettati sono a zero; mix, ordine registrato e primi 12 lotti uguali a consumati.tsv
-     del 32113;
-  2. passo zero: logit (in valutazione e in addestramento), embedding, x0, uscite dei blocchi e tap del MUDD uguali bit
-     per bit a quelli della variante a somma diretta coi pesi iniziali, sul lotto diagnostico del 32113 (griglia
-     rettangolare, padding, una riga con due immagini);
-  3. formula sul modello vero con residui non nulli (seconde matrici N(0, σ²)): lo stato scritto dopo il blocco
-     assegnato è bf16(h + rms(h) · r) nelle posizioni immagine, con i residui armati dal modello, e resta uguale fuori;
-     perturbazione di un ramo alla volta (x0 uguale, prima differenza dopo il blocco assegnato); solo testo uguale a
-     Violetto; generazione con la cache contro forward completo con residui non nulli, una reiniezione nel prefill;
-  4. 12 passi del trainer (addestra con max_passi): impronta iniziale uguale al file, ordine effettivo (consumati.tsv)
-     uguale al 32113, una reiniezione per passo e blocco, gradienti e aggiornamenti attesi dei rami
-     (f1_architetture.analisi_passi), loss e gradiente del principale al passo 0 uguali al 32113 (forward identico),
-     encoder e decoder invariati e con le impronte registrate dal 32113;
-  5. checkpoint del passo 12 con aux_reinjection "rms" in vl_config.json, ricaricato con gli stessi logit; il modello
-     a somma diretta lo rifiuta e il modello RMS rifiuta il checkpoint del 32113;
-  6. costo: secondi per passo, memoria di picco, latenze di prefill sugli stessi ingressi del 32113.
-  -> OUT/collaudo.json, OUT/trainer/<X>/ (registri e checkpoint). Esce con 1 se un controllo fallisce.
-- `confronto --diretta DIAG32131 --rms DIAG --collaudo OUT --campione FILE --out DIR` (CPU, dopo la diagnosi di
-  scripts/f1_architetture_diagnosi.py sulla serie f1-architetture-2-rms): la regola registrata nella scheda §21 prima
-  dei job. Per C e F separatamente, per esempio d = NLL_diretta − NLL_RMS con tutti i rami accesi (NLL media sui token
+- `confronto --diretta DIAG32131 --rms DIAG --collaudo COLLAUDO32145 --campione FILE --out DIR` (CPU, dopo la diagnosi
+  di scripts/f1_architetture_diagnosi.py sulla serie f1-architetture-2-rms): la regola registrata nella scheda §21
+  prima dei job; COLLAUDO32145 è la cartella del collaudo RMS registrato, di cui si leggono gli esiti per variante.
+  Per C e F separatamente, per esempio d = NLL_diretta − NLL_RMS con tutti i rami accesi (NLL media sui token
   della risposta, EOS incluso; NLL_diretta = condizioni.ripetizione.loss_rif del 32131), abbinati per variante,
   pacchetto e ID; media, mediana, conteggi per segno e intervallo bootstrap appaiato al 95% della media, ricampionando
   gli esempi entro gli strati del campione (SEME_BOOTSTRAP, RICAMPIONAMENTI). Decisione: intervallo tutto sopra zero e
   controlli tecnici superati -> RMS; tutto sotto zero -> somma diretta; zero dentro -> inconcludente.
   -> DIR/confronto.json, DIR/d_per_esempio.tsv.
 
-Solo in job SLURM (slurm/f1_reiniezione_rms_*.sbatch); le funzioni, con modelli piccoli, si provano su CPU in
-tests/test_f1_reiniezione_rms.py (il collaudo intero su CPU, con diagnosi e confronto, è alla revisione 5410c38).
+Solo in job SLURM, salvo `configura`; le funzioni, con modelli piccoli, si provano su CPU in
+tests/test_f1_reiniezione_rms.py. Il collaudo GPU di 12 passi (`collaudo`, job 32145) e i launcher
+slurm/f1_reiniezione_rms_*.sbatch sono ritirati: si leggono alla revisione 3a7b6b1, per esempio con
+`git show 3a7b6b1:scripts/f1_reiniezione_rms.py`; il collaudo finto su CPU, con diagnosi e confronto, alla revisione
+5410c38.
 """
 from __future__ import annotations
 
@@ -71,13 +53,6 @@ SERIE_DIRETTA = FA.NOME_LN  # f1-architetture-2
 VARIANTI_RMS = ("C", "F")
 MODO = "rms"
 JOB_PESI_INIZIALI, JOB_DIRETTO, JOB_DIAGNOSI_DIRETTA = 32112, 32113, 32131
-PASSI_COLLAUDO = 12
-SIGMA_FORMULA = FA.SIGMA_PERTURBAZIONE  # seconde matrici N(0, σ²) per la prova della formula sul modello vero
-# Passo 0 contro il 32113 (stessi lotti, forward identico): la loss è uguale bit per bit fra i job 32110 e 32113 in tutte
-# e sei le varianti, le norme del gradiente del principale no (backward bf16 non deterministico su GPU: |Δ| relativa
-# fino a 6,4e-4, variante E). Tolleranze relative: loss 1e-6, gradiente del principale 5e-3 (circa 8 volte il massimo).
-TOLLERANZA_PASSO_ZERO_LOSS = 1e-6
-TOLLERANZA_PASSO_ZERO_GRADIENTE = 5e-3
 # regola registrata (scheda §21): bootstrap appaiato stratificato della media di d
 SEME_BOOTSTRAP = 20261205
 RICAMPIONAMENTI = 100_000
@@ -180,354 +155,6 @@ def verifica_formula(model, batch: dict) -> dict:
         out["blocchi"][str(d)] = blocco
     out["ok"] = bool(ok)
     return out
-
-
-def leggi_consumati(path: Path) -> list[tuple[int, str]]:
-    lines = path.read_text(encoding="utf-8").splitlines()
-    if not lines or lines[0] != "passo\tscena":
-        raise ValueError(f"{path}: intestazione {lines[:1]}")
-    return [(int(a), b) for a, b in (ln.split("\t") for ln in lines[1:])]
-
-
-def confronto_passi(rms: list[dict], diretti: list[dict], rami: list[int]) -> dict:
-    """Per passo, dai registri dei due trainer: loss, norma globale prima del clipping e fattore di clipping, gradiente
-    e aggiornamento delle matrici del principale e dei rami."""
-    nomi = ["projector.fc1.weight", "projector.fc2.weight"] + [
-        f"aux_projectors.{b}.{t}" for b in rami for t in ("fc1.weight", "fc2.weight", "fc2.bias")]
-    serie = {}
-    for nome_serie, passi in (("rms", rms), ("diretta", diretti)):
-        serie[nome_serie] = {
-            "loss": [r["loss"] for r in passi],
-            "norma_gradiente_globale": [r["norma_gradiente"] for r in passi],
-            "fattore_clipping": [min(1.0, 1.0 / r["norma_gradiente"]) if r["norma_gradiente"] else 1.0 for r in passi],
-            "gradiente": {n: [r["norme_gradiente_tensori"].get(n) for r in passi] for n in nomi},
-            "aggiornamento": {n: [r["norma_aggiornamento_tensori"].get(n) for r in passi] for n in nomi}}
-    return serie
-
-
-def cmd_collaudo(args, device=None) -> int:
-    """device: CUDA 0 nel job; un altro dispositivo solo nel collaudo finto dei test CPU (alla revisione 5410c38)."""
-    import torch
-    from safetensors.torch import load_file
-
-    import f1_livello as FL
-    import pilota1_addestramento as trainer
-    from limite_vl import f1_dati
-    from limite_vl import pilota1_dati as dati
-    from limite_vl.modeling import ADAPTER_CONFIG, ADAPTER_WEIGHTS, AUX_INPUT
-
-    t0 = time.time()
-    provenance.refuse_existing(args.out)
-    args.out.mkdir(parents=True)
-    device = torch.device("cuda", 0) if device is None else torch.device(device)
-    cuda = device.type == "cuda"
-    varianti = tuple(getattr(args, "varianti", None) or VARIANTI_RMS)
-
-    def svuota() -> None:
-        if cuda:
-            torch.cuda.empty_cache()
-
-    res: dict = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT), "gpu": trainer.gpu(),
-                 "versioni": {"torch": torch.__version__, "cuda": torch.version.cuda}, "dispositivo": str(device),
-                 "serie": SERIE_RMS, "serie_diretta": SERIE_DIRETTA, "modalita": MODO, "varianti": list(varianti),
-                 "formula": "h_out = bf16(h32 + sqrt(mean(h32.detach()², canali)) · r32), solo posizioni immagine",
-                 "tolleranze": {"passo_zero_stesso_job": 0.0, "passo_zero_32113_loss_relativa": TOLLERANZA_PASSO_ZERO_LOSS,
-                                "passo_zero_32113_gradiente_relativa": TOLLERANZA_PASSO_ZERO_GRADIENTE,
-                                "cache": FA.TOLLERANZA_CACHE},
-                 "perturbazione": {"sigma_formula": SIGMA_FORMULA, "sigma_cache": FA.SIGMA_CACHE,
-                                   "seme": FA.SEME_PERTURBAZIONE}}
-    controlli: dict[str, bool] = {}
-    per_variante: dict[str, dict] = {x: {} for x in varianti}
-    falliti: dict[str, list[str]] = {x: [] for x in varianti}
-
-    def segna(x: str | None, nome: str, ok: bool) -> None:
-        controlli[f"{x}_{nome}" if x else nome] = bool(ok)
-        if x and not ok:
-            falliti[x].append(nome)
-
-    try:
-        files = {x: args.configs / nome_config(x) for x in varianti}
-        files_d = {x: args.configs / FA.nome_config(x, SERIE_DIRETTA) for x in varianti}
-        cfgs = {x: trainer.carica_config(f) for x, f in files.items()}
-        cfgs_d = {x: trainer.carica_config(f) for x, f in files_d.items()}
-        res["config"] = {x: {"file": str(files[x]), "sha256": provenance.sha256_file(files[x]),
-                             "diretta": str(files_d[x]), "diretta_sha256": provenance.sha256_file(files_d[x])}
-                         for x in varianti}
-        rep_d = json.loads((args.diretto / "collaudo.json").read_text(encoding="utf-8"))
-        res["diretto"] = {"collaudo": str(args.diretto), "job": rep_d.get("job_id"), "esito": rep_d.get("esito"),
-                          "collaudo_sha256": provenance.sha256_file(args.diretto / "collaudo.json")}
-        segna(None, "collaudo_diretto_conforme_della_serie_2", rep_d.get("esito") == "conforme"
-              and rep_d.get("serie") == SERIE_DIRETTA)
-        for x in varianti:
-            segna(x, "config_rms_uguale_alla_serie_2_salvo_formato_e_reiniezione",
-                  FL.chiavi_diverse({"d": cfgs_d[x], "r": cfgs[x]}) == ["formato", "reiniezione"]
-                  and cfgs[x]["formato"] == trainer.FORMATO_F1_5 and cfgs[x]["reiniezione"] == MODO
-                  and cfgs[x]["rami_ausiliari"] == FA.rami_json(x) and cfgs[x]["vision_feature_block"] == FA.VARIANTI[x][0])
-            segna(x, "config_diretta_uguale_a_quella_del_32113",
-                  rep_d["config"][x]["sha256"] == res["config"][x]["diretta_sha256"])
-
-        # pesi iniziali (job 32112): sha256 delle config, del record e del 32113; modalità diversa con uscite nulle
-        record_path = args.iniziali.parent / f"{args.iniziali.name}.json"
-        record = json.loads(record_path.read_text(encoding="utf-8"))
-        ini = {x: trainer.verifica_inizializzazione(cfgs[x], args.iniziali / x) for x in varianti}
-        res["inizializzazione"] = {"record": str(record_path), "record_sha256": provenance.sha256_file(record_path),
-                                   "record_job": record.get("job_id"), "record_esito": record.get("esito"),
-                                   "varianti": {x: {k: v[k] for k in ("cartella", "adapter_sha256", "impronta_tensori",
-                                                                      "reiniezione")} for x, v in ini.items()}}
-        for x in varianti:
-            segna(x, "pesi_iniziali_del_32112_e_del_32113", record.get("esito") == "conforme"
-                  and record["varianti"][x]["adapter_sha256"] == ini[x]["adapter_sha256"]
-                  == rep_d["inizializzazione"]["varianti"][x]["adapter_sha256"]
-                  and ini[x]["impronta_tensori"] == rep_d["inizializzazione"]["varianti"][x]["impronta_tensori"])
-            segna(x, "pesi_iniziali_con_uscite_dei_rami_reiniettati_nulle",
-                  ini[x]["reiniezione"] == {"pesi_iniziali": "diretta", "config": MODO,
-                                            "uscite_dei_rami_reiniettati_nulle": True})
-        file_ini = {x: load_file(str(args.iniziali / x / ADAPTER_WEIGHTS)) for x in varianti}
-
-        # mix, ordine e lotti del collaudo, contro consumati.tsv del 32113
-        cfg0 = cfgs[varianti[0]]
-        nomi_dati = ["selezione.jsonl", "png/addestramento.tar", "ordine.tsv"]
-        dati_f1 = f1_dati.verifica_file(args.dati, nomi_dati)
-        scenes, counts = f1_dati.scene_selezione(args.dati / "selezione.jsonl")
-        ordine = {x: f1_dati.verifica_ordine(args.dati, scenes, c) for x, c in cfgs.items()}
-        batches = dati.lotti(dati.ordine(scenes, cfg0["seme"], cfg0["epoche"]), cfg0["esempi_per_passo"])
-        res["mix"] = {"cartella": str(args.dati), "manifest_sha256": dati_f1["manifest_sha256"], "conteggi": counts,
-                      "ordine": ordine[varianti[0]], "esposizioni": sum(len(b) for b in batches), "passi": len(batches),
-                      "esempi_dei_passi_del_collaudo": sum(len(b) for b in batches[:PASSI_COLLAUDO])}
-        segna(None, "mix_57676_esposizioni_in_3605_passi", (res["mix"]["esposizioni"], len(batches)) == (FA.ESPOSIZIONI, FA.PASSI))
-        attesi = [(i, n) for i, b in enumerate(batches[:PASSI_COLLAUDO]) for n in b]
-        cons_d = {x: leggi_consumati(args.diretto / "trainer" / x / "consumati.tsv") for x in varianti}
-        for x in varianti:
-            segna(x, "lotti_del_collaudo_uguali_ai_consumati_del_32113", cons_d[x] == attesi
-                  and ordine[x] == ordine[varianti[0]])
-        by_name = {s["scena"]: s for s in scenes}
-        primi = [by_name[n] for b in batches[:PASSI_COLLAUDO] for n in b]
-        pngs = dati.carica_png(args.dati / "png/addestramento.tar", primi)
-
-        # encoder e decoder una volta (variante C a somma diretta coi suoi pesi iniziali)
-        model0, processor, info0 = trainer.modello_reale(cfgs_d[varianti[0]], device, adapter=args.iniziali / varianti[0])
-        res["modello"] = info0
-        lm, vision = model0.language_model, model0.vision
-        model0.remove_hooks()
-        del model0
-        svuota()
-        percorsi = (info0.get("violetto", "-"), info0.get("snapshot_encoder", "-"))
-        # ingressi diagnostici del 32113 (stessa scelta sugli stessi primi 192 esempi)
-        sel = FA.scegli_diagnostici(primi, pngs)
-        rett, (s1, s2) = sel["rettangolare"], sel["due"]
-        ex_rett = dati.esempio(processor, pngs[rett["scena"]], rett["domanda"], rett["risposta"], cfg0["contratto"])
-        ex_due = FA.esempio_due_immagini(processor, pngs[s1["scena"]], pngs[s2["scena"]], FA.DOMANDA_DUE_IMMAGINI,
-                                         FA.RISPOSTA_DUE_IMMAGINI, cfg0["contratto"])
-        diag = FA.lotto_su(trainer.collate([ex_rett, ex_due]), device)
-        prompt_due = FA.esempio_due_immagini(processor, pngs[s1["scena"]], pngs[s2["scena"]], FA.DOMANDA_DUE_IMMAGINI,
-                                             None, cfg0["contratto"])
-        rows_l, images_l, _ = trainer.pacchetto_valutazione(FA.PACCHETTO_LUNGO, args.dati, args.insiemi)
-        lunga = max(rows_l, key=lambda r: (lambda g: g[0] * g[1])(FA.patch_png(images_l[r["immagine"]])))
-        prompt_lungo = dati.esempio(processor, images_l[lunga["immagine"]], lunga["domanda"], None, cfg0["contratto"])
-        latenza_in = {f: dati.esempio(processor, pngs[s["scena"]], s["domanda"], None, cfg0["contratto"])
-                      for f, s in sel["famiglie"].items()}
-        latenza_in["plotqa_lungo"] = prompt_lungo
-        testo = FA.lotto_su({"input_ids": torch.as_tensor(FA.esempio_testo(processor, FA.DOMANDA_TESTO, cfg0["contratto"])
-                                                          .input_ids, dtype=torch.long)[None]}, device)
-        diag_32113 = rep_d.get("ingressi_diagnostici", {})
-        res["ingressi_diagnostici"] = {"scene": [rett["scena"], s1["scena"], s2["scena"]],
-                                       "griglie": diag["spatial_shapes"].tolist(), "token": list(diag["input_ids"].shape),
-                                       "plotqa_lungo": lunga["id"]}
-        segna(None, "ingressi_diagnostici_uguali_al_32113",
-              diag_32113.get("lotto", {}).get("scene") == res["ingressi_diagnostici"]["scene"]
-              and diag_32113.get("lotto", {}).get("griglie") == res["ingressi_diagnostici"]["griglie"]
-              and diag_32113.get("plotqa_lungo", {}).get("id") == lunga["id"])
-        logit_testo_violetto = FA.logit_su_lm(lm, testo)
-        impronta_iniziale = {k: trainer.impronta_sintetica(trainer.impronta(m)) for k, m in
-                             (("vision", vision), ("language_model", lm))}
-        segna(None, "impronte_dei_congelati_uguali_al_32113_all_inizio",
-              impronta_iniziale == rep_d.get("impronta_congelati", {}).get("inizio"))
-
-        checkpoint: dict[str, Path] = {}
-        for x in varianti:
-            pv = per_variante[x]
-            print(f"=== variante {x} ({MODO}): principale {FA.VARIANTI[x][0]}, rami {FA.rami_json(x)}", flush=True)
-            # riferimento a somma diretta coi pesi iniziali, poi il modello RMS sugli stessi pesi
-            m_d = FA.costruisci(cfgs_d[x], lm, vision, device, adapter=args.iniziali / x, controlla_blocco=True,
-                                percorsi=percorsi)
-            tr_d = FA.cattura(m_d, diag, "eval")
-            train_d = FA.logit_su(m_d, diag, "train")
-            m_d.remove_hooks()
-            del m_d
-            svuota()
-            model = FA.costruisci(cfgs[x], lm, vision, device, adapter=args.iniziali / x, controlla_blocco=False,
-                                  percorsi=percorsi)
-            rami = [b for b, _ in model.aux]
-            rein = sorted(d for _, d in model.aux if d != AUX_INPUT)
-            segna(x, "modello_con_reiniezione_rms", model.config.aux_reinjection == MODO and rein == sorted(
-                d for _, d in FA.VARIANTI[x][1]))
-            segna(x, "adapter_uguale_ai_pesi_iniziali", FL.adapter_uguali(FL.adapter_cpu(model), file_ini[x]))
-            model.set_trainable("f1")
-            trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
-            pv["parametri_addestrabili"] = sum(p.numel() for _, p in trainable)
-            segna(x, "addestrabili_solo_adapter", {n for n, _ in trainable} == model.adapter_parameter_names())
-            segna(x, "backbone_congelati", not any(p.requires_grad for p in lm.parameters())
-                  and not any(p.requires_grad for p in vision.parameters()))
-            opt, _, groups = trainer.costruisci_ottimizzatore(cfgs[x], trainable, FA.PASSI, device)
-            eff = trainer.gruppi_effettivi(opt, trainable, groups)
-            matrici = sorted(trainer.matrici_adapter(FA.rami_json(x)))
-            segna(x, "ogni_tensore_in_un_solo_gruppo_e_normuon_sulle_matrici", eff["una_volta"] and sorted(
-                n for n, o in groups.items() if o == "normuon") == matrici
-                  and all(o == "adamw" for n, o in groups.items() if n not in matrici))
-            segna(x, "gamma_e_beta_in_adamw_senza_weight_decay", eff["norm_apprese_in_adamw_senza_weight_decay"]
-                  and sorted(eff["norm_apprese"]) == sorted(FA.nomi_norm(x)))
-            del opt
-            # passo zero contro la somma diretta
-            tr = FA.cattura(model, diag, "eval")
-            conf = FA.confronta_tracce(tr_d, tr)
-            train_r = FA.logit_su(model, diag, "train")
-            pv["passo_zero"] = {"eval": FA.sintesi_traccia(conf),
-                                "train_logit": FA.differenze(train_d, train_r, tr["img_mask"])}
-            segna(x, "passo_zero_logit_uguali_alla_somma_diretta",
-                  conf["logit"]["uguali"] and pv["passo_zero"]["train_logit"]["uguali"] and conf["embedding"]["uguali"]
-                  and conf["x0"]["uguali"] and conf["prima_uscita_diversa"] is None
-                  and all(d["uguali"] for site in conf["mudd"].values() for d in site.values()))
-            del conf, tr_d, train_d
-            # formula con residui non nulli, sul lotto diagnostico e sul PlotQA lungo
-            formula = {}
-            for nome, b in (("lotto_diagnostico", diag),
-                            ("plotqa_lungo", FA.lotto_su(trainer.collate([prompt_lungo]), device))):
-                with FA.perturbato(model, rami, sigma=SIGMA_FORMULA):
-                    formula[nome] = verifica_formula(model, b)
-            pv["formula"] = formula
-            segna(x, "formula_rms_sul_modello_vero", all(v["ok"] for v in formula.values()))
-            # perturbazione di un ramo alla volta
-            pert = {}
-            for b, dest in model.aux:
-                with FA.perturbato(model, [b]):
-                    tp = FA.cattura(model, diag, "eval")
-                c = FA.confronta_tracce(tr, tp)
-                del tp
-                esito = FA.esito_perturbazione(model, b, dest, c)
-                pert[str(b)] = {"inserimento": dest, "controlli": esito, "differenze": FA.sintesi_traccia(c)}
-                segna(x, f"perturbazione_ramo_{b}_dopo_blocco_{dest}", esito["ok"])
-            pv["perturbazioni"] = pert
-            del tr
-            # solo testo, cache contro forward completo con residui non nulli
-            segna(x, "solo_testo_uguale_a_violetto", FL.uguali(FA.logit_su(model, testo, "eval"), logit_testo_violetto))
-            cache = {}
-            for nome, ex in (("due_immagini", prompt_due), ("plotqa_lungo", prompt_lungo)):
-                with FA.perturbato(model, rami, sigma=FA.SIGMA_CACHE):
-                    p = FA.parita_cache(model, ex, device)
-                n_img = p["token_immagine_prompt"]
-                p["reiniezioni_una_volta_nel_prefill"] = all(
-                    sorted(r[0] for r in p[k]) == rein and all(r[1] == n_img for r in p[k])
-                    for k in ("reiniezioni_generazione", "reiniezioni_forward"))
-                p.pop("logit_cache")
-                p.pop("sequenza")
-                cache[nome] = p
-                segna(x, f"cache_contro_forward_{nome}", p["entro_tolleranza"] and p["token_uguali_salvo_quasi_pareggi"]
-                      and p["reiniezioni_una_volta_nel_prefill"])
-            pv["cache"] = cache
-            segna(x, "adapter_invariato_prima_dei_passi", FL.adapter_uguali(FL.adapter_cpu(model), file_ini[x]))
-            pv["latenza"] = FA.latenze(model, latenza_in, device, decodifica="plotqa_lungo")
-            svuota()
-            # 12 passi del trainer
-            run_dir = args.out / "trainer" / x
-            run_dir.mkdir(parents=True)
-            model.reinjection_log.clear()
-            out = trainer.addestra(model, processor, scenes, pngs, cfgs[x], run_dir, device, max_passi=PASSI_COLLAUDO,
-                                   log=lambda s: print(s, flush=True))
-            passi = dati.leggi_jsonl(run_dir / "passi.jsonl")
-            passi_d = dati.leggi_jsonl(args.diretto / "trainer" / x / "passi.jsonl")
-            pv["trainer"] = {"ok": out["ok"], "congelati_identici": out["congelati_identici"],
-                             "impronta_iniziale_uguale_al_file": out["impronta_addestrabili_iniziale"] == ini[x]["impronta_tensori"],
-                             "passi": len(passi), "gruppi_effettivi": out["gruppi_effettivi"],
-                             "reiniezioni_per_blocco": {str(d): sum(1 for r in model.reinjection_log if r[0] == d) for d in rein}}
-            segna(x, "trainer_passi_conformi", out["ok"] and all(out["congelati_identici"].values())
-                  and pv["trainer"]["impronta_iniziale_uguale_al_file"] and len(passi) == PASSI_COLLAUDO)
-            segna(x, "una_reiniezione_per_passo_e_blocco",
-                  all(v == PASSI_COLLAUDO for v in pv["trainer"]["reiniezioni_per_blocco"].values()))
-            segna(x, "ordine_effettivo_uguale_al_32113", leggi_consumati(run_dir / "consumati.tsv") == cons_d[x]
-                  and (run_dir / "consumati.tsv").read_bytes() == (args.diretto / "trainer" / x / "consumati.tsv").read_bytes())
-            pv["gradienti"] = FA.analisi_passi(passi, cfgs[x], rami)
-            segna(x, "gradienti_e_aggiornamenti_attesi", pv["gradienti"]["ok"])
-            pv["confronto_passi"] = confronto_passi(passi, passi_d, rami)
-            rel = lambda a, b: abs(a - b) / abs(b) if b else abs(a)  # noqa: E731
-            principale = ("projector.fc1.weight", "projector.fc2.weight")
-            pv["passo_zero_contro_32113"] = {
-                "loss": [passi[0]["loss"], passi_d[0]["loss"]],
-                "gradiente_principale": {n: [passi[0]["norme_gradiente_tensori"][n], passi_d[0]["norme_gradiente_tensori"][n]]
-                                         for n in principale},
-                "lr_uguali_in_tutti_i_passi": all(r["lr_tensori"] == q["lr_tensori"] for r, q in zip(passi, passi_d))}
-            segna(x, "loss_e_gradiente_del_principale_al_passo_0_uguali_al_32113",
-                  rel(passi[0]["loss"], passi_d[0]["loss"]) <= TOLLERANZA_PASSO_ZERO_LOSS
-                  and all(rel(*v) <= TOLLERANZA_PASSO_ZERO_GRADIENTE for v in pv["passo_zero_contro_32113"]["gradiente_principale"].values())
-                  and pv["passo_zero_contro_32113"]["lr_uguali_in_tutti_i_passi"] and len(passi_d) == PASSI_COLLAUDO)
-            pv["tempi"] = FA.tempi_passi(passi)
-            pv["tempi_32113"] = rep_d["per_variante"][x].get("tempi")
-            segna(x, "nessun_gradiente_nei_backbone", all(p.grad is None for p in lm.parameters())
-                  and all(p.grad is None for p in vision.parameters()))
-            # checkpoint del passo 12
-            ck = trainer.ultimo_checkpoint(run_dir)
-            checkpoint[x] = ck
-            vl_ck = json.loads((ck / ADAPTER_CONFIG).read_text(encoding="utf-8"))
-            prima = FA.logit_su(model, diag, "eval")
-            addestrato = FL.adapter_cpu(model)
-            model.remove_hooks()
-            del model
-            svuota()
-            nuovo = FA.costruisci(cfgs[x], lm, vision, device, adapter=ck, controlla_blocco=True, percorsi=percorsi)
-            dopo = FA.logit_su(nuovo, diag, "eval")
-            pv["checkpoint"] = {"cartella": str(ck), "passo": ck.name, "vl_config_reiniezione": vl_ck.get("aux_reinjection"),
-                                "vl_config_rami": vl_ck.get("vision_aux"), "vl_config_blocco": vl_ck.get("vision_feature_block"),
-                                "vl_adapter_sha256": provenance.sha256_file(ck / ADAPTER_WEIGHTS),
-                                "diff_logit": FL.diff_max(prima, dopo)}
-            segna(x, "checkpoint_del_passo_12_con_la_modalita_rms_ricaricato_con_gli_stessi_logit",
-                  ck.name == f"passo-{PASSI_COLLAUDO:06d}" and vl_ck.get("aux_reinjection") == MODO
-                  and FL.uguali(prima, dopo) and FL.adapter_uguali(FL.adapter_cpu(nuovo), addestrato)
-                  and (vl_ck.get("vision_aux") or []) == FA.rami_json(x) and vl_ck.get("vision_feature_block") == FA.VARIANTI[x][0])
-            ck_d = trainer.ultimo_checkpoint(args.diretto / "trainer" / x)
-            pv["rifiuti"] = {"rms_rifiuta_il_checkpoint_del_32113": FL.raises(lambda: nuovo.load_adapter(str(ck_d)), ValueError)}
-            nuovo.remove_hooks()
-            del nuovo
-            m_d = FA.costruisci(cfgs_d[x], lm, vision, device, percorsi=percorsi)
-            pv["rifiuti"]["diretta_rifiuta_il_checkpoint_rms"] = FL.raises(lambda: m_d.load_adapter(str(ck)), ValueError)
-            m_d.remove_hooks()
-            del m_d
-            segna(x, "rifiuto_incrociato_dei_checkpoint_fra_le_due_modalita", all(pv["rifiuti"].values()))
-            svuota()
-            pv["pronta"] = not falliti[x]
-            print(f"variante {x}: {'conforme' if pv['pronta'] else 'non conforme: ' + ', '.join(falliti[x])}", flush=True)
-        impronta_finale = {k: trainer.impronta_sintetica(trainer.impronta(m)) for k, m in
-                           (("vision", vision), ("language_model", lm))}
-        res["impronta_congelati"] = {"inizio": impronta_iniziale, "fine": impronta_finale,
-                                     "32113": rep_d.get("impronta_congelati")}
-        segna(None, "encoder_e_decoder_identici_a_fine_collaudo", impronta_iniziale == impronta_finale)
-        res["tabella"] = {x: {"parametri_addestrabili": per_variante[x]["parametri_addestrabili"],
-                              "memoria_picco_gib": per_variante[x]["tempi"]["memoria_picco_gib"],
-                              "memoria_picco_gib_32113": (per_variante[x]["tempi_32113"] or {}).get("memoria_picco_gib"),
-                              "s_passo_mediana": per_variante[x]["tempi"]["mediana_s"],
-                              "s_passo_mediana_32113": (per_variante[x]["tempi_32113"] or {}).get("mediana_s"),
-                              "prefill_s": {k: v["mediana_s"] for k, v in per_variante[x]["latenza"].items() if k != "decodifica"},
-                              "prefill_s_32113": {k: v["mediana_s"] for k, v in rep_d["per_variante"][x].get("latenza", {}).items()
-                                                  if k != "decodifica"},
-                              "checkpoint": str(checkpoint[x])} for x in varianti}
-    except Exception as exc:  # noqa: BLE001 - l'errore va nel record
-        res["errore"] = f"{type(exc).__name__}: {exc}"
-        traceback.print_exc()
-    for x in varianti:
-        if "pronta" not in per_variante[x]:
-            falliti[x].append("collaudo interrotto prima della fine della variante")
-        comuni = [k for k, v in controlli.items() if not v and not any(k.startswith(f"{y}_") for y in varianti)]
-        if comuni:
-            falliti[x].append("controlli comuni falliti: " + ", ".join(comuni))
-        per_variante[x]["conforme"] = not falliti[x]
-    res["per_variante"] = per_variante
-    res["controlli"] = controlli
-    res["falliti"] = {x: v for x, v in falliti.items() if v}
-    res["durata_s"] = round(time.time() - t0, 1)
-    res["esito"] = "conforme" if controlli and all(controlli.values()) and "errore" not in res else "non conforme"
-    provenance.write_new_json(args.out / "collaudo.json", res)
-    print(json.dumps({"controlli_falliti": [k for k, v in controlli.items() if not v], "errore": res.get("errore"),
-                      "tabella": res.get("tabella")}, ensure_ascii=False, indent=1, default=str))
-    print(f"ESITO: {res['esito']} ({res['durata_s']} s) -> {args.out / 'collaudo.json'}", flush=True)
-    return 0 if res["esito"] == "conforme" else 1
 
 
 # ---------------------------------------------------------------- regola registrata (scheda §21)
@@ -735,21 +362,14 @@ def main(argv=None) -> int:
     q = sub.add_parser("configura", help="config RMS di C e F dalla serie 2 (Mac)")
     q.add_argument("--configs", type=Path, required=True, help="config/runs (serie f1-architetture-2)")
     q.add_argument("--out", type=Path, required=True)
-    c = sub.add_parser("collaudo", help="collaudo GPU di 12 passi di C e F con la reiniezione riscalata")
-    c.add_argument("--configs", type=Path, required=True)
-    c.add_argument("--iniziali", type=Path, required=True, help="outputs/f1-architetture-2/iniziale (job 32112)")
-    c.add_argument("--diretto", type=Path, required=True, help="outputs/f1-architetture-2/collaudo-32113")
-    c.add_argument("--dati", type=Path, required=True, help="data/f1/mm-1")
-    c.add_argument("--insiemi", type=Path, required=True, help="data/pilota-1/insiemi-1")
-    c.add_argument("--out", type=Path, required=True)
     f = sub.add_parser("confronto", help="regola registrata: d = NLL_diretta − NLL_RMS (CPU)")
     f.add_argument("--diretta", type=Path, required=True, help="diagnosi 32131")
     f.add_argument("--rms", type=Path, required=True, help="diagnosi sui checkpoint RMS")
-    f.add_argument("--collaudo", type=Path, required=True, help="collaudo RMS")
+    f.add_argument("--collaudo", type=Path, required=True, help="cartella del collaudo RMS registrato (job 32145)")
     f.add_argument("--campione", type=Path, required=True, help="config/diagnosi/f1-architetture-2-rami-campione.json")
     f.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
-    return {"configura": cmd_configura, "collaudo": cmd_collaudo, "confronto": cmd_confronto}[args.cmd](args)
+    return {"configura": cmd_configura, "confronto": cmd_confronto}[args.cmd](args)
 
 
 if __name__ == "__main__":
