@@ -13,6 +13,7 @@ Solo libreria standard.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import Counter
 from pathlib import Path
@@ -105,20 +106,39 @@ def verifica_ordine(cartella: Path, scenes: list[dict], cfg: dict) -> dict:
     return {**rec, "verificato": True}
 
 
-def verifica_file(cartella: Path, nomi) -> dict:
-    """sha256 dei file indicati uguali al manifest della preparazione, che deve essere conforme."""
-    manifest = json.loads((cartella / "manifest.json").read_text(encoding="utf-8"))
-    if manifest.get("esito") != "conforme":
-        raise ValueError(f"{cartella}/manifest.json: esito {manifest.get('esito')!r}")
+def leggi_manifest(cartella: Path, atteso: str | None = None, dove: str = "quello atteso") -> tuple[dict, str]:
+    """(contenuto, sha256) di <cartella>/manifest.json da una sola lettura: lo sha256 è quello dei byte letti e, con
+    `atteso` (per esempio corpus.manifest_sha256 della ricetta), deve essergli uguale prima che il JSON si interpreti
+    dagli stessi byte; ValueError coi due valori altrimenti."""
+    path = Path(cartella) / "manifest.json"
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if atteso is not None and digest != atteso:
+        raise ValueError(f"{path}: sha256 {digest} diverso da {dove}, {atteso}")
+    return json.loads(raw.decode("utf-8")), digest
+
+
+def sha256_registrati(cartella: Path, manifest: dict, nomi, dove: str) -> dict[str, str]:
+    """nome -> sha256 dei file `nomi` di <cartella>, ciascuno uguale a quello del campo `file` del manifest; ValueError
+    al primo diverso o non registrato. Comune al corpus (verifica_file) e agli insiemi (verifica_file_insiemi)."""
     recorded = {f["file"]: f["sha256"] for f in manifest["file"]}
-    out = {"manifest_sha256": provenance.sha256_file(cartella / "manifest.json"), "job_preparazione": manifest.get("job_id"),
-           "file": {}}
+    out = {}
     for name in nomi:
-        digest = provenance.sha256_file(cartella / name)
+        digest = provenance.sha256_file(Path(cartella) / name)
         if recorded.get(name) != digest:
-            raise ValueError(f"{name}: sha256 {digest[:16]} diverso dal manifest della preparazione")
-        out["file"][name] = digest
+            raise ValueError(f"{name}: sha256 {digest[:16]} diverso dal manifest {dove}")
+        out[name] = digest
     return out
+
+
+def verifica_file(cartella: Path, nomi, manifest: tuple[dict, str] | None = None) -> dict:
+    """sha256 dei file indicati uguali al manifest della preparazione, che deve essere conforme. `manifest`: (contenuto,
+    sha256) già restituiti da leggi_manifest, per esempio col digest della ricetta; senza, il manifest si legge qui."""
+    contenuto, sha = leggi_manifest(cartella) if manifest is None else manifest
+    if contenuto.get("esito") != "conforme":
+        raise ValueError(f"{cartella}/manifest.json: esito {contenuto.get('esito')!r}")
+    return {"manifest_sha256": sha, "job_preparazione": contenuto.get("job_id"),
+            "file": sha256_registrati(cartella, contenuto, nomi, "della preparazione")}
 
 
 def file_pacchetto(nome: str) -> tuple[str, str]:

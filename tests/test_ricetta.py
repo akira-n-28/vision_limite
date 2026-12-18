@@ -35,7 +35,10 @@ scripts/pilota1_addestramento.py). Controlla:
   nuovo avvio di un run completo; batch cambiato nella sola ricetta (stessa destinazione rifiutata, destinazione nuova
   accettata), con interruzione e ripresa; ripresa con la scena giusta nel passo sbagliato rifiutata a registri intatti;
   registro alterato durante l'ultimo passo rilevato a fine run; ripresa rifiutata con una ricetta diversa; digest del
-  corpus errato rifiutato in verifica e nell'avvio; main() con --verifica e il criterio, senza CUDA e senza criterio;
+  corpus errato rifiutato in verifica e nell'avvio; copie alterate di corpus e insiemi (manifest non conforme, archivio
+  diverso dal manifest, PNG diverso dalla selezione, compito escluso, manifest degli insiemi diverso dalla ricetta)
+  rifiutate nell'avvio prima del modello e della registrazione; main() con --verifica e il criterio, senza CUDA e senza
+  criterio;
   la CLI espone solo ricetta e predici, e il sottocomando ritirato addestra è rifiutato da argparse (uscita 2);
 - diagnostica per tensore (addestramento.diagnostica_tensori_ogni_passi): campo facoltativo, 0, 1 e 3 accettati, valori
   negativi, booleani, decimali, stringhe e null rifiutati dalla ricetta e da valida_config; nella config solo se
@@ -84,6 +87,7 @@ import errno
 import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -1022,6 +1026,62 @@ def test_ingresso(amb: dict):
               raises(lambda: trainer.esegui_ricetta(errato, "j7", env=env, device="cpu", log=SILENZIO), ValueError,
                      "corpus.manifest_sha256")
               and len(COSTRUITI) == n and not (out_root / "runs/prova-errato").exists())
+        # 9b. copie alterate di corpus e insiemi, col digest del manifest del corpus nella ricetta aggiornato e quello
+        # degli insiemi originale: ogni avvio rifiutato dal suo controllo, prima del modello e della registrazione
+        data_root = Path(env["DATA_ROOT"])
+
+        def tar_alterato(c: Path) -> None:  # primo PNG sostituito da un altro
+            with tarfile.open(c / "png/addestramento.tar") as t:
+                membri = [(m.name, t.extractfile(m).read()) for m in t]
+            with tarfile.open(c / "png/addestramento.tar", "w") as t:
+                for i, (nome, byte) in enumerate(membri):
+                    tpa.tar_add(t, nome, tpa.png(64, 96, 999) if i == 0 else byte)
+
+        def manifest_con(c: Path, esito=None, rifai=()) -> None:  # esito cambiato o sha256 dei file rifatti
+            m = json.loads((c / "manifest.json").read_text())
+            m["esito"] = esito or m.get("esito")
+            for f in m["file"]:
+                if f["file"] in rifai:
+                    f["sha256"] = provenance.sha256_file(c / f["file"])
+            (c / "manifest.json").write_text(json.dumps(m))
+
+        def compito_escluso(c: Path) -> None:
+            righe = (c / "selezione.jsonl").read_text().splitlines(True)
+            righe[0] = json.dumps({**json.loads(righe[0]), "compito": "function/exists"}) + "\n"
+            (c / "selezione.jsonl").write_text("".join(righe))
+            manifest_con(c, rifai=("selezione.jsonl",))
+
+        def insiemi_diversi(s: Path) -> None:
+            m = json.loads((s / "manifest.json").read_text())
+            (s / "manifest.json").write_text(json.dumps({**m, "job_id": "altro"}))
+
+        casi = {"non-conforme": (lambda c, s: manifest_con(c, esito="non conforme"), "esito 'non conforme'"),
+                "archivio": (lambda c, s: tar_alterato(c), "png/addestramento.tar: sha256"),
+                "png": (lambda c, s: (tar_alterato(c), manifest_con(c, rifai=("png/addestramento.tar",))),
+                        f"{scenes[0]['membro']}: sha256 diverso"),
+                "escluso": (lambda c, s: compito_escluso(c), "compito function/exists"),
+                "insiemi": (lambda c, s: insiemi_diversi(s), "valutazione.insiemi.manifest_sha256")}
+        esiti_alterati = {}
+        for nome, (altera, testo) in casi.items():
+            radice = data_root / "alterati" / nome
+            for cartella in ("mm-1", "insiemi"):
+                shutil.copytree(data_root / cartella, radice / cartella)
+            altera(radice / "mm-1", radice / "insiemi")
+            r = con(ric, corpus={"percorso": f"${{DATA_ROOT}}/alterati/{nome}/mm-1",
+                                 "manifest_sha256": provenance.sha256_file(radice / "mm-1/manifest.json")},
+                    valutazione__insiemi={**ric["valutazione"]["insiemi"],
+                                          "percorso": f"${{DATA_ROOT}}/alterati/{nome}/insiemi"},
+                    destinazione=f"${{OUTPUT_ROOT}}/runs/prova-{nome}")
+            n, d = len(COSTRUITI), out_root / f"runs/prova-{nome}"
+            esiti_alterati[nome] = (raises(lambda: trainer.esegui_ricetta(scrivi(tmp / f"ricette/{nome}.json", r),
+                                                                          f"ja-{nome}", env=env, device="cpu",
+                                                                          log=SILENZIO), ValueError, testo)
+                                    and len(COSTRUITI) == n and not d.exists()
+                                    and not ricette.cartella_registrazione(d).exists())
+        check("corpus e insiemi alterati (manifest non conforme, archivio diverso dal manifest, PNG diverso dalla "
+              "selezione con tar e manifest coerenti, compito escluso, manifest degli insiemi diverso dalla ricetta): "
+              "avvio rifiutato dal controllo atteso prima del modello e della registrazione",
+              all(esiti_alterati.values()), esiti_alterati)
         # 10. main(): verifica da riga di comando; avvio ordinario senza CUDA fermato prima di ogni scrittura
         salvati = {k: os.environ.get(k) for k in ("SLURM_JOB_ID", "DATA_ROOT", "OUTPUT_ROOT")}
         argv = sys.argv

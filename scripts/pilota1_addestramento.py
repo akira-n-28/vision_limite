@@ -377,18 +377,12 @@ def _controlli_ottimizzatore(spec: dict) -> dict[str, bool]:
     return out
 
 
-def verifica_file_insiemi(insiemi: Path, nomi=FILE_INSIEMI) -> dict:
-    """sha256 dei file usati uguali a quelli del manifest degli insiemi (campo file)."""
-    manifest = json.loads((insiemi / "manifest.json").read_text(encoding="utf-8"))
-    recorded = {f["file"]: f["sha256"] for f in manifest["file"]}
-    out = {"manifest_sha256": provenance.sha256_file(insiemi / "manifest.json"), "job_insiemi": manifest.get("job_id"),
-           "file": {}}
-    for name in nomi:
-        digest = provenance.sha256_file(insiemi / name)
-        if recorded.get(name) != digest:
-            raise ValueError(f"{name}: sha256 {digest[:16]} diverso dal manifest degli insiemi")
-        out["file"][name] = digest
-    return out
+def verifica_file_insiemi(insiemi: Path, nomi=FILE_INSIEMI, manifest: tuple[dict, str] | None = None) -> dict:
+    """sha256 dei file usati uguali a quelli del manifest degli insiemi (campo file), senza requisiti sull'esito.
+    `manifest`: (contenuto, sha256) già restituiti da f1_dati.leggi_manifest; senza, il manifest si legge qui."""
+    contenuto, sha = f1_dati.leggi_manifest(insiemi) if manifest is None else manifest
+    return {"manifest_sha256": sha, "job_insiemi": contenuto.get("job_id"),
+            "file": f1_dati.sha256_registrati(insiemi, contenuto, nomi, "degli insiemi")}
 
 
 def lr_lambda(cfg: dict, total: int):
@@ -1140,19 +1134,6 @@ def pacchetto_valutazione(nome: str, dati_f1: Path, insiemi: Path) -> tuple[list
     return rows, dati.immagini_tar(dati_f1 / tar, {r["immagine"] for r in rows}), ident
 
 
-def verifica_dati_f1(cfg: dict, cartella: Path, insiemi: Path | None) -> tuple[dict, list[dict]]:
-    """Controlli dei dati del formato F1 di `ricetta`: manifest della preparazione conforme e sha256
-    di selezione, PNG e pacchetti F1 della config (f1_dati.verifica_file); file di valutazione degli insiemi del pilota
-    (se dati); scene della selezione (f1_dati.scene_selezione). ({"dati_f1", "insiemi", "dati"}, scene)."""
-    packs = sorted({p for p in cfg["valutazioni_intermedie"] + cfg["valutazioni_finali"] if p in f1_dati.PACCHETTI_F1})
-    names = ["selezione.jsonl", "png/addestramento.tar"] + [f for p in packs for f in f1_dati.file_pacchetto(p)]
-    out = {"dati_f1": f1_dati.verifica_file(cartella, names),
-           "insiemi": None if insiemi is None else verifica_file_insiemi(insiemi, PILOTA_VALUTAZIONE)}
-    scenes, counts = f1_dati.scene_selezione(cartella / "selezione.jsonl")
-    out["dati"] = {**counts, "tar": "png/addestramento.tar"}
-    return out, scenes
-
-
 def predizioni_da_riprendere(out: Path, rows: list[dict]) -> dict:
     """Ripresa di un file di predizioni di un pacchetto (le valutazioni di addestra e le predizioni di sviluppo a fine
     run): dati.stato_predizioni con gli ID delle righe, nell'ordine. "completo" si riusa; un file troncato o con un
@@ -1333,10 +1314,12 @@ def prepara_ricetta(path: Path, env=None, log=stampa, caricata: tuple | None = N
     """Avvio comune di `ricetta` e `ricetta --verifica`, fino al confine con CUDA (nessun dispositivo, nessun modello,
     nessuna scrittura):
     1. ricetta e config del trainer validate; percorsi risolti con le radici di config/paths.env;
-    2. corpus: sha256 di manifest.json uguale alla ricetta prima di leggerlo, poi verifica_dati_f1 (manifest conforme,
-       sha256 di selezione, PNG e pacchetti, scene della selezione); insiemi del pilota col manifest della ricetta;
-    3. piano di consumo dalle scene e dalla sezione `piano` (limite_vl.piano), legato al flusso registrato dalla
-       preparazione quando seme ed epoche coincidono;
+    2. corpus: manifest.json letto una volta (f1_dati.leggi_manifest), col suo sha256 uguale alla ricetta prima di
+       interpretarne il JSON dagli stessi byte; da quel contenuto esito conforme e sha256 di selezione, tar dei PNG e
+       pacchetti F1 della config (f1_dati.verifica_file), poi le scene della selezione (f1_dati.scene_selezione);
+       insiemi del pilota allo stesso modo, coi soli sha256 dei file di valutazione (verifica_file_insiemi);
+    3. piano di consumo dalle scene e dalla sezione `piano` (limite_vl.piano), legato al flusso registrato nel campo
+       `ordine` dello stesso manifest quando seme ed epoche coincidono;
     4. adapter iniziale (verifica_inizializzazione) e pesi di Violetto e dell'encoder (pesi) contro la ricetta;
     5. PNG del tar con gli sha256 della selezione;
     6. destinazione: nuova, oppure ripresa con ricetta, config e piano uguali (ricette.stato_destinazione).
@@ -1350,15 +1333,21 @@ def prepara_ricetta(path: Path, env=None, log=stampa, caricata: tuple | None = N
               "microbatch": {"esempi_per_passo": cfg["esempi_per_passo"], "esempi_per_microbatch": esempi_per_microbatch(cfg),
                              "passo": "storico, un forward e un backward" if esempi_per_microbatch(cfg) is None else
                              "accumulato: microbatch per lunghezza, gradienti pesati sui token supervisionati"}}
-    ricette.controlla_manifest(paths["corpus"], ric["corpus"]["manifest_sha256"], "corpus.manifest_sha256")
-    if paths["insiemi"] is not None:
-        ricette.controlla_manifest(paths["insiemi"], ric["valutazione"]["insiemi"]["manifest_sha256"],
-                                   "valutazione.insiemi.manifest_sha256")
-    dati_f1, scenes = verifica_dati_f1(cfg, paths["corpus"], paths["insiemi"])
-    report.update(dati_f1)
-    manifest = json.loads((paths["corpus"] / "manifest.json").read_text(encoding="utf-8"))
+    man_corpus = f1_dati.leggi_manifest(paths["corpus"], ric["corpus"]["manifest_sha256"],
+                                        "corpus.manifest_sha256 della ricetta")
+    man_insiemi = None if paths["insiemi"] is None else f1_dati.leggi_manifest(
+        paths["insiemi"], ric["valutazione"]["insiemi"]["manifest_sha256"],
+        "valutazione.insiemi.manifest_sha256 della ricetta")
+    packs = sorted({p for p in cfg["valutazioni_intermedie"] + cfg["valutazioni_finali"] if p in f1_dati.PACCHETTI_F1})
+    names = ["selezione.jsonl", "png/addestramento.tar"] + [f for p in packs for f in f1_dati.file_pacchetto(p)]
+    report["dati_f1"] = f1_dati.verifica_file(paths["corpus"], names, man_corpus)
+    report["insiemi"] = (None if man_insiemi is None
+                         else verifica_file_insiemi(paths["insiemi"], PILOTA_VALUTAZIONE, man_insiemi))
+    scenes, counts = f1_dati.scene_selezione(paths["corpus"] / "selezione.jsonl")
+    report["dati"] = {**counts, "tar": "png/addestramento.tar"}
     pn = piani.costruisci(scenes, cfg["seme"], cfg["epoche"], cfg["esempi_per_passo"], ric["piano"]["esempi_per_riga"])
-    report["piano"] = {**pn.identita(), "confronto_preparazione": piani.confronta_preparazione(manifest.get("ordine"), pn)}
+    confronto = piani.confronta_preparazione(man_corpus[0].get("ordine"), pn)  # ordine del manifest già verificato
+    report["piano"] = {**pn.identita(), "confronto_preparazione": confronto}
     log(f"corpus {paths['corpus']}: {len(scenes)} scene; piano: {report['piano']['passi']} passi, ultimo lotto di "
         f"{report['piano']['ultimo_lotto']}, flusso {report['piano']['sha256_flusso'][:16]}")
     report["inizializzazione"] = verifica_inizializzazione(cfg, paths["adapter_iniziale"])
