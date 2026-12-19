@@ -1,13 +1,16 @@
-"""Test CPU di processor, collator e lettura degli shard di Limite-VL (tokenizer di Violetto, nessun peso).
-Su Lagrange: in un job CPU con l'ambiente del progetto.
+"""Test CPU di processor e collator di Limite-VL, senza pesi e senza shard.
+Senza tokenizer: dimensioni e patch delle immagini (anche contro SigLIP2), trasparenza, PackedCollator con le due code
+su esempi costruiti come dal processore. Col tokenizer di Violetto: encode, prefill, rifiuti, prompt di generazione e
+generation_prompt su un record LLaVA costruito qui. Su Lagrange: in un job CPU con l'ambiente del progetto.
 
     srun $RUN_PYTHON -B tests/test_vl_data.py
 """
 from __future__ import annotations
 
+import io
+import json
 import random
 import sys
-from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -15,14 +18,13 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from limite_vl.collator import PackedCollator, iter_packed_rows, pack_first_fit  # noqa: E402
-from limite_vl.data import generation_prompt, iter_shard, llava_pretrain_example  # noqa: E402
+from limite_vl.collator import CODA_NUOVA, CODE, PackedCollator  # noqa: E402
+from limite_vl.data import generation_prompt  # noqa: E402
 from limite_vl.processing import (DEFAULT_MAX_PATCHES, DIAGRAM_MAX_PATCHES, EOS_ID, F1_PREFILL, IGNORE,  # noqa: E402
-                                  IMAGE_PAD_ID, MAX_IMAGE_TOKENS, Example, LimiteVLProcessor,
-                                  image_to_patches, image_tokens, target_size)
+                                  IMAGE_PAD_ID, MAX_IMAGE_TOKENS, VISION_END_ID, VISION_START_ID, Example,
+                                  LimiteVLProcessor, image_to_patches, image_tokens, target_size)
 
 VIOLETTO = ROOT / "hf/hub/models--paradigma-inc--limite-1b-violetto/snapshots/b1f3d572ccacb6919f4d64c321b70ba034ddaef2"
-SHARD = ROOT / "data/shards/llava-pretrain/70f9d1e5/llava-pretrain-00000.tar"
 FAILS = []
 
 
@@ -178,115 +180,75 @@ def test_generation_prompt(proc):
     text = proc.tokenizer.decode(ex.input_ids.tolist(), skip_special_tokens=False)
     check("prompt di generazione: finisce con l'apertura dell'assistente, senza label",
           text.endswith("<|im_start|>assistant\n") and bool((ex.labels == IGNORE).all()))
-
-
-def fake(n, n_images=0, seed=0):
-    rng = np.random.default_rng(seed)
-    grids = [(2 * int(rng.integers(1, 4)), 2 * int(rng.integers(1, 4))) for _ in range(n_images)]
-    patches = [rng.integers(0, 256, (g[0] * g[1], 768), dtype=np.uint8) for g in grids]
-    ids = rng.integers(0, 1000, n).astype(np.int32)
-    return Example(ids, ids.copy(), patches, grids)
-
-
-def test_pack_first_fit():
-    rng = random.Random(0)
-    lengths = [rng.randint(1, 5000) for _ in range(500)]
-    bins = pack_first_fit(lengths, 4096)
-    flat = [i for b in bins for i in b]
-    check("first-fit: ogni indice al più una volta, gruppi entro max_len",
-          len(flat) == len(set(flat)) and all(sum(lengths[i] for i in b) <= 4096 for b in bins))
-    check("first-fit: fuori solo i troppo lunghi", set(flat) == {i for i, n in enumerate(lengths) if n <= 4096})
-    fill = sum(lengths[i] for i in flat) / (len(bins) * 4096)
-    check("first-fit: riempimento > 95%", fill > 0.95, f"{fill:.3f}")
-
-
-def test_iter_packed_rows():
-    rng = random.Random(1)
-    examples = [fake(rng.randint(10, 900), seed=i) for i in range(400)] + [fake(5000, seed=999)]
-    stats = Counter()
-    rows = list(iter_packed_rows(examples, 2048, buffer_size=64, stats=stats))
-    seen = [id(e) for r in rows for e in r]
-    check("righe: ogni esempio una volta, il troppo lungo escluso",
-          len(seen) == len(set(seen)) == 400 and stats["too_long"] == 1, str(dict(stats)))
-    check("righe: entro max_len", all(sum(len(e) for e in r) <= 2048 for r in rows))
-    check("righe: riempimento medio > 90%", stats["tokens"] / (stats["rows"] * 2048) > 0.9,
-          f"{stats['tokens'] / (stats['rows'] * 2048):.3f}")
-
-
-def test_collator():
-    a, b, c = fake(100, 1, seed=1), fake(50, 2, seed=2), fake(30, 1, seed=3)
-    batch = PackedCollator(256)([[a, b], [c]])
-    pos = batch["position_ids"]
-    check("collate: forme", tuple(batch["input_ids"].shape) == (2, 256) and batch["pixel_values"].shape[0] == 4)
-    check("collate: posizioni ripartono a ogni esempio e nella coda di una riga impacchettata",
-          pos[0, :100].tolist() == list(range(100)) and pos[0, 100:150].tolist() == list(range(50))
-          and pos[0, 150:].tolist() == list(range(106)))
-    check("collate: con un solo esempio la coda prosegue (nessun reset, nessuna maschera a blocchi)",
-          pos[1].tolist() == list(range(256)))
-    check("collate: coda con EOS e label ignorate",
-          bool((batch["input_ids"][0, 150:] == EOS_ID).all()) and bool((batch["labels"][0, 150:] == IGNORE).all()))
-    order = [a.grids[0], b.grids[0], b.grids[1], c.grids[0]]
-    check("collate: immagini in ordine di apparizione", [tuple(s) for s in batch["spatial_shapes"].tolist()] == order)
-    n = [g[0] * g[1] for g in order]
-    mask = batch["pixel_attention_mask"]
-    check("collate: maschera delle patch", mask.sum(1).tolist() == n and
-          bool((batch["pixel_values"][1, : n[1]].numpy() == b.patches[0]).all()))
-
-
-def test_llava_shard(proc):
-    if not SHARD.is_file():
-        check("shard LLaVA-Pretrain presente", False, str(SHARD))
-        return
-    examples, errors = [], []
-    for key, files in iter_shard(SHARD):
-        try:
-            examples.append(llava_pretrain_example(proc, files))
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{key}: {type(exc).__name__}: {exc}")
-        if len(examples) + len(errors) >= 300:
-            break
-    check("LLaVA: 300 campioni tokenizzati senza errori", not errors and len(examples) == 300, str(errors[:3]))
-    lengths = [len(e) for e in examples]
-    tokens = Counter(image_tokens(e.grids[0]) for e in examples)
-    text = [int((e.labels != IGNORE).sum()) for e in examples]
-    print(f"     lunghezza media {np.mean(lengths):.0f} (min {min(lengths)}, max {max(lengths)}); "
-          f"token per immagine {dict(tokens.most_common(5))}; token con label media {np.mean(text):.1f}")
-    stats = Counter()
-    rows = list(iter_packed_rows(examples, 4096, buffer_size=300, stats=stats))
-    fill = stats["tokens"] / (stats["rows"] * 4096)
-    print(f"     packing a 4096: {stats['rows']} righe, riempimento {fill:.3f}, "
-          f"{np.mean([len(r) for r in rows]):.1f} esempi per riga")
-    check("LLaVA: un'immagine per esempio, griglie pari", all(len(e.grids) == 1 and e.grids[0][0] % 2 == 0
-                                                             and e.grids[0][1] % 2 == 0 for e in examples))
-    batch = PackedCollator(4096)(rows[:2])
-    check("LLaVA: collate di due righe", int((batch["input_ids"] == IMAGE_PAD_ID).sum())
-          == sum(image_tokens(tuple(g)) for g in batch["spatial_shapes"].tolist()))
-    key, files = next(iter_shard(SHARD))
-    real, ref = generation_prompt(proc, "llava", key, files)
-    white, ref_white = generation_prompt(proc, "llava", key, files, image_mode="white")
+    jpg = io.BytesIO()
+    noise(96, 64, seed=4).save(jpg, "JPEG")
+    files = {"json": json.dumps({"prompt": "<image>\nDescribe the image.", "caption": "a red square"}).encode(),
+             "jpg": jpg.getvalue()}  # record di LLaVA-Pretrain costruito qui: loader "llava" e processore veri
+    real, ref = generation_prompt(proc, "llava", "k", files)
+    white, ref_white = generation_prompt(proc, "llava", "k", files, image_mode="white")
     check("generation_prompt white: stessi token e riferimento, patch tutte bianche",
-          real.input_ids.tolist() == white.input_ids.tolist() and ref == ref_white
+          real.input_ids.tolist() == white.input_ids.tolist() and ref == ref_white == "a red square"
           and bool((white.patches[0] == 255).all()) and not bool((real.patches[0] == 255).all()))
     try:
-        generation_prompt(proc, "llava", key, files, image_mode="none")
+        generation_prompt(proc, "llava", "k", files, image_mode="none")
         check("generation_prompt: rifiuta image_mode none", False)
     except ValueError:
         check("generation_prompt: rifiuta image_mode none", True)
+
+
+def esempio(n, grids, seed):
+    """Esempio di n token costruito come dal processore: per ogni griglia <|vision_start|>, una serie di <|image_pad|>
+    lunga image_tokens(griglia) e <|vision_end|>, poi testo con label; patch uint8 casuali della forma della griglia."""
+    rng = np.random.default_rng(seed)
+    prompt = [t for g in grids for t in [VISION_START_ID] + [IMAGE_PAD_ID] * image_tokens(g) + [VISION_END_ID]]
+    ids = np.array(prompt + rng.integers(0, 1000, n - len(prompt)).tolist(), dtype=np.int32)
+    labels = ids.copy()
+    labels[:len(prompt)] = IGNORE
+    patches = [rng.integers(0, 256, (g[0] * g[1], 768), dtype=np.uint8) for g in grids]
+    return Example(ids, labels, patches, list(grids))
+
+
+def test_collator():
+    a, b, c = esempio(100, [(4, 6)], 1), esempio(50, [(2, 2), (6, 4)], 2), esempio(30, [(4, 4)], 3)
+    images = a.patches + b.patches + c.patches
+    n = [len(p) for p in images]
+    for coda in CODE:
+        batch = PackedCollator(256, coda=coda)([[a, b], [c]])
+        pos, ids, labels = batch["position_ids"], batch["input_ids"], batch["labels"]
+        check(f"collate {coda}: forme", tuple(ids.shape) == (2, 256) and batch["pixel_values"].shape[0] == 4)
+        check(f"collate {coda}: ID e label degli esempi nell'ordine della riga",
+              ids[0, :150].tolist() == a.input_ids.tolist() + b.input_ids.tolist()
+              and labels[0, :150].tolist() == a.labels.tolist() + b.labels.tolist()
+              and ids[1, :30].tolist() == c.input_ids.tolist() and labels[1, :30].tolist() == c.labels.tolist())
+        check(f"collate {coda}: posizioni ripartono a ogni esempio e nella coda di una riga impacchettata",
+              pos[0, :100].tolist() == list(range(100)) and pos[0, 100:150].tolist() == list(range(50))
+              and pos[0, 150:].tolist() == list(range(106)))
+        single = list(range(256)) if coda == CODA_NUOVA else list(range(30)) + list(range(226))
+        check(f"collate {coda}: coda della riga con un solo esempio", pos[1].tolist() == single)
+        check(f"collate {coda}: coda con EOS e label ignorate",
+              bool((ids[0, 150:] == EOS_ID).all() and (ids[1, 30:] == EOS_ID).all())
+              and bool((labels[0, 150:] == IGNORE).all() and (labels[1, 30:] == IGNORE).all()))
+        check(f"collate {coda}: immagini in ordine di apparizione",
+              [tuple(s) for s in batch["spatial_shapes"].tolist()] == a.grids + b.grids + c.grids)
+        pixels, mask = batch["pixel_values"].numpy(), batch["pixel_attention_mask"]
+        check(f"collate {coda}: patch e maschera di ogni immagine, padding a zero",
+              mask.sum(1).tolist() == n and all((pixels[k, :n[k]] == p).all() and not pixels[k, n[k]:].any()
+                                                for k, p in enumerate(images)))
 
 
 if __name__ == "__main__":
     test_target_size()
     test_patches_match_siglip2()
     test_alpha_on_white()
-    processor = LimiteVLProcessor.from_pretrained(str(VIOLETTO))
-    test_encode_single_turn(processor)
-    test_encode_multi_turn(processor)
-    test_prefill(processor)
-    test_rejects(processor)
-    test_generation_prompt(processor)
-    test_pack_first_fit()
-    test_iter_packed_rows()
     test_collator()
-    test_llava_shard(processor)
+    if VIOLETTO.is_dir():
+        processor = LimiteVLProcessor.from_pretrained(str(VIOLETTO))
+        test_encode_single_turn(processor)
+        test_encode_multi_turn(processor)
+        test_prefill(processor)
+        test_rejects(processor)
+        test_generation_prompt(processor)
+    else:
+        check("tokenizer di Violetto presente", False, str(VIOLETTO))
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

@@ -1,5 +1,6 @@
-"""Packing degli esempi in righe di lunghezza fissa e collate in tensori per LimiteVLForConditionalGeneration.
+"""Collate di righe di esempi in tensori di lunghezza fissa per LimiteVLForConditionalGeneration.
 
+Il chiamante sceglie quali esempi compongono una riga, uno o più, e in che ordine.
 Ogni esempio è un documento a sé: position_ids ripartono da 0 a ogni esempio e transformers
 (masking_utils.find_packed_sequence_indices, con attention_mask=None) ne ricava la maschera a blocchi,
 così un esempio non vede quelli impacchettati prima. La coda di una riga è riempita con
@@ -15,9 +16,6 @@ sostituisce i token <|image_pad|>.
 """
 from __future__ import annotations
 
-from collections import Counter
-from typing import Iterable, Iterator
-
 import numpy as np
 import torch
 
@@ -25,67 +23,6 @@ from .processing import EOS_ID, IGNORE, Example, check_example_images
 
 CODA_NUOVA, CODA_STORICA = "nuova", "storica"
 CODE = (CODA_NUOVA, CODA_STORICA)
-
-
-def pack_first_fit(lengths: list[int], max_len: int) -> list[list[int]]:
-    """First-fit decreasing: gruppi di indici con somma delle lunghezze <= max_len.
-
-    Gli indici più lunghi di max_len restano fuori. Dentro un gruppo gli indici sono in ordine crescente.
-    """
-    bins: list[list[int]] = []
-    room: list[int] = []
-    for i in sorted(range(len(lengths)), key=lambda j: (-lengths[j], j)):
-        n = lengths[i]
-        if n > max_len:
-            continue
-        for b, free in enumerate(room):
-            if free >= n:
-                bins[b].append(i)
-                room[b] -= n
-                break
-        else:
-            bins.append([i])
-            room.append(max_len - n)
-    return [sorted(b) for b in bins]
-
-
-def iter_packed_rows(examples: Iterable[Example], max_len: int, buffer_size: int = 1024,
-                     min_fill: float = 0.98, stats: Counter | None = None) -> Iterator[list[Example]]:
-    """Righe impacchettate da un flusso di esempi, deterministiche a parità di ordine in ingresso.
-
-    Raccoglie `buffer_size` esempi, li impacchetta e consegna le righe piene almeno `min_fill`;
-    gli esempi delle altre restano nel buffer per il giro successivo. A fine flusso consegna tutto.
-    `stats` (facoltativo) conta esempi, righe, token utili e scartati perché più lunghi di max_len, anche per
-    sorgente (`too_long/<sorgente>`).
-    """
-    stats = stats if stats is not None else Counter()
-    buffer: list[Example] = []
-
-    def emit(final: bool) -> Iterator[list[Example]]:
-        nonlocal buffer
-        bins = pack_first_fit([len(e) for e in buffer], max_len)
-        fills = [sum(len(buffer[i]) for i in b) for b in bins]
-        ready = [b for b, f in zip(bins, fills) if final or f >= min_fill * max_len]
-        if not ready and bins:  # garantisce progresso con buffer di esempi lunghi
-            ready = [bins[max(range(len(bins)), key=fills.__getitem__)]]
-        used = {i for b in ready for i in b}
-        for b in ready:
-            stats["rows"] += 1
-            stats["tokens"] += sum(len(buffer[i]) for i in b)
-            yield [buffer[i] for i in b]
-        buffer = [e for i, e in enumerate(buffer) if i not in used]
-
-    for example in examples:
-        stats["examples"] += 1
-        if len(example) > max_len:
-            stats["too_long"] += 1
-            stats[f"too_long/{example.source}"] += 1
-            continue
-        buffer.append(example)
-        if len(buffer) >= buffer_size:
-            yield from emit(final=False)
-    while buffer:
-        yield from emit(final=True)
 
 
 class PackedCollator:

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Test CPU del codice del progetto (tests/test_*.py: ottimizzatore e gruppi, processor e collator).
-# Usa solo l'ambiente del progetto e i file locali (tokenizer di Violetto, shard di LLaVA-Pretrain).
+# Usa solo l'ambiente del progetto e i file locali (tokenizer di Violetto, shard dei dati letti da alcuni test).
 # Uso: sbatch slurm/tests_cpu.sbatch [tests/test_X.py ...]
 #   senza argomenti tutti i tests/test_*.py; con argomenti solo quelli indicati (test mirati alle dipendenze
 #   modificate). Il log riporta l'id git (git hash-object) dei file modificati o nuovi rispetto a HEAD, da confrontare

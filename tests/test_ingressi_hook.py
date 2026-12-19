@@ -9,7 +9,8 @@ rami 8 e 16 reiniettati dopo i blocchi 0 e 1, RMS, norm dei rami dopo il 2x2, La
   costruiti senza il processore; errori con esempio, immagine, valori attesi e ricevuti.
 - Contratto dei tensori diretti al modello: maschera con più o meno patch della griglia o con buchi, griglia dispari,
   serie di <|image_pad|> scambiate col totale giusto; patch float già normalizzate accettate e uguali alle uint8;
-  forward C3 con due immagini di dimensioni diverse, feature inserite nell'ordine delle serie.
+  forward C3 con due immagini di dimensioni diverse, feature inserite nell'ordine delle serie, value embeddings nulli
+  sui token immagine (image_value_embeds="zero", il default di VLConfig) ed embedding del testo invariati.
 - Ciclo di vita degli hook: chiamata ordinaria (feature consumate, residui sommati dopo i blocchi 0 e 1), generazione
   greedy con cache uguale al forward completo, forward e generate con immagini dopo remove_hooks rifiutati, hook degli
   embedding mai entrato rilevato dopo il decoder, due modelli attivi sullo stesso decoder rifiutati in forward e
@@ -208,16 +209,25 @@ def test_tensori_modello():
               torch.equal(fl, rif), float((fl - rif).abs().max()))
         # ordine: le feature dell'immagine k vanno nella k-esima serie di <|image_pad|>
         visto = {}
-        h = m.language_model.get_input_embeddings().register_forward_hook(
-            lambda mod, a, o: visto.__setitem__("emb", o.detach().clone()))
+        emb, ve = m.language_model.get_input_embeddings(), m.language_model.model.value_embeds
+        hs = [emb.register_forward_hook(lambda mod, a, o: visto.__setitem__("emb", o.detach().clone())),
+              ve.register_forward_hook(lambda mod, a, o: visto.__setitem__("ve", o.detach().clone()))]
         m(**b)
-        h.remove()
+        for h in hs:
+            h.remove()
         feats = m.encode_images(b["pixel_values"], b["pixel_attention_mask"], b["spatial_shapes"])
         pos = (b["input_ids"][0] == IMAGE_PAD_ID).nonzero().flatten()
         got = visto["emb"][0, pos]
         check("due immagini di dimensioni diverse: feature della prima nella prima serie e della seconda nella seconda",
               torch.equal(got[:t0], feats[:t0]) and torch.equal(got[t0:], feats[t0:]) and len(pos) == t0 + t1,
               (t0, t1))
+        # forward() senza hook: valori del decoder da solo
+        ids = b["input_ids"]
+        img = ids[0] == IMAGE_PAD_ID
+        testo = ~img & (ids[0] != VISION_START_ID) & (ids[0] != VISION_END_ID)
+        check("value embeddings nulli sui token immagine, uguali al decoder sugli altri; embedding del testo invariati",
+              bool((visto["ve"][0, img] == 0).all()) and torch.equal(visto["ve"][0, ~img], ve.forward(ids)[0, ~img])
+              and torch.equal(visto["emb"][0, testo], emb.forward(ids)[0, testo]), int(img.sum()))
         uno = tensori(PackedCollator(len(T.esempio(64, 96, 0, [3838, 374, 30], [18, 19])))(
             [[T.esempio(64, 96, 0, [3838, 374, 30], [18, 19])]]))
         f_sola = m.encode_images(uno["pixel_values"], uno["pixel_attention_mask"], uno["spatial_shapes"])

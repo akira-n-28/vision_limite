@@ -513,9 +513,3 @@ def generation_prompt(processor: LimiteVLProcessor, kind: str, key: str,
     example = processor.encode(history, images, max_patches=sample.max_patches,
                                add_generation_prompt=True, prefill=answer.get("prefill", ""))
     return example, answer["content"]
-
-
-def llava_pretrain_example(processor: LimiteVLProcessor, files: dict[str, bytes],
-                           max_patches: int | None = None) -> Example:
-    sample = llava_pretrain_sample("", files)
-    return processor.encode(sample.messages, [sample.image], max_patches=max_patches)
