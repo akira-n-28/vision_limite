@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Test del mix F1 multimodale (limite_vl.mm_mix, mm_punteggio, tolleranza e nomi di mm_correttore, recupera del
-supplemento), senza torch e senza dati esterni."""
+"""Test del mix F1 multimodale (limite_vl.mm_mix, mm_punteggio e il suo ingresso scripts/f1_mm_punteggio.py,
+tolleranza e nomi di mm_correttore, recupera del supplemento), senza torch e senza dati esterni."""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -159,6 +160,31 @@ cop = [{"id": "P", "compito": "grafici/valore", "tipo_risposta": "numero", "risp
 r = P("mm-sviluppo", cop, [{"id": "P", "testo": "3"}, {"id": "Q", "testo": "3"}])
 controlla("coppie: corretta solo con entrambe le varianti", r["per_famiglia"]["grafici"]["coppie"]["corretti"] == 0
           and r["per_famiglia"]["grafici"]["corretti"] == 1)
+
+# ---------------------------------------------------------------- ingresso del punteggio sui file del trainer
+from limite_vl import pilota1_dati, provenance  # noqa: E402
+
+with tempfile.TemporaryDirectory() as t:
+    t = Path(t)
+    kf = t / "chiave" / "supplemento-32090" / "chiave.jsonl"
+    kf.parent.mkdir(parents=True)
+    kf.write_text("".join(json.dumps(k) + "\n" for k in chiave), encoding="utf-8")
+    uscite = {}
+    for nome, preds in (("complete", oro), ("mancante", oro[1:])):
+        pilota1_dati.scrivi_predizioni(t / f"{nome}.jsonl", preds)
+        uscite[nome] = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "scripts/f1_mm_punteggio.py"), "--pacchetto", "supplemento-32090",
+             "--chiave", str(t / "chiave"), "--predizioni", str(t / f"{nome}.jsonl"), "--out", str(t / f"{nome}.json")],
+            capture_output=True, text=True).returncode
+    r = json.loads((t / "complete.json").read_text(encoding="utf-8"))
+    controlla("f1_mm_punteggio.py sulle predizioni scritte dal trainer: punteggio di mm_punteggio, sha256, uscita 0",
+              uscite["complete"] == 0 and {k: v for k, v in r.items() if k not in ("job_id", "codice", "file")}
+              == json.loads(json.dumps(P("supplemento-32090", chiave, oro)))
+              and r["file"]["chiave"]["sha256"] == provenance.sha256_file(kf)
+              and r["file"]["predizioni"]["sha256"] == provenance.sha256_file(t / "complete.jsonl"), uscite)
+    r = json.loads((t / "mancante.json").read_text(encoding="utf-8"))
+    controlla("f1_mm_punteggio.py con un ID mancante: valido false, nessuna metrica, uscita 2",
+              uscite["mancante"] == 2 and not r["valido"] and "per_sorgente" not in r, uscite)
 
 # ---------------------------------------------------------------- recupera: immagine attesa mancante
 import supplemento_indipendente as SI  # noqa: E402

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Punteggio di un file di predizioni su un pacchetto multimodale del mix F1 (`mm-sviluppo`, `mm-sviluppo-stile-nuovo`,
 `supplemento-32090`; scheda §17). È l'ingresso unico per le predizioni del modello (il file
-predizioni/<pacchetto>-passo-<passo>.jsonl scritto dal trainer) e per i file di prova del collaudo.
+predizioni/<pacchetto>-passo-<passo>.jsonl scritto dal trainer).
 
 - Legge la chiave del pacchetto da --chiave (cartella delle chiavi del mix, separata dai dati) e le predizioni nel
   formato del trainer (id, testo, eventualmente eos e token_generati).
