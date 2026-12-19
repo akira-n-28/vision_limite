@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Test CPU di C7 per UniMER-1M e MAVIS-Geometry: reader col manifest delle ammissioni per record, split e compito
-(limite_vl.manifest.TASKED, stream.make_sources, SourceReader, validation_samples e i loader di limite_vl.data). I
+(limite_vl.manifest.TASKED, stream.make_sources, epoch_samples, validation_samples e i loader di limite_vl.data). I
 manifest e gli shard si costruiscono coi fixture di tests/test_unimer_manifest.py e tests/test_mavis_manifest.py
 (scripts/unimer_manifest.py, scripts/mavis_manifest.py): nessun dato reale, nessun processor. Per gli arresti senza
 manifest gli shard del fixture si copiano nelle cartelle dei dati reali sotto una radice del progetto ricostruita
@@ -48,7 +48,7 @@ from limite_vl.data_lists import missing_required, provenance  # noqa: E402
 from limite_vl.f1_mavis import mavis_questions, mavis_truth  # noqa: E402
 from limite_vl.latex import effective_label  # noqa: E402
 from limite_vl.provenance import sha256_file  # noqa: E402
-from test_manifest import read_epoch, refused_without_manifest  # noqa: E402
+from test_manifest import epoch, refused_without_manifest  # noqa: E402
 
 FAILS: list[str] = []
 DONE: list[str] = []
@@ -70,24 +70,6 @@ def refused(fn) -> str:
     except Exception as exc:  # noqa: BLE001 - un errore di altro tipo non è l'arresto esplicito atteso
         return ""
     return ""
-
-
-def epoch(source, n_workers: int = 2) -> list[tuple[str, dict]]:
-    """(chiave, file) consegnati in un'epoca da n_workers reader."""
-    out = []
-    for w in range(n_workers):
-        reader = st.SourceReader(source, seed=3, worker=w, n_workers=n_workers, val_count=0)
-        while True:
-            key, files = reader.next()
-            if reader.epoch > 0:
-                break
-            out.append((key, files))
-    return out
-
-
-def counts(source) -> dict:
-    """Contatori di un reader che legge esattamente un'epoca con un worker (test_manifest.read_epoch)."""
-    return read_epoch(source)[1]
 
 
 def shard_files(paths, wanted: set[str]) -> dict[str, dict]:
@@ -140,7 +122,7 @@ def test_unimer(tmp: Path) -> dict:
           and st_of["train-0000004"] == st_of["train-0000008"] == "quarantena"
           and st_of["train-0000002"] == st_of["train-0000013"] == "ammesso", st_of)
     f_train, f_dev = st.make_sources([spec("f", "unimer_formula", "train"), spec("fd", "unimer_formula", "dev")])
-    got_train, got_dev = epoch(f_train), epoch(f_dev)
+    (got_train, c), (got_dev, _) = epoch(f_train, 2), epoch(f_dev, 2)
     k_train, k_dev = [k for k, _ in got_train], [k for k, _ in got_dev]
     check("UniMER formule: un'epoca con 2 worker consegna esattamente le ammesse dello split, una volta (train e dev)",
           sorted(k_train) == want("train", "train") and sorted(k_dev) == want("train", "dev")
@@ -149,7 +131,6 @@ def test_unimer(tmp: Path) -> dict:
     check("UniMER: train e dev senza chiavi né gruppi in comune; quarantena ed esclusi mai consegnati",
           not set(k_train) & set(k_dev) and not groups["train"] & groups["dev"]
           and all(st_of[k] == "ammesso" for k in k_train + k_dev))
-    c = counts(f_train)
     exp = {"quarantena": 0, "escluso": 0, "split_dev": 0}
     for (i, k), r in by.items():
         if i != "train":
@@ -192,7 +173,7 @@ def test_unimer(tmp: Path) -> dict:
     line_split = righe["train-0000012"]["split"]
     other = "dev" if line_split == "train" else "train"
     l_src, ls_src = st.make_sources([spec("l", "unimer_line", line_split), spec("ls", "unimer_line_select", line_split)])
-    got_l, got_ls = epoch(l_src, 1), epoch(ls_src, 1)
+    got_l, got_ls = epoch(l_src)[0], epoch(ls_src)[0]
     check("UniMER righe: consegnate solo le righe ammesse dello split (train-0000012), per entrambi i compiti",
           [k for k, _ in got_l] == [k for k, _ in got_ls] == want("righe", line_split) == ["train-0000012"],
           [k for k, _ in got_l])
@@ -279,7 +260,7 @@ def test_mavis(tmp: Path) -> dict:
         return sorted(k for k, r in recs.items() if r["split"] == split and admitted_tasks(r))
 
     m_train, m_dev = st.make_sources([spec("m", "train"), spec("md", "dev")])
-    got_train, got_dev = epoch(m_train), epoch(m_dev)
+    got_train, got_dev = epoch(m_train, 2)[0], epoch(m_dev, 2)[0]
     k_train, k_dev = [k for k, _ in got_train], [k for k, _ in got_dev]
     quarantined = sorted(k for k, r in recs.items() if r["stato"] != "ammesso")
     check("MAVIS: un'epoca consegna esattamente i record ammessi dello split con un compito ammesso (train e dev)",
@@ -327,7 +308,7 @@ def test_mavis(tmp: Path) -> dict:
     wrong_qa = {**files, mf.ADMISSION_FILE: mf.canonical({**adm, "qa_sha256": "0" * 64}).encode()}
     check("MAVIS: domande diverse dai digest del manifest fermano il loader",
           isinstance(_raises(lambda: dt.SAMPLE_LOADERS["mavis_f1"](key, wrong_qa)), mf.ManifestError))
-    again = {k: dt.SAMPLE_LOADERS["mavis_f1"](k, f) for k, f in epoch(m_train, 1)}
+    again = {k: dt.SAMPLE_LOADERS["mavis_f1"](k, f) for k, f in epoch(m_train)[0]}
     check("MAVIS: selezione riproducibile per chiave (stessi messaggi con 1 e 2 worker)",
           all(again[k].messages == built[k].messages and again[k].tasks == built[k].tasks for k in again))
     raw = shard_files(m_train.shards, {key})[key]
@@ -347,9 +328,9 @@ def test_mavis(tmp: Path) -> dict:
     alt = rewritten(folder, tmp / "senza-compiti", no_tasks, mm.summarize)
     (alt_src,) = st.make_sources([{**spec("a", "train"), "manifest": str(alt), "manifest_sha256": sha256_file(
         alt / "manifest.json")}])
-    c = counts(alt_src)
+    got_alt, c = epoch(alt_src, 2)
     check("MAVIS: record ammesso senza compiti utilizzabili saltato dal reader, contato, mai consegnato",
-          c.get("saltati_manifest/nessun_compito_ammesso") == 1 and victim not in [k for k, _ in epoch(alt_src)]
+          c.get("saltati_manifest/nessun_compito_ammesso") == 1 and victim not in [k for k, _ in got_alt]
           and alt_src.admission.refusal(victim) == "nessun_compito_ammesso", c)
     stops = {"tipo mavis_caption (compiti non registrati)": spec("x", "train", kind="mavis_caption"),
              "tipo mavis_qa (compiti non registrati)": spec("x", "train", kind="mavis_qa"),

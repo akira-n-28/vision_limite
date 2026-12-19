@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from limite_vl import manifest as mf  # noqa: E402
 from limite_vl.data import iter_shard  # noqa: E402
 from limite_vl.data_lists import provenance  # noqa: E402
-from limite_vl.stream import SourceReader, make_sources, validation_samples  # noqa: E402
+from limite_vl.stream import epoch_samples, make_sources, validation_samples  # noqa: E402
 
 FAILS = []
 
@@ -167,35 +167,12 @@ def build_tiny(tmp: Path) -> dict:
     return {"folder": folder, "shards": shards, "records": info, "tmp": tmp}
 
 
-def epoch(source, n_workers: int) -> list[str]:
-    out = []
-    for w in range(n_workers):
-        reader = SourceReader(source, seed=3, worker=w, n_workers=n_workers, val_count=0)
-        while True:
-            key, _ = reader.next()
-            if reader.epoch > 0:
-                break
-            out.append(key)
-    return out
-
-
-def read_epoch(source) -> tuple[list[tuple[str, dict]], dict]:
-    """(chiave, file) consegnati in un'epoca da un worker e i contatori a fine epoca: next() legge anche il primo
-    campione dell'epoca dopo, quindi i contatori si fotografano al cambio di epoca."""
-    at_end: dict = {}
-
-    class EpochReader(SourceReader):
-        def _advance_shard(self) -> None:
-            super()._advance_shard()
-            if self.epoch == 1 and not at_end:
-                at_end.update(self.counts)
-
-    reader, out = EpochReader(source, seed=3, worker=0, n_workers=1, val_count=0), []
-    while True:
-        key, files = reader.next()
-        if reader.epoch > 0:
-            return out, at_end
-        out.append((key, files))
+def epoch(source, n_workers: int = 1, val_count: int = 0) -> tuple[list[tuple[str, dict]], Counter]:
+    """(chiave, file) consegnati in un'epoca (seed 3) da n_workers worker, uno dopo l'altro, e i loro contatori sommati.
+    Usata anche da test_reader_manifest e test_pixmo_manifest."""
+    counts: Counter = Counter()
+    got = [s for w in range(n_workers) for s in epoch_samples(source, 3, w, n_workers, val_count, counts)]
+    return got, counts
 
 
 def refused_without_manifest(tmp: Path, rel: str, kind: str, tar: Path) -> tuple[str, str]:
@@ -229,34 +206,51 @@ def test_reader():
         (train,) = make_sources([{**base, "split": "train"}])
         (dev,) = make_sources([{**base, "split": "dev"}])
         (test,) = make_sources([{**base, "shards": str(tmp / "test.tar"), "split": "test"}])
-        got = {"train": epoch(train, 2), "dev": epoch(dev, 2), "test": epoch(test, 2)}
+        sources = {"train": train, "dev": dev, "test": test}
+        got = {s: [k for k, _ in epoch(src, 2)[0]] for s, src in sources.items()}
         check("reader: un'epoca consegna esattamente le chiavi ammesse dello split, una volta, con più worker",
               all(sorted(got[s]) == want[s] and len(got[s]) == len(set(got[s])) for s in got), (got, want))
         check("reader: quarantena, esclusi e dev non arrivano al training",
               not {"t2", "t3", "t8", "t4", "t6", "t7", "t10"} & set(got["train"]))
-        r = SourceReader(train, seed=3, worker=0, n_workers=1, val_count=0)
-        for _ in range(len(want["train"])):
-            r.next()
-        check("reader: contatori di letti, saltati per il manifest e consegnati",
-              r.counts["consegnati"] == len(want["train"]) and r.counts["saltati_manifest"] == 12 - len(want["train"])
-              and r.counts["letti"] == 12, dict(r.counts))
+        # ogni record degli shard letto e contato una volta, coi motivi di build_tiny; nessuno dell'epoca dopo, che il
+        # reader continuo (fino a bed6e48) leggeva fino al primo consegnato di ogni worker
+        exact = {"train": {"letti": 12, "consegnati": 5, "saltati_manifest": 7, "saltati_manifest/quarantena": 1,
+                           "saltati_manifest/split_dev": 4, "saltati_manifest/split_test": 2},
+                 "dev": {"letti": 12, "consegnati": 4, "saltati_manifest": 8, "saltati_manifest/split_train": 6,
+                         "saltati_manifest/split_test": 2},
+                 "test": {"letti": 2, "consegnati": 2}}
+        reads = {(s, n): epoch(src, n) for s, src in sources.items() for n in (1, 2, 3)}
+        check("reader: contatori di un'epoca con 1, 2 e 3 worker uguali ai record degli shard, compresi gli scartati "
+              "prima del primo consegnato e dopo l'ultimo, e consegnati uguali ai campioni restituiti; il test "
+              "(2 record) con 3 worker lascia un worker senza campioni, senza errori",
+              all(dict(c) == exact[s] and c["consegnati"] == len(g) for (s, _), (g, c) in reads.items()),
+              {f"{s}/{n}": dict(c) for (s, n), (_, c) in reads.items()})
+        (dev_a,) = make_sources([{**base, "shards": str(tmp / "train-a.tar"), "split": "dev"}])
+        counts: Counter = Counter()
+        samples = epoch_samples(dev_a, 3, 0, 1, 0, counts)
+        first, at_first = next(samples)[0], dict(counts)
+        rest = [k for k, _ in samples]
+        check("reader: lettura interrotta al primo consegnato (t4 di train-a, dopo t0-t3 scartati): contatori dei soli "
+              "record letti fin lì; finita l'epoca, conta anche t5, scartato dopo l'ultimo consegnato",
+              first == "t4" and at_first == {"letti": 5, "saltati_manifest": 4, "saltati_manifest/split_train": 3,
+                                             "saltati_manifest/split_test": 1, "consegnati": 1}
+              and rest == [] and dict(counts) == {"letti": 6, "saltati_manifest": 5, "saltati_manifest/split_train": 4,
+                                                  "saltati_manifest/split_test": 1, "consegnati": 1},
+              (first, at_first, rest, dict(counts)))
         val = [k for k, _ in validation_samples(train, 100)]
         check("validazione dal manifest: lo split dev, nell'ordine degli shard", val == ["t4", "t6", "t7", "t10"], val)
         check("validazione dal manifest: al più count record",
               [k for k, _ in validation_samples(train, 2)] == ["t4", "t6"])
         (legacy,) = make_sources([{k: v for k, v in base.items() if k != "manifest"}])
-        legacy_all = sorted(epoch(legacy, 1))
-        r = SourceReader(legacy, seed=3, worker=0, n_workers=1, val_count=2)
-        legacy_val = []
-        while True:
-            key, _ = r.next()
-            if r.epoch > 0:
-                break
-            legacy_val.append(key)
-        check("sorgente senza manifest (fuori da MANIFEST_REQUIRED): comportamento di prima",
+        legacy_all = sorted(k for k, _ in epoch(legacy)[0])
+        legacy_got, legacy_counts = epoch(legacy, val_count=2)
+        legacy_val = sorted(k for k, _ in legacy_got)
+        check("sorgente senza manifest (fuori da MANIFEST_REQUIRED): comportamento di prima, coi contatori",
               legacy.admission is None and legacy_all == sorted(f"t{i}" for i in range(12))
-              and sorted(legacy_val) == sorted(f"t{i}" for i in range(12) if i not in (6, 7))
-              and [k for k, _ in validation_samples(legacy, 2)] == ["t6", "t7"], (legacy_all, sorted(legacy_val)))
+              and legacy_val == sorted(f"t{i}" for i in range(12) if i not in (6, 7))
+              and dict(legacy_counts) == {"letti": 12, "saltati_validazione": 2, "consegnati": 10}
+              and [k for k, _ in validation_samples(legacy, 2)] == ["t6", "t7"],
+              (legacy_all, legacy_val, dict(legacy_counts)))
         files = {"json": b"{}", "png": png()}
         check("record diverso da quello ammesso: motivo dal controllo degli sha256",
               train.admission.check("t0", files) == "JSON diverso da quello del manifest"
@@ -283,16 +277,12 @@ def test_reader():
               "stesso shard fuori dalle cartelle protette (v3) si accetta senza manifest",
               v4[0] == "ManifestError" and "si leggono solo con un manifest" in v4[1] and v3 == ("accettata", ""),
               (v4[0], v4[1][:120], v3))
-        r = SourceReader(train, seed=3, worker=2, n_workers=7, val_count=0)
-        err = None
-        try:
-            r.next()
-        except RuntimeError as exc:
-            err = exc
-        check("reader: un worker senza record ammessi (t2 in quarantena, t8 del test) si ferma con un errore dopo più "
-              "di due giri degli shard, senza girare a vuoto",
-              err is not None and "nessun campione per il worker 2" in str(err) and r.counts["letti"] > 0
-              and not r.counts["consegnati"], (repr(err), dict(r.counts)))
+        lone: Counter = Counter()
+        check("reader: un worker senza record ammessi (il 2 di 7: t2 in quarantena, t8 del test) finisce l'epoca senza "
+              "consegnare nulla e conta i suoi due record letti: nessun errore, nessun ciclo",
+              list(epoch_samples(train, 3, 2, 7, 0, lone)) == []
+              and dict(lone) == {"letti": 2, "saltati_manifest": 2, "saltati_manifest/quarantena": 1,
+                                 "saltati_manifest/split_test": 1}, dict(lone))
 
         def altered(edit_meta=None, edit_rows=None, edit_bytes=None) -> Path:
             dst = tmp / f"m{len(list(tmp.glob('m*')))}"
@@ -354,13 +344,13 @@ def test_reader():
 
         (src,) = make_sources([{**base, "manifest": str(altered(edit_rows=t5_json)), "split": "train",
                                 "relabel": [str(trap)]}])
-        got, counts = read_epoch(src)
+        got, counts = epoch(src)
         check("digest del record: t5, ammesso, col JSON diverso da quello del manifest non è consegnato ed è contato "
               "in errori_manifest prima della rietichettatura; gli altri ammessi consegnati coi byte dello shard",
               sorted(k for k, _ in got) == [k for k in want["train"] if k != "t5"] and counts["errori_manifest"] == 1
               and counts["consegnati"] == len(want["train"]) - 1 and all(f == raw[k] for k, f in got), counts)
         try:
-            epoch(make_sources([{**base, "split": "train", "relabel": [str(trap)]}])[0], 1)
+            epoch(make_sources([{**base, "split": "train", "relabel": [str(trap)]}])[0])
             stopped = ""
         except RuntimeError as exc:
             stopped = str(exc)
@@ -370,7 +360,7 @@ def test_reader():
         blob = bytearray(shard.read_bytes())
         blob[700] ^= 1  # dentro il PNG del primo record: stessa dimensione, sha256 diverso
         shard.write_bytes(bytes(blob))
-        got, counts = read_epoch(train)  # sorgente costruita prima della modifica: tar già verificato
+        got, counts = epoch(train)  # sorgente costruita prima della modifica: tar già verificato
         check("shard cambiato dopo make_sources: il PNG di t0 diverso da quello del manifest non è consegnato ed è "
               "contato in errori_manifest dal reader; gli altri ammessi consegnati",
               sorted(k for k, _ in got) == [k for k in want["train"] if k != "t0"] and counts["errori_manifest"] == 1

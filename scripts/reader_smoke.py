@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Smoke test di C7 sui manifest e sugli shard reali delle sorgenti di manifest.TASKED (UniMER-1M, MAVIS-Geometry,
-PixMo-Cap): i reader del progetto (stream.make_sources, SourceReader, validation_samples, data.build_example) con i
-manifest candidati della config (--config). Solo in un job SLURM CPU: manifest e shard in sola lettura, scrive solo
---out e --summary. Nessun modello: il processor di Violetto serve solo a tokenizzare. Per PixMo anche: nessun record non
-ammesso consegnato, ammessi coi segnali di run4 consegnati (evidenze, non blocchi), didascalia, richiesta e JPEG di ogni
-esempio invariati e coi digest del manifest.
+PixMo-Cap): i reader del progetto (stream.make_sources, stream.epoch_samples, validation_samples, data.build_example)
+con i manifest candidati della config (--config). Solo in un job SLURM CPU: manifest e shard in sola lettura, scrive
+solo --out e --summary. Nessun modello: il processor di Violetto serve solo a tokenizzare. Per PixMo anche: nessun
+record non ammesso consegnato, ammessi coi segnali di run4 consegnati (evidenze, non blocchi), didascalia, richiesta e
+JPEG di ogni esempio invariati e coi digest del manifest.
 
 1. Sorgenti della config con i manifest identificati da sha256: identità, shard verificati, attesi del manifest per
    split, stato e compito, rietichettature; tempo e memoria.
 2. Sottoinsieme deterministico: il primo shard in ordine di nome di ogni sorgente (per le righe ritagliate l'unico),
-   letto per intero da un SourceReader per lo split train e per il dev. Le chiavi consegnate si confrontano
+   letto per intero (un'epoca, un worker) per lo split train e per il dev. Le chiavi consegnate si confrontano
    esattamente coi record del manifest che dovrebbero entrare, ricavati dai record grezzi (records.jsonl.gz rilettto
    con lo sha256 di manifest.json, senza Admission), e così i motivi dei saltati.
 3. Esempi col processor: i primi --examples consegnati di train di ogni sorgente e i casi mirati del sottoinsieme
@@ -110,27 +110,17 @@ def entering(rec: tuple, kind: str, split: str) -> str | None:
 
 
 def read_pass(source, keep: set[str], first_n: int) -> dict:
-    """Un'epoca di un SourceReader con un worker: chiavi consegnate, contatori dell'epoca (fotografati quando finisce:
-    next() li fa avanzare fino al primo campione dell'epoca dopo), file dei primi first_n e di `keep`."""
-    from limite_vl.stream import SourceReader
-
-    class EpochReader(SourceReader):
-        def _advance_shard(self) -> None:
-            super()._advance_shard()
-            if self.epoch == 1 and not hasattr(self, "epoch0"):
-                self.epoch0 = dict(self.counts)
+    """Un'epoca con un worker (stream.epoch_samples): chiavi consegnate, contatori dei record dell'epoca, file dei primi
+    first_n e di `keep`."""
+    from limite_vl.stream import epoch_samples
 
     t0 = time.time()
-    reader = EpochReader(source, seed=0, worker=0, n_workers=1, val_count=0)
-    keys, files_kept = [], {}
-    while True:
-        key, files = reader.next()
-        if reader.epoch > 0:
-            break
+    keys, files_kept, counts = [], {}, Counter()
+    for key, files in epoch_samples(source, seed=0, worker=0, n_workers=1, val_count=0, counts=counts):
         keys.append(key)
         if key in keep or len(files_kept) < first_n:
             files_kept[key] = files
-    return {"keys": keys, "files": files_kept, "counts": reader.epoch0, "secondi": round(time.time() - t0, 1)}
+    return {"keys": keys, "files": files_kept, "counts": dict(counts), "secondi": round(time.time() - t0, 1)}
 
 
 def build_report(processor, source, items, recs: dict, relabel: dict) -> dict:

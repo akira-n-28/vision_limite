@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Test CPU dei dati di F1, in due parti. Locali, senza dati reali né processor: LaTeX senza spazi, capped_size e
-SourceReader su shard sintetici costruiti qui (partizione fra worker, copertura di un'epoca, validazione esclusa, ordine
-riproducibile col seed). Di integrazione, col processor di Violetto e gli shard reali di MAVIS, UniMER e MMFineReason:
-costruzione degli esempi, dimensioni delle immagini e patch, richieste, prefill e token supervisionati; uno shard
-assente è un controllo fallito. I controlli del flusso misto ritirato (pesi 3:1, buffer, micro-batch, determinismo e
-ripresa di MixedRowStream) si leggono alla revisione d3fe696. Da eseguire in slurm/tests_cpu.sbatch."""
+lettura di un'epoca (stream.epoch_samples) su shard sintetici costruiti qui (partizione fra worker, copertura di
+un'epoca, validazione esclusa, ordine riproducibile col seed). Di integrazione, col processor di Violetto e gli shard
+reali di MAVIS, UniMER e MMFineReason: costruzione degli esempi, dimensioni delle immagini e patch, richieste, prefill
+e token supervisionati; uno shard assente è un controllo fallito. I controlli del flusso misto ritirato (pesi 3:1,
+buffer, micro-batch, determinismo e ripresa di MixedRowStream) si leggono alla revisione d3fe696. Da eseguire in
+slurm/tests_cpu.sbatch."""
 from __future__ import annotations
 
 import io
@@ -13,6 +14,7 @@ import os
 import shutil
 import sys
 import tarfile
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +27,7 @@ from limite_vl.data import (FORMULA_PROMPTS, MAVIS_CAPTION_PROMPTS, STEM_CAPTION
 from limite_vl.latex import despace, latex_tokens, same_latex  # noqa: E402
 from limite_vl.processing import (DIAGRAM_MAX_PATCHES, EOS_ID, IGNORE, IMAGE_PAD_ID, PATCH_SIZE,  # noqa: E402
                                   LimiteVLProcessor, capped_size, exact_patches, image_tokens, target_size)
-from limite_vl.stream import Source, SourceReader  # noqa: E402
+from limite_vl.stream import Source, epoch_samples  # noqa: E402
 
 VIOLETTO = ROOT / "hf/hub/models--paradigma-inc--limite-1b-violetto/snapshots/b1f3d572ccacb6919f4d64c321b70ba034ddaef2"
 MAVIS = ROOT / "data/shards/mavis-geometry/9c80fff3-caption/mavis-geometry-caption-00000.tar"
@@ -202,17 +204,7 @@ def write_shard(path: Path, prefix: str, n: int, seed: int) -> list[str]:
 
 
 def epoch_keys(source: Source, worker: int, n_workers: int, val_count: int, seed: int = 0) -> list[str]:
-    reader = SourceReader(source, seed, worker, n_workers, val_count)
-    keys = []
-    while reader.epoch == 0:
-        key, _ = reader.next()
-        keys.append(key)
-        if len(keys) > 10_000:
-            break
-    # next() può aver letto il primo campione dell'epoca 1 prima di tornare: lo tolgo
-    if reader.epoch == 1:
-        keys.pop()
-    return keys
+    return [key for key, _ in epoch_samples(source, seed, worker, n_workers, val_count, Counter())]
 
 
 def test_reader(tmp: Path):

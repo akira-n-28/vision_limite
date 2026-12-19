@@ -20,14 +20,16 @@ Solo in un job SLURM CPU; manifest e shard in sola lettura, scrive solo nella ca
      un gruppo di dev messo tutto in quarantena tornerebbe in train. Regola, identità e split restano gli stessi lungo
      tutta la catena, e nessun anello migliora uno stato.
 3. Loader: sorgenti di stream.make_sources con il manifest per train e dev (shard train) e per test e coppie (split
-   test). Ogni sorgente si legge per un'epoca con --workers worker di SourceReader: le chiavi consegnate devono essere
-   esattamente quelle ammesse dello split, ciascuna una volta, nessuna esclusa o in quarantena, e i gruppi letti non
-   devono comparire in altri split. Le domande costruite (f1c.pick_questions, come data.synth_qa_sample) hanno gli
+   test). Ogni sorgente si legge per un'epoca con --workers worker (stream.epoch_samples): le chiavi consegnate devono
+   essere esattamente quelle ammesse dello split, ciascuna una volta, nessuna esclusa o in quarantena, e i gruppi letti
+   non devono comparire in altri split. I contatori del report sono quelli dei record dell'epoca; fino a bed6e48
+   comprendevano anche i record dell'epoca successiva letti da ogni worker fino al suo primo consegnato (rapporto del
+   job 30923, manifest-check/1). Le domande costruite (f1c.pick_questions, come data.synth_qa_sample) hanno gli
    stessi digest e gli stessi conteggi per famiglia e compito attesi dal manifest. validation_samples restituisce lo
    split dev. Nei worker del pool le immagini si aprono senza decodificare i pixel; nel processo principale i primi
-   PER_FAMILY record di train di ogni famiglia consegnati da un SourceReader diventano esempi veri col processor di
-   Violetto (data.build_example, immagini decodificate, processing.check_example_images come nel collator): nessun
-   errore, nessuna chiave fuori dal train ammesso, compiti solo fra quelli ammessi.
+   PER_FAMILY record di train di ogni famiglia consegnati dalla lettura di un'epoca (un worker) diventano esempi veri
+   col processor di Violetto (data.build_example, immagini decodificate, processing.check_example_images come nel
+   collator): nessun errore, nessuna chiave fuori dal train ammesso, compiti solo fra quelli ammessi.
    Con la politica delle domande (politica_domande, synth-v4-candidato-3; S2 §2.14) la sorgente è per compito: la
    scelta attesa è sul pool dei soli compiti ammessi, e ogni campione si costruisce col loader reale
    (data.synth_qa_sample sulla decisione allegata dal reader): prompt e target uguali alla scelta attesa, nessuna domanda
@@ -294,10 +296,10 @@ def expected_items(r: dict, items: list) -> list:
 
 
 def read_epoch(task: tuple[str, int, int]) -> dict:
-    """Un'epoca di un worker di SourceReader: chiavi consegnate, contatori del reader, QA costruite. Con un manifest con
-    politica delle domande il campione si costruisce col loader reale (data.synth_qa_sample, decisione allegata dal
-    reader) e si confronta con la scelta attesa, calcolata qui dal pool del JSON filtrato coi compiti del manifest:
-    prompt e target uguali, nessuna domanda di un compito escluso nel prompt."""
+    """Un'epoca di un worker (stream.epoch_samples): chiavi consegnate, contatori dei record dell'epoca, QA costruite.
+    Con un manifest con politica delle domande il campione si costruisce col loader reale (data.synth_qa_sample,
+    decisione allegata dal reader) e si confronta con la scelta attesa, calcolata qui dal pool del JSON filtrato coi
+    compiti del manifest: prompt e target uguali, nessuna domanda di un compito escluso nel prompt."""
     import io
 
     from PIL import Image
@@ -305,20 +307,16 @@ def read_epoch(task: tuple[str, int, int]) -> dict:
     import limite_vl.data as data_mod
     from limite_vl.data import synth_qa_sample
     from limite_vl.f1c import qa_messages
-    from limite_vl.stream import SourceReader
+    from limite_vl.stream import epoch_samples
 
     # nel worker l'immagine si apre senza decodificare i pixel: qui si verificano le domande; prompt e target sono
     # quelli del loader, e gli esempi veri con le immagini si costruiscono nel processo principale (processor_examples)
     data_mod.open_image = lambda raw: Image.open(io.BytesIO(raw))
     name, worker, n_workers = task
     source = SOURCES[name]
-    reader = SourceReader(source, seed=0, worker=worker, n_workers=n_workers, val_count=0)
-    keys, picked, built = [], {}, Counter()
+    keys, picked, built, counts = [], {}, Counter(), Counter()
     digests = mf.Digests()
-    while True:
-        key, files = reader.next()
-        if reader.epoch > 0:  # primo campione dell'epoca successiva: l'epoca è finita
-            break
+    for key, files in epoch_samples(source, seed=0, worker=worker, n_workers=n_workers, val_count=0, counts=counts):
         keys.append(key)
         meta = json.loads(files["json"])
         items = list(meta["qa"]) if meta["qa"] else [meta["pair"]]
@@ -344,27 +342,31 @@ def read_epoch(task: tuple[str, int, int]) -> dict:
         problem = source.admission.check(key, files)
         if problem:
             picked[key].append(["problema", problem])
-    return {"name": name, "worker": worker, "keys": keys, "picked": picked, "counts": dict(reader.counts),
+    return {"name": name, "worker": worker, "keys": keys, "picked": picked, "counts": dict(counts),
             "costruiti": dict(built)}
 
 
 def processor_examples(source, rec_by_key: dict, readable: set[str]) -> dict:
-    """I primi PER_FAMILY record di ogni famiglia consegnati da un SourceReader (un worker, al più un'epoca) costruiti
-    col processor di Violetto e le immagini decodificate (data.build_example, poi processing.check_example_images come
-    nel collator). Nel processo principale: il pool di read_epoch apre le immagini senza decodificarne i pixel."""
+    """I primi PER_FAMILY record di ogni famiglia consegnati dalla lettura di un'epoca (un worker) costruiti col
+    processor di Violetto e le immagini decodificate (data.build_example, poi processing.check_example_images come nel
+    collator). La lettura si ferma appena ogni famiglia ha i suoi record, o alla fine dell'epoca: i contatori sono
+    quelli dei record letti fin lì. Nel processo principale: il pool di read_epoch apre le immagini senza decodificarne
+    i pixel."""
     from limite_vl.data import admission_of, build_example
     from limite_vl.processing import LimiteVLProcessor, check_example_images
-    from limite_vl.stream import SourceReader
+    from limite_vl.stream import epoch_samples
 
     processor = LimiteVLProcessor.from_pretrained(str(VIOLETTO))
     wanted = {f: min(PER_FAMILY, n) for f, n in Counter(rec_by_key[k]["famiglia"] for k in readable).items()}
-    reader = SourceReader(source, seed=0, worker=0, n_workers=1, val_count=0)
+    counts = Counter()
+    samples = epoch_samples(source, seed=0, worker=0, n_workers=1, val_count=0, counts=counts)
     tried, built, tasks, tokens = Counter(), Counter(), Counter(), []
     errors, outside, bad_tasks = [], [], []
     while any(tried[f] < n for f, n in wanted.items()):
-        key, files = reader.next()
-        if reader.epoch > 0:
+        sample = next(samples, None)
+        if sample is None:  # fine dell'epoca
             break
+        key, files = sample
         if key not in readable:
             outside.append(key)
             continue
@@ -388,7 +390,7 @@ def processor_examples(source, rec_by_key: dict, readable: set[str]) -> dict:
             "per_famiglia": dict(sorted(built.items())), "n_errori": len(errors), "errori": errors[:10],
             "fuori_dal_train": outside[:10], "compiti_fuori_dagli_ammessi": bad_tasks[:10],
             "compiti_emessi": dict(sorted(tasks.items())), "token_max": max(tokens, default=None),
-            "contatori_reader": dict(reader.counts)}
+            "contatori_reader": dict(counts)}
 
 
 def expect_error(name: str, fn) -> None:
@@ -423,7 +425,7 @@ def main() -> None:
     ap.add_argument("--shards", required=True, type=Path)
     ap.add_argument("--v3-shards", type=Path, default=ROOT / "data/shards/synth/v3")
     ap.add_argument("--out", required=True, type=Path)
-    ap.add_argument("--workers", type=int, default=2, help="worker di SourceReader per ogni sorgente")
+    ap.add_argument("--workers", type=int, default=2, help="worker della lettura di un'epoca di ogni sorgente")
     ap.add_argument("--config", type=Path, help="config di collaudo con le sorgenti (config/runs/f0-c7-reader-synth.json)")
     args = ap.parse_args()
     if not os.environ.get("SLURM_JOB_ID"):

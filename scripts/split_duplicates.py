@@ -2,8 +2,9 @@
 """Duplicati fra validazione e training, per sorgente (F1-clean).
 
 La validazione senza manifest dei reader sono i primi `val_count` campioni dell'ultimo shard di ogni sorgente
-(stream.Source.val_shard, stream.validation_samples); il SourceReader salta quelli e consegna tutto il resto. Era la
-validazione del flusso misto (stream.MixedRowStream, ritirato dopo d3fe696) e di train_f1 (ritirato dopo a2f4e4c).
+(stream.Source.val_shard, stream.validation_samples); la lettura di un'epoca (stream.epoch_samples) salta quelli e
+consegna tutto il resto. Era la validazione del flusso misto (stream.MixedRowStream, ritirato dopo d3fe696) e di
+train_f1 (ritirato dopo a2f4e4c).
 Un campione di training con la stessa immagine (sha256 dei byte) o con lo stesso target di un campione di validazione
 rende la validazione ottimistica.
 

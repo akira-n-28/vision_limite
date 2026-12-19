@@ -42,7 +42,7 @@ from limite_vl.data_lists import missing_required  # noqa: E402
 from limite_vl.processing import to_rgb  # noqa: E402
 from limite_vl.provenance import sha256_file  # noqa: E402
 from PIL import Image  # noqa: E402
-from test_manifest import refused_without_manifest  # noqa: E402
+from test_manifest import epoch, refused_without_manifest  # noqa: E402
 
 REV = tpi.REV
 FAILS: list[str] = []
@@ -328,16 +328,6 @@ def test_manifest(tmp: Path, fx: dict) -> dict:
 
 # ---------------------------------------------------------------- reader
 
-def epoch(source) -> list[tuple[str, dict]]:
-    reader = st.SourceReader(source, seed=3, worker=0, n_workers=1, val_count=0)
-    out = []
-    while True:
-        k, files = reader.next()
-        if reader.epoch > 0:
-            return out
-        out.append((k, files))
-
-
 def test_reader(tmp: Path, fx: dict, mm: dict) -> None:
     glob_ = str(fx["shards"] / "pixmo-cap-*.tar")
 
@@ -348,7 +338,7 @@ def test_reader(tmp: Path, fx: dict, mm: dict) -> None:
     recs = mm["recs"]
     want = {s: sorted(k for k, r in recs.items() if r["split"] == s and r["stato"] == "ammesso") for s in ("train", "dev")}
     tr, dv = st.make_sources([spec("p", "train"), spec("pd", "dev")])
-    got_tr, got_dv = epoch(tr), epoch(dv)
+    got_tr, got_dv = epoch(tr)[0], epoch(dv)[0]
     check("reader: un'epoca consegna esattamente gli ammessi dello split, una volta (train e dev)",
           sorted(k for k, _ in got_tr) == want["train"] and sorted(k for k, _ in got_dv) == want["dev"]
           and len({k for k, _ in got_tr}) == len(got_tr), (len(got_tr), len(got_dv)))

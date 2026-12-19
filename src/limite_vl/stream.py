@@ -1,15 +1,19 @@
-"""Sorgenti di shard grezzi e loro lettura verificata: configurazione e ammissione (`Source`, `make_sources`),
-attraversamento di una sorgente per un worker (`SourceReader`), rietichettature (`apply_relabel`) e validazione
-(`validation_samples`). Il trainer operativo di C3 non passa di qui: legge le scene del corpus preparato. Questi reader
-servono ai collaudi dei manifest e degli shard grezzi (scripts/manifest_check.py, scripts/reader_smoke.py,
+"""Sorgenti di shard grezzi e loro lettura verificata: configurazione e ammissione (`Source`, `make_sources`), lettura
+di un'epoca di una sorgente per un worker (`epoch_samples`), rietichettature (`apply_relabel`) e validazione
+(`validation_samples`). Il trainer operativo di C3 non passa di qui: legge le scene del corpus preparato. Questa lettura
+serve ai collaudi dei manifest e degli shard grezzi (scripts/manifest_check.py, scripts/reader_smoke.py,
 scripts/mavis_c9.py), che costruiscono gli esempi con data.build_example. Il flusso misto del vecchio trainer a shard
 (MixedRowStream: campionamento pesato, buffer di mescolamento, packing, micro-batch e ripresa dallo stato dei worker) è
-ritirato e si legge alla revisione d3fe696.
+ritirato e si legge alla revisione d3fe696; il reader continuo che serviva al flusso (SourceReader.next, da un'epoca
+all'altra, con la guardia dei worker senza campioni) alla revisione bed6e48.
 
-Sorgenti: shard tar di un tipo (data.SAMPLE_LOADERS). Il peso della config si valida, ma i reader non lo usano. Un
-SourceReader legge gli shard nell'ordine di shard_order, mescolato a ogni epoca con il seed, e tiene i campioni con
-indice nello shard ≡ id del worker (mod numero di worker): nessun campione è letto da due worker. Senza manifest, i
-primi `val_count` campioni dell'ultimo shard (in ordine di nome) sono di validazione: il reader li salta e
+Sorgenti: shard tar di un tipo (data.SAMPLE_LOADERS). Il peso della config si valida, ma la lettura non lo usa.
+`epoch_samples` è un iteratore finito: legge ogni shard della sorgente una volta, in un ordine mescolato con il seed
+(lo stesso a ogni lettura con lo stesso seed: quello dell'epoca 0 del reader continuo), e tiene i campioni con indice
+nello shard ≡ id del worker (mod numero di worker): nessun campione è letto da due worker. Finisce con l'ultimo shard,
+senza aprire l'epoca successiva; chi smette prima non legge altri record. Un worker senza campioni ammessi finisce
+l'epoca senza consegnarne: i collaudi confrontano le chiavi consegnate con quelle attese. Senza manifest, i primi
+`val_count` campioni dell'ultimo shard (in ordine di nome) sono di validazione: la lettura li salta e
 `validation_samples` li restituisce.
 
 Con un manifest delle ammissioni (limite_vl.manifest, S1; campi `manifest` e `split` della sorgente) si leggono
@@ -20,10 +24,9 @@ manifest, controllati sui byte dello shard prima di ogni trasformazione: uno div
 con un manifest che dichiara la politica delle domande (manifest.TASKED_BY_POLICY, S2 §2.14), il manifest va anche
 identificato (`manifest_sha256`), l'ammissione vale per record e compito, esclusioni e rietichettature vengono solo dal
 manifest e il reader allega al campione la decisione del record (manifest.ADMISSION_FILE), che i loader di data, la
-validazione e i prompt di generazione usano allo stesso modo. I contatori di un reader (`counts`: letti, saltati per la
-validazione, per il manifest con il motivo o per le liste, errori del manifest, consegnati) sono quelli del suo worker.
-Un reader che attraversa gli shard della sorgente più di due volte senza consegnare nulla si ferma con un errore invece
-di girare a vuoto.
+validazione e i prompt di generazione usano allo stesso modo. I contatori (`counts`, dati da chi legge: letti, saltati
+per la validazione, per il manifest con il motivo o per le liste, errori del manifest, consegnati) contano i record del
+worker elaborati: tutta l'epoca, o fino all'ultimo campione consegnato se la lettura si interrompe.
 
 Le soluzioni F2 (tipo f2_solution) si leggono come le altre sorgenti, senza la certificazione del gate: chi le usa per
 il training deve verificarla con f2_records.f2_data_certification.
@@ -47,7 +50,7 @@ class Source:
     name: str
     kind: str  # chiave di data.SAMPLE_LOADERS
     shards: list[str]  # percorsi in ordine di nome
-    weight: float  # peso della config, positivo: make_sources lo valida, i reader non lo usano
+    weight: float  # peso della config, positivo: make_sources lo valida, la lettura non lo usa
     exclude: frozenset[str] = frozenset()  # chiavi da saltare (decontaminazione, scripts/decontam.py scan)
     # rietichettature esatte (scripts/unimer_check.py, relabel.jsonl): chiave -> (etichetta attesa, nuova etichetta)
     relabel: dict[str, tuple[str, str]] | None = None
@@ -133,79 +136,49 @@ def apply_relabel(source: Source, key: str, files: dict[str, bytes]) -> dict[str
     return {**files, "json": json.dumps(meta, ensure_ascii=False).encode()}
 
 
-def shard_order(source: Source, seed: int, epoch: int) -> list[str]:
+def epoch_samples(source: Source, seed: int, worker: int, n_workers: int, val_count: int,
+                  counts: Counter) -> Iterator[tuple[str, dict[str, bytes]]]:
+    """Campioni (chiave, file) di un'epoca della sorgente per un worker: gli shard una volta ciascuno nell'ordine
+    mescolato col seed, ognuno dal primo campione; ammissione, controlli e contatori come nel docstring del modulo."""
+    # seed stringa, stabile fra processi; il suffisso /0 conserva l'ordine dell'epoca 0 del reader continuo (bed6e48)
     order = list(source.shards)
-    random.Random(f"{seed}/{source.name}/{epoch}").shuffle(order)  # seed stringa: stabile fra processi
-    return order
-
-
-class SourceReader:
-    """Campioni (chiave, file) di una sorgente per un worker, epoca dopo epoca dall'inizio: in ogni epoca gli shard
-    nell'ordine di shard_order, ciascuno dal primo campione. `epoch` è l'epoca dell'ultimo campione consegnato (o dello
-    shard in lettura); chi legge un'epoca sola si ferma al primo campione con `epoch` > 0."""
-
-    def __init__(self, source: Source, seed: int, worker: int, n_workers: int, val_count: int):
-        self.source, self.seed, self.worker, self.n_workers = source, seed, worker, n_workers
-        self.val_count = val_count
-        self.epoch, self.pos = 0, 0  # epoca e posizione dello shard in lettura nell'ordine dell'epoca
-        self._it: Iterator | None = None  # (indice nello shard, (chiave, file))
-        self._path = ""
-        # campioni di questo worker: letti, saltati (validazione; manifest: non ammessi o di un altro split; liste),
-        # errori del manifest, consegnati
-        self.counts: Counter = Counter()
-
-    def _advance_shard(self) -> None:
-        self._it = None
-        self.pos += 1
-        if self.pos == len(self.source.shards):
-            self.pos, self.epoch = 0, self.epoch + 1
-
-    def next(self) -> tuple[str, dict[str, bytes]]:
-        empty_shards = 0  # shard attraversati senza consegnare nulla: protezione dai cicli infiniti
-        while True:
-            if self._it is None:
-                if empty_shards > 2 * len(self.source.shards):
-                    raise RuntimeError(f"{self.source.name}: nessun campione per il worker {self.worker}")
-                self._path = shard_order(self.source, self.seed, self.epoch)[self.pos]
-                self._it = enumerate(iter_shard(self._path))
-            try:
-                index, (key, files) = next(self._it)
-            except StopIteration:
-                self._advance_shard()
-                empty_shards += 1
+    random.Random(f"{seed}/{source.name}/0").shuffle(order)
+    admission = source.admission
+    for path in order:
+        for index, (key, files) in enumerate(iter_shard(path)):
+            if index % n_workers != worker:
                 continue
-            if index % self.n_workers != self.worker:
-                continue
-            self.counts["letti"] += 1
-            admission = self.source.admission
-            if admission is None and self._path == self.source.val_shard and index < self.val_count:
-                self.counts["saltati_validazione"] += 1
+            counts["letti"] += 1
+            if admission is None and path == source.val_shard and index < val_count:
+                counts["saltati_validazione"] += 1
                 continue
             if admission is not None:
                 why = admission.refusal(key)  # non ammesso, di un altro split (dev compreso), senza il compito
                 if why is not None:
-                    self.counts["saltati_manifest"] += 1
-                    self.counts[f"saltati_manifest/{why}"] += 1
+                    counts["saltati_manifest"] += 1
+                    counts[f"saltati_manifest/{why}"] += 1
                     continue
                 if admission.check(key, files) is not None:  # byte dello shard diversi da quelli ammessi
-                    self.counts["errori_manifest"] += 1
+                    counts["errori_manifest"] += 1
                     continue
-            if key in self.source.exclude:
-                self.counts["saltati_lista"] += 1
+            if key in source.exclude:
+                counts["saltati_lista"] += 1
                 continue
             # i campioni F2 si chiamano <chiave>-s<k> o <chiave>-g<indice>: le liste per problema (decontaminazione,
             # esiti degli audit) valgono sulla chiave del problema scritta nel JSON
-            if self.source.exclude and self.source.kind == "f2_solution" \
-                    and json.loads(files["json"]).get("problem") in self.source.exclude:
-                self.counts["saltati_lista"] += 1
+            if source.exclude and source.kind == "f2_solution" \
+                    and json.loads(files["json"]).get("problem") in source.exclude:
+                counts["saltati_lista"] += 1
                 continue
-            self.counts["consegnati"] += 1
-            files = apply_relabel(self.source, key, files)
-            return key, files if admission is None else admission.attach(key, files)
+            files = apply_relabel(source, key, files)
+            if admission is not None:
+                files = admission.attach(key, files)
+            counts["consegnati"] += 1
+            yield key, files
 
 
 def validation_samples(source: Source, count: int) -> list[tuple[str, dict[str, bytes]]]:
-    """I primi `count` campioni dell'ultimo shard: la parte che il reader salta. Con un manifest, i primi `count`
+    """I primi `count` campioni dell'ultimo shard: la parte che epoch_samples salta. Con un manifest, i primi `count`
     record ammessi dello split dev (con un compito ammesso per il tipo, per UniMER e MAVIS), nell'ordine degli shard
     della sorgente, con la decisione del manifest allegata; un record diverso da quello ammesso ferma la validazione."""
     if source.admission is not None:

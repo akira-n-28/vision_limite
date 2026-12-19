@@ -291,17 +291,12 @@ def build(tmp: Path, policy: bool, records=RECORDS, version: str = sqp.POLICY_VE
     return {"folder": folder, "records": info, "tmp": tmp, "sha": hashlib.sha256((folder / "manifest.json").read_bytes()).hexdigest()}
 
 
-def read_all(source) -> dict[str, dict]:
-    from limite_vl.stream import SourceReader
+def read_all(source) -> tuple[dict[str, dict], Counter]:
+    """Campioni di un'epoca con un worker, per chiave, e i contatori dei record letti."""
+    from limite_vl.stream import epoch_samples
 
-    out = {}
-    reader = SourceReader(source, seed=0, worker=0, n_workers=1, val_count=0)
-    while True:
-        key, files = reader.next()
-        if reader.epoch > 0:
-            break
-        out[key] = files
-    return out, dict(reader.counts)
+    counts: Counter = Counter()
+    return dict(epoch_samples(source, seed=0, worker=0, n_workers=1, val_count=0, counts=counts)), counts
 
 
 def test_manifest_and_loader(tmp: Path) -> None:
