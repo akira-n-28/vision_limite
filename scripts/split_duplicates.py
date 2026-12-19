@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Duplicati fra validazione e training, per sorgente (F1-clean).
 
-La validazione del flusso misto (stream.MixedRowStream, quella di train_f1 ritirato dopo a2f4e4c) sono i primi
-`val_count` campioni dell'ultimo shard di ogni sorgente (stream.Source.val_shard, stream.validation_samples); il
-training salta quelli e usa tutto il resto. Un campione di training con la stessa immagine (sha256 dei byte) o con lo
-stesso target di un campione di validazione rende la validazione ottimistica.
+La validazione senza manifest dei reader sono i primi `val_count` campioni dell'ultimo shard di ogni sorgente
+(stream.Source.val_shard, stream.validation_samples); il SourceReader salta quelli e consegna tutto il resto. Era la
+validazione del flusso misto (stream.MixedRowStream, ritirato dopo d3fe696) e di train_f1 (ritirato dopo a2f4e4c).
+Un campione di training con la stessa immagine (sha256 dei byte) o con lo stesso target di un campione di validazione
+rende la validazione ottimistica.
 
 Per ogni sorgente si prendono i primi --val-count campioni dell'ultimo shard (512 copre ogni val_count usato) e si
 cercano nel resto: immagine identica, target identico (didascalia, formula visibile; per i sintetici solo l'immagine).

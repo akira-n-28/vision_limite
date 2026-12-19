@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Smoke test di C7 sui manifest e sugli shard reali delle sorgenti di manifest.TASKED (UniMER-1M, MAVIS-Geometry,
-PixMo-Cap): i reader del progetto (stream.make_sources, SourceReader, validation_samples, MixedRowStream,
-data.build_example) con i manifest candidati della config (--config). Solo in un job SLURM CPU: manifest e shard in sola
-lettura, scrive solo --out e --summary. Nessun modello: il processor di Violetto serve solo a tokenizzare. Per PixMo
-anche: nessun record non ammesso consegnato, ammessi coi segnali di run4 consegnati (evidenze, non blocchi), didascalia,
-richiesta e JPEG di ogni esempio invariati e coi digest del manifest.
+PixMo-Cap): i reader del progetto (stream.make_sources, SourceReader, validation_samples, data.build_example) con i
+manifest candidati della config (--config). Solo in un job SLURM CPU: manifest e shard in sola lettura, scrive solo
+--out e --summary. Nessun modello: il processor di Violetto serve solo a tokenizzare. Per PixMo anche: nessun record non
+ammesso consegnato, ammessi coi segnali di run4 consegnati (evidenze, non blocchi), didascalia, richiesta e JPEG di ogni
+esempio invariati e coi digest del manifest.
 
 1. Sorgenti della config con i manifest identificati da sha256: identità, shard verificati, attesi del manifest per
    split, stato e compito, rietichettature; tempo e memoria.
@@ -15,14 +15,16 @@ richiesta e JPEG di ogni esempio invariati e coi digest del manifest.
 3. Esempi col processor: i primi --examples consegnati di train di ogni sorgente e i casi mirati del sottoinsieme
    (formule rietichettate ammesse; righe di formule ammesse o rietichettate; record di MAVIS con shape_type registrata),
    più i primi --dev di validation_samples. Compiti emessi solo fra gli ammessi, shape_type mai, rietichettature
-   applicate (sha256 dell'etichetta nuova del manifest), target delle righe fra le righe del record.
-4. MixedRowStream con tutte le sorgenti per --stream-batches micro-batch: solo chiavi ammesse di train, contatori.
+   applicate (sha256 dell'etichetta nuova del manifest), target delle righe fra le righe del record; immagini
+   dell'esempio coerenti coi token (processing.check_example_images, il controllo del collator).
 
-I conteggi del manifest valgono per la sorgente intera; quelli osservati per il sottoinsieme o per letture parziali (il
-flusso ripete i record di una sorgente piccola). Lo smoke test non è una verifica completa del training.
+I conteggi del manifest valgono per la sorgente intera; quelli osservati per il sottoinsieme o per letture parziali.
+Lo smoke test non è una verifica completa del training. Schema reader-smoke/2: senza la fase del flusso misto
+(MixedRowStream, opzioni --stream-batches e --max-len, campo `flusso` del report), ritirata col flusso e leggibile alla
+revisione d3fe696; i riepiloghi in docs/reader_smoke/ sono di reader-smoke/1.
 
     srun $RUN_PYTHON -u -B scripts/reader_smoke.py --config config/runs/f0-c7-reader-unimer-mavis.json \\
-        --out DIR --summary FILE [--examples 300] [--dev 200] [--stream-batches 20]
+        --out DIR --summary FILE [--examples 300] [--dev 200]
 """
 from __future__ import annotations
 
@@ -132,8 +134,10 @@ def read_pass(source, keep: set[str], first_n: int) -> dict:
 
 
 def build_report(processor, source, items, recs: dict, relabel: dict) -> dict:
-    """Esempi costruiti dai file consegnati: compiti per tipo, bloccati, token, errori, controlli per record."""
+    """Esempi costruiti dai file consegnati: compiti per tipo, bloccati, token, errori (anche immagini dell'esempio
+    incoerenti coi token, processing.check_example_images), controlli per record."""
     from limite_vl.data import DETAILED_CAPTION_PROMPTS, SAMPLE_LOADERS, admission_of, build_example, pick_prompt
+    from limite_vl.processing import check_example_images
 
     per_task, blocked, tokens = Counter(), Counter(), []
     errors, bad_task, relabel_ok, relabel_bad, line_bad = [], [], 0, [], []
@@ -141,6 +145,7 @@ def build_report(processor, source, items, recs: dict, relabel: dict) -> dict:
     for key, files in items:
         try:
             ex = build_example(processor, source.kind, key, files)
+            check_example_images(ex, key)
         except Exception as exc:  # noqa: BLE001 - contato e riportato
             errors.append(f"{key}: {type(exc).__name__}: {exc}"[:200])
             continue
@@ -194,8 +199,6 @@ def main() -> None:
     ap.add_argument("--summary", required=True, type=Path)
     ap.add_argument("--examples", type=int, default=300)
     ap.add_argument("--dev", type=int, default=200)
-    ap.add_argument("--stream-batches", type=int, default=20)
-    ap.add_argument("--max-len", type=int, default=4096)
     args = ap.parse_args()
     if not os.environ.get("SLURM_JOB_ID"):
         sys.exit("reader_smoke.py va eseguito in un job SLURM")
@@ -209,7 +212,7 @@ def main() -> None:
     cfg = json.loads(args.config.read_text(encoding="utf-8"))
     specs = cfg["sources"]
 
-    from limite_vl.stream import MixedRowStream, make_sources, validation_samples  # importa torch: solo qui
+    from limite_vl.stream import make_sources, validation_samples
 
     # ---- 1. sorgenti della config, più le sotto-sorgenti del sottoinsieme (stessi manifest: verifiche condivise)
     sub_specs = []
@@ -345,40 +348,14 @@ def main() -> None:
               and pixmo_unchanged(s.kind, rep),
               {"letti": len(val), "costruiti": rep["costruiti"], "compiti": rep["compiti_emessi"]})
     phases["esempi"] = {"secondi": round(time.time() - t, 1), "rss_max_mib": rss_mib()}
-    # ---- 4. flusso misto
-    t = time.time()
-    admitted = {}
-    for s in sources:
-        recs = recs_of(s)
-        admitted[s.name] = {k for k, r in recs.items() if entering(r, s.kind, "train") is None}
-    stream = MixedRowStream(sources, processor, max_len=args.max_len, micro_rows=4, seed=0, shuffle_buffer=128,
-                            pack_buffer=64)
-    keys, meta = [], {}
-    for n, batch in enumerate(stream.iter_worker(0, 1)):
-        keys += [k.split("/", 1) for k in batch["meta"]["keys"]]
-        meta = batch["meta"]
-        if n + 1 >= args.stream_batches:
-            break
-    stats = meta.get("stats", {})
-    outside = [f"{s}/{k}" for s, k in keys if k not in admitted[s]]
-    per_source = Counter(s for s, _ in keys)
-    check("flusso misto: solo chiavi ammesse di train di ogni sorgente, esempi da tutte, nessun errore, nessun "
-          "shape_type, contatori per sorgente e compito",
-          keys and not outside and set(per_source) == {s.name for s in sources}
-          and not any(k.startswith(("errors/", "manifest_errors/", "senza_compiti/")) for k in stats)
-          and not any(k.endswith("/shape_type") and k.startswith("compiti/") for k in stats),
-          {"esempi": len(keys), "per_sorgente": dict(per_source), "fuori": outside[:5]})
-    phases["flusso"] = {"secondi": round(time.time() - t, 1), "rss_max_mib": rss_mib()}
     failed = [c["controllo"] for c in CHECKS if not c["esito"]]
-    report = {"schema": "reader-smoke/1", "job_id": os.environ.get("SLURM_JOB_ID"), "codice": code_identity(),
+    report = {"schema": "reader-smoke/2", "job_id": os.environ.get("SLURM_JOB_ID"), "codice": code_identity(),
               "config": {**file_entry(args.config), "notes": cfg.get("notes")},
               "sorgenti": described, "sottoinsieme": subset, "esempi_train": examples, "esempi_dev": dev_report,
-              "flusso": {"micro_batch": args.stream_batches, "esempi": len(keys), "per_sorgente": dict(per_source),
-                         "fuori_ammissione": outside[:20], "stats": stats, "readers": meta.get("readers")},
               "fasi": phases, "controlli": CHECKS, "superati": len(CHECKS) - len(failed), "totale": len(CHECKS),
               "falliti": failed, "secondi": round(time.time() - t0, 1), "rss_max_mib": rss_mib(),
               "nota": "attesi del manifest per la sorgente intera; osservati su un sottoinsieme deterministico (primo "
-                      "shard di ogni tipo) e su letture parziali (esempi, flusso): smoke test, non verifica completa "
+                      "shard di ogni tipo) e su letture parziali (esempi): smoke test, non verifica completa "
                       "del training. Ammesso = decisione operativa del candidato, non gold"}
     args.out.mkdir(parents=True, exist_ok=True)
     write_new_json(args.out / "report.json", report)
@@ -392,7 +369,6 @@ def main() -> None:
     summary["sottoinsieme"] = {n: {k: v for k, v in x.items() if k != "contatori_del_reader"} for n, x in subset.items()}
     summary["esempi_train"] = {n: {k: v for k, v in x.items() if k != "errori"} for n, x in examples.items()}
     summary["esempi_dev"] = {n: {k: v for k, v in x.items() if k != "errori"} for n, x in dev_report.items()}
-    summary["flusso"] = {k: v for k, v in report["flusso"].items() if k != "readers"}
     summary["controlli"] = [{k: c[k] for k in ("controllo", "esito")} for c in CHECKS]
     args.summary.parent.mkdir(parents=True, exist_ok=True)
     write_new_json(args.summary, summary)

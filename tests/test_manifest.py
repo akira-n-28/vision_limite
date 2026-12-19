@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Test del manifest delle ammissioni (limite_vl.manifest, docs/specs/S1_RECORD_MANIFEST.md §§8-9) e dei reader che lo
-applicano (limite_vl.stream), su shard e manifest piccoli costruiti qui. Importa torch (stream) e carica il tokenizer di
-Violetto: solo in un job (slurm/tests_cpu.sbatch)."""
+applicano (limite_vl.stream), su shard e manifest piccoli costruiti qui: nessun dato reale, nessun processor, nessun
+modello. Le cartelle di manifest.MANIFEST_REQUIRED si ricostruiscono sotto una radice temporanea del progetto
+(refused_without_manifest, usata anche da test_reader_manifest e test_pixmo_manifest). Solo in un job
+(slurm/tests_cpu.sbatch)."""
 from __future__ import annotations
 
 import gzip
 import hashlib
 import io
 import json
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -17,10 +20,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from limite_vl import manifest as mf  # noqa: E402
+from limite_vl.data import iter_shard  # noqa: E402
 from limite_vl.data_lists import provenance  # noqa: E402
-from limite_vl.stream import MixedRowStream, SourceReader, make_sources, validation_samples  # noqa: E402
+from limite_vl.stream import SourceReader, make_sources, validation_samples  # noqa: E402
 
-VIOLETTO = ROOT / "hf/hub/models--paradigma-inc--limite-1b-violetto/snapshots/b1f3d572ccacb6919f4d64c321b70ba034ddaef2"
 FAILS = []
 
 
@@ -176,6 +179,44 @@ def epoch(source, n_workers: int) -> list[str]:
     return out
 
 
+def read_epoch(source) -> tuple[list[tuple[str, dict]], dict]:
+    """(chiave, file) consegnati in un'epoca da un worker e i contatori a fine epoca: next() legge anche il primo
+    campione dell'epoca dopo, quindi i contatori si fotografano al cambio di epoca."""
+    at_end: dict = {}
+
+    class EpochReader(SourceReader):
+        def _advance_shard(self) -> None:
+            super()._advance_shard()
+            if self.epoch == 1 and not at_end:
+                at_end.update(self.counts)
+
+    reader, out = EpochReader(source, seed=3, worker=0, n_workers=1, val_count=0), []
+    while True:
+        key, files = reader.next()
+        if reader.epoch > 0:
+            return out, at_end
+        out.append((key, files))
+
+
+def refused_without_manifest(tmp: Path, rel: str, kind: str, tar: Path) -> tuple[str, str]:
+    """Esito di make_sources per una sorgente senza manifest con uno shard vero (copia di `tar`) in `rel`, sotto una
+    radice del progetto ricostruita in tmp: le cartelle protette sono quelle di manifest.MANIFEST_REQUIRED e la regola
+    è manifest.manifest_required, invariate. ("accettata", ""), ("ManifestError", messaggio) oppure tipo e messaggio di
+    un errore di un altro tipo, che non è il rifiuto atteso."""
+    root = tmp / "radice-del-progetto"
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(tar, path)
+    saved, mf.ROOT = mf.ROOT, root
+    try:
+        make_sources([{"name": "r", "kind": kind, "shards": str(path), "weight": 1.0}])
+    except Exception as exc:  # noqa: BLE001 - il tipo distingue il rifiuto atteso da un errore qualsiasi
+        return "ManifestError" if isinstance(exc, mf.ManifestError) else type(exc).__name__, str(exc)
+    finally:
+        mf.ROOT = saved
+    return "accettata", ""
+
+
 def test_reader():
     with tempfile.TemporaryDirectory(prefix="test_manifest_") as d:
         t = build_tiny(Path(d))
@@ -234,8 +275,24 @@ def test_reader():
         write_tar(tmp / "other.tar", [("u0", scene("u0", 0), png())])
         check("arresto: shard non registrato nel manifest",
               raises(lambda: make_sources([{**base, "shards": str(tmp / "other.tar"), "split": "train"}])))
-        check("arresto: shard v4 senza manifest (MANIFEST_REQUIRED)", raises(lambda: make_sources(
-            [{"name": "v4", "kind": "synth_qa", "shards": str(ROOT / "data/shards/synth/v4/train/*.tar"), "weight": 1}])))
+        v4 = refused_without_manifest(tmp, "data/shards/synth/v4/train/synth-train-00000.tar", "synth_qa",
+                                      tmp / "train-a.tar")
+        v3 = refused_without_manifest(tmp, "data/shards/synth/v3/train/synth-train-00000.tar", "synth_qa",
+                                      tmp / "train-a.tar")
+        check("arresto: shard v4 presente ma senza manifest (MANIFEST_REQUIRED), rifiutato prima di leggerlo; lo "
+              "stesso shard fuori dalle cartelle protette (v3) si accetta senza manifest",
+              v4[0] == "ManifestError" and "si leggono solo con un manifest" in v4[1] and v3 == ("accettata", ""),
+              (v4[0], v4[1][:120], v3))
+        r = SourceReader(train, seed=3, worker=2, n_workers=7, val_count=0)
+        err = None
+        try:
+            r.next()
+        except RuntimeError as exc:
+            err = exc
+        check("reader: un worker senza record ammessi (t2 in quarantena, t8 del test) si ferma con un errore dopo più "
+              "di due giri degli shard, senza girare a vuoto",
+              err is not None and "nessun campione per il worker 2" in str(err) and r.counts["letti"] > 0
+              and not r.counts["consegnati"], (repr(err), dict(r.counts)))
 
         def altered(edit_meta=None, edit_rows=None, edit_bytes=None) -> Path:
             dst = tmp / f"m{len(list(tmp.glob('m*')))}"
@@ -285,36 +342,43 @@ def test_reader():
             meta["schema"] = "altro"
 
         check("arresto: schema sconosciuto", raises(load_with(altered(edit_meta=schema))))
+
+        # digest dei record, controllati dal reader sui byte dello shard prima della rietichettatura. La trappola
+        # rietichetta t5 con un'etichetta attesa che il suo JSON non ha: fermerebbe il reader se t5 ci arrivasse
+        trap = tmp / "trappola.jsonl"
+        trap.write_text(json.dumps({"key": "t5", "label": "assente", "new_label": "x"}) + "\n")
+        raw = {k: f for p in train.shards for k, f in iter_shard(p)}
+
+        def t5_json(rows):
+            next(r for r in rows if r["record"] == "t5")["json_sha256"] = hashlib.sha256(b"altro").hexdigest()
+
+        (src,) = make_sources([{**base, "manifest": str(altered(edit_rows=t5_json)), "split": "train",
+                                "relabel": [str(trap)]}])
+        got, counts = read_epoch(src)
+        check("digest del record: t5, ammesso, col JSON diverso da quello del manifest non è consegnato ed è contato "
+              "in errori_manifest prima della rietichettatura; gli altri ammessi consegnati coi byte dello shard",
+              sorted(k for k, _ in got) == [k for k in want["train"] if k != "t5"] and counts["errori_manifest"] == 1
+              and counts["consegnati"] == len(want["train"]) - 1 and all(f == raw[k] for k, f in got), counts)
+        try:
+            epoch(make_sources([{**base, "split": "train", "relabel": [str(trap)]}])[0], 1)
+            stopped = ""
+        except RuntimeError as exc:
+            stopped = str(exc)
+        check("controprova: col digest giusto t5 arriva alla rietichettatura, che ferma il reader",
+              stopped.startswith("s: t5 ha etichetta"), stopped)
         shard = Path(t["shards"][0]["percorso"])
-        raw = bytearray(shard.read_bytes())
-        raw[700] ^= 1  # dentro il PNG del primo record: stessa dimensione, sha256 diverso
-        shard.write_bytes(bytes(raw))
-        check("arresto: shard con sha256 diverso da quello del manifest",
+        blob = bytearray(shard.read_bytes())
+        blob[700] ^= 1  # dentro il PNG del primo record: stessa dimensione, sha256 diverso
+        shard.write_bytes(bytes(blob))
+        got, counts = read_epoch(train)  # sorgente costruita prima della modifica: tar già verificato
+        check("shard cambiato dopo make_sources: il PNG di t0 diverso da quello del manifest non è consegnato ed è "
+              "contato in errori_manifest dal reader; gli altri ammessi consegnati",
+              sorted(k for k, _ in got) == [k for k in want["train"] if k != "t0"] and counts["errori_manifest"] == 1
+              and train.admission.check("t0", dict(iter_shard(shard))["t0"]) == "PNG diverso da quello del manifest",
+              counts)
+        check("arresto: lo stesso shard in una sorgente nuova, rifiutato da make_sources per lo sha256 dell'intero tar",
               raises(lambda: make_sources([{**base, "split": "train"}])))
 
-    # MixedRowStream: un record con sha256 diverso dal manifest è un errore contato, non un passaggio silenzioso
-    from limite_vl.processing import LimiteVLProcessor
-
-    processor = LimiteVLProcessor.from_pretrained(str(VIOLETTO))
-    with tempfile.TemporaryDirectory(prefix="test_manifest_stream_") as d:
-        t = build_tiny(Path(d))
-        (train,) = make_sources([{"name": "s", "kind": "synth_qa", "shards": str(t["tmp"] / "train-*.tar"), "weight": 1.0,
-                                  "manifest": str(t["folder"]), "split": "train"}])
-        bad = "t5"
-        e = train.admission.entries[bad]
-        train.admission.entries[bad] = (e[0], e[1], "0" * 64, *e[3:])
-        stream = MixedRowStream([train], processor, max_len=2048, micro_rows=1, seed=0, shuffle_buffer=2, pack_buffer=2)
-        keys, stats, readers = [], {}, {}
-        for n, batch in enumerate(stream.iter_worker(0, 1)):
-            keys += [k.split("/", 1)[1] for k in batch["meta"]["keys"]]
-            stats, readers = batch["meta"]["stats"], batch["meta"]["readers"]
-            if n >= 6:
-                break
-        admitted = {k for k, r in t["records"].items() if r["split"] == "train" and r["stato"] == "ammesso"}
-        check("flusso: solo chiavi ammesse di train, il record alterato saltato e contato dal reader (sha256 controllati "
-              "sui byte dello shard, prima di ogni trasformazione)",
-              set(keys) <= admitted - {bad} and readers.get("s", {}).get("errori_manifest", 0) >= 1
-              and stats.get("loaded/s", 0) > 0, (sorted(set(keys)), stats, readers))
 
 
 if __name__ == "__main__":

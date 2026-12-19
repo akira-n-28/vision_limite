@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
 """Test CPU di C7 per UniMER-1M e MAVIS-Geometry: reader col manifest delle ammissioni per record, split e compito
-(limite_vl.manifest.TASKED, stream.make_sources, SourceReader, validation_samples, MixedRowStream e i loader di
-limite_vl.data). I manifest si costruiscono coi fixture di tests/test_unimer_manifest.py e tests/test_mavis_manifest.py
-(scripts/unimer_manifest.py, scripts/mavis_manifest.py); dei dati reali si usa solo l'esistenza degli shard, per gli
-arresti senza manifest, che avvengono prima di leggerli. Solo in un job (slurm/tests_cpu.sbatch).
+(limite_vl.manifest.TASKED, stream.make_sources, SourceReader, validation_samples e i loader di limite_vl.data). I
+manifest e gli shard si costruiscono coi fixture di tests/test_unimer_manifest.py e tests/test_mavis_manifest.py
+(scripts/unimer_manifest.py, scripts/mavis_manifest.py): nessun dato reale, nessun processor. Per gli arresti senza
+manifest gli shard del fixture si copiano nelle cartelle dei dati reali sotto una radice del progetto ricostruita
+(test_manifest.refused_without_manifest). Solo in un job (slurm/tests_cpu.sbatch).
 
 Controlla:
 - UniMER: un'epoca consegna esattamente le formule ammesse dello split (train o dev), ciascuna una volta; quarantena,
   esclusi e l'altro split non entrano, coi motivi contati; validazione dal dev del manifest nell'ordine degli shard;
   righe ritagliate con la loro decisione (stessa chiave e record_id della formula, ma la formula ammessa non ammette la
-  riga); rietichettature dalla lista registrata nel manifest, applicate e verificate (un'etichetta non rietichettata col
-  manifest ferma il loader); tipi e insiemi incompatibili, manifest non identificato o diverso, liste della config,
-  lista delle rietichettature alterata, revisione degli shard diversa, shard alterato;
+  riga); rietichettature dalla lista registrata nel manifest, applicate dopo il controllo dei byte dello shard e
+  verificate (un'etichetta non rietichettata col manifest ferma il loader); tipi e insiemi incompatibili, manifest non
+  identificato o diverso, liste della config, lista delle rietichettature alterata, revisione degli shard diversa, shard
+  alterato;
 - MAVIS: epoca e validazione come sopra; compiti scelti solo fra quelli ammessi, shape_type mai, gli altri compiti del
   record disponibili e le domande bloccate contate; digest delle domande e della descrizione legati al manifest;
   selezione riproducibile per chiave; un record senza compiti utilizzabili saltato col suo motivo (nessun ripiego, nessun
-  ciclo); il flusso si ferma se una sorgente non costruisce più esempi;
-- shard reali di UniMER e MAVIS senza manifest rifiutati (MANIFEST_REQUIRED, anche le varianti non registrate); liste
-  storiche non richieste con il manifest;
-- MixedRowStream col processor di Violetto: solo chiavi ammesse di train, contatori per sorgente e compito."""
+  ciclo);
+- shard di UniMER e MAVIS senza manifest rifiutati nelle cartelle dei dati reali (MANIFEST_REQUIRED, anche le varianti
+  non registrate), accettati fuori; liste storiche non richieste con il manifest.
+
+I controlli del flusso misto ritirato (MixedRowStream col processor di Violetto, FAILURE_LIMIT) si leggono alla
+revisione d3fe696."""
 from __future__ import annotations
 
 import gzip
@@ -44,8 +48,8 @@ from limite_vl.data_lists import missing_required, provenance  # noqa: E402
 from limite_vl.f1_mavis import mavis_questions, mavis_truth  # noqa: E402
 from limite_vl.latex import effective_label  # noqa: E402
 from limite_vl.provenance import sha256_file  # noqa: E402
+from test_manifest import read_epoch, refused_without_manifest  # noqa: E402
 
-VIOLETTO = ROOT / "hf/hub/models--paradigma-inc--limite-1b-violetto/snapshots/b1f3d572ccacb6919f4d64c321b70ba034ddaef2"
 FAILS: list[str] = []
 DONE: list[str] = []
 
@@ -81,24 +85,9 @@ def epoch(source, n_workers: int = 2) -> list[tuple[str, dict]]:
     return out
 
 
-class EpochReader(st.SourceReader):
-    """SourceReader che fotografa i contatori quando finisce la prima epoca: next() li fa avanzare fino al primo
-    campione dell'epoca dopo."""
-
-    def _advance_shard(self) -> None:
-        super()._advance_shard()
-        if self.epoch == 1 and not hasattr(self, "epoch0"):
-            self.epoch0 = dict(self.counts)
-
-
 def counts(source) -> dict:
-    """Contatori di un reader che legge esattamente un'epoca con un worker."""
-    reader = EpochReader(source, seed=3, worker=0, n_workers=1, val_count=0)
-    while True:
-        reader.next()
-        if reader.epoch > 0:
-            break
-    return reader.epoch0
+    """Contatori di un reader che legge esattamente un'epoca con un worker (test_manifest.read_epoch)."""
+    return read_epoch(source)[1]
 
 
 def shard_files(paths, wanted: set[str]) -> dict[str, dict]:
@@ -184,7 +173,13 @@ def test_unimer(tmp: Path) -> dict:
     check("UniMER rietichettature: applicate dalla lista registrata nel manifest, l'etichetta nuova è il target",
           targets == relabeled and dt.SAMPLE_LOADERS["unimer_formula"]("train-0000001", delivered["train-0000001"])
           .messages[-1]["content"] == "x^{2}+1", targets)
-    raw = shard_files(f_train.shards, {"train-0000002"})["train-0000002"]
+    raw_relabeled = shard_files(f_train.shards, set(relabeled))
+    entries = {**f_dev.admission.entries, **f_train.admission.entries}
+    check("UniMER rietichettature: il manifest registra lo sha256 del JSON dello shard, non di quello rietichettato "
+          "consegnato (controllo sui byte dello shard prima della trasformazione)",
+          all(entries[k][2] == hashlib.sha256(raw_relabeled[k]["json"]).hexdigest()
+              != hashlib.sha256(delivered[k]["json"]).hexdigest() for k in relabeled))
+    raw = raw_relabeled["train-0000002"]
     adm_source = f_train if f_train.admission.allows("train-0000002") else f_dev
     unrelabeled = adm_source.admission.attach("train-0000002", raw)
     check("UniMER: una formula rietichettata nel manifest senza la sua rietichettatura ferma il loader",
@@ -252,8 +247,7 @@ def test_unimer(tmp: Path) -> dict:
     why = refused(lambda: st.make_sources([spec("x", "unimer_line", line_split)]))
     check("UniMER arresto: shard alterato dopo la costruzione del manifest (sha256)", "sha256" in why, why)
     lines_tar.write_bytes(bytes(raw_tar[:600]) + bytes([raw_tar[600] ^ 1]) + bytes(raw_tar[601:]))
-    return {"sources": [f_train, l_src] if line_split == "train" else [f_train], "admitted": set(want("train", "train"))
-            | (set(want("righe", "train")) if line_split == "train" else set())}
+    return {"manifest": folder, "formule": Path(f_train.shards[0]), "righe": lines_tar}
 
 
 def _raises(fn):
@@ -364,82 +358,53 @@ def test_mavis(tmp: Path) -> dict:
     for name, sp in stops.items():
         why = refused(lambda sp=sp: st.make_sources([sp]))
         check(f"MAVIS arresto: {name}", bool(why), why[:160])
-    # una sorgente che non costruisce più esempi ferma il flusso, invece di girare a vuoto
-    saved_loader, saved_limit = dt.SAMPLE_LOADERS["mavis_f1"], st.FAILURE_LIMIT
-
-    def always(key, files):
-        raise dt.NoAdmittedTask(f"{key}: prova")
-
-    dt.SAMPLE_LOADERS["mavis_f1"], st.FAILURE_LIMIT = always, 25
-    try:
-        stream = st.MixedRowStream([m_train], None, max_len=4096, micro_rows=1, seed=0, shuffle_buffer=4, pack_buffer=4)
-        err = _raises(lambda: next(stream.iter_worker(0, 1)))
-    finally:
-        dt.SAMPLE_LOADERS["mavis_f1"], st.FAILURE_LIMIT = saved_loader, saved_limit
-    check("flusso: una sorgente senza esempi costruibili lo ferma con un errore (nessun ciclo infinito)",
-          isinstance(err, RuntimeError) and "di seguito" in str(err), repr(err)[:200])
     d = m_train.admission.describe()
     check("MAVIS: descrizione dell'ammissione con identità, insieme, compiti attesi e decisione non gold",
           d["sorgente"] == "mavis-geometry" and d["insieme"] == "train" and d["tipo"] == "mavis_f1"
           and any(k.endswith("/quarantena/shape_type") for k in d["attesi_per_compito"]) and "non gold" in d["decisione"],
           d)
-    return {"sources": [m_train], "admitted": set(want("train"))}
+    return {"shard": Path(m_train.shards[0])}
 
 
-# ---------------------------------------------------------------- shard reali e liste
+# ---------------------------------------------------------------- cartelle protette e liste
 
-def test_real_paths() -> None:
-    real = {"UniMER denso": "data/shards/unimer/2343ddd9-dense/unimer-train-*.tar",
-            "UniMER x4 (non registrato)": "data/shards/unimer/2343ddd9-x4/unimer-train-*.tar",
-            "UniMER righe": "data/shards/unimer/2343ddd9-dense/lines/*.tar",
-            "MAVIS": "data/shards/mavis-geometry/9c80fff3-caption/*.tar"}
-    for name, glob_ in real.items():
-        kind = "mavis_f1" if "mavis" in glob_ else "unimer_line" if "lines" in glob_ else "unimer_formula"
-        why = refused(lambda g=glob_, k=kind: st.make_sources([{"name": "r", "kind": k, "shards": str(ROOT / g),
-                                                               "weight": 1.0}]))
-        check(f"shard reali senza manifest rifiutati prima di leggerli: {name}", "si leggono solo" in why, why[:120])
+def test_protected_roots(tmp: Path, unimer: dict, mavis: dict) -> None:
+    """Shard veri del fixture copiati nelle cartelle dei dati reali di UniMER e MAVIS, sotto una radice del progetto
+    ricostruita: senza manifest make_sources li rifiuta con la regola reale (MANIFEST_REQUIRED), anche nelle varianti
+    non registrate; gli stessi shard fuori dalle cartelle protette si accettano."""
+    real = {"UniMER denso": ("data/shards/unimer/2343ddd9-dense/unimer-train-00000.tar", "unimer_formula",
+                             unimer["formule"]),
+            "UniMER x4 (non registrato)": ("data/shards/unimer/2343ddd9-x4/unimer-train-00000.tar", "unimer_formula",
+                                           unimer["formule"]),
+            "UniMER righe": ("data/shards/unimer/2343ddd9-dense/lines/unimer-lines-00000.tar", "unimer_line",
+                             unimer["righe"]),
+            "MAVIS": ("data/shards/mavis-geometry/9c80fff3-caption/mavis-geometry-caption-00000.tar", "mavis_f1",
+                      mavis["shard"])}
+    for name, (rel, kind, tar) in real.items():
+        why = refused_without_manifest(tmp, rel, kind, tar)
+        check(f"shard presenti senza manifest rifiutati prima di leggerli: {name}",
+              why[0] == "ManifestError" and "si leggono solo con un manifest" in why[1], (why[0], why[1][:120]))
+    outside = {name: refused_without_manifest(tmp, rel.replace("data/shards/", "data/shards/altro/", 1), kind, tar)
+               for name, (rel, kind, tar) in real.items()}
+    check("controllo: gli stessi shard fuori dalle cartelle protette si accettano senza manifest",
+          all(why == ("accettata", "") for why in outside.values()), outside)
     spec = {"name": "u", "kind": "unimer_formula", "shards": "data/shards/unimer/2343ddd9-dense/unimer-train-*.tar",
             "manifest": "data/manifests/unimer-candidato-2", "manifest_sha256": "0" * 64, "split": "train"}
     check("liste storiche: non richieste con il manifest, richieste senza (comportamento di prima)",
           missing_required([spec]) == [] and missing_required([{k: v for k, v in spec.items() if k != "manifest"}]))
     check("provenienza: manifest con lo sha256 dichiarato dalla config",
-          provenance([{**spec, "manifest": str(ROOT / "data/manifests/unimer-candidato-2")}])["u"]["manifest"][
-              "sha256_dichiarato"] == "0" * 64)
-
-
-def test_stream(cases: list[dict]) -> None:
-    from limite_vl.processing import LimiteVLProcessor
-
-    processor = LimiteVLProcessor.from_pretrained(str(VIOLETTO))
-    sources = [s for c in cases for s in c["sources"]]
-    admitted = {s.name: c["admitted"] for c in cases for s in c["sources"]}
-    stream = st.MixedRowStream(sources, processor, max_len=4096, micro_rows=2, seed=0, shuffle_buffer=8, pack_buffer=8)
-    keys, meta = [], {}
-    for n, batch in enumerate(stream.iter_worker(0, 1)):
-        keys += [k.split("/", 1) for k in batch["meta"]["keys"]]
-        meta = batch["meta"]
-        if n >= 15:
-            break
-    stats = meta.get("stats", {})
-    wrong = [f"{s}/{k}" for s, k in keys if k not in admitted[s]]
-    check("flusso col processor di Violetto: solo chiavi ammesse di train per ogni sorgente, nessun errore",
-          keys and not wrong and not any(k.startswith(("errors/", "manifest_errors/", "senza_compiti/")) for k in stats),
-          (wrong[:5], {k: v for k, v in stats.items() if "/" in k}))
-    check("flusso: contatori per sorgente e compito nel meta (caricati, compiti, nessun shape_type emesso)",
-          all(stats.get(f"loaded/{s.name}", 0) > 0 for s in sources)
-          and any(k.startswith("compiti/m/") for k in stats) and "compiti/m/shape_type" not in stats
-          and stats.get("compiti/f/transcribe", 0) > 0 and set(meta["readers"]) == {s.name for s in sources},
-          {k: v for k, v in stats.items() if k.startswith(("compiti", "loaded", "too_long"))})
+          provenance([{**spec, "manifest": str(unimer["manifest"])}])["u"]["manifest"]["sha256_dichiarato"] == "0" * 64)
 
 
 def main() -> None:
-    cases = []
-    for test in (test_unimer, test_mavis):
-        tmp = Path(tempfile.mkdtemp(prefix="reader_manifest_"))
-        cases.append((tmp, test(tmp)))
-    test_real_paths()
-    test_stream([c for _, c in cases])
-    for tmp, _ in cases:
+    tmp = Path(tempfile.mkdtemp(prefix="reader_manifest_"))
+    for name in ("unimer", "mavis", "radici"):
+        (tmp / name).mkdir()
+    try:
+        unimer = test_unimer(tmp / "unimer")
+        mavis = test_mavis(tmp / "mavis")
+        test_protected_roots(tmp / "radici", unimer, mavis)
+    finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\ntest_reader_manifest: {len(DONE) - len(FAILS)} controlli superati su {len(DONE)}"
           + (f", FALLITI: {len(FAILS)}" if FAILS else ""))

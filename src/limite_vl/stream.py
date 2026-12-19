@@ -1,11 +1,16 @@
-"""Flusso misto, deterministico e riprendibile di micro-batch impacchettati per il training.
+"""Sorgenti di shard grezzi e loro lettura verificata: configurazione e ammissione (`Source`, `make_sources`),
+attraversamento di una sorgente per un worker (`SourceReader`), rietichettature (`apply_relabel`) e validazione
+(`validation_samples`). Il trainer operativo di C3 non passa di qui: legge le scene del corpus preparato. Questi reader
+servono ai collaudi dei manifest e degli shard grezzi (scripts/manifest_check.py, scripts/reader_smoke.py,
+scripts/mavis_c9.py), che costruiscono gli esempi con data.build_example. Il flusso misto del vecchio trainer a shard
+(MixedRowStream: campionamento pesato, buffer di mescolamento, packing, micro-batch e ripresa dallo stato dei worker) è
+ritirato e si legge alla revisione d3fe696.
 
-Sorgenti: shard tar di un tipo (data.SAMPLE_LOADERS) con un peso. Ogni worker del DataLoader legge
-tutte le sorgenti nello stesso ordine di shard (mescolato a ogni epoca con il seed) e tiene i campioni
-con indice nello shard ≡ id del worker (mod numero di worker): il carico è bilanciato anche con
-sorgenti di pochi shard, e nessun campione è letto da due worker. Senza manifest, i primi `val_count`
-campioni dell'ultimo shard (in ordine di nome) di ogni sorgente sono di validazione e non entrano mai nel
-training (`validation_samples`).
+Sorgenti: shard tar di un tipo (data.SAMPLE_LOADERS). Il peso della config si valida, ma i reader non lo usano. Un
+SourceReader legge gli shard nell'ordine di shard_order, mescolato a ogni epoca con il seed, e tiene i campioni con
+indice nello shard ≡ id del worker (mod numero di worker): nessun campione è letto da due worker. Senza manifest, i
+primi `val_count` campioni dell'ultimo shard (in ordine di nome) sono di validazione: il reader li salta e
+`validation_samples` li restituisce.
 
 Con un manifest delle ammissioni (limite_vl.manifest, S1; campi `manifest` e `split` della sorgente) si leggono
 solo i record `ammesso` dello split richiesto, e la validazione è lo split dev del manifest. Gli shard di
@@ -14,44 +19,27 @@ manifest, controllati sui byte dello shard prima di ogni trasformazione: uno div
 (`errori_manifest`), mai un passaggio silenzioso. Per UniMER, MAVIS e PixMo-Cap (manifest.TASKED), e per i sintetici
 con un manifest che dichiara la politica delle domande (manifest.TASKED_BY_POLICY, S2 §2.14), il manifest va anche
 identificato (`manifest_sha256`), l'ammissione vale per record e compito, esclusioni e rietichettature vengono solo dal
-manifest e il reader allega al campione la decisione del record (manifest.ADMISSION_FILE), che stream, validazione e
-prompt di generazione usano allo stesso modo. I contatori dei reader (letti, saltati per il manifest con il motivo o
-per le liste, errori del manifest, consegnati) e quelli degli esempi per sorgente (`loaded/`, `errors/`,
-`manifest_errors/`, `senza_compiti/`, `compiti/<sorgente>/<compito>`, `compiti_bloccati/<sorgente>/<compito>`,
-`too_long/<sorgente>`) sono nel `meta` di ogni micro-batch. Una sorgente che non costruisce più nessun esempio
-(FAILURE_LIMIT errori di seguito) ferma il flusso invece di girare a vuoto.
+manifest e il reader allega al campione la decisione del record (manifest.ADMISSION_FILE), che i loader di data, la
+validazione e i prompt di generazione usano allo stesso modo. I contatori di un reader (`counts`: letti, saltati per la
+validazione, per il manifest con il motivo o per le liste, errori del manifest, consegnati) sono quelli del suo worker.
+Un reader che attraversa gli shard della sorgente più di due volte senza consegnare nulla si ferma con un errore invece
+di girare a vuoto.
 
-Per ogni esempio il worker sceglie la sorgente con probabilità proporzionale al peso, prende un
-campione dal buffer di mescolamento della sorgente, costruisce l'Example, impacchetta le righe
-(collator.iter_packed_rows) e consegna micro-batch collati con `meta`: id del worker, stato, esempi
-per sorgente. Tutte le scelte casuali sono hash di (seed, worker, contatore), quindi dipendono solo
-dallo stato.
-
-Ripresa: lo stato di un worker è, per sorgente, (epoca, posizione nell'ordine degli shard, campioni
-letti nello shard, estrazioni dal buffer) più il contatore delle estrazioni di sorgente. Il training
-salva l'ultimo stato consegnato da ogni worker; alla ripresa (stesso numero di worker) ogni worker
-riparte da lì. Gli esempi che al momento del checkpoint erano nel buffer di mescolamento o in quello
-di packing si perdono (al più shuffle_buffer per sorgente + pack_buffer per worker); nessuno si ripete.
+Le soluzioni F2 (tipo f2_solution) si leggono come le altre sorgenti, senza la certificazione del gate: chi le usa per
+il training deve verificarla con f2_records.f2_data_certification.
 """
 from __future__ import annotations
 
 import glob
-import hashlib
 import json
 import random
 from collections import Counter
 from dataclasses import dataclass
 from typing import Iterator
 
-from torch.utils.data import IterableDataset, get_worker_info
-
-from .collator import PackedCollator, iter_packed_rows
-from .data import SAMPLE_LOADERS, NoAdmittedTask, build_example, iter_shard
+from .data import SAMPLE_LOADERS, iter_shard
 from .manifest import Admission, ManifestError, manifest_required
 from .manifest import load as load_manifest
-from .processing import LimiteVLProcessor
-
-FAILURE_LIMIT = 1000  # esempi di seguito non costruibili di una sorgente: oltre, il flusso si ferma con un errore
 
 
 @dataclass
@@ -59,10 +47,8 @@ class Source:
     name: str
     kind: str  # chiave di data.SAMPLE_LOADERS
     shards: list[str]  # percorsi in ordine di nome
-    weight: float
+    weight: float  # peso della config, positivo: make_sources lo valida, i reader non lo usano
     exclude: frozenset[str] = frozenset()  # chiavi da saltare (decontaminazione, scripts/decontam.py scan)
-    # esito di f2_records.f2_data_certification per le sorgenti f2_solution: senza, MixedRowStream non le usa
-    certification: dict | None = None
     # rietichettature esatte (scripts/unimer_check.py, relabel.jsonl): chiave -> (etichetta attesa, nuova etichetta)
     relabel: dict[str, tuple[str, str]] | None = None
     # manifest delle ammissioni (S1): solo i record ammessi dello split richiesto, validazione dallo split dev
@@ -75,16 +61,16 @@ class Source:
 
 def make_sources(specs: list[dict]) -> list[Source]:
     """[{name, kind, shards: glob, weight, exclude: [file], relabel: [file], manifest: cartella, manifest_sha256,
-    split}] -> Source, con controlli su tipi, nomi e shard presenti. `exclude` (facoltativo) elenca file con una chiave
-    per riga, da saltare sempre; per f2_solution vale anche come chiave del problema (campo `problem` del JSON).
-    `relabel` (facoltativo) elenca file JSONL {key, label, new_label}: il campo `label` del JSON del campione diventa
-    new_label, solo se coincide con `label` (altrimenti la lista è vecchia e il campione fa fallire il training).
-    `uncertified_reason` lo legge train_f2.py. `manifest` e `split` (insieme) legano la sorgente a un manifest delle
-    ammissioni (limite_vl.manifest.load, Manifest.admission): manifest mancante o incoerente, shard non registrati o
-    diversi sono errori; gli shard di MANIFEST_REQUIRED senza manifest anche. `manifest_sha256`, se indicato, deve
-    essere lo sha256 di manifest.json; per i tipi e i manifest di manifest.TASKED (UniMER, MAVIS, PixMo) è obbligatorio, e
-    `exclude` e `relabel` non si accettano: esclusioni e rietichettature sono quelle del manifest
-    (Manifest.relabels). Ogni manifest si legge e i suoi shard si verificano una volta per chiamata."""
+    split}] -> Source, con controlli su tipi, nomi, pesi positivi e shard presenti. `exclude` (facoltativo) elenca file
+    con una chiave per riga, da saltare sempre; per f2_solution vale anche come chiave del problema (campo `problem` del
+    JSON). `relabel` (facoltativo) elenca file JSONL {key, label, new_label}: il campo `label` del JSON del campione
+    diventa new_label, solo se coincide con `label` (altrimenti la lista è vecchia e il reader si ferma). `manifest` e
+    `split` (insieme) legano la sorgente a un manifest delle ammissioni (limite_vl.manifest.load, Manifest.admission):
+    manifest mancante o incoerente, shard non registrati o diversi sono errori; gli shard di MANIFEST_REQUIRED senza
+    manifest anche. `manifest_sha256`, se indicato, deve essere lo sha256 di manifest.json; per i tipi e i manifest di
+    manifest.TASKED (UniMER, MAVIS, PixMo) è obbligatorio, e `exclude` e `relabel` non si accettano: esclusioni e
+    rietichettature sono quelle del manifest (Manifest.relabels). Ogni manifest si legge e i suoi shard si verificano
+    una volta per chiamata."""
     sources, names, manifests = [], set(), {}
     for spec in specs:
         if spec["kind"] not in SAMPLE_LOADERS:
@@ -147,12 +133,6 @@ def apply_relabel(source: Source, key: str, files: dict[str, bytes]) -> dict[str
     return {**files, "json": json.dumps(meta, ensure_ascii=False).encode()}
 
 
-def u01(*parts) -> float:
-    """Numero in [0, 1) deterministico, funzione solo degli argomenti."""
-    digest = hashlib.blake2b("\x1f".join(map(str, parts)).encode(), digest_size=8).digest()
-    return int.from_bytes(digest, "little") / 2**64
-
-
 def shard_order(source: Source, seed: int, epoch: int) -> list[str]:
     order = list(source.shards)
     random.Random(f"{seed}/{source.name}/{epoch}").shuffle(order)  # seed stringa: stabile fra processi
@@ -160,23 +140,22 @@ def shard_order(source: Source, seed: int, epoch: int) -> list[str]:
 
 
 class SourceReader:
-    """Campioni (chiave, file) di una sorgente per un worker, epoca dopo epoca, dalla posizione data."""
+    """Campioni (chiave, file) di una sorgente per un worker, epoca dopo epoca dall'inizio: in ogni epoca gli shard
+    nell'ordine di shard_order, ciascuno dal primo campione. `epoch` è l'epoca dell'ultimo campione consegnato (o dello
+    shard in lettura); chi legge un'epoca sola si ferma al primo campione con `epoch` > 0."""
 
-    def __init__(self, source: Source, seed: int, worker: int, n_workers: int, val_count: int,
-                 epoch: int = 0, pos: int = 0, offset: int = 0):
+    def __init__(self, source: Source, seed: int, worker: int, n_workers: int, val_count: int):
         self.source, self.seed, self.worker, self.n_workers = source, seed, worker, n_workers
         self.val_count = val_count
-        self.epoch, self.pos, self.offset = epoch, pos, offset
-        self._it: Iterator | None = None
+        self.epoch, self.pos = 0, 0  # epoca e posizione dello shard in lettura nell'ordine dell'epoca
+        self._it: Iterator | None = None  # (indice nello shard, (chiave, file))
         self._path = ""
-        # campioni di questo worker: letti, saltati (manifest: non ammessi o di un altro split; liste), consegnati
+        # campioni di questo worker: letti, saltati (validazione; manifest: non ammessi o di un altro split; liste),
+        # errori del manifest, consegnati
         self.counts: Counter = Counter()
 
-    def state(self) -> list[int]:
-        return [self.epoch, self.pos, self.offset]
-
     def _advance_shard(self) -> None:
-        self._it, self.offset = None, 0
+        self._it = None
         self.pos += 1
         if self.pos == len(self.source.shards):
             self.pos, self.epoch = 0, self.epoch + 1
@@ -188,20 +167,13 @@ class SourceReader:
                 if empty_shards > 2 * len(self.source.shards):
                     raise RuntimeError(f"{self.source.name}: nessun campione per il worker {self.worker}")
                 self._path = shard_order(self.source, self.seed, self.epoch)[self.pos]
-                self._it = iter_shard(self._path)
-                skipped = sum(1 for _ in zip(range(self.offset), self._it))  # campioni già letti
-                if skipped < self.offset:  # shard più corto della posizione salvata
-                    self._advance_shard()
-                    empty_shards += 1
-                    continue
+                self._it = enumerate(iter_shard(self._path))
             try:
-                key, files = next(self._it)
+                index, (key, files) = next(self._it)
             except StopIteration:
                 self._advance_shard()
                 empty_shards += 1
                 continue
-            index = self.offset
-            self.offset += 1
             if index % self.n_workers != self.worker:
                 continue
             self.counts["letti"] += 1
@@ -232,117 +204,8 @@ class SourceReader:
             return key, files if admission is None else admission.attach(key, files)
 
 
-class Shuffler:
-    """Buffer di mescolamento: estrae a caso (hash di seed e contatore) fra `size` campioni letti."""
-
-    def __init__(self, reader: SourceReader, size: int, salt: tuple, draws: int = 0):
-        self.reader, self.size, self.salt, self.draws = reader, size, salt, draws
-        self.buffer: list = []
-
-    def next(self):
-        while len(self.buffer) < self.size:
-            self.buffer.append(self.reader.next())
-        j = int(u01(*self.salt, self.draws) * len(self.buffer))
-        self.draws += 1
-        item, self.buffer[j] = self.buffer[j], self.buffer[-1]
-        self.buffer.pop()
-        return item
-
-
-class MixedRowStream(IterableDataset):
-    """Micro-batch collati (PackedCollator) da sorgenti miste; vedi la docstring del modulo."""
-
-    def __init__(self, sources: list[Source], processor: LimiteVLProcessor, max_len: int, micro_rows: int,
-                 seed: int = 0, shuffle_buffer: int = 1024, pack_buffer: int = 512, val_count: int = 512,
-                 resume: dict | None = None):
-        super().__init__()
-        # fail-closed per ogni utilizzatore del flusso: le soluzioni F2 entrano nel flusso di training solo dopo la
-        # verifica del gate (certificato o uncertified_reason esplicito), che train_f2.py registra in Source.certification
-        unchecked = [s.name for s in sources if s.kind == "f2_solution" and not s.certification]
-        if unchecked:
-            raise ValueError(f"sorgenti f2_solution senza verifica del gate (f2_records.f2_data_certification): {unchecked}")
-        self.sources, self.processor = sources, processor
-        self.max_len, self.micro_rows, self.seed = max_len, micro_rows, seed
-        self.shuffle_buffer, self.pack_buffer, self.val_count = shuffle_buffer, pack_buffer, val_count
-        self.resume = resume  # {"<id worker>": stato} dal checkpoint
-        self.collate = PackedCollator(max_len)
-        total = sum(s.weight for s in sources)
-        self._cumulative, acc = [], 0.0
-        for s in sources:
-            acc += s.weight / total
-            self._cumulative.append(acc)
-
-    def __iter__(self):
-        info = get_worker_info()
-        worker, n_workers = (info.id, info.num_workers) if info is not None else (0, 1)
-        return self.iter_worker(worker, n_workers)
-
-    def _pick(self, r: float) -> Source:
-        for source, edge in zip(self.sources, self._cumulative):
-            if r < edge:
-                return source
-        return self.sources[-1]
-
-    def iter_worker(self, worker: int, n_workers: int) -> Iterator[dict]:
-        # Un worker senza stato salvato non aveva ancora consegnato nulla: riparte da capo senza ripetere esempi.
-        state = (self.resume or {}).get(str(worker))
-        if state is not None and state["n_workers"] != n_workers:
-            raise ValueError(f"worker {worker}: stato salvato con {state['n_workers']} worker, ora {n_workers}")
-        shufflers = {}
-        for s in self.sources:
-            epoch, pos, offset, draws = state["sources"][s.name] if state else (0, 0, 0, 0)
-            reader = SourceReader(s, self.seed, worker, n_workers, self.val_count, epoch, pos, offset)
-            shufflers[s.name] = Shuffler(reader, self.shuffle_buffer, (self.seed, "shuffle", s.name, worker), draws)
-        mix_draws = state["mix_draws"] if state else 0
-        stats: Counter = Counter()
-
-        def current_state() -> dict:
-            return {"n_workers": n_workers, "mix_draws": mix_draws,
-                    "sources": {name: sh.reader.state() + [sh.draws] for name, sh in shufflers.items()}}
-
-        def examples():
-            nonlocal mix_draws
-            failures: Counter = Counter()  # esempi di seguito non costruibili, per sorgente
-            while True:
-                source = self._pick(u01(self.seed, "mix", worker, mix_draws))
-                mix_draws += 1
-                key, files = shufflers[source.name].next()  # il reader ha già controllato gli sha256 del manifest
-                try:
-                    example = build_example(self.processor, source.kind, key, files)
-                except Exception as exc:  # noqa: BLE001 - campione non costruibile: contato e saltato
-                    kind = ("senza_compiti" if isinstance(exc, NoAdmittedTask)
-                            else "manifest_errors" if isinstance(exc, ManifestError) else "errors")
-                    stats[f"{kind}/{source.name}"] += 1
-                    failures[source.name] += 1
-                    if failures[source.name] >= FAILURE_LIMIT:
-                        raise RuntimeError(f"{source.name}: {FAILURE_LIMIT} esempi di seguito non costruibili, "
-                                           f"l'ultimo {key}: {exc}") from exc
-                    continue
-                failures[source.name] = 0
-                stats[f"loaded/{source.name}"] += 1
-                for t in example.tasks:
-                    stats[f"compiti/{source.name}/{t}"] += 1
-                for t, n in example.blocked.items():
-                    stats[f"compiti_bloccati/{source.name}/{t}"] += n
-                example.source = source.name
-                yield example
-
-        rows: list = []
-        for row in iter_packed_rows(examples(), self.max_len, buffer_size=self.pack_buffer, stats=stats):
-            rows.append(row)
-            if len(rows) < self.micro_rows:
-                continue
-            batch = self.collate(rows)
-            batch["meta"] = {"worker": worker, "state": current_state(),
-                             "sources": dict(Counter(e.source for r in rows for e in r)),
-                             "keys": [f"{e.source}/{e.key}" for r in rows for e in r], "stats": dict(stats),
-                             "readers": {name: dict(sh.reader.counts) for name, sh in shufflers.items()}}
-            rows = []
-            yield batch
-
-
 def validation_samples(source: Source, count: int) -> list[tuple[str, dict[str, bytes]]]:
-    """I primi `count` campioni dell'ultimo shard: la parte esclusa dal training. Con un manifest, i primi `count`
+    """I primi `count` campioni dell'ultimo shard: la parte che il reader salta. Con un manifest, i primi `count`
     record ammessi dello split dev (con un compito ammesso per il tipo, per UniMER e MAVIS), nell'ordine degli shard
     della sorgente, con la decisione del manifest allegata; un record diverso da quello ammesso ferma la validazione."""
     if source.admission is not None:

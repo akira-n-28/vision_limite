@@ -24,7 +24,10 @@ Solo in un job SLURM CPU; manifest e shard in sola lettura, scrive solo nella ca
    esattamente quelle ammesse dello split, ciascuna una volta, nessuna esclusa o in quarantena, e i gruppi letti non
    devono comparire in altri split. Le domande costruite (f1c.pick_questions, come data.synth_qa_sample) hanno gli
    stessi digest e gli stessi conteggi per famiglia e compito attesi dal manifest. validation_samples restituisce lo
-   split dev. Un breve MixedRowStream col processor di Violetto consegna solo chiavi di train e conta gli esempi.
+   split dev. Nei worker del pool le immagini si aprono senza decodificare i pixel; nel processo principale i primi
+   PER_FAMILY record di train di ogni famiglia consegnati da un SourceReader diventano esempi veri col processor di
+   Violetto (data.build_example, immagini decodificate, processing.check_example_images come nel collator): nessun
+   errore, nessuna chiave fuori dal train ammesso, compiti solo fra quelli ammessi.
    Con la politica delle domande (politica_domande, synth-v4-candidato-3; S2 §2.14) la sorgente è per compito: la
    scelta attesa è sul pool dei soli compiti ammessi, e ogni campione si costruisce col loader reale
    (data.synth_qa_sample sulla decisione allegata dal reader): prompt e target uguali alla scelta attesa, nessuna domanda
@@ -36,7 +39,9 @@ Solo in un job SLURM CPU; manifest e shard in sola lettura, scrive solo nella ca
    split sconosciuto, manifest senza split. Ognuno deve dare ManifestError; le copie alterate stanno in una cartella
    temporanea del job.
 
-Uscite: --out/report.json con esiti e conteggi; il job esce con errore se un controllo fallisce.
+Uscite: --out/report.json (schema manifest-check/2) con esiti e conteggi; il job esce con errore se un controllo
+fallisce. Il breve MixedRowStream finale e la sua opzione --stream-batches (manifest-check/1) sono ritirati col flusso
+misto: si leggono alla revisione d3fe696.
 
     srun $RUN_PYTHON -u -B scripts/manifest_check.py --manifest DIR --shards DIR --out DIR [--workers 2]
 """
@@ -70,6 +75,7 @@ SEVERITY = {"ammesso": 0, "quarantena": 1, "escluso": 2}
 IDENTITY = ("record_id", "gruppo", "split", "insieme", "shard", "indice", "json_sha256")
 RULE_FIELDS = ("valori", "quota_dev", "seme", "dev_per_famiglia")  # la regola degli split, ereditata invariata
 MAX_CHAIN = 64
+PER_FAMILY = 8  # record di train per famiglia costruiti col processor vero (sezione 3)
 
 
 def check(name: str, ok: bool, detail=None) -> bool:
@@ -302,7 +308,7 @@ def read_epoch(task: tuple[str, int, int]) -> dict:
     from limite_vl.stream import SourceReader
 
     # nel worker l'immagine si apre senza decodificare i pixel: qui si verificano le domande; prompt e target sono
-    # quelli del loader, e il MixedRowStream finale costruisce esempi veri con le immagini
+    # quelli del loader, e gli esempi veri con le immagini si costruiscono nel processo principale (processor_examples)
     data_mod.open_image = lambda raw: Image.open(io.BytesIO(raw))
     name, worker, n_workers = task
     source = SOURCES[name]
@@ -342,6 +348,49 @@ def read_epoch(task: tuple[str, int, int]) -> dict:
             "costruiti": dict(built)}
 
 
+def processor_examples(source, rec_by_key: dict, readable: set[str]) -> dict:
+    """I primi PER_FAMILY record di ogni famiglia consegnati da un SourceReader (un worker, al più un'epoca) costruiti
+    col processor di Violetto e le immagini decodificate (data.build_example, poi processing.check_example_images come
+    nel collator). Nel processo principale: il pool di read_epoch apre le immagini senza decodificarne i pixel."""
+    from limite_vl.data import admission_of, build_example
+    from limite_vl.processing import LimiteVLProcessor, check_example_images
+    from limite_vl.stream import SourceReader
+
+    processor = LimiteVLProcessor.from_pretrained(str(VIOLETTO))
+    wanted = {f: min(PER_FAMILY, n) for f, n in Counter(rec_by_key[k]["famiglia"] for k in readable).items()}
+    reader = SourceReader(source, seed=0, worker=0, n_workers=1, val_count=0)
+    tried, built, tasks, tokens = Counter(), Counter(), Counter(), []
+    errors, outside, bad_tasks = [], [], []
+    while any(tried[f] < n for f, n in wanted.items()):
+        key, files = reader.next()
+        if reader.epoch > 0:
+            break
+        if key not in readable:
+            outside.append(key)
+            continue
+        fam = rec_by_key[key]["famiglia"]
+        if tried[fam] >= wanted[fam]:
+            continue
+        tried[fam] += 1
+        try:
+            ex = build_example(processor, source.kind, key, files)
+            check_example_images(ex, key)
+        except Exception as exc:  # noqa: BLE001 - contato e riportato
+            errors.append(f"{key}: {type(exc).__name__}: {exc}"[:200])
+            continue
+        built[fam] += 1
+        tokens.append(len(ex))
+        tasks.update(ex.tasks)
+        adm = admission_of(files)
+        if adm is not None and (not ex.tasks or not set(ex.tasks) <= set(adm["compiti_ammessi"])):
+            bad_tasks.append(key)
+    return {"richiesti": sum(wanted.values()), "costruiti": sum(built.values()),
+            "per_famiglia": dict(sorted(built.items())), "n_errori": len(errors), "errori": errors[:10],
+            "fuori_dal_train": outside[:10], "compiti_fuori_dagli_ammessi": bad_tasks[:10],
+            "compiti_emessi": dict(sorted(tasks.items())), "token_max": max(tokens, default=None),
+            "contatori_reader": dict(reader.counts)}
+
+
 def expect_error(name: str, fn) -> None:
     try:
         fn()
@@ -375,7 +424,6 @@ def main() -> None:
     ap.add_argument("--v3-shards", type=Path, default=ROOT / "data/shards/synth/v3")
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--workers", type=int, default=2, help="worker di SourceReader per ogni sorgente")
-    ap.add_argument("--stream-batches", type=int, default=30)
     ap.add_argument("--config", type=Path, help="config di collaudo con le sorgenti (config/runs/f0-c7-reader-synth.json)")
     args = ap.parse_args()
     if not os.environ.get("SLURM_JOB_ID"):
@@ -454,7 +502,7 @@ def main() -> None:
     check("nessun gruppo legato a test o coppie in train o dev", not eval_train, len(eval_train))
 
     # ---- 3. loader
-    from limite_vl.stream import MixedRowStream, make_sources, validation_samples  # importa torch: solo qui
+    from limite_vl.stream import make_sources, validation_samples
 
     sp = specs(args.manifest, args.shards, m.manifest_sha256)
     if args.config:  # le sorgenti della config di collaudo: stesse di specs(), col manifest identificato
@@ -551,22 +599,13 @@ def main() -> None:
     val = [k for k, _ in validation_samples(SOURCES["train"], 10 ** 9)]
     check("validation_samples della sorgente di train: tutto lo split dev del manifest, nell'ordine degli shard",
           sorted(val) == expected_keys["dev"] and len(val) == len(set(val)), len(val))
-    from limite_vl.processing import LimiteVLProcessor
-
-    processor = LimiteVLProcessor.from_pretrained(str(VIOLETTO))
-    stream = MixedRowStream([SOURCES["train"]], processor, max_len=4096, micro_rows=2, seed=0, shuffle_buffer=64,
-                            pack_buffer=32)
-    keys, last = [], None
-    for n, batch in enumerate(stream.iter_worker(0, 1)):
-        keys += [k.split("/", 1)[1] for k in batch["meta"]["keys"]]
-        last = batch["meta"]
-        if n + 1 >= args.stream_batches:
-            break
-    train_set = set(expected_keys["train"])
-    check("MixedRowStream col processor vero: solo chiavi di train ammesse, esempi contati, nessun errore del manifest",
-          keys and all(k in train_set for k in keys) and last["stats"].get("loaded/synth-train", 0) > 0
-          and not last["stats"].get("manifest_errors/synth-train") and not last["stats"].get("errors/synth-train"),
-          {"esempi": len(keys), "stats": last["stats"], "reader": last["readers"]})
+    examples = processor_examples(SOURCES["train"], rec_by_key, set(readable["train"]))
+    check(f"esempi col processor vero e le immagini decodificate: i primi {PER_FAMILY} record di train di ogni "
+          "famiglia consegnati dal reader, senza errori (immagini coerenti coi token), solo chiavi di train ammesse, "
+          "compiti solo fra gli ammessi, nessun errore del manifest",
+          examples["costruiti"] and examples["costruiti"] == examples["richiesti"] and not examples["n_errori"]
+          and not examples["fuori_dal_train"] and not examples["compiti_fuori_dagli_ammessi"]
+          and not examples["contatori_reader"].get("errori_manifest"), examples)
 
     # ---- 4. arresti espliciti
     with tempfile.TemporaryDirectory(prefix="manifest_check_") as tmp:
@@ -641,12 +680,13 @@ def main() -> None:
     for key, n in meta["conteggi"]["qa_per_split_famiglia_tipo"].items():
         split, fam, qtype = key.split("/")
         coverage.setdefault(f"{fam}/{qtype}", {})[split] = n
-    report = {"schema": "manifest-check/1", "job_id": os.environ.get("SLURM_JOB_ID"), "code": code_identity(),
+    report = {"schema": "manifest-check/2", "job_id": os.environ.get("SLURM_JOB_ID"), "code": code_identity(),
               "args": {k: str(v) for k, v in vars(args).items()},
               "manifest": {"path": str(args.manifest), "manifest_sha256": m.manifest_sha256,
                            "records_sha256": meta["records"]["sha256"], "split_ereditato_da": inherited,
                            "catena": lineage["catena"], "split_assegnati_da": lineage["origine"]},
               "controlli": RESULTS, "falliti": failed, "dev": dev_info, "loader": load_report,
+              "esempi_col_processor": examples,
               "gruppi_letti_in_comune": overlap, "qa_ammesse_per_compito_e_split": coverage,
               "conteggi_manifest": meta["conteggi"], "seconds": round(time.time() - t0, 1)}
     write_new_json(args.out / "report.json", report)

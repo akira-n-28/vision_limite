@@ -1,8 +1,9 @@
 """PixMo-Cap: manifest candidato (scripts/pixmo_manifest.py) e reader col manifest (manifest.TASKED, stream.make_sources,
 data.pixmo_caption_sample). Fixture costruita qui con gli helper di tests/test_pixmo_inventory.py: parquet in stile
 Hugging Face, shard veri di scripts/shard_parquet.py, run4 vero, inventario e scansione veri di scripts/pixmo_inventory.py
-contro un pannello finto con tutti i ruoli. Nessun dato reale tranne l'esistenza degli shard locali, per l'arresto senza
-manifest, che avviene prima di leggerli. Solo in un job SLURM (slurm/tests_cpu.sbatch).
+contro un pannello finto con tutti i ruoli. Nessun dato reale: per l'arresto senza manifest uno shard della fixture si
+copia nella cartella dei dati reali, sotto una radice del progetto ricostruita (test_manifest.refused_without_manifest).
+Solo in un job SLURM (slurm/tests_cpu.sbatch).
 
 Controlla:
 - unioni transitive (pixel dell'originale, pixel e byte del JPEG dello shard, URL esatto), comprese immagini finali
@@ -11,9 +12,9 @@ Controlla:
   esclusione per identità confermata), segnali di run4 senza effetto;
 - manifest della fixture: conteggi autorizzati, scarto dello sharding fuori dai record, nessun gruppo in due split,
   verifica dopo la scrittura, arresti per conteggi o ingressi diversi;
-- reader: manifest obbligatorio per gli shard locali, identificazione, tipo e liste della config; un'epoca consegna
-  esattamente gli ammessi dello split, mai quarantena o esclusi; validazione dal dev; immagine, didascalia e richiesta
-  invariate; JPEG o didascalia alterati fermati."""
+- reader: manifest obbligatorio nella cartella dei dati di PixMo, identificazione, tipo e liste della config; un'epoca
+  consegna esattamente gli ammessi dello split, mai quarantena o esclusi; validazione dal dev; immagine, didascalia e
+  richiesta invariate; JPEG o didascalia alterati fermati."""
 from __future__ import annotations
 
 import gzip
@@ -41,6 +42,7 @@ from limite_vl.data_lists import missing_required  # noqa: E402
 from limite_vl.processing import to_rgb  # noqa: E402
 from limite_vl.provenance import sha256_file  # noqa: E402
 from PIL import Image  # noqa: E402
+from test_manifest import refused_without_manifest  # noqa: E402
 
 REV = tpi.REV
 FAILS: list[str] = []
@@ -390,10 +392,13 @@ def test_reader(tmp: Path, fx: dict, mm: dict) -> None:
     check("tipo di loader di un'altra sorgente col manifest di PixMo: rifiutato",
           bool(refused(lambda: st.make_sources([{**spec("x", "train"), "kind": "llava"}]))))
     real = "data/shards/pixmo-cap/3e42775e/pixmo-cap-*.tar"
-    if list(ROOT.glob(real)):
-        check("shard locali di PixMo senza manifest: rifiutati prima di leggerli",
-              "si leggono solo con un manifest" in refused(lambda: st.make_sources(
-                  [{"name": "r", "kind": "pixmo_caption", "shards": str(ROOT / real), "weight": 1.0}])))
+    tar = sorted(fx["shards"].glob("pixmo-cap-*.tar"))[0]
+    inside = refused_without_manifest(tmp, real.replace("*", "00000"), "pixmo_caption", tar)
+    outside = refused_without_manifest(tmp, "data/shards/altro/pixmo-cap-00000.tar", "pixmo_caption", tar)
+    check("shard di PixMo senza manifest nella cartella dei dati reali (radice del progetto ricostruita): rifiutati "
+          "prima di leggerli; lo stesso shard fuori dalle cartelle protette si accetta",
+          inside[0] == "ManifestError" and "si leggono solo con un manifest" in inside[1]
+          and outside == ("accettata", ""), (inside[0], inside[1][:120], outside))
     check("liste storiche non richieste con il manifest, richieste senza",
           not missing_required([{"name": "p", "shards": real, "manifest": "x"}])
           and len(missing_required([{"name": "p", "shards": real}])) == 2)
