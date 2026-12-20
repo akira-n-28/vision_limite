@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Test CPU del punteggio e della regola di scelta delle sei architetture F1 (limite_vl.f1_selezione,
-scripts/f1_architetture_punteggio.py; docs/SCHEDA_PILOTA_1.md §22), su chiavi, run e latenze finti:
+"""Test CPU del punteggio condiviso dei pacchetti F1 (limite_vl.f1_selezione e le funzioni comuni di
+scripts/f1_architetture_punteggio.py), su chiavi e predizioni finte:
 - struttura dei componenti: coppie del pilota e delle lettere, istanze multimodali con tutte le loro domande, esempi del
   supplemento; errori con una coppia senza variante, un'istanza con due compiti, una sorgente in più;
 - punteggio primario esatto (frazioni) e sensibilità 60/15/15/10, media dei soli compiti presenti nello stile;
@@ -9,17 +9,19 @@ scripts/f1_architetture_punteggio.py; docs/SCHEDA_PILOTA_1.md §22), su chiavi, 
 - sintesi della latenza: mediana delle ripetizioni, media sugli ingressi, mediana e ampiezza dei giri;
 - bootstrap: riproducibile col seme, differenza nulla fra varianti uguali, coppie e istanze ricampionate intere;
 - ordine dei giri della latenza (rotazione);
-- punteggio di punta a punta su sei run finti da 3.605 passi: valido con la scelta attesa; non valido con un ID mancante
-  al passo 2.000, un ordine effettivo diverso, una config diversa, impronte dei congelati diverse, un commit diverso,
-  una latenza su un altro checkpoint.
+- un passo valutato da predizioni con errori in posizioni note: risposte sbagliate per ID, famiglie, primario e
+  sensibilità esatti, PlotQA 63/64 e UniMER fuori dal primario, coppie a domanda identica con l'immagine scambiata
+  ricavata, esempi del training visti secondo il TSV e gli altri; un pacchetto con un ID mancante, duplicato o
+  inatteso resta senza punteggio e il primario non si calcola.
+Chiavi finte (chiavi_complete), predizioni con errori, dati e TSV finti, ORDINE e stime servono anche a
+tests/test_f1_architetture_3.py, test_f1_encoder_bf16.py e test_f1_efficienza.py. La simulazione dei sei run A–F da
+3.605 passi per la CLI ritirata (punta a punta, caso noto) si legge alla revisione 795316a.
 Solo libreria standard, numpy e il codice del progetto (nessun torch)."""
 from __future__ import annotations
 
 import json
-import shutil
 import sys
 import tempfile
-from argparse import Namespace
 from fractions import Fraction
 from pathlib import Path
 
@@ -30,7 +32,6 @@ sys.path.insert(0, str(ROOT / "tests"))
 import f1_architetture_latenza as LAT  # noqa: E402
 import f1_architetture_punteggio as P  # noqa: E402
 import test_f1_continuazione_punteggio as tcp  # noqa: E402
-import test_pilota1_correttore as tcorr  # noqa: E402
 from limite_vl import f1_selezione as S  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 
@@ -255,7 +256,7 @@ def test_bootstrap(keys: dict):
           set(cont["A"]["geometria|pilota-sviluppo|coords"]["n"]) == {1})
 
 
-# ---------------------------------------------------------------- punta a punta
+# ---------------------------------------------------------------- predizioni, dati e TSV finti
 
 ORDINE = [(i // 16, f"scena-{i:05d}") for i in range(S.ESPOSIZIONI)]
 
@@ -277,56 +278,6 @@ def predizioni_con_errori(key: list[dict], sbagliati: set[str]) -> list[dict]:
             for k in key]
 
 
-def run_architettura(base: Path, x: str, keys: dict, errori: dict, commit: str = "c" * 40, impronta: str = "v",
-                     ordine=None, cfg_extra: dict | None = None, mancante: tuple | None = None) -> Path:
-    d = base / x
-    job = 34000 + "ABCDEF".index(x)
-    e = tcp.esito(job, True, True, S.PASSO_FINALE, S.PASSO_FINALE)
-    e["durata_s"] = 3600.0
-    e["addestramento"].update({"inizializzazione_verificata": True,
-                               "congelati_identici": {"vision": True, "language_model": True},
-                               "impronta_congelati": {"vision": {"prima": impronta, "dopo": impronta},
-                                                      "language_model": {"prima": "l", "dopo": "l"}}})
-    tcp.run_finto(d, S.PASSO_FINALE, [(job, e)], [(0, S.PASSO_FINALE)])
-    cfg = json.loads((ROOT / S.CONFIG[x]).read_text(encoding="utf-8"))
-    cfg.update(cfg_extra or {})
-    (d / "config.json").write_text(json.dumps(cfg))
-    (d / f"manifest-{job}.json").write_text(json.dumps({"codice": {"commit": commit}, "nodo": "nodo1",
-                                                        "gpu": {"nome": "GPU finta", "uuid": "GPU-1"}}))
-    with open(d / "consumati.tsv", "w", encoding="utf-8") as fh:
-        fh.write("passo\tscena\n")
-        for p, s in (ordine or ORDINE):
-            fh.write(f"{p}\t{s}\n")
-    ck = d / "checkpoint" / f"passo-{S.PASSO_FINALE:06d}"
-    ck.mkdir(parents=True)
-    b, rami, modo = S.ARCHITETTURA[x]
-    (ck / "vl_config.json").write_text(json.dumps({"vision_feature_block": b, "aux_reinjection": modo,
-                                                   "vision_aux": [{"blocco_vit": k, "inserimento": i} for k, i in rami] or None}))
-    (ck / "vl_adapter.safetensors").write_bytes(f"pesi {x}".encode())
-    for step, names in ((500, cfg["valutazioni_intermedie"]), (2000, cfg["valutazioni_intermedie"]),
-                        (S.PASSO_FINALE, cfg["valutazioni_finali"])):
-        for n in names:
-            key = keys[n]
-            rows = predizioni_con_errori(key, errori.get(n, set()) if step == S.PASSO_FINALE else set())
-            if mancante == (step, n):
-                rows = rows[1:]
-            scrivi(d / f"predizioni/{n}-passo-{step:06d}.jsonl", rows)
-    return d
-
-
-def latenza_finta(path: Path, runs: Path, ttft: dict, ampiezza: float = 0.001, adapter_di: dict | None = None) -> Path:
-    var = {}
-    for v in S.VARIANTI:
-        ck = runs / v / "checkpoint" / f"passo-{S.PASSO_FINALE:06d}"
-        var[v] = {"checkpoint": str(ck), "adapter_sha256": (adapter_di or {}).get(v) or provenance.sha256_file(ck / "vl_adapter.safetensors"),
-                  "parametri_visivi_attivi": {"A": 100, "B": 130, "C": 130, "D": 110, "E": 150, "F": 150}[v]}
-    sint = {v: {"ttft_s": {"mediana": ttft[v], "ampiezza": ampiezza}, "prefill_s": {"mediana": ttft[v] - 0.01, "ampiezza": ampiezza}}
-            for v in S.VARIANTI}
-    path.write_text(json.dumps({"formato": P.FORMATO_LATENZA, "esito": "conforme", "job_id": "34100",
-                                "gpu": {"nome": "GPU finta", "uuid": "GPU-1"}, "varianti": var, "sintesi": sint}))
-    return path
-
-
 def tsv_finto(path: Path, keys: dict) -> Path:
     ids = [k["id"] for k in keys["f1-addestramento-campione"]]
     lines = ["id\tsha256\tclasse"] + [f"{i}\t{'0' * 64}\t{P.CLASSE_VISTA if j < 10 else 'immagine assente'}"
@@ -335,73 +286,83 @@ def tsv_finto(path: Path, keys: dict) -> Path:
     return path
 
 
-def test_punta_a_punta(tmp: Path):
+# ---------------------------------------------------------------- un passo valutato dalle predizioni
+
+PACCHETTI = ("pilota-sviluppo", "lettere-sviluppo", "mm-sviluppo", "mm-sviluppo-stile-nuovo", "supplemento-32090",
+             "f1-addestramento-campione")
+
+
+def scrivi_passo(d: Path, righe: dict[str, list[dict]]) -> dict[str, Path]:
+    for p, rows in righe.items():
+        scrivi(d / f"{p}.jsonl", rows)
+    return {p: d / f"{p}.jsonl" for p in righe}
+
+
+def test_valutazione(tmp: Path):
     ck, pk = chiavi_complete(tmp)
     keys = P.carica_chiavi(ck, pk)
-    dati = dati_finti(tmp)
-    tsv = tsv_finto(tmp / "campione.tsv", keys)
-    gra_nuovo = {k["id"] for k in keys["mm-sviluppo-stile-nuovo"] if k["compito"] == "grafici/valore"}
-    pil_coppie = sorted({k["coppia"] for k in keys["pilota-sviluppo"] if k["compito"] == "intersections"})
-    errori = {"A": {}, "B": {"mm-sviluppo-stile-nuovo": gra_nuovo},  # grafici 5/6: primario −1/24, escluso (oltre −3)
-              "C": {"pilota-sviluppo": {k["id"] for k in keys["pilota-sviluppo"] if k["coppia"] in pil_coppie[:3]}},
-              "D": {}, "E": {"supplemento-32090": {"plotqa000"}}, "F": {}}
-
-    def fa(nome: str, latenze: dict, **mod) -> tuple[int, dict]:
-        runs = tmp / nome / "run"
-        for x in S.VARIANTI:
-            run_architettura(runs, x, keys, errori[x], **mod.get(x, {}))
-        lat = latenza_finta(tmp / nome / "latenza.json", runs, latenze, adapter_di=mod.get("adapter_di"))
-        out = tmp / nome / "punteggio"
-        code = P.cmd_punteggio(Namespace(runs=runs, dati=dati, chiave=ck, chiave_pilota=pk, latenza=lat, tsv_32109=tsv,
-                                         out=out))
-        return code, json.loads((out / "punteggi.json").read_text())
-
-    ttft = {"A": 0.150, "B": 0.149, "C": 0.152, "D": 0.160, "E": 0.165, "F": 0.170}
-    code, r = fa("valido", ttft)
-    falliti = sorted(k for k, v in r["controlli"].items() if not v)
-    check("punta a punta: valido", code == 0 and r["validi"], falliti)
-    d = r.get("decisione", {})
-    check("punta a punta: riferimento A (pari con D, F a 1; meno parametri), B esclusa, scelta A",
-          d.get("riferimento") == "A" and "B" not in d.get("ammesse", []) and d.get("scelta") == "A", d)
-    check("punta a punta: C ammessa (geometria −1/300) ma più lenta",
-          "C" in d.get("ammesse", []) and d.get("piu_veloce") == "A")
-    check("punta a punta: punteggi intermedi ai passi 500 e 2.000",
-          set(r.get("letture_intermedie", {})) == {"500", "2000"}
-          and r["letture_intermedie"]["500"]["punteggi"]["B"]["primario"] == 1.0)
-    check("punta a punta: PlotQA di E 63/64", abs(r["passi"]["E"][str(S.PASSO_FINALE)]["punteggi"]["plotqa"] - 63 / 64) < 1e-12)
-    check("punta a punta: confronti principali", sorted(r.get("confronti", {})) == sorted(f"{a}-{b}" for a, b in S.CONFRONTI))
-    check("punta a punta: per_id e TABELLA scritti", (tmp / "valido/punteggio/per_id.jsonl").is_file()
-          and "Decisione" in (tmp / "valido/punteggio/TABELLA.md").read_text())
-    vis = r["passi"]["A"][str(S.PASSO_FINALE)].get("addestramento_visto", {})
-    check("punta a punta: esempi del training visti (dal TSV)", vis.get("visti_106", {}).get("n") == 10, vis)
-    cdi = r["passi"]["A"][str(S.PASSO_FINALE)]["coppie_domanda_identica"]
-    check("punta a punta: controllo visivo sulle coppie a domanda identica",
-          cdi["mm-sviluppo"]["grafici|grafici/valore"]["coppie"] == 2
-          and cdi["mm-sviluppo"]["grafici|grafici/valore"]["corretta_meno_scambiata"] == 1.0
-          and "pilota-sviluppo" in cdi and "lettere-sviluppo" in cdi)
-    code2, r2 = fa("veloce-c", {**ttft, "C": 0.140})
-    check("punta a punta: C più veloce oltre la variabilità diventa la scelta", code2 == 0 and r2["decisione"]["scelta"] == "C")
-
-    casi = {
-        "ID mancante al passo 2000": ({"D": {"mancante": (2000, "mm-sviluppo")}}, "valutazioni_complete_D"),
-        "ordine effettivo diverso": ({"E": {"ordine": ORDINE[:16] + list(reversed(ORDINE[16:32])) + ORDINE[32:]}},
-                                     "ordine_effettivo_uguale_a_ordine_tsv_E"),
-        "config diversa": ({"F": {"cfg_extra": {"lr": 0.002}}}, "config_registrata_F"),
-        "impronte dei congelati diverse": ({"B": {"impronta": "w"}}, "impronte_dei_congelati_uguali_nei_sei_run"),
-        "commit diverso": ({"C": {"commit": "d" * 40}}, "stesso_commit_nei_sei_run"),
-        "latenza su un altro checkpoint": ({"adapter_di": {"A": "0" * 64}}, "latenza_conforme_sui_checkpoint_finali_stessa_gpu"),
-    }
-    for i, (nome, (mod, chiave)) in enumerate(casi.items()):
-        code, r = fa(f"caso{i}", ttft, **mod)
-        check(f"punta a punta: non valido con {nome}", code == 1 and not r["validi"] and r["controlli"].get(chiave) is False
-              and r["decisione"]["scelta"] is None, sorted(k for k, v in r["controlli"].items() if not v))
-
-
-def test_caso_noto(tmp: Path):
-    ck, pk = chiavi_complete(tmp)
-    keys = P.carica_chiavi(ck, pk)
-    r = P.caso_noto(keys, S.struttura(keys), tmp / "caso")
-    check("caso noto della verifica sulle chiavi finte", r["ok"], r["controlli"])
+    strutt = S.struttura(keys)
+    cella = {k["id"] for k in keys["mm-sviluppo-stile-nuovo"] if k["compito"] == "pagine/cella"}
+    errori = {"pilota-sviluppo": {k["id"] for k in keys["pilota-sviluppo"]  # coords: 149 coppie su 150
+                                  if k["coppia"] == "prova-coords-0000" and k["variante"] == "a"},
+              "lettere-sviluppo": {"Llr00b"},  # pair_lr: 29 coppie su 30
+              "mm-sviluppo": {"luppo-grafici-valore-c0b"},  # risponde 5, il gold della variante a: valore 6/7
+              "mm-sviluppo-stile-nuovo": {"nuovo-formule-dettaglio-s0"} | cella,  # dettaglio 6/7, cella 0
+              "supplemento-32090": {"plotqa000", "unimer000", "unimer001"},
+              "f1-addestramento-campione": {"Fsha0", "Fpol0"}}  # uno dei 10 visti nel TSV, uno degli altri 8
+    righe = {p: predizioni_con_errori(keys[p], errori[p]) for p in PACCHETTI}
+    for r in righe["mm-sviluppo"]:
+        if r["id"] == "luppo-grafici-valore-c0b":
+            r["testo"] = "5"
+    s = P.valuta_passo(scrivi_passo(tmp / "passo", righe), keys)
+    check("valutazione: pacchetti completi, primario e supplemento calcolabili", not s["incompleti"] and P.ha_primario(s),
+          s["incompleti"])
+    cor = P.corretti(s, keys)
+    check("valutazione: ID di ogni pacchetto, risposte sbagliate uguali agli errori scelti",
+          sorted(cor) == sorted(PACCHETTI[:5]) and all(sorted(cor[p]) == sorted(k["id"] for k in keys[p])
+                                                       and {i for i, x in cor[p].items() if not x} == errori[p] for p in cor))
+    st, cont = P.stime_passo(s, keys, strutt)
+    geo = 1 - (Fraction(1, 150) + Fraction(1, 30)) / 6  # media dei sei tassi di coppie
+    gra = (Fraction(20, 21) + 1) / 2  # stili noti (6/7 + 1 + 1) / 3, stile nuovo 1
+    form = (1 + Fraction(13, 14)) / 2  # stili noti 1, stile nuovo (1 + 6/7) / 2
+    pag = (1 + Fraction(1, 2)) / 2  # stili noti 1, stile nuovo (0 + 1) / 2
+    check("valutazione: famiglie esatte dalle predizioni",
+          (st["geometria"], st["grafici"], st["formule"], st["pagine"]) == (geo, gra, form, pag),
+          {k: str(st[k]) for k in S.FAMIGLIE})
+    check("valutazione: primario 0,25 per famiglia e sensibilità 60/15/15/10, senza il supplemento",
+          st["primario"] == (geo + gra + form + pag) / 4 and st["sensibilita_esposizioni"]
+          == Fraction(60, 100) * geo + Fraction(15, 100) * (gra + form) + Fraction(10, 100) * pag)
+    check("valutazione: PlotQA 63/64 e UniMER 58/60 a parte; coordinate 149/150 nei componenti",
+          st["plotqa"] == Fraction(63, 64) and st["unimer"] == Fraction(58, 60)
+          and (cont["geometria|pilota-sviluppo|coords"]["totale_c"], cont["geometria|pilota-sviluppo|coords"]["totale_n"])
+          == (149, 150), {k: str(st[k]) for k in ("plotqa", "unimer")})
+    cdi = P.coppie_domanda_identica(s, keys)
+    val, serie = cdi["mm-sviluppo"]["grafici|grafici/valore"], cdi["mm-sviluppo"]["grafici|grafici/serie"]
+    check("coppie a domanda identica: b risponde col gold di a, scambiata ricavata corretta per a, un cambio su due",
+          (val["coppie"], val["coppie_corrette"], val["corrette"], val["scambiate_corrette"], val["cambi"]) == (2, 1, 3, 1, 1)
+          and val["accuratezza_variante"] == {"a": 1.0, "b": 0.5} and val["corretta_meno_scambiata"] == 0.5, val)
+    check("coppie a domanda identica: senza errori corretta − scambiata 1 e un cambio per coppia; compito tutto "
+          "sbagliato 0", serie["corretta_meno_scambiata"] == 1.0 and serie["quota_cambi"] == 1.0
+          and cdi["mm-sviluppo-stile-nuovo"]["pagine|pagine/cella"]["corretta_meno_scambiata"] == 0)
+    lr = cdi["lettere-sviluppo"]["coord/pair_lr"]
+    check("coppie a domanda identica: lettere (29 coppie su 30) e pilota con l'immagine scambiata ricavata",
+          lr["coppie_corrette"] == 29 and lr["corretta_meno_scambiata"] == 59 / 60
+          and cdi["pilota-sviluppo"]["coords"]["coppie_corrette"] == 149
+          and all(v["immagine_scambiata"] is not None for v in cdi["pilota-sviluppo"].values()), lr)
+    visti, info = P.ids_visti_32109(tsv_finto(tmp / "campione.tsv", keys))
+    vis = P.addestramento_visto(s, keys, visti)
+    check("esempi del training: 10 visti nel TSV con 9 corrette, 8 altri con 7",
+          info["righe"] == 18 and info["classi"] == {P.CLASSE_VISTA: 10, "immagine assente": 8}
+          and (vis["visti_106"]["n"], vis["visti_106"]["corrette"], vis["altri_80"]["n"], vis["altri_80"]["corrette"])
+          == (10, 9, 8, 7), vis)
+    difetti = {"mm-sviluppo": ("mancanti", "mancante", lambda r: r[1:]),
+               "supplemento-32090": ("duplicati", "duplicato", lambda r: r + r[:1]),
+               "lettere-sviluppo": ("inattesi", "inatteso", lambda r: r + [{**r[0], "id": "inatteso"}])}
+    for i, (p, (campo, difetto, guasta)) in enumerate(difetti.items()):
+        si = P.valuta_passo(scrivi_passo(tmp / f"incompleto-{i}", {**righe, p: guasta(righe[p])}), keys)
+        check(f"pacchetto incompleto ({p}, un ID {difetto}): senza punteggio, primario non calcolato",
+              si["incompleti"] == [p] and si["completezza"][p][campo] == 1 and p not in si and not P.ha_primario(si),
+              si["incompleti"])
 
 
 def main() -> int:
@@ -413,9 +374,8 @@ def main() -> int:
         test_bootstrap(keys)
     test_regola()
     test_latenza()
-    for fn in (test_caso_noto, test_punta_a_punta):
-        with tempfile.TemporaryDirectory() as td:
-            fn(Path(td))
+    with tempfile.TemporaryDirectory() as td:
+        test_valutazione(Path(td))
     print(f"\n{len(FAILS)} falliti" if FAILS else "\ntutti i controlli superati")
     return 1 if FAILS else 0
 

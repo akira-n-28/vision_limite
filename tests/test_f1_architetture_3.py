@@ -340,7 +340,8 @@ def test_selezione(tmp: Path):
 
 def run_nuovo_finto(base: Path, x: str, keys: dict, errori: dict, cfg: dict, arch: tuple, job: int,
                     commit: str = "c" * 40, ordine=None, senza_eos: set[str] = frozenset()) -> Path:
-    """Run finto da 3.605 passi (come test_f1_architetture_selezione.run_architettura) con config e architettura date."""
+    """Run finto da 3.605 passi con config e architettura date: esito, tentativi, consumati (TSEL.ORDINE salvo
+    `ordine`), checkpoint finale e predizioni ai passi 500, 2.000 e 3.605."""
     d = base / x
     e = tcp.esito(job, True, True, S.PASSO_FINALE, S.PASSO_FINALE)
     e["durata_s"] = 3600.0
