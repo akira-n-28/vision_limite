@@ -11,10 +11,10 @@ tests/test_f1_architetture.py (SigLIP2 di 27 blocchi e 32 canali, Violetto di 48
   sconosciuto rifiutato;
 - ricarica: vl_config.json registra l'ordine; checkpoint storico senza campo = "pre-shuffle"; rifiuti incrociati prima
   di toccare i pesi; senza rami l'ordine non conta;
-- trainer, con la config registrata di C3 (limite-vl-f1/6): norma_rami obbligatoria e fra quelle ammesse, vl_config
-  dei formati precedenti "pre-shuffle", γ e β di block_norm in AdamW senza weight decay, verifica_inizializzazione con
-  l'ordine dei pesi; tre passi del trainer sul C piccolo: γ e β di block_norm fermi al passo 0 (seconde matrici dei
-  rami a zero), raggiunti dal gradiente al passo 1 e aggiornati;
+- trainer, con le config registrate di C3 (limite-vl-f1/6) e della C riscalata (limite-vl-f1/5): norma_rami
+  obbligatoria e fra quelle ammesse, vl_config dei formati precedenti "pre-shuffle", γ e β di block_norm in AdamW senza
+  weight decay, verifica_inizializzazione con l'ordine dei pesi; tre passi del trainer sul C piccolo: γ e β di
+  block_norm fermi al passo 0 (seconde matrici dei rami a zero), raggiunti dal gradiente al passo 1 e aggiornati;
 - metriche comuni del bootstrap per componente, tassi per stile e differenze appaiate.
 La conversione dei pesi iniziali e delle config della serie 2 (stato_nuovo, config_nuova, digest per tensore) e i suoi
 controlli si leggono alla revisione e70b5d6.
@@ -45,7 +45,6 @@ import f1_livello as FL  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import test_f1_architetture as TA  # noqa: E402
 import test_f1_architetture_selezione as TSEL  # noqa: E402
-import test_f1_reiniezione_rms as TR  # noqa: E402
 from limite_vl import f1_selezione as S  # noqa: E402
 from limite_vl import f1_selezione_3 as S3  # noqa: E402
 from limite_vl import f1_valutazione as V  # noqa: E402
@@ -226,7 +225,7 @@ MATRICI_C = ["projector.fc1.weight", "projector.fc2.weight", "aux_projectors.8.f
 
 
 def test_trainer(tmp: Path):
-    c5 = TR.config_c("rms")  # F1/5 a somma rms del C piccolo, senza norma_rami ("pre-shuffle")
+    c5 = trainer.carica_config(ROOT / "config/runs/f1-architetture-2-rms-C.json")  # F1/5 registrata, senza norma_rami
     c6 = trainer.carica_config(ROOT / S3.CONFIG["C3"])  # config registrata di C3 (F1/6), run 32194
     senza = {k: v for k, v in c6.items() if k != "norma_rami"}
     check("trainer: config registrata di C3 in F1/6 con 'post-shuffle'; senza norma_rami o con un ordine sconosciuto "

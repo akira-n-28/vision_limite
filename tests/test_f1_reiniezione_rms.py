@@ -16,9 +16,11 @@ ai siti 24 e 47, SigLIP2 di 27 blocchi). Controlla:
 - ricarica: vl_config.json registra la modalità; rifiuti incrociati prima di toccare i pesi; checkpoint storico senza
   campo = somma diretta, accettato da "rms" solo come pesi iniziali; verifica_inizializzazione ammette una modalità
   diversa solo con le uscite dei rami reiniettati a zero;
-- trainer: formato limite-vl-f1/5 (reiniezione obbligatoria, "rms" solo con rami reiniettati), vl_config;
-- regola registrata: bootstrap stratificato (deterministico col seme, intervallo degenere con d costante negli
-  strati), decisione, abbinamento per variante, pacchetto e ID.
+- trainer, con le config registrate della serie 2 (C e B in limite-vl-f1/4) e della C riscalata (limite-vl-f1/5):
+  reiniezione obbligatoria in F1/5 e rifiutata in F1/4, "rms" solo con rami reiniettati, "diretta" anche con la fusione,
+  vl_config.
+La produzione delle config RMS (config_rms) e la regola registrata del confronto storico (bootstrap stratificato,
+decisione, abbinamento per variante, pacchetto e ID) si leggono alla revisione f6bc4c7.
 Il collaudo finto da capo a fondo (config RMS, collaudo RMS di C e F contro quello diretto, diagnosi e confronto su CPU)
 è alla revisione 5410c38.
 Importa torch e transformers: in un job CPU o sul portatile."""
@@ -241,10 +243,17 @@ def test_gradienti_modello():
 
 # ---------------------------------------------------------------- ricarica e trainer
 
-def config_c(modo: str, sha: str = "a" * 64) -> dict:
-    cfg = FA.config_variante(trainer.valida_config(TA.ricetta_finta(vision_precision="fp32")), "C", sha, "prova",
-                             serie=FA.NOME_LN)
-    return R.config_rms(cfg) if modo == "rms" else cfg
+# Config registrate di C a somma diretta (serie 2, limite-vl-f1/4) e riscalata (limite-vl-f1/5), e di B con la fusione
+# all'ingresso, senza rami reiniettati (limite-vl-f1/4).
+CONFIG_C = {"diretta": ROOT / "config/runs/f1-architetture-2-C.json",
+            "rms": ROOT / "config/runs/f1-architetture-2-rms-C.json"}
+CONFIG_B = ROOT / "config/runs/f1-architetture-2-B.json"
+
+
+def config_c(modo: str, sha: str | None = None) -> dict:
+    """Config registrata di C nella modalità data; con sha, l'adapter di prova al posto dei pesi iniziali del 32112."""
+    cfg = trainer.carica_config(CONFIG_C[modo])
+    return cfg if sha is None else {**cfg, "inizializzazione": {"adapter_sha256": sha, "origine": "prova"}}
 
 
 def senza_campo(src: Path, dst: Path) -> Path:
@@ -315,64 +324,22 @@ def test_ricarica(tmp: Path):
 
 
 def test_config():
-    c4, c5 = config_c("diretta"), config_c("rms")
-    check("config: limite-vl-f1/5 con reiniezione «rms», diversa dalla serie 2 solo in formato e reiniezione",
-          c5["formato"] == trainer.FORMATO_F1_5 and c5["reiniezione"] == "rms"
-          and FL.chiavi_diverse({"a": c4, "b": c5}) == ["formato", "reiniezione"])
-    check("config: F1/5 senza reiniezione e F1/4 con reiniezione rifiutate",
-          raises(lambda: trainer.valida_config({k: v for k, v in c5.items() if k != "reiniezione"}), ValueError)
+    c4, c5, b4 = config_c("diretta"), config_c("rms"), trainer.carica_config(CONFIG_B)
+    check("config: registrate di C in F1/4 senza reiniezione e in F1/5 con «rms»; F1/5 senza reiniezione e F1/4 con "
+          "reiniezione rifiutate",
+          c4["formato"] == trainer.FORMATO_F1_4 and "reiniezione" not in c4
+          and c5["formato"] == trainer.FORMATO_F1_5 and c5["reiniezione"] == "rms"
+          and raises(lambda: trainer.valida_config({k: v for k, v in c5.items() if k != "reiniezione"}), ValueError)
           and raises(lambda: trainer.valida_config({**c4, "reiniezione": "rms"}), ValueError))
-    b4 = FA.config_variante(trainer.valida_config(TA.ricetta_finta()), "B", "a" * 64, "prova", serie=FA.NOME_LN)
-    check("config: «rms» senza rami reiniettati e modalità ignota rifiutate; «diretta» ammessa anche con la fusione",
-          raises(lambda: trainer.valida_config({**b4, "formato": trainer.FORMATO_F1_5, "reiniezione": "rms"}), ValueError)
+    check("config: «rms» senza rami reiniettati (B, fusione all'ingresso) e modalità ignota rifiutate; «diretta» "
+          "ammessa anche con la fusione",
+          b4["formato"] == trainer.FORMATO_F1_4 and all(r["inserimento"] == "ingresso" for r in b4["rami_ausiliari"])
+          and raises(lambda: trainer.valida_config({**b4, "formato": trainer.FORMATO_F1_5, "reiniezione": "rms"}),
+                     ValueError)
           and raises(lambda: trainer.valida_config({**c5, "reiniezione": "somma"}), ValueError)
           and trainer.valida_config({**b4, "formato": trainer.FORMATO_F1_5, "reiniezione": "diretta"})["reiniezione"] == "diretta")
     check("config: vl_config della modalità (F1/4 = diretta)", trainer.vl_config(c5, "-", "-").aux_reinjection == "rms"
           and trainer.vl_config(c4, "-", "-").aux_reinjection == "diretta")
-    check("config: config_rms solo da una config F1/4", raises(lambda: R.config_rms(c5), ValueError))
-
-
-# ---------------------------------------------------------------- regola registrata
-
-def test_regola():
-    iv = R.bootstrap_stratificato([1.0, 1.0, 3.0, 3.0], ["a", "a", "b", "b"], ricampionamenti=2000)
-    check("bootstrap: d costante negli strati = intervallo degenere sulla media", iv["basso"] == iv["alto"] == 2.0, iv)
-    g = torch.Generator().manual_seed(3)
-    d = (torch.randn(40, generator=g) * 0.1 + 0.05).tolist()
-    st = [f"s{i % 12}" for i in range(40)]
-    a, b = R.bootstrap_stratificato(d, st, ricampionamenti=5000), R.bootstrap_stratificato(d, st, ricampionamenti=5000)
-    c = R.bootstrap_stratificato(d, st, seme=R.SEME_BOOTSTRAP + 1, ricampionamenti=5000)
-    media = sum(d) / len(d)
-    check("bootstrap: stesso seme = stesso intervallo, seme diverso = diverso, la media sta dentro",
-          a == b and (a["basso"], a["alto"]) != (c["basso"], c["alto"]) and a["basso"] < media < a["alto"], a)
-    check("bootstrap: strati e parametri registrati", a["strati"] == {f"s{i}": 4 if i < 4 else 3 for i in range(12)}
-          and a["seme"] == R.SEME_BOOTSTRAP and a["livello"] == 0.95)
-    check("decisione: tutto > 0 con controlli = rms; senza controlli = non valutabile; tutto < 0 = diretta; zero dentro "
-          "o sul bordo = inconcludente",
-          R.decisione({"basso": 0.1, "alto": 0.2}, True) == "rms"
-          and R.decisione({"basso": 0.1, "alto": 0.2}, False).startswith("non valutabile")
-          and R.decisione({"basso": -0.2, "alto": -0.1}, True) == "diretta"
-          and R.decisione({"basso": -0.1, "alto": 0.1}, True) == "inconcludente"
-          and R.decisione({"basso": 0.0, "alto": 0.1}, True) == "inconcludente")
-    camp = [{"pacchetto": "p", "id": f"i{i}", "strato": "s"} for i in range(3)]
-
-    def rec(i, loss, token=10):
-        return {"variante": "C", "pacchetto": "p", "id": f"i{i}", "strato": "s", "token": token, "token_risposta": 3,
-                "token_immagine": 6, "condizioni": {"ripetizione": {"loss_rif": loss}}}
-    ok = R.confronta_variante([rec(i, 2.0) for i in range(3)], [rec(i, 1.5) for i in range(3)], camp)
-    check("abbinamento: stessi ID e token, d = NLL_diretta − NLL_RMS",
-          ok["abbinamento"]["ok"] and [r["d"] for r in ok["righe"]] == [0.5] * 3)
-    manca = R.confronta_variante([rec(i, 2.0) for i in range(3)], [rec(i, 1.5) for i in range(2)], camp)
-    token = R.confronta_variante([rec(i, 2.0) for i in range(3)], [rec(0, 1.5, 11), rec(1, 1.5), rec(2, 1.5)], camp)
-    doppio = R.confronta_variante([rec(i, 2.0) for i in range(3)], [rec(i, 1.5) for i in range(3)] + [rec(0, 1.0)], camp)
-    check("abbinamento: un esempio mancante, token diversi o un record doppio = abbinamento fallito, nessuna riga",
-          not manca["abbinamento"]["ok"] and not token["abbinamento"]["ok"] and not doppio["abbinamento"]["ok"]
-          and not manca["righe"] and not token["righe"])
-    s = R.riassumi_d([{"d": v, "nll_diretta": 1.0, "nll_rms": 1.0 - v, "id": str(i), "strato": "s"}
-                      for i, v in enumerate([0.3, -0.1, 0.0, 0.2])])
-    check("riassunto di d: media, mediana, segni ed esempio dominante",
-          abs(s["media"] - 0.1) < 1e-12 and abs(s["mediana"] - 0.1) < 1e-12 and (s["positivi"], s["negativi"], s["zero"])
-          == (2, 1, 1) and s["esempio_dominante"]["id"] == "0")
 
 
 if __name__ == "__main__":
@@ -381,7 +348,6 @@ if __name__ == "__main__":
     test_modello()
     test_gradienti_modello()
     test_config()
-    test_regola()
     with tempfile.TemporaryDirectory() as td:
         test_ricarica(Path(td))
     print("\nfalliti:", FAILS or "nessuno")
