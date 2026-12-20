@@ -1,139 +1,116 @@
 #!/usr/bin/env python3
-"""Punteggio del primo run F1 (docs/SCHEDA_PILOTA_1.md §11), dopo l'inferenza, in un job CPU. Le chiavi si aprono solo
-qui. Legge le predizioni del run (predizioni/<pacchetto>-passo-<passo>.jsonl):
-- **f1-addestramento-campione, f1-sviluppo-campione, f1-sviluppo:** accuratezza per compito (Wilson), per capacità e per
-  famiglia, e la media semplice dei compiti (limite_vl.f1_correttore);
-- **pilota-sviluppo:** le metriche del pilota (pilota1_correttore.metriche_esecuzione): immagini e coppie controfattuali
-  con entrambe le immagini corrette, per compito;
-- **pilota-sviluppo-scambiate:** stessi ID e domande con l'immagine dell'altra variante della coppia. Si riportano tre
-  cose:
-  - accuratezza rispetto alla risposta della domanda originale;
-  - quota di risposte uguali alla risposta dell'immagine mostrata;
-  - differenza appaiata immagine corretta − immagine scambiata sugli stessi ID (Newcombe), per compito.
-- **pilota-sviluppo-neutre:** accuratezza per immagine con l'immagine bianca (T2).
-- **Confronto con il run 31912** sui tre compiti originali, con le predizioni del suo checkpoint finale sullo stesso
-  pacchetto: coppie corrette per compito (differenza appaiata di Newcombe) e media dei compiti (MOVER).
+"""Valutazione di un run del trainer, dopo il training, in un job CPU (slurm/evaluate.sbatch): punteggi di tutti i
+passi di valutazione previsti dalla config del run, con le chiavi aperte solo qui (limite_vl.valutazione_run). Vale per
+ogni run di scripts/pilota1_addestramento.py nei formati F1, dalla ricetta o storico (per esempio C3/mm-1, job 32194):
+non servono altre architetture, sigle, un passo finale fissato, misure di latenza o risultati di confronti storici.
 
-I punteggi dei pacchetti sono quelli comuni di limite_vl.f1_valutazione.
+    f1_punteggio.py --run RUN --chiave CHIAVI [--chiave-pilota CHIAVE_PILOTA] [--out DIR]
+                    [--corpus DIR] [--insiemi DIR]
 
-`--run RUN --chiave F1K --chiave-pilota K --riferimento PRED_31912 --out DIR`. Scrive punteggi.json e TABELLA.md.
+- `--chiave`: chiavi dei pacchetti del corpus (per mm-1 `$DATA_ROOT/f1/mm-1-chiave`), verificate col campo
+  file_chiave del manifest del corpus registrato dal run;
+- `--chiave-pilota`: chiave degli insiemi del pilota (`$DATA_ROOT/pilota-1/insiemi-1-chiave`), solo se il run valuta
+  lo sviluppo del pilota o le immagini neutre; se ne apre solo sviluppo/chiave.jsonl;
+- `--corpus`, `--insiemi`: solo se le cartelle dei dati non sono più quelle registrate dal run (lo sha256 dei manifest
+  resta quello registrato);
+- `--out`: cartella nuova, fuori dal run; predefinita `$OUTPUT_ROOT/valutazioni/<nome del run>-<job>`.
+
+Uscite: `valutazione.json` (identità del run e dei dati, completamento e tentativi, chiavi, controlli, mancanze, per
+passo completezza, uscite senza EOS, punteggi dei pacchetti, primario se applicabile, supplemento e informazione
+visiva, costi) e `per_id.jsonl` (una riga per passo, pacchetto e ID: esito 0/1 e campi della chiave, per i confronti
+appaiati). Uscita 0 se la valutazione è completa, 3 se i risultati scritti sono parziali (run incompleto, passi o
+pacchetti mancanti, chiavi o dati non verificati, file non previsti), 1 per gli errori.
 """
 from __future__ import annotations
 
 import argparse
 import os
 import sys
-from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from limite_vl import f1_mix, provenance  # noqa: E402
-from limite_vl import f1_valutazione as V  # noqa: E402
-from limite_vl import pilota1_confronto as cf  # noqa: E402
-from limite_vl import pilota1_correttore as pc  # noqa: E402
+from limite_vl import provenance  # noqa: E402
+from limite_vl import valutazione_run as R  # noqa: E402
 
-F1 = ("f1-addestramento-campione", "f1-sviluppo-campione", "f1-sviluppo")
+PARZIALE = 3
 
 
-def confronto_31912(f1: dict, rif: dict) -> dict:
-    """Coppie corrette per compito: F1 − 31912 sugli stessi ID (pilota1_correttore.metriche_esecuzione)."""
-    per_task = {}
-    for t in pc.TASKS:
-        pairs = sorted({it["coppia"] for it in f1["_per_id"].values() if it["compito"] == t})
-
-        def both(m):
-            ok = defaultdict(int)
-            for it in m["_per_id"].values():
-                if it["compito"] == t:
-                    ok[it["coppia"]] += it["esito"] == "corretto"
-            return [int(ok[c] == 2) for c in pairs]
-        d = cf.differenza_appaiata(both(f1), both(rif))
-        per_task[t] = {k: d[k] for k in ("n", "quota_a", "quota_b", "differenza", "ic95", "mcnemar_p")}
-    return {"per_compito": per_task, "media": cf.differenza_media(list(per_task.values())),
-            "nota": "A = run F1, B = run 31912 (passo 675)"}
+def destinazione(args) -> Path:
+    if args.out is not None:
+        return args.out
+    root = os.environ.get("OUTPUT_ROOT")
+    if not root:
+        sys.exit("--out assente e OUTPUT_ROOT non definita (caricare config/paths.env)")
+    return Path(root) / "valutazioni" / f"{args.run.resolve().name}-{os.environ['SLURM_JOB_ID']}"
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", type=Path, required=True)
-    ap.add_argument("--chiave", type=Path, required=True, help="chiavi dei pacchetti F1")
-    ap.add_argument("--chiave-pilota", type=Path, required=True)
-    ap.add_argument("--riferimento", type=Path, required=True, help="predizioni del run 31912 sullo sviluppo del pilota")
-    ap.add_argument("--out", type=Path, required=True)
-    args = ap.parse_args()
-    if not os.environ.get("SLURM_JOB_ID"):
-        sys.exit("f1_punteggio.py va eseguito in un job SLURM")
-    if "riservato" in str(args.chiave_pilota / "sviluppo"):
-        sys.exit("solo sviluppo")
-    by_step = V.predizioni_per_passo(args.run)
-    keys = {n: V.leggi(args.chiave / n / "chiave.jsonl") for n in F1 + ("pilota-sviluppo-scambiate",)
-            if (args.chiave / n / "chiave.jsonl").is_file()}
-    pilot_key = V.leggi(args.chiave_pilota / "sviluppo" / "chiave.jsonl")
-    rif = V.punteggio_pilota(pilot_key, V.leggi(args.riferimento))
-    res = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT), "run": str(args.run),
-           "riferimento_31912": {"file": str(args.riferimento), "sha256": provenance.sha256_file(args.riferimento),
-                                 "per_compito": rif["per_compito"]},
-           "passi": {}}
-    for step in sorted(by_step):
-        packs = by_step[step]
-        out = {}
-        reale = None
-        if "pilota-sviluppo" in packs:
-            reale = V.punteggio_pilota(pilot_key, V.leggi(packs["pilota-sviluppo"]))
-            out["pilota-sviluppo"] = {k: v for k, v in reale.items() if k != "_per_id"}
-            out["confronto_31912"] = confronto_31912(reale, rif)
-        if "pilota-sviluppo-neutre" in packs:
-            neu = V.punteggio_pilota(pilot_key, V.leggi(packs["pilota-sviluppo-neutre"]))
-            out["pilota-sviluppo-neutre"] = {k: v for k, v in neu.items() if k != "_per_id"}
-        if "pilota-sviluppo-scambiate" in packs:
-            out["pilota-sviluppo-scambiate"] = V.punteggio_scambiate(keys["pilota-sviluppo-scambiate"],
-                                                                     V.leggi(packs["pilota-sviluppo-scambiate"]), reale)
-        for n in F1:
-            if n in packs:
-                out[n] = V.punteggio_f1(keys[n], V.leggi(packs[n]))
-        out["file"] = {n: {"file": str(p), "sha256": provenance.sha256_file(p)} for n, p in packs.items()}
-        res["passi"][str(step)] = out
-    provenance.refuse_existing(args.out)
-    args.out.mkdir(parents=True)
-    provenance.write_new_json(args.out / "punteggi.json", res)
-    (args.out / "TABELLA.md").write_text(tabella(res), encoding="utf-8")
-    print(tabella(res), flush=True)
-    return 0
+def dentro(a: Path, b: Path) -> bool:
+    a, b = a.resolve(), b.resolve()
+    return a == b or b in a.parents
 
 
 def tabella(res: dict) -> str:
-    pct = lambda x: f"{100 * x:.1f}%"  # noqa: E731
-    lines = ["# Primo run F1: accuratezza ai checkpoint", ""]
-    caps = list(f1_mix.CAPACITA)
-    lines += ["## Sviluppo F1 (campione o completo) per capacità", "",
-              "| Passo | Pacchetto | " + " | ".join(caps) + " | Media dei compiti |",
-              "| ---: | --- | " + " | ".join("---:" for _ in caps) + " | ---: |"]
-    for step, out in res["passi"].items():
-        for n in ("f1-addestramento-campione", "f1-sviluppo-campione", "f1-sviluppo"):
-            for label, r in ((n, out.get(n)), (f"{n}, geometria nuova", (out.get(n) or {}).get("geometria_nuova"))):
-                if r:
-                    pc_ = r["per_capacita"]
-                    lines.append(f"| {step} | {label} | " + " | ".join(pct(pc_[c]["quota"]) if c in pc_ else "–" for c in caps)
-                                 + f" | {pct(r['media_compiti']['quota'])} |")
-    lines += ["", "## Sviluppo del pilota: coppie con entrambe le immagini corrette (immagini corrette), confronto col 31912",
-              "", "| Passo | quadrant | coords | intersections | F1 − 31912, media delle coppie [IC95] | corretta − scambiata (quadrant / coords / intersections) |",
-              "| ---: | ---: | ---: | ---: | ---: | ---: |"]
-    for step, out in res["passi"].items():
-        if "pilota-sviluppo" not in out:
-            continue
-        p = out["pilota-sviluppo"]["per_compito"]
-        cells = [f"{pct(p[t]['quota'])} ({pct(p[t]['accuratezza_immagini'])})" for t in pc.TASKS]
-        m = out["confronto_31912"]["media"]
-        sw = out.get("pilota-sviluppo-scambiate", {}).get("per_compito", {})
-        swc = " / ".join(f"{100 * sw[t]['corretta_meno_scambiata']['differenza']:+.1f}" if t in sw and "corretta_meno_scambiata" in sw[t]
-                         else "–" for t in pc.TASKS)
-        lines.append(f"| {step} | " + " | ".join(cells) + f" | {100 * m['differenza']:+.1f} [{100 * m['ic95'][0]:+.1f}; "
-                     f"{100 * m['ic95'][1]:+.1f}] | {swc} |")
-    r = res["riferimento_31912"]["per_compito"]
-    lines += ["", "Run 31912 (riferimento): " + ", ".join(f"{t} {pct(r[t]['quota'])} ({pct(r[t]['accuratezza_immagini'])})"
-                                                          for t in pc.TASKS)]
+    pct = lambda x: "–" if x is None else f"{100 * x:.2f}"  # noqa: E731
+    lines = [f"# Valutazione di {res['identita']['nome']}: {res['stato']}", "",
+             f"Controlli: {', '.join(k for k, v in res['controlli'].items() if not v) or 'tutti superati'} "
+             f"{'non superati' if not res['completa'] else ''}".rstrip(), "",
+             "| Passo | Pacchetti incompleti | Primario | Geometria | Grafici | Formule | Pagine | PlotQA | UniMER |",
+             "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for step, p in res["passi"].items():
+        pr = p["primario"]
+        if pr.get("disponibile"):
+            v = pr["punteggi"]
+            cells = [pct(v[k]) for k in ("primario", "geometria", "grafici", "formule", "pagine", "plotqa", "unimer")]
+        else:
+            cells = ["non applicabile" if not pr["applicabile"] else "non disponibile"] + ["–"] * 6
+        lines.append(f"| {step} | {', '.join(p['incompleti']) or '–'} | " + " | ".join(cells) + " |")
+    if res["mancanze"]:
+        voci = (f"passo {m['passo']} {m.get('pacchetto', '')} {m['motivo']}".replace("  ", " ")
+                for m in res["mancanze"][:10])
+        lines += ["", "Mancanze: " + "; ".join(voci)]
+    c = res["costi"]
+    lines += ["", f"Costi: {c['passi']} passi nelle mediane, {c['tentativi']} tentativi con esito, secondi per passo "
+              f"{c['secondi_mediana']}, ottimizzatore {c['secondi_ottimizzatore_mediana']}, memoria "
+              f"{c['memoria_picco_gib']} GiB, ore dei job {c['ore_gpu']}, ore delle valutazioni {c['ore_valutazioni']}"]
     return "\n".join(lines) + "\n"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--run", type=Path, required=True, help="cartella del run (config.json, predizioni/, registri)")
+    ap.add_argument("--chiave", type=Path, help="chiavi dei pacchetti del corpus")
+    ap.add_argument("--chiave-pilota", type=Path, help="chiave degli insiemi del pilota (si apre solo sviluppo/)")
+    ap.add_argument("--corpus", type=Path, help="cartella del corpus, se diversa da quella registrata")
+    ap.add_argument("--insiemi", type=Path, help="cartella degli insiemi del pilota, se diversa da quella registrata")
+    ap.add_argument("--out", type=Path, help="cartella nuova dei risultati, fuori dal run")
+    args = ap.parse_args(argv)
+    if not os.environ.get("SLURM_JOB_ID"):
+        sys.exit("f1_punteggio.py va eseguito in un job SLURM (slurm/evaluate.sbatch)")
+    if args.chiave_pilota is not None and "riservato" in args.chiave_pilota.parts:
+        sys.exit("solo sviluppo: la chiave del riservato non si apre")
+    if not (args.run / "config.json").is_file():
+        sys.exit(f"{args.run}: config.json assente, non è la cartella di un run del trainer")
+    out = destinazione(args)
+    for nome, d in (("run", args.run), ("chiave", args.chiave), ("chiave-pilota", args.chiave_pilota)):
+        if d is not None and dentro(out, d):
+            sys.exit(f"--out {out} dentro --{nome} {d}: i risultati vanno in una cartella separata")
+    provenance.refuse_existing(out)
+    out.mkdir(parents=True)
+    with provenance.HashingTextWriter(out / "per_id.jsonl") as w:  # sha256 durante la scrittura, senza rilettura
+        res = R.valuta(args.run, args.chiave, args.chiave_pilota, lambda righe: [w.write_json_line(r) for r in righe],
+                       cartelle={"corpus": args.corpus, "insiemi": args.insiemi}, env=os.environ)
+        per_id = w.close()
+    res = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT),
+           "comando": {"run": str(args.run), "chiave": None if args.chiave is None else str(args.chiave),
+                       "chiave_pilota": None if args.chiave_pilota is None else str(args.chiave_pilota),
+                       "corpus": None if args.corpus is None else str(args.corpus),
+                       "insiemi": None if args.insiemi is None else str(args.insiemi), "out": str(out)},
+           **res, "per_id": {"file": "per_id.jsonl", "sha256": per_id["sha256"], "righe": per_id["lines"]}}
+    provenance.write_new_json(out / "valutazione.json", res)
+    print(tabella(res), flush=True)
+    print(f"ESITO: valutazione {res['stato']} -> {out}", flush=True)
+    return 0 if res["completa"] else PARZIALE
 
 
 if __name__ == "__main__":

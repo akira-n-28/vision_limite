@@ -40,6 +40,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import f1_continuazione_punteggio as fcp  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 from limite_vl import f1_valutazione as V  # noqa: E402
+from limite_vl import valutazione_run as R  # noqa: E402
 
 MARGINE, MARGINE_TENUTA, RAPPORTO_COSTO = 0.05, 0.03, 1.10
 PASSO_LETTURA, PASSO_BASE = 500, 3080
@@ -94,12 +95,12 @@ def confronto(B: dict, A: dict) -> dict:
 
 
 def controlli_validita(paths: dict[str, Path], runs: dict, dati_dir: Path, calib: dict) -> tuple[dict, dict]:
-    tentativi = {r: fcp.esito_completato(q) for r, q in paths.items()}
-    attesi = {r: fcp.pacchetti_attesi(q, (tentativi[r]["scelto"] or {}).get("passi_totali")) for r, q in paths.items()}
-    manca = {r: fcp.mancanze(attesi[r], runs[r]) for r in paths}
+    tentativi = {r: R.esito_completato(q) for r, q in paths.items()}
     cfg = {r: json.loads((q / "config.json").read_text(encoding="utf-8")) for r, q in paths.items()}
+    attesi = {r: R.pacchetti_attesi(cfg[r], (tentativi[r]["scelto"] or {}).get("passi_totali")) for r in paths}
+    manca = {r: R.mancanze(attesi[r], runs[r]) for r in paths}
     diverse = sorted(k for k in set(cfg["adamw"]) | set(cfg["normuon"]) if cfg["adamw"].get(k) != cfg["normuon"].get(k))
-    esiti = {r: fcp.esito_scelto(q, tentativi[r]) for r, q in paths.items()}
+    esiti = {r: R.esito_scelto(q, tentativi[r]) for r, q in paths.items()}
     add = {r: e.get("addestramento") or {} for r, e in esiti.items()}
     seq = {r: (a.get("consumati") or {}).get("sha256_sequenza") for r, a in add.items()}
     finale = {r: (tentativi[r]["scelto"] or {}).get("passi_totali") for r in paths}
@@ -137,7 +138,7 @@ def cmd_punteggio(args) -> int:
            "run": {r: str(q) for r, q in paths.items()}, "controlli": controlli, "validi": validi, **info,
            "calibrazione": {"file": str(args.calibrazione), "sha256": provenance.sha256_file(args.calibrazione),
                             "proposta": calib.get("proposta"), "costo": calib.get("costo"), "regola": calib.get("regola")},
-           "passi": V.pubblico(runs), "tempi_dei_run": {r: fcp.costo(q) for r, q in paths.items()}}
+           "passi": V.pubblico(runs), "tempi_dei_run": {r: R.costo(q) for r, q in paths.items()}}
     finale = info["passi_dati"]
     if validi:
         A, B = runs["adamw"][finale], runs["normuon"][finale]

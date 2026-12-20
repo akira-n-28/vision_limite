@@ -7,7 +7,7 @@
   ripresa che salta le predizioni complete;
 - preparazione (scripts/f1_mix.py prepara) con lettore e manifest iniettati: uscite, pacchetti ciechi, immagini
   scambiate, separazione dal pilota;
-- punteggio (limite_vl.f1_valutazione) e confronto col 31912 (scripts/f1_punteggio.py) su chiavi finte."""
+- punteggio (limite_vl.f1_valutazione) su chiavi finte, con gli esiti per ID delle immagini scambiate."""
 from __future__ import annotations
 
 import argparse
@@ -28,7 +28,6 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts"), str(ROOT / "tests")]
 import f1_mix as prep  # noqa: E402  (scripts/f1_mix.py)
-import f1_punteggio as score  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import test_pilota1_addestramento as tad  # noqa: E402
 import test_pilota1_correttore as tcorr  # noqa: E402
@@ -382,9 +381,8 @@ def test_punteggio():
     q = s["per_compito"]["quadrant"]
     check("scambiate: il modello segue l'immagine → 0% sulla domanda originale, 100% sull'immagine, differenza +100 punti",
           q["quota_originale"] == 0 and q["quota_immagine_mostrata"] == 1 and q["corretta_meno_scambiata"]["differenza"] == 1)
-    c = score.confronto_31912(real, real)
-    check("confronto col 31912: differenza nulla con sé stesso", all(v["differenza"] == 0 for v in c["per_compito"].values())
-          and c["media"]["differenza"] == 0)
+    check("scambiate: esiti per ID (domanda originale, immagine mostrata) = (0, 1) per ogni ID",
+          sorted(s["_per_id"]) == sorted(k["id"] for k in sw) and set(s["_per_id"].values()) == {(0, 1)})
 
 
 if __name__ == "__main__":

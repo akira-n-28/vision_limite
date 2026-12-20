@@ -1534,10 +1534,10 @@ def cmd_punteggio(args) -> int:
     rep_stile = {k: S3.per_stile(comp[k]) for k in F.CONDIZIONI_P}
     res["per_stile"] = {k: {q: float(x) for q, x in st_stile[k].items()} for k in F.CONDIZIONI_P}
     res["differenze_per_stile"] = S3.differenze_stile(st_stile, rep_stile, confronto)
-    cor = {k: EB.esiti_per_id(val[k], keys) for k in F.CONDIZIONI_P}
+    cor = {k: V.corretti(val[k], keys, EB.ESITI_PER_ID) for k in F.CONDIZIONI_P}
     res["coordinate"] = coppie_coordinate_p({k: cor[k]["pilota-sviluppo"] for k in F.CONDIZIONI_P},
                                             strutt[S3.COORDINATE]["grappoli"])
-    res["supplemento"] = {k: EB.supplemento(val[k], keys) for k in F.CONDIZIONI_P}
+    res["supplemento"] = {k: V.supplemento(val[k], keys, F.MAX_NUOVI_TOKEN) for k in F.CONDIZIONI_P}
     cambi = {}
     for p in sorted(cor["PF32"]):
         comp_id = {kk["id"]: kk.get("compito") for kk in keys[p]}
@@ -1804,7 +1804,7 @@ def cmd_sintesi(args) -> int:
             c[f"primario_completo_batch_{b}"] = V.ha_primario(s)
             if V.ha_primario(s):
                 stime[b], _ = V.stime_passo(s, keys, strutt)
-                cor[b] = EB.esiti_per_id(s, keys)
+                cor[b] = V.corretti(s, keys, EB.ESITI_PER_ID)
     res["punteggi_con_il_campione_sostituito"] = {b: {q: float(x) for q, x in st.items()} for b, st in stime.items()}
     res["differenze_dal_batch_1_punti"] = {b: {q: 100 * float(stime[b][q] - stime[1][q]) for q in stime[1]}
                                            for b in stime if b != 1}

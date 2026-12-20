@@ -53,6 +53,7 @@ from limite_vl import f1_selezione as S  # noqa: E402
 from limite_vl import f1_selezione_3 as S3  # noqa: E402
 from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import provenance  # noqa: E402
+from limite_vl import valutazione_run as R  # noqa: E402
 
 import f1_architetture as FA  # noqa: E402
 
@@ -672,24 +673,6 @@ def consumati(run: Path) -> list[tuple[int, str]]:
     return [(int(a), b) for a, b in (x.split("\t") for x in path.read_text(encoding="utf-8").splitlines()[1:] if x)]
 
 
-def esiti_tutti(run: Path) -> list[dict]:
-    import f1_continuazione_punteggio as fcp
-
-    return [json.loads(f.read_text(encoding="utf-8")) for f in sorted(run.glob("esito-*.json"), key=fcp._job)]
-
-
-def costi(run: Path) -> dict:
-    import f1_continuazione_punteggio as fcp
-
-    es = esiti_tutti(run)
-    c = fcp.costo(run)
-    mem_val = [r.get("memoria_picco_byte", 0) for r in (V.leggi(run / "valutazioni.jsonl") if (run / "valutazioni.jsonl").is_file() else [])]
-    sec_val = sum(r.get("secondi", 0) or 0 for r in (V.leggi(run / "valutazioni.jsonl") if (run / "valutazioni.jsonl").is_file() else []))
-    return {**c, "ore_gpu": round(sum(e.get("durata_s", 0) for e in es) / 3600, 3), "tentativi": len(es),
-            "ore_valutazioni": round(sec_val / 3600, 3),
-            "memoria_picco_valutazioni_gib": round(max(mem_val) / 2**30, 2) if mem_val else None}
-
-
 def ids_visti_32109(tsv: Path) -> tuple[set[str], dict]:
     lines = tsv.read_text(encoding="utf-8").splitlines()
     head = lines[0].split("\t")
@@ -888,8 +871,6 @@ def controlli_run(paths: dict[str, Path], valutati: dict, dati: Path, latenza: d
     passo 0, congelati identici e con le impronte dei run storici, ordine effettivo uguale a ordine.tsv e ai consumati
     storici, stessa sequenza, architettura e norma nel checkpoint finale, stesso commit), storici (predizioni,
     checkpoint e config registrati), latenza (formato, esito, checkpoint finali e GPU)."""
-    import f1_continuazione_punteggio as fcp
-
     controlli, info = {}, {"per_variante": {}}
     ordine = ordine_registrato(dati)
     passi_dati = json.loads((dati / "manifest.json").read_text(encoding="utf-8"))["ordine"]["passi"]
@@ -897,19 +878,18 @@ def controlli_run(paths: dict[str, Path], valutati: dict, dati: Path, latenza: d
     for v in S3.NUOVE:
         run = paths[v]
         cfg_file = ROOT / S3.CONFIG[v]
-        cfg = json.loads((run / "config.json").read_text(encoding="utf-8")) if (run / "config.json").is_file() else None
-        tent = fcp.esito_completato(run)
+        reg = R.registri(run)
+        cfg = reg["config"]
+        tent = R.esito_completato(run, reg)
         tot = (tent["scelto"] or {}).get("passi_totali")
-        attesi = fcp.pacchetti_attesi(run, tot) if cfg else {}
-        manca = fcp.mancanze(attesi, valutati[v])
-        es = esiti_tutti(run)
-        add = [e.get("addestramento") or {} for e in es]
+        attesi = R.pacchetti_attesi(cfg, tot) if cfg else {}
+        manca = R.mancanze(attesi, valutati[v])
+        add = [e.get("addestramento") or {} for _, _, e in reg["esiti"]]
         primo = next((a for a in add if a.get("passo_iniziale") == 0), {})
-        scelto = fcp.esito_scelto(run, tent).get("addestramento") or {}
+        scelto = R.esito_scelto(run, tent).get("addestramento") or {}
         con_imp = [a for a in add if a.get("congelati_identici") and a.get("impronta_congelati")]
         sequenze[v] = (scelto.get("consumati") or {}).get("sha256_sequenza")
-        mans = {t["job"]: json.loads((run / f"manifest-{t['job']}.json").read_text(encoding="utf-8"))
-                for t in tent["tentativi_con_esito"] if (run / f"manifest-{t['job']}.json").is_file()}
+        mans = {t["job"]: reg["manifest"][t["job"]] for t in tent["tentativi_con_esito"] if t["job"] in reg["manifest"]}
         commit[v] = sorted({(m.get("codice") or {}).get("commit") for m in mans.values()} - {None})
         ck = architettura_checkpoint(run, S3.PASSO_FINALE)
         imp_ok = bool(con_imp) and all(
@@ -992,34 +972,18 @@ def righe_passi(valutati: dict, keys: dict, strutt: dict, ids_visti: set[str]) -
 
 
 def supplemento_senza_eos(valutati: dict, keys: dict) -> dict:
-    """PlotQA e UniMER al passo finale: corrette, n, uscite senza EOS e uscite senza EOS con MAX_NUOVI_TOKEN token
-    (limite raggiunto), per variante e sorgente."""
-    fin = S3.PASSO_FINALE
-    sorgente = {k["id"]: k["sorgente"] for k in keys["supplemento-32090"]}
-    out = {}
-    for v in S3.VARIANTI:
-        preds = valutati[v][fin]["_preds"]["supplemento-32090"]
-        esiti = {x["id"]: x["esito"] for x in valutati[v][fin]["supplemento-32090"]["per_id"]}
-        row = {}
-        for src, n in S.SORGENTI.items():
-            sel = [p for p in preds if sorgente[p["id"]] == src]
-            row[src] = {"corrette": sum(esiti[p["id"]] == "corretto" for p in sel), "n": len(sel), "attesi": n,
-                        "senza_eos": sum(not p["eos"] for p in sel),
-                        "senza_eos_al_limite_di_32_token": sum(not p["eos"] and p["token_generati"] == S3.MAX_NUOVI_TOKEN
-                                                               for p in sel),
-                        "id_al_limite": sorted(p["id"] for p in sel if not p["eos"] and p["token_generati"] == S3.MAX_NUOVI_TOKEN)}
-        out[v] = row
-    return out
+    """PlotQA e UniMER al passo finale per variante (f1_valutazione.supplemento, limite di MAX_NUOVI_TOKEN token)."""
+    return {v: V.supplemento(valutati[v][S3.PASSO_FINALE], keys, S3.MAX_NUOVI_TOKEN) for v in S3.VARIANTI}
 
 
 def per_id_finale(valutati: dict, keys: dict) -> list[dict]:
     """Esito per ID delle quattro varianti al passo finale nei pacchetti del primario, del supplemento e dello sviluppo
-    v4, con testo, EOS e token generati del supplemento."""
-    from limite_vl import f1_correttore, f1_dati
+    v4 (f1_valutazione.corretti), con testo, EOS e token generati del supplemento."""
+    from limite_vl import f1_dati
 
     fin = S3.PASSO_FINALE
     rows = []
-    cor = {v: V.corretti(valutati[v][fin], keys) for v in S3.VARIANTI}
+    cor = {v: V.corretti(valutati[v][fin], keys, V.COMPONENTI + ("f1-sviluppo",)) for v in S3.VARIANTI}
     sup = {v: {p["id"]: p for p in valutati[v][fin]["_preds"]["supplemento-32090"]} for v in S3.VARIANTI}
     for p in ("pilota-sviluppo", "lettere-sviluppo") + f1_dati.PACCHETTI_MM:
         for k in keys[p]:
@@ -1029,11 +993,9 @@ def per_id_finale(valutati: dict, keys: dict) -> list[dict]:
             if p == "supplemento-32090":
                 r["uscite"] = {v: {x: sup[v][k["id"]][x] for x in ("testo", "eos", "token_generati")} for v in S3.VARIANTI}
             rows.append(r)
-    texts = {v: {q["id"]: q["testo"] for q in valutati[v][fin]["_preds"]["f1-sviluppo"]} for v in S3.VARIANTI}
     for k in keys["f1-sviluppo"]:
         rows.append({"pacchetto": "f1-sviluppo", "id": k["id"], "compito": k["compito"],
-                     **{v: int(f1_correttore.valuta(k["compito"], texts[v].get(k["id"]), k["risposta"],
-                                                    k.get("opzioni"))["esito"] == "corretto") for v in S3.VARIANTI}})
+                     **{v: cor[v]["f1-sviluppo"][k["id"]] for v in S3.VARIANTI}})
     return rows
 
 
@@ -1053,7 +1015,7 @@ def cmd_punteggio(args) -> int:
            "runs": {v: str(q) for v, q in paths.items()}, **info,
            "latenza_file": {"file": str(args.latenza), "sha256": provenance.sha256_file(args.latenza),
                             "job_id": latenza.get("job_id"), "gpu": latenza.get("gpu")},
-           "tsv_32109": tsv_info, "costi": {v: costi(q) for v, q in paths.items()},
+           "tsv_32109": tsv_info, "costi": {v: R.costi(q) for v, q in paths.items()},
            "passi": righe_passi(valutati, keys, strutt, ids_visti)}
     fin = S3.PASSO_FINALE
     completi = all(fin in valutati[v] and V.ha_primario(valutati[v][fin]) for v in S3.VARIANTI)

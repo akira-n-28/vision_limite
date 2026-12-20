@@ -25,7 +25,8 @@ Un solo seme per ramo: gli intervalli riguardano questi due modelli rispetto al 
 la variabilità fra run con semi diversi.
 
 **Tentativo completato e completezza degli ID** (correzione del 2026-12-02, prima del punteggio dei due run):
-- di ogni run si usa l'esito del tentativo che lo ha completato (`esito_completato`): fra tutti gli esito-<job>.json,
+- di ogni run si usa l'esito del tentativo che lo ha completato (limite_vl.valutazione_run.esito_completato, comune
+  alla valutazione dei run): fra tutti gli esito-<job>.json,
   in ordine numerico di job, quello conforme con l'addestramento completo fino a passi_totali, coerente con
   tentativi.jsonl (evento di fine al passo finale) e passi.jsonl (passi 0..totale-1 una volta); gli altri tentativi si
   riportano. Prima si leggeva il primo file in ordine alfabetico, cioè l'eventuale tentativo interrotto;
@@ -35,7 +36,7 @@ la variabilità fra run con semi diversi.
   e delle lettere contava come errore senza fermare la decisione, e ID duplicati o inattesi delle lettere passavano;
 - le immagini scambiate ricavate sono complete solo se ogni ID ha la predizione dell'altra variante;
 - costo: mediana dei secondi per passo senza i primi 5 passi eseguiti in ciascun tentativo (per un run senza
-  interruzioni, i primi 5 del run).
+  interruzioni, i primi 5 del run; valutazione_run.costo).
 
 Sottocomandi:
 - `verifica-scambiate --run R --chiave-pilota K --chiave-scambiate FILE --out FILE`;
@@ -48,8 +49,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
-import statistics
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -59,9 +58,10 @@ sys.path.insert(0, str(ROOT / "src"))
 from limite_vl import provenance  # noqa: E402
 from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import pilota1_confronto as cf  # noqa: E402
+from limite_vl import valutazione_run as R  # noqa: E402
 
 MARGINE, MARGINE_TENUTA, RAPPORTO_COSTO = 0.05, 0.03, 1.10
-PASSO_FINALE, PASSO_BASE, ESCLUSI_TEMPI = 500, 3080, 5
+PASSO_FINALE, PASSO_BASE = 500, 3080
 CRITERIO = {
     "primario": "media dei tre compiti del pilota della quota di coppie corrette sullo sviluppo al passo 500, "
                 "NorMuon − AdamW, IC95 MOVER da Newcombe appaiato",
@@ -73,35 +73,6 @@ CRITERIO = {
                "AdamW: primario ≤ −margine con IC95 < 0, oppure NorMuon non supera tenuta o costo",
                "altrimenti nessun vincitore chiaro: si resta su AdamW"],
 }
-
-
-def _job(path: Path) -> int:
-    m = re.fullmatch(r"esito-(\d+)\.json", path.name)
-    return int(m.group(1)) if m else -1
-
-
-def esito_completato(run: Path) -> dict:
-    """Esito del tentativo che ha completato il run, coi controlli di coerenza; tutti i tentativi riportati."""
-    tutti = []
-    for f in sorted(run.glob("esito-*.json"), key=_job):
-        e = json.loads(f.read_text(encoding="utf-8"))
-        a = e.get("addestramento") or {}
-        tutti.append({"file": f.name, "job": _job(f), "esito": e.get("esito"), "completo": a.get("completo"),
-                      "ok": a.get("ok"), "passo_iniziale": a.get("passo_iniziale"), "passo_finale": a.get("passo_finale"),
-                      "passi_totali": a.get("passi_totali"), "errore": e.get("errore")})
-    buoni = [t for t in tutti if t["esito"] == "conforme" and t["completo"] is True and t["ok"] is True
-             and t["passo_finale"] == t["passi_totali"]]
-    scelto = buoni[-1] if buoni else None
-    eventi = V.leggi(run / "tentativi.jsonl") if (run / "tentativi.jsonl").is_file() else []
-    inizi = [e for e in eventi if e["evento"] == "inizio"]
-    fini = [e for e in eventi if e["evento"] == "fine"]
-    passi = V.leggi(run / "passi.jsonl") if (run / "passi.jsonl").is_file() else []
-    tot = scelto["passi_totali"] if scelto else None
-    controlli = {"esito_conforme_e_completo": scelto is not None,
-                 "fine_al_passo_finale": bool(scelto) and any(e["passo_finale"] == tot for e in fini),
-                 "passi_una_volta_in_ordine": bool(scelto) and [r["passo"] for r in passi] == list(range(tot))}
-    return {"tentativi_con_esito": tutti, "tentativi_registrati": len(inizi), "tentativi_senza_fine": len(inizi) - len(fini),
-            "scelto": scelto, "controlli": controlli, "valido": all(controlli.values())}
 
 
 # ---------------------------------------------------------------- immagini scambiate
@@ -160,19 +131,6 @@ def appaiato(xb: dict[str, dict[str, int]], xa: dict[str, dict[str, int]]) -> di
             "nota": "differenza = primo − secondo (quota_a = primo)"}
 
 
-def costo(run: Path) -> dict:
-    """Passi di passi.jsonl senza i primi ESCLUSI_TEMPI eseguiti in ciascun tentativo (campo tentativo)."""
-    per_tentativo: dict[int, list[dict]] = defaultdict(list)
-    for r in V.leggi(run / "passi.jsonl"):
-        per_tentativo[r["tentativo"]].append(r)
-    steps = [r for rs in per_tentativo.values() for r in sorted(rs, key=lambda r: r["passo"])[ESCLUSI_TEMPI:]]
-    mem = [r["memoria_picco_byte"] for rs in per_tentativo.values() for r in rs if "memoria_picco_byte" in r]
-    return {"passi": len(steps), "tentativi": len(per_tentativo), "secondi_mediana": statistics.median(r["secondi"] for r in steps),
-            "secondi_ottimizzatore_mediana": (statistics.median(r["secondi_ottimizzatore"] for r in steps)
-                                              if all("secondi_ottimizzatore" in r for r in steps) else None),
-            "memoria_picco_gib": round(max(mem) / 2**30, 2) if mem else None}
-
-
 def decisione(primario: dict, tenuta: dict, costi: dict, validi: bool) -> dict:
     d, (lo, hi) = primario["differenza"], primario["ic95"]
     ten_ok = tenuta["ic95"][0] > -MARGINE_TENUTA
@@ -196,45 +154,16 @@ PACCHETTI_CHIAVE = ("f1-addestramento-campione", "f1-sviluppo-campione", "f1-svi
                     "lettere-sviluppo")
 
 
-def pacchetti_attesi(run: Path, passi_totali: int | None) -> dict[int, list[str]]:
-    """Pacchetti che la config del run prescrive per passo: intermedi ai passi di valutazione, finali all'ultimo."""
-    cfg = json.loads((run / "config.json").read_text(encoding="utf-8"))
-    out = {int(q): list(cfg.get("valutazioni_intermedie", [])) for q in cfg.get("valuta_ai_passi", [])}
-    if passi_totali:
-        out[int(passi_totali)] = list(cfg.get("valutazioni_finali", []))
-    return out
-
-
-def mancanze(attesi: dict[int, list[str]], valutati: dict[int, dict]) -> list[dict]:
-    out = []
-    for step, names in sorted(attesi.items()):
-        comp = valutati.get(step, {}).get("completezza", {})
-        for n in names:
-            c = comp.get(n)
-            if c is None:
-                out.append({"passo": step, "pacchetto": n, "motivo": "file di predizioni assente"})
-            elif not c.get("completa"):
-                out.append({"passo": step, "pacchetto": n, "motivo": "ID incompleti", **{k: c.get(k) for k in (
-                    "righe", "id_attesi", "duplicati", "mancanti", "inattesi")}})
-        if "pilota-sviluppo" in names and not comp.get("pilota-sviluppo-scambiate-ricavate", {}).get("completa"):
-            out.append({"passo": step, "pacchetto": "pilota-sviluppo-scambiate-ricavate", "motivo": "non complete"})
-    return out
-
-
-def esito_scelto(run: Path, scelta: dict) -> dict:
-    return json.loads((run / scelta["scelto"]["file"]).read_text(encoding="utf-8")) if scelta["scelto"] else {}
-
-
 def cmd_punteggio(args) -> int:
     keys = V.carica_chiavi(args.chiave, args.chiave_pilota, PACCHETTI_CHIAVE)
     paths = {"adamw": args.adamw, "normuon": args.normuon}
     runs = {r: V.valuta_run(q, keys) for r, q in paths.items()}
-    tentativi = {r: esito_completato(q) for r, q in paths.items()}
-    attesi = {r: pacchetti_attesi(q, (tentativi[r]["scelto"] or {}).get("passi_totali")) for r, q in paths.items()}
-    manca = {r: mancanze(attesi[r], runs[r]) for r in paths}
+    tentativi = {r: R.esito_completato(q) for r, q in paths.items()}
     cfg = {r: json.loads((q / "config.json").read_text(encoding="utf-8")) for r, q in paths.items()}
+    attesi = {r: R.pacchetti_attesi(cfg[r], (tentativi[r]["scelto"] or {}).get("passi_totali")) for r in paths}
+    manca = {r: R.mancanze(attesi[r], runs[r]) for r in paths}
     diverse = sorted(k for k in set(cfg["adamw"]) | set(cfg["normuon"]) if cfg["adamw"].get(k) != cfg["normuon"].get(k))
-    esiti = {r: esito_scelto(q, tentativi[r]) for r, q in paths.items()}
+    esiti = {r: R.esito_scelto(q, tentativi[r]) for r, q in paths.items()}
     seq = {r: ((e.get("addestramento") or {}).get("consumati") or {}).get("sha256_sequenza") for r, e in esiti.items()}
     finale = {r: (tentativi[r]["scelto"] or {}).get("passi_totali") for r in paths}
     controlli = {"tentativo_completato_adamw": tentativi["adamw"]["valido"],
@@ -261,7 +190,7 @@ def cmd_punteggio(args) -> int:
         A, B = runs["adamw"][PASSO_FINALE], runs["normuon"][PASSO_FINALE]
         primario = appaiato(coppie_pilota(B["_pilota"]), coppie_pilota(A["_pilota"]))
         tenuta = appaiato(B["_scene_f1"], A["_scene_f1"])
-        costi = {r: costo(q) for r, q in paths.items()}
+        costi = {r: R.costo(q) for r, q in paths.items()}
         conf = {"primario_normuon_meno_adamw": primario, "tenuta_normuon_meno_adamw": {"media": tenuta["media"]},
                 "lettere_normuon_meno_adamw": appaiato(B["lettere-sviluppo"]["_coppie"], A["lettere-sviluppo"]["_coppie"]),
                 "costo": costi}
@@ -312,7 +241,7 @@ def tabella(res: dict) -> str:
 def cmd_verifica_completezza(args) -> int:
     keys = V.carica_chiavi(args.chiave, args.chiave_pilota, PACCHETTI_CHIAVE)
     res = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT), "run": str(args.run),
-           "tentativo": esito_completato(args.run), "passi": {}}
+           "tentativo": R.esito_completato(args.run), "passi": {}}
     for step, packs in sorted(V.predizioni_per_passo(args.run).items()):
         out = {}
         for n, path in sorted(packs.items()):

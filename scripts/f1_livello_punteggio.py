@@ -58,6 +58,7 @@ import f1_zero_punteggio as fz  # noqa: E402
 from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import pilota1_confronto as cf  # noqa: E402
 from limite_vl import provenance  # noqa: E402
+from limite_vl import valutazione_run as R  # noqa: E402
 
 MARGINE, MARGINE_TENUTA = 0.03, 0.03
 Z_BONFERRONI = 2.241402727604947  # quantile 1 − 0,05/4 della normale: IC al 97,5% per ciascuno dei due confronti con A
@@ -210,12 +211,12 @@ def gpu_del_run(run: Path, scelta: dict) -> dict:
 
 
 def controlli_validita(paths: dict[str, Path], runs: dict, dati_dir: Path, collaudo: dict) -> tuple[dict, dict]:
-    tentativi = {r: fcp.esito_completato(q) for r, q in paths.items()}
-    attesi = {r: fcp.pacchetti_attesi(q, (tentativi[r]["scelto"] or {}).get("passi_totali")) for r, q in paths.items()}
-    manca = {r: fcp.mancanze(attesi[r], runs[r]) for r in paths}
+    tentativi = {r: R.esito_completato(q) for r, q in paths.items()}
     cfg = {r: json.loads((q / "config.json").read_text(encoding="utf-8")) for r, q in paths.items()}
+    attesi = {r: R.pacchetti_attesi(cfg[r], (tentativi[r]["scelto"] or {}).get("passi_totali")) for r in paths}
+    manca = {r: R.mancanze(attesi[r], runs[r]) for r in paths}
     diverse = fl.chiavi_diverse(cfg)
-    esiti = {r: fcp.esito_scelto(q, tentativi[r]) for r, q in paths.items()}
+    esiti = {r: R.esito_scelto(q, tentativi[r]) for r, q in paths.items()}
     add = {r: e.get("addestramento") or {} for r, e in esiti.items()}
     seq = {r: (a.get("consumati") or {}).get("sha256_sequenza") for r, a in add.items()}
     finale = {r: (tentativi[r]["scelto"] or {}).get("passi_totali") for r in paths}
@@ -269,8 +270,8 @@ def cmd_punteggio(args) -> int:
            "costo_stessa_gpu": {**{k: v for k, v in (collaudo.get("costo_stessa_gpu") or {}).items() if k != "secondi"},
                                 "gpu": collaudo.get("gpu"), "job_collaudo": collaudo.get("job_id")},
            "passi": V.pubblico(runs),
-           "tempi_dei_run": {r: {**fcp.costo(q), "gpu": gpu_del_run(q, info["tentativi"][r]),
-                                 "durata_s_tentativo_scelto": fcp.esito_scelto(q, info["tentativi"][r]).get("durata_s")}
+           "tempi_dei_run": {r: {**R.costo(q), "gpu": gpu_del_run(q, info["tentativi"][r]),
+                                 "durata_s_tentativo_scelto": R.esito_scelto(q, info["tentativi"][r]).get("durata_s")}
                              for r, q in paths.items()}}
     finale = info["passi_dati"]
     if validi:

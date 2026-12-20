@@ -397,7 +397,7 @@ def riproduci_32224(pred_dir: Path, keys: dict, strutt: dict) -> dict:
     st, cont = V.stime_passo(s, keys, strutt)
     punt = {k: float(x) for k, x in st.items()}
     comp = {n: (c["totale_c"], c["totale_n"]) for n, c in cont.items()}
-    sup = supplemento(s, keys)
+    sup = V.supplemento(s, keys, E.MAX_NUOVI_TOKEN)
     out = {"punteggi": punt, "componenti": {n: list(v) for n, v in comp.items()},
            "punteggi_uguali": punt == E.PUNTEGGI_32224, "componenti_uguali": comp == E.COMPONENTI_32224,
            "unimer_al_limite": sup["unimer"]["senza_eos_al_limite_di_32_token"]}
@@ -917,32 +917,8 @@ def cmd_latenza(args) -> int:
 
 # ---------------------------------------------------------------- punteggio (CPU)
 
-def supplemento(s: dict, keys: dict) -> dict:
-    """PlotQA e UniMER di una condizione: corrette, n, senza EOS e senza EOS con 32 token (limite raggiunto)."""
-    sorgente = {k["id"]: k["sorgente"] for k in keys["supplemento-32090"]}
-    preds = s["_preds"]["supplemento-32090"]
-    esiti = {x["id"]: x["esito"] for x in s["supplemento-32090"]["per_id"]}
-    out = {}
-    for src, n in S.SORGENTI.items():
-        sel = [p for p in preds if sorgente[p["id"]] == src]
-        lim = sorted(p["id"] for p in sel if not p["eos"] and p["token_generati"] == E.MAX_NUOVI_TOKEN)
-        out[src] = {"corrette": sum(esiti[p["id"]] == "corretto" for p in sel), "n": len(sel), "attesi": n,
-                    "senza_eos": sum(not p["eos"] for p in sel), "senza_eos_al_limite_di_32_token": len(lim),
-                    "id_al_limite": lim}
-    return out
-
-
-def esiti_per_id(s: dict, keys: dict) -> dict[str, dict[str, int]]:
-    """Esito 0/1 per pacchetto e ID: componenti del primario e del supplemento (f1_valutazione.corretti) e sviluppo
-    v4."""
-    from limite_vl import f1_correttore
-
-    out = V.corretti(s, keys)
-    testi = {q["id"]: q["testo"] for q in s["_preds"]["f1-sviluppo"]}
-    out["f1-sviluppo"] = {k["id"]: int(f1_correttore.valuta(k["compito"], testi.get(k["id"]), k["risposta"],
-                                                            k.get("opzioni"))["esito"] == "corretto")
-                          for k in keys["f1-sviluppo"]}
-    return out
+# esiti 0/1 per ID confrontati fra le condizioni: componenti del primario e del supplemento e sviluppo v4
+ESITI_PER_ID = V.COMPONENTI + ("f1-sviluppo",)
 
 
 def cambi_esito(cor: dict, keys: dict) -> dict:
@@ -1034,7 +1010,7 @@ def cmd_punteggio(args) -> int:
     rep_stile = {k: S3.per_stile(comp[k]) for k in E.CONDIZIONI}
     res["per_stile"] = {k: {q: float(x) for q, x in st_stile[k].items()} for k in E.CONDIZIONI}
     res["differenze_per_stile"] = S3.differenze_stile(st_stile, rep_stile, confronto)
-    cor = {k: esiti_per_id(val[k], keys) for k in E.CONDIZIONI}
+    cor = {k: V.corretti(val[k], keys, ESITI_PER_ID) for k in E.CONDIZIONI}
     res["coordinate"] = E.coppie_coordinate({k: cor[k]["pilota-sviluppo"] for k in E.CONDIZIONI},
                                             strutt[S3.COORDINATE]["grappoli"])
     sol = {k: [all(cor[k]["pilota-sviluppo"][i] for i in g) for g in strutt[S3.COORDINATE]["grappoli"]] for k in E.CONDIZIONI}
@@ -1042,7 +1018,7 @@ def cmd_punteggio(args) -> int:
                                              if a and not b]
     res["coordinate"]["coppie_solo_BF16"] = [g for g, a, b in zip(strutt[S3.COORDINATE]["grappoli"], sol["FP32"], sol["BF16"])
                                              if b and not a]
-    res["supplemento"] = {k: supplemento(val[k], keys) for k in (*E.CONDIZIONI, "archivio")}
+    res["supplemento"] = {k: V.supplemento(val[k], keys, E.MAX_NUOVI_TOKEN) for k in (*E.CONDIZIONI, "archivio")}
     res["cambi_di_esito"] = cambi_esito(cor, keys)
     res["descrittivi"] = {k: {"f1-sviluppo": {q: val[k]["f1-sviluppo"][q] for q in ("media_compiti", "per_famiglia", "per_compito")},
                               "elenco": V.pubblico(val[k]["elenco-sviluppo"])} for k in E.CONDIZIONI}

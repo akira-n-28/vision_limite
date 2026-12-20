@@ -7,8 +7,9 @@ limite_vl.f1_valutazione) su chiavi e predizioni finte:
 - coppie delle lettere: corrette solo con entrambe le varianti, per compito e in totale;
 - confronti appaiati B − A e regola di scelta registrata in tutti i rami;
 - completezza degli ID: esatta, con un ID mancante, duplicato o inatteso;
-- tentativo completato: fra un tentativo interrotto e quello che completa il run si sceglie il secondo, anche quando
-  il primo viene prima in ordine alfabetico; senza un tentativo completo o con i registri incoerenti il run non vale;
+- tentativo completato (limite_vl.valutazione_run, comune alla valutazione dei run): fra un tentativo interrotto e
+  quello che completa il run si sceglie il secondo, anche quando il primo viene prima in ordine alfabetico; senza un
+  tentativo completo o con i registri incoerenti il run non vale;
 - costo senza i primi 5 passi di ciascun tentativo;
 - punteggio di punta a punta su due run finti da 500 passi: valido e con decisione; non valido con un pacchetto
   incompleto, un ID duplicato, config diverse oltre l'ottimizzatore; valido con un tentativo interrotto prima di quello
@@ -30,6 +31,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import f1_continuazione_punteggio as P  # noqa: E402
 import test_pilota1_correttore as tcorr  # noqa: E402
 from limite_vl import f1_valutazione as V  # noqa: E402
+from limite_vl import valutazione_run as R  # noqa: E402
 
 FAILS: list[str] = []
 
@@ -153,19 +155,20 @@ def run_finto(d: Path, totale: int, esiti: list[tuple[int, dict]], tentativi: li
 def test_tentativo_completato(tmp: Path):
     r = run_finto(tmp / "ripreso", 20, [(31980, esito(31980, False, False, 12, 20)), (31985, esito(31985, True, True, 20, 20))],
                   [(0, None), (10, 20)])
-    e = P.esito_completato(r)
+    e = R.esito_completato(r)
     vecchia = sorted(r.glob("esito-*.json"))[0].name  # la selezione precedente: primo file in ordine alfabetico
     check("tentativo completato: scelto 31985 (completo), non 31980 (interrotto, scelto dalla selezione precedente)",
           e["valido"] and e["scelto"]["job"] == 31985 and vecchia == "esito-31980.json"
           and e["tentativi_registrati"] == 2 and e["tentativi_senza_fine"] == 1, e["scelto"])
     r2 = run_finto(tmp / "ordine", 20, [(9999, esito(9999, True, True, 20, 20)), (10002, esito(10002, True, True, 20, 20))],
                    [(0, 20)])
-    check("tentativo completato: ordine numerico dei job (10002 dopo 9999)", P.esito_completato(r2)["scelto"]["job"] == 10002)
+    check("tentativo completato: ordine numerico dei job (10002 dopo 9999)",
+          R.esito_completato(r2)["scelto"]["job"] == 10002)
     r3 = run_finto(tmp / "interrotto", 20, [(31980, esito(31980, False, False, 12, 20))], [(0, None)])
-    check("tentativo completato: solo un tentativo interrotto → run non valido", not P.esito_completato(r3)["valido"])
+    check("tentativo completato: solo un tentativo interrotto → run non valido", not R.esito_completato(r3)["valido"])
     r4 = run_finto(tmp / "registri", 20, [(31985, esito(31985, True, True, 20, 20))], [(0, 20)], passi_ok=False)
-    check("tentativo completato: passi.jsonl incompleto → run non valido", not P.esito_completato(r4)["valido"])
-    c = P.costo(r)
+    check("tentativo completato: passi.jsonl incompleto → run non valido", not R.esito_completato(r4)["valido"])
+    c = R.costo(r)
     check("costo: senza i primi 5 passi di ciascun tentativo", c["passi"] == 10 and c["tentativi"] == 2
           and c["secondi_mediana"] == 1.0, c)
 

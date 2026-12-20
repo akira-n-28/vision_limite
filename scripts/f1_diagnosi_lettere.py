@@ -42,6 +42,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 from limite_vl import cieco, f1_correttore, f1_dati, provenance  # noqa: E402
 from limite_vl import pilota1_confronto as cf  # noqa: E402
+from limite_vl import valutazione_run as R  # noqa: E402
 
 SEME = "f1-diagnosi-lettere-1"
 PACCHETTO = "addestramento-90"
@@ -125,10 +126,7 @@ def cmd_prepara(args) -> int:
             if r is None or (r["domanda"], r["risposta"], r["sha256"]) != (v["domanda"], v["risposta"], v["png"]["sha256"]):
                 problems.append(f"{v['scena']}: riga di training diversa dalla coppia")
     # uso nel run
-    sys.path.insert(0, str(ROOT / "scripts"))
-    import f1_continuazione_punteggio as fcp  # noqa: E402
-
-    tentativo = fcp.esito_completato(args.run)
+    tentativo = R.esito_completato(args.run)
     if not tentativo["valido"]:
         problems.append(f"{args.run}: nessun tentativo completato valido")
     uso = uso_nel_run(scelte, args.run / "consumati.tsv")

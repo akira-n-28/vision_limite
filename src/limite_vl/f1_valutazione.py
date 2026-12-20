@@ -1,13 +1,14 @@
 """Valutazione comune delle predizioni di un passo sui pacchetti di valutazione del mix F1, indipendente
 dall'architettura che le ha prodotte. Riceve i file di predizioni di un passo (`<pacchetto>-passo-<passo>.jsonl` nella
 cartella `predizioni/` di un run, nel formato di pilota1_dati.scrivi_predizioni) e le chiavi pertinenti, e restituisce
-completezza, punteggi e strutture per le analisi. C3 (run 32194) è il riferimento attuale; un'architettura nuova usa
-lo stesso percorso.
+completezza, punteggi e strutture per le analisi. Il run intero (registri, pacchetti previsti, chiavi verificate coi
+manifest, costi) è in limite_vl.valutazione_run; C3 (run 32194) è il riferimento attuale e un'architettura nuova usa lo
+stesso percorso.
 
-- **Chiavi** (`carica_chiavi`): una per pacchetto nella cartella delle chiavi, separata dai dati. Del pilota (job
-  31880) si legge solo `<chiave-pilota>/sviluppo/chiave.jsonl`, che vale anche per le immagini neutre (stessi ID): il
-  riservato non si apre. I pacchetti predefiniti sono quelli del mix mm-1 (f1_dati.PACCHETTI_F1); i punteggi storici
-  passano i propri.
+- **Chiavi** (`carica_chiavi`, punteggi storici): una per pacchetto nella cartella delle chiavi, separata dai dati,
+  senza confronto coi manifest. Del pilota (job 31880) si legge solo `<chiave-pilota>/sviluppo/chiave.jsonl`, che vale
+  anche per le immagini neutre (stessi ID): il riservato non si apre. La valutazione di un run usa invece
+  valutazione_run.chiavi_verificate.
 - **Lettura** (`valuta_passo`, `leggi_predizioni`): ogni file di predizioni di un passo si legge una volta; sha256 dei
   byte originali, righe JSONL (decodificate come `leggi`), completezza, punteggi e predizioni conservate vengono dagli
   stessi byte.
@@ -15,24 +16,28 @@ lo stesso percorso.
   inattesi (`completezza`; per i multimodali anche i soli campi ammessi, mm_punteggio.completezza). Un pacchetto senza
   chiave si registra senza punteggio; uno incompleto va in `incompleti`, nell'ordine di valutazione.
 - **Punteggi per pacchetto**: sviluppo del pilota coi correttori del pilota (immagine originale), immagini neutre,
-  sviluppo F1 v4 per compito, capacità e famiglia, lettere a coppie, elenco delle etichette, multimodali e supplemento
-  (PlotQA e UniMER) con mm_punteggio. Strutture interne per i chiamanti: `_pilota` (esiti per ID del pilota),
-  `_scene_f1` (esiti per scena dello sviluppo F1), `_preds` (predizioni dei pacchetti completi che servono alle
-  analisi successive).
+  immagini scambiate generate, sviluppo F1 v4 per compito, capacità e famiglia, lettere a coppie, elenco delle
+  etichette, multimodali e supplemento (PlotQA e UniMER) con mm_punteggio. Strutture interne per i chiamanti (chiavi
+  con `_`, fuori da `pubblico`): `_pilota` e `_neutre` (esiti per ID del pilota), `_per_id` nei punteggi F1, delle
+  lettere e delle scambiate, `_scene_f1` (esiti per scena dello sviluppo F1), `_preds` (predizioni dei pacchetti
+  completi che servono alle analisi successive) e `_uscite` (ID, EOS e token generati di ogni file letto).
 - **Immagini scambiate**: il pacchetto `pilota-sviluppo-scambiate`, generato con l'immagine dell'altra variante, ha la
   propria chiave (`punteggio_scambiate`); nel passo si ricava invece dalle predizioni dello sviluppo del pilota
   (`scambiate_da_coppie`: le due varianti di una coppia hanno la stessa domanda, quindi con la generazione greedy a
   batch 1 l'ingresso scambiato è quello dell'altra variante) ed è completo solo se ogni ID ha la predizione dell'altra
-  variante.
+  variante. Chi sa che quelle condizioni mancano (o che la chiave delle scambiate non è verificata) lo dice con
+  `non_ricavabili`: le scambiate non si ricavano e il motivo resta nella completezza.
 - **Primario** (`ha_primario`, `corretti`, `stime_passo`): esiti 0/1 per ID dei componenti e punteggi esatti
-  (Fraction) di limite_vl.f1_selezione; PlotQA e UniMER restano risultati supplementari, fuori dal primario.
+  (Fraction) di limite_vl.f1_selezione; PlotQA e UniMER restano risultati supplementari, fuori dal primario
+  (`supplemento`: anche le uscite senza EOS e quelle al limite dei token).
 - **Contributo dell'immagine** (`coppie_domanda_identica`): sulle coppie con la stessa domanda, coppie corrette,
   accuratezza per variante, quota di cambi della risposta e immagine scambiata ricavata (risposta dell'altra variante
-  giudicata col gold di questa, solo a domanda identica), con la differenza fra immagine corretta e scambiata.
+  giudicata col gold di questa, solo a domanda identica e solo se la generazione lo consente), con la differenza fra
+  immagine corretta e scambiata; per il pilota anche le immagini scambiate generate e le neutre, se valutate.
 
-Le funzioni vengono da scripts/f1_punteggio.py, f1_continuazione_punteggio.py, f1_zero_punteggio.py e
-f1_architetture_punteggio.py (revisione 51bd8a3), che restano coi propri criteri, confronti e controlli dei run.
-Solo libreria standard.
+Le funzioni vengono dai punteggi storici (f1_continuazione_punteggio.py, f1_zero_punteggio.py,
+f1_architetture_punteggio.py alla revisione 51bd8a3 e il primo punteggio F1 alla revisione 63fb554), che restano coi
+propri criteri, confronti e controlli dei run. Solo libreria standard.
 """
 from __future__ import annotations
 
@@ -51,6 +56,9 @@ NOME = re.compile(r"^(?P<pacchetto>.+)-passo-(?P<passo>\d{6})\.jsonl$")
 # predizioni conservate in `_preds` per le analisi (corretti, coppie a domanda identica, esempi del training), oltre a
 # quelle dei multimodali validi
 CONSERVATE = ("lettere-sviluppo", "f1-addestramento-campione", "f1-sviluppo", "f1-sviluppo-campione", "elenco-sviluppo")
+RICAVATE = "pilota-sviluppo-scambiate-ricavate"
+# componenti del primario e del supplemento: i pacchetti predefiniti di `corretti`
+COMPONENTI = ("pilota-sviluppo", "lettere-sviluppo") + f1_dati.PACCHETTI_MM
 
 
 # ---------------------------------------------------------------- lettura
@@ -126,9 +134,11 @@ def punteggio_f1(key: list[dict], preds: list[dict], sottoinsieme: bool = True) 
     texts, info = per_id_unici(preds, {k["id"] for k in key})
     by_task: dict[str, list[int]] = defaultdict(list)
     outcomes = defaultdict(int)
+    per_id: dict[str, int] = {}
     for k in key:
         r = f1_correttore.valuta(k["compito"], texts.get(k["id"]), k["risposta"], k.get("opzioni"))
-        by_task[k["compito"]].append(int(r["esito"] == "corretto"))
+        per_id[k["id"]] = int(r["esito"] == "corretto")
+        by_task[k["compito"]].append(per_id[k["id"]])
         outcomes[r["esito"]] += 1
     tasks = {t: {"n": len(v), "corrette": sum(v), "quota": sum(v) / len(v), "ic95": list(cf.wilson(sum(v), len(v)))}
              for t, v in sorted(by_task.items())}
@@ -142,19 +152,18 @@ def punteggio_f1(key: list[dict], preds: list[dict], sottoinsieme: bool = True) 
                         "media_compiti": cf.media_quote(rows)["quota"]}
     out = {**info, "esiti": dict(outcomes), "per_compito": tasks, "per_capacita": {c: agg(v) for c, v in caps.items()},
            "per_famiglia": {f: agg(v) for f, v in fams.items()},
-           "media_compiti": cf.media_quote([(v["corrette"], v["n"]) for v in tasks.values()])}
+           "media_compiti": cf.media_quote([(v["corrette"], v["n"]) for v in tasks.values()]), "_per_id": per_id}
     if sottoinsieme and any(k.get("istanza_in_train") for k in key):
         sub = [k for k in key if not k.get("istanza_in_train")]
         out["geometria_nuova"] = {**punteggio_f1(sub, preds, sottoinsieme=False), "escluse": len(key) - len(sub)}
     return out
 
 
-def scene_f1(chiave: list[dict], preds: list[dict]) -> dict[str, dict[str, int]]:
-    texts = {p["id"]: p["testo"] for p in preds}
+def scene_f1(chiave: list[dict], per_id: dict[str, int]) -> dict[str, dict[str, int]]:
+    """compito -> ID -> esito 0/1, dagli esiti per ID di punteggio_f1 (`_per_id`)."""
     out: dict[str, dict[str, int]] = defaultdict(dict)
     for k in chiave:
-        r = f1_correttore.valuta(k["compito"], texts.get(k["id"]), k["risposta"], k.get("opzioni"))
-        out[k["compito"]][k["id"]] = int(r["esito"] == "corretto")
+        out[k["compito"]][k["id"]] = per_id[k["id"]]
     return dict(out)
 
 
@@ -169,6 +178,7 @@ def punteggio_scambiate(key_rows: list[dict], preds: list[dict], reale: dict | N
     texts, info = per_id_unici(preds, {k["id"] for k in key_rows})
     by_task = defaultdict(lambda: {"n": 0, "originale": 0, "immagine_mostrata": 0})
     corr_sw: dict[str, int] = {}
+    mostrata: dict[str, int] = {}
     for k in key_rows:
         t = k["compito"]
         a = pc.valuta(t, texts.get(k["id"]), k["risposta"])
@@ -177,7 +187,8 @@ def punteggio_scambiate(key_rows: list[dict], preds: list[dict], reale: dict | N
         by_task[t]["originale"] += a["esito"] == "corretto"
         by_task[t]["immagine_mostrata"] += b["esito"] == "corretto"
         corr_sw[k["id"]] = int(a["esito"] == "corretto")
-    out = {**info, "per_compito": {}}
+        mostrata[k["id"]] = int(b["esito"] == "corretto")
+    out = {**info, "per_compito": {}, "_per_id": {i: (corr_sw[i], mostrata[i]) for i in corr_sw}}
     for t, v in sorted(by_task.items()):
         row = {**v, "quota_originale": v["originale"] / v["n"], "quota_immagine_mostrata": v["immagine_mostrata"] / v["n"]}
         if reale is not None:
@@ -241,7 +252,7 @@ def punteggio_lettere(chiave: list[dict], preds: list[dict]) -> dict:
     n = sum(v["coppie"] for v in per.values())
     return {"completa": comp["completa"], "completezza": comp, "per_compito": per,
             "totale": {"coppie": n, "coppie_corrette": tot, "quota": tot / n, "ic95": list(cf.wilson(tot, n))},
-            "_coppie": pairs}
+            "_coppie": pairs, "_per_id": corr}
 
 
 def _gruppo(rows: list[tuple[dict, dict]]) -> dict:
@@ -287,21 +298,24 @@ def punteggio_elenco(chiave: list[dict], preds: list[dict]) -> dict:
 
 # ---------------------------------------------------------------- un passo
 
-def valuta_passo(packs: dict[str, Path], keys: dict[str, list[dict]]) -> dict:
+def valuta_passo(packs: dict[str, Path], keys: dict[str, list[dict]], non_ricavabili: str | None = None) -> dict:
     """Completezza e punteggi dei pacchetti di un passo ({pacchetto: file}), contro le chiavi date; vedi il modulo.
 
     Ordine di valutazione: i pacchetti geometrici e quelli senza chiave in ordine di nome, poi l'elenco con chiave,
     poi i multimodali con chiave; le voci di `file` dei primi restano nell'ordine ricevuto. Le immagini scambiate
-    ricavate seguono lo sviluppo del pilota completo e richiedono la chiave `pilota-sviluppo-scambiate`."""
+    ricavate seguono lo sviluppo del pilota completo e richiedono la chiave `pilota-sviluppo-scambiate`, salvo
+    `non_ricavabili` (motivo per non ricavarle). Le scambiate generate si confrontano con lo sviluppo del pilota dello
+    stesso passo, se completo."""
     mm = [n for n in packs if n in f1_dati.PACCHETTI_MM and n in keys]
     geo = [n for n in packs if n not in mm and not (n == "elenco-sviluppo" and n in keys)]
-    s: dict = {"file": dict.fromkeys(geo), "completezza": {}, "incompleti": []}
+    s: dict = {"file": dict.fromkeys(geo), "completezza": {}, "incompleti": [], "_uscite": {}}
     conservate: dict[str, list[dict]] = {}
     for n in sorted(geo) + [n for n in ("elenco-sviluppo",) if n in packs and n not in geo]:
         s["file"][n], preds = leggi_predizioni(packs[n], decodifica=n in keys)
         if preds is None:
             s["completezza"][n] = {"senza_chiave": True}
             continue
+        s["_uscite"][n] = uscite(preds)
         comp = completezza(preds, ids(keys[n]))
         s["completezza"][n] = comp
         if not comp["completa"]:
@@ -310,22 +324,28 @@ def valuta_passo(packs: dict[str, Path], keys: dict[str, list[dict]]) -> dict:
         if n == "pilota-sviluppo":
             s["_pilota"] = punteggio_pilota(keys[n], preds)
             s[n] = {k: v for k, v in s["_pilota"].items() if k != "_per_id"}
+            if non_ricavabili:
+                s["completezza"][RICAVATE] = {"non_ricavabili": non_ricavabili}
+                continue
             derived, info = scambiate_da_coppie(keys[n], preds)
             dc = completezza(derived, ids(keys["pilota-sviluppo-scambiate"]))
-            s["completezza"]["pilota-sviluppo-scambiate-ricavate"] = {**dc, "ricavate": info}
+            s["completezza"][RICAVATE] = {**dc, "ricavate": info}
             if info["completa"] and dc["completa"]:
-                s["pilota-sviluppo-scambiate-ricavate"] = {
-                    **punteggio_scambiate(keys["pilota-sviluppo-scambiate"], derived, s["_pilota"]), "ricavate": info}
+                s[RICAVATE] = {**punteggio_scambiate(keys["pilota-sviluppo-scambiate"], derived, s["_pilota"]),
+                               "ricavate": info}
             else:
-                s["incompleti"].append("pilota-sviluppo-scambiate-ricavate")
+                s["incompleti"].append(RICAVATE)
+        elif n == "pilota-sviluppo-scambiate":
+            s[n] = punteggio_scambiate(keys[n], preds, s.get("_pilota"))
         elif n in ("f1-addestramento-campione", "f1-sviluppo-campione", "f1-sviluppo"):
             s[n] = punteggio_f1(keys[n], preds)
             if n == "f1-sviluppo":
-                s["_scene_f1"] = scene_f1(keys[n], preds)
+                s["_scene_f1"] = scene_f1(keys[n], s[n]["_per_id"])
         elif n == "lettere-sviluppo":
             s[n] = punteggio_lettere(keys[n], preds)
         elif n == "pilota-sviluppo-neutre":
-            s[n] = {k: v for k, v in punteggio_pilota(keys["pilota-sviluppo"], preds).items() if k != "_per_id"}
+            s["_neutre"] = punteggio_pilota(keys["pilota-sviluppo"], preds)
+            s[n] = {k: v for k, v in s["_neutre"].items() if k != "_per_id"}
         elif n == "elenco-sviluppo":
             s[n] = punteggio_elenco(keys[n], preds)
         if n in CONSERVATE and n in s:
@@ -336,6 +356,7 @@ def valuta_passo(packs: dict[str, Path], keys: dict[str, list[dict]]) -> dict:
             s["_preds"][n] = conservate[n]
         elif n in mm:
             s["file"][n], preds = leggi_predizioni(packs[n])
+            s["_uscite"][n] = uscite(preds)
             r = mm_punteggio.punteggio(n, keys[n], preds)
             s["completezza"][n] = r["completezza"]
             if r["valido"]:
@@ -346,22 +367,42 @@ def valuta_passo(packs: dict[str, Path], keys: dict[str, list[dict]]) -> dict:
     return s
 
 
+def uscite(preds: list[dict]) -> list[tuple]:
+    """(ID, EOS, token generati) di ogni riga di predizioni, nell'ordine del file."""
+    return [(p["id"], p.get("eos"), p.get("token_generati")) for p in preds]
+
+
 def valuta_run(run: Path, keys: dict[str, list[dict]]) -> dict[int, dict]:
     return {step: valuta_passo(packs, keys) for step, packs in sorted(predizioni_per_passo(run).items())}
 
 
-def corretti(s: dict, keys: dict[str, list[dict]]) -> dict[str, dict[str, int]]:
-    """Risposte corrette (0/1) per pacchetto e ID, per i componenti del primario e del supplemento."""
-    out = {"pilota-sviluppo": {i: int(it["esito"] == "corretto") for i, it in s["_pilota"]["_per_id"].items()},
-           "lettere-sviluppo": corrette_lettere(keys["lettere-sviluppo"], s["_preds"]["lettere-sviluppo"])}
-    for p in f1_dati.PACCHETTI_MM:
-        out[p] = {x["id"]: int(x["esito"] == "corretto") for x in s[p]["per_id"]}
+def corretti(s: dict, keys: dict[str, list[dict]],
+             pacchetti: tuple[str, ...] = COMPONENTI) -> dict[str, dict[str, int]]:
+    """Risposte corrette (0/1) per pacchetto e ID dei pacchetti dati, punteggiati nel passo (predefiniti: componenti del
+    primario e del supplemento). Per le scambiate (generate o ricavate) l'esito è col gold della domanda originale; per
+    l'elenco è la sequenza esatta."""
+    out = {}
+    for p in pacchetti:
+        if p == "pilota-sviluppo":
+            out[p] = {i: int(it["esito"] == "corretto") for i, it in s["_pilota"]["_per_id"].items()}
+        elif p == "pilota-sviluppo-neutre":
+            out[p] = {i: int(it["esito"] == "corretto") for i, it in s["_neutre"]["_per_id"].items()}
+        elif p in ("pilota-sviluppo-scambiate", RICAVATE):
+            out[p] = {i: a for i, (a, _) in s[p]["_per_id"].items()}
+        elif p in f1_dati.PACCHETTI_MM:
+            out[p] = {x["id"]: int(x["esito"] == "corretto") for x in s[p]["per_id"]}
+        elif p == "elenco-sviluppo":
+            out[p] = dict(s[p]["_unita"]["sequenza"]["elenco"])
+        else:  # sviluppo F1 v4, campioni e lettere
+            out[p] = dict(s[p]["_per_id"])
     return out
 
 
 def ha_primario(s: dict) -> bool:
-    """Pacchetti del primario e del supplemento tutti completi nel passo (le immagini scambiate ricavate comprese)."""
-    return ("_pilota" in s and "pilota-sviluppo-scambiate-ricavate" in s and "lettere-sviluppo" in s.get("_preds", {})
+    """Pacchetti del primario e del supplemento tutti completi nel passo (le immagini scambiate ricavate comprese, se
+    ricavabili: il primario non le usa)."""
+    ricavate = RICAVATE in s or "non_ricavabili" in s["completezza"].get(RICAVATE, {})
+    return ("_pilota" in s and ricavate and "lettere-sviluppo" in s.get("_preds", {})
             and all(p in s for p in f1_dati.PACCHETTI_MM))
 
 
@@ -370,34 +411,56 @@ def stime_passo(s: dict, keys: dict, strutt: dict) -> tuple[dict, dict]:
     return S.punteggi(S.totali(cont)), cont
 
 
+def supplemento(s: dict, keys: dict, limite: int) -> dict:
+    """PlotQA e UniMER di un passo: corrette, n, attesi, uscite senza EOS e uscite senza EOS con `limite` token generati
+    (max_nuovi_token della generazione: limite raggiunto), con gli ID al limite."""
+    sorgente = {k["id"]: k["sorgente"] for k in keys["supplemento-32090"]}
+    preds = s["_preds"]["supplemento-32090"]
+    esiti = {x["id"]: x["esito"] for x in s["supplemento-32090"]["per_id"]}
+    out = {}
+    for src, n in S.SORGENTI.items():
+        sel = [p for p in preds if sorgente[p["id"]] == src]
+        lim = sorted(p["id"] for p in sel if not p["eos"] and p["token_generati"] == limite)
+        out[src] = {"corrette": sum(esiti[p["id"]] == "corretto" for p in sel), "n": len(sel), "attesi": n,
+                    "senza_eos": sum(not p["eos"] for p in sel), f"senza_eos_al_limite_di_{limite}_token": len(lim),
+                    "id_al_limite": lim}
+    return out
+
+
 # ---------------------------------------------------------------- contributo dell'immagine
 
-def coppie_domanda_identica(s: dict, keys: dict[str, list[dict]]) -> dict:
+def coppie_domanda_identica(s: dict, keys: dict[str, list[dict]], ricavate: bool = True) -> dict:
     """Controllo visivo sulle coppie con la stessa domanda (scheda §7.2): coppie corrette, accuratezza per variante, quota
     di cambi (risposta letta diversa fra le due varianti, entrambe leggibili) e immagine scambiata ricavata (la risposta
-    dell'altra variante, che ha lo stesso ingresso testuale, giudicata col gold di questa; greedy a batch 1)."""
+    dell'altra variante, che ha lo stesso ingresso testuale, giudicata col gold di questa; greedy a batch 1). Con
+    ricavate=False (generazione senza quelle condizioni) le scambiate ricavate restano None. Per il pilota anche le
+    scambiate generate (`immagine_scambiata_generata`) e le immagini neutre, se valutate nel passo."""
     out = {}
     if "_pilota" in s:
         pil = s["pilota-sviluppo"]["per_compito"]
-        sw = (s.get("pilota-sviluppo-scambiate-ricavate") or {}).get("per_compito", {})
+        sw = (s.get(RICAVATE) or {}).get("per_compito", {}) if ricavate else {}
+        gen = (s.get("pilota-sviluppo-scambiate") or {}).get("per_compito", {})
+        neu = (s.get("pilota-sviluppo-neutre") or {}).get("per_compito", {})
         out["pilota-sviluppo"] = {t: {"coppie": v["coppie_attese"], "coppie_corrette": v["coppie_corrette"],
                                       "accuratezza_variante": v["accuratezza_variante"], "quota_cambi": v["risposta_cambia"],
-                                      "immagine_scambiata": sw.get(t)} for t, v in pil.items()}
+                                      "immagine_scambiata": sw.get(t),
+                                      **({"immagine_scambiata_generata": gen[t]} if t in gen else {}),
+                                      **({"immagine_neutra": neu[t]} if t in neu else {})} for t, v in pil.items()}
     if "lettere-sviluppo" in s.get("_preds", {}):
         texts = {p["id"]: p["testo"] for p in s["_preds"]["lettere-sviluppo"]}
         out["lettere-sviluppo"] = _coppie_generiche(
             keys["lettere-sviluppo"], lambda k, t: f1_correttore.valuta(k["compito"], t, k["risposta"], k["opzioni"]),
-            texts, lambda k: k["compito"])
+            texts, lambda k: k["compito"], ricavate)
     for p in S.STILI:
         if p in s:
             texts = {x["id"]: x for x in s["_preds"][p]}
             out[p] = _coppie_generiche([k for k in keys[p] if k.get("variante") in ("a", "b")],
                                        lambda k, t: mm_punteggio.giudica(k, t), {i: x["testo"] for i, x in texts.items()},
-                                       lambda k: f"{k['famiglia']}|{k['compito']}")
+                                       lambda k: f"{k['famiglia']}|{k['compito']}", ricavate)
     return out
 
 
-def _coppie_generiche(chiave: list[dict], giudica, testi: dict[str, str], gruppo) -> dict:
+def _coppie_generiche(chiave: list[dict], giudica, testi: dict[str, str], gruppo, ricavate: bool = True) -> dict:
     by: dict[str, dict[str, dict]] = defaultdict(dict)
     for k in chiave:
         by[k["coppia"]][k["variante"]] = k
@@ -412,13 +475,13 @@ def _coppie_generiche(chiave: list[dict], giudica, testi: dict[str, str], gruppo
             g["domanda_diversa"] += 1
             continue
         r = {x: giudica(v[x], testi[v[x]["id"]]) for x in "ab"}
-        sw = {x: giudica(v[x], testi[v["b" if x == "a" else "a"]["id"]]) for x in "ab"}
+        sw = {x: giudica(v[x], testi[v["b" if x == "a" else "a"]["id"]]) for x in "ab"} if ricavate else {}
         g["coppie"] += 1
         g["coppie_corrette"] += all(r[x]["esito"] == "corretto" for x in "ab")
         for x in "ab":
             g[x] += r[x]["esito"] == "corretto"
             g["corrette"] += r[x]["esito"] == "corretto"
-            g["scambiate_corrette"] += sw[x]["esito"] == "corretto"
+            g["scambiate_corrette"] += bool(sw) and sw[x]["esito"] == "corretto"
         la, lb = (r[x].get("letta", r[x].get("valore")) for x in "ab")
         if la is not None and lb is not None:
             g["leggibili"] += 1
@@ -426,5 +489,6 @@ def _coppie_generiche(chiave: list[dict], giudica, testi: dict[str, str], gruppo
     q = lambda a, b: a / b if b else None  # noqa: E731
     return {k: {**v, "accuratezza_variante": {x: q(v[x], v["coppie"]) for x in "ab"},
                 "quota_cambi": q(v["cambi"], v["coppie"]),
-                "corretta_meno_scambiata": q(v["corrette"] - v["scambiate_corrette"], 2 * v["coppie"])}
+                **({"corretta_meno_scambiata": q(v["corrette"] - v["scambiate_corrette"], 2 * v["coppie"])} if ricavate
+                   else {"scambiate_corrette": None, "corretta_meno_scambiata": None})}
             for k, v in sorted(acc.items())}
