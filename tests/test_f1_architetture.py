@@ -15,20 +15,24 @@ Siglip2VisionModel piccolo vero di 27 blocchi. Controlla:
   stati diversi dopo l'inserimento; i controlli falliscono se il ramo entra nel posto sbagliato;
 - solo testo uguale a Violetto; generazione con la cache contro forward completo con residui non nulli; reiniezione una
   volta nel prefill e mai nella decodifica;
-- trainer: formato limite-vl-f1/4 (rami, NorMuon su tutte e sole le matrici), gruppi effettivi (tensore ripetuto,
-  mancante, estraneo o nell'ottimizzatore sbagliato = errore), tre passi veri con gradiente nullo sulla prima matrice al
-  primo passo e non nullo dal secondo, schedule sui passi totali, checkpoint multilivello ricaricato con gli stessi
-  logit;
+- trainer, con le config registrate delle due serie (config/runs/f1-architetture-{1,2}-<X>.json, limite-vl-f1/4):
+  blocco e rami delle varianti, NorMuon su tutte e sole le matrici, differenze fra varianti e fra serie, rifiuti;
+  gruppi effettivi (tensore ripetuto, mancante, estraneo o nell'ottimizzatore sbagliato = errore), tre passi veri con
+  gradiente nullo sulla prima matrice al primo passo e non nullo dal secondo, schedule sui passi totali, checkpoint
+  multilivello ricaricato con gli stessi logit;
+- LayerNorm per patch con γ e β (serie 2): logit uguali con γ = 1 e β = 0 anche con residui non nulli, effetto di γ e β,
+  gradienti, AdamW senza weight decay, ricarica stretta e rifiuti; pesi iniziali dei rami dell'implementazione comune
+  (limite_vl.inizializzazione);
 - analisi dei passi: attese del ramo e schedule, gradiente fuori posto e schedule su un altro totale segnalati;
 - verifiche dati: corrispondenze pHash senza tagli e taglio del 32093 riprodotto, scelta dei casi da guardare,
   campione storico in tre classi che sommano al totale, job finto completo.
 Il collaudo finto da capo a fondo delle serie 1 e 2 (inizializza, configura, estendi, collaudo e scala su CPU) è alla
 revisione 5410c38; il collaudo GPU, coi controlli delle sue funzioni di tempo, stima e latenza, alla revisione 3a7b6b1.
+I controlli della preparazione storica (config_variante ed estendi_stato) si leggono alla revisione 8fff3c1.
 Importa torch e transformers: in un job CPU o sul portatile."""
 from __future__ import annotations
 
 import copy
-import functools
 import gzip
 import io
 import json
@@ -53,12 +57,22 @@ import f1_livello as FL  # noqa: E402
 import f1_mm_verifiche as MV  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import test_pilota1_addestramento as tpa  # noqa: E402
-from limite_vl import f1_dati, limite_code, modeling, processing, provenance  # noqa: E402
+from limite_vl import f1_dati, inizializzazione, limite_code, modeling, processing, provenance  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl.processing import EOS_ID, IGNORE, IMAGE_PAD_ID, VISION_END_ID, VISION_START_ID, Example  # noqa: E402
 
 FAILS: list[str] = []
 RICETTA = ROOT / "config/runs/f1-mm-1-collaudo.json"
+CONFIG_RUNS = ROOT / "config/runs"
+# Unico campo cambiato nelle prove di tre passi: 2 passi di warmup su 3, così la schedule entra nel coseno e il
+# controllo del learning rate dipende dai passi totali (addestra senza valuta= non legge valutazioni, token generati né
+# pesi iniziali; l'adapter dei modelli piccoli non è quello registrato).
+RIDOTTA = {"warmup_passi": 2}
+
+
+def config_registrata(x: str, serie: str = FA.NOME, **over) -> dict:
+    """Config registrata della variante (config/runs/<serie>-<X>.json), coi campi dati cambiati e validata di nuovo."""
+    return trainer.valida_config({**trainer.carica_config(CONFIG_RUNS / FA.nome_config(x, serie)), **over})
 
 
 def check(name, cond, detail=""):
@@ -381,26 +395,27 @@ def test_testo_cache_e_residui():
 
 # ---------------------------------------------------------------- trainer
 
-def ricetta_finta(**over) -> dict:
-    cfg = json.loads(RICETTA.read_text())
-    cfg.update({"warmup_passi": 2, "valuta_ai_passi": [], "valutazioni_intermedie": ["pilota-sviluppo"],
-                "valutazioni_finali": ["pilota-sviluppo", "mm-sviluppo", "mm-sviluppo-stile-nuovo", "supplemento-32090"],
-                "max_nuovi_token": 4, "checkpoint_ogni_passi": 500})
-    cfg.update(over)
-    return cfg
-
-
 def test_config_f1_4():
     ricetta = trainer.carica_config(RICETTA)
-    cfgs = {x: FA.config_variante(ricetta, x, "a" * 64, "prova") for x in FA.VARIANTI}
-    check("config F1/4 delle sei varianti valide", all(c["formato"] == trainer.FORMATO_F1_4 for c in cfgs.values()))
+    cfgs = {x: config_registrata(x) for x in FA.VARIANTI}
+    cfgs2 = {x: config_registrata(x, FA.NOME_LN) for x in FA.VARIANTI}
+    check("config F1/4 registrate delle sei varianti nelle due serie valide, col blocco e i rami della variante",
+          all(c["formato"] == trainer.FORMATO_F1_4 and c["vision_feature_block"] == FA.VARIANTI[x][0]
+              and c["rami_ausiliari"] == FA.rami_json(x) for cs in (cfgs, cfgs2) for x, c in cs.items()))
     check("config F1/4: NorMuon sulle due matrici del principale e di ogni ramo",
           cfgs["F"]["ottimizzatore"]["normuon"]["tensori"] == trainer.matrici_adapter(rami("F"))
           and len(cfgs["F"]["ottimizzatore"]["normuon"]["tensori"]) == 8
           and cfgs["A"]["ottimizzatore"]["normuon"]["tensori"] == ["projector.fc1.weight", "projector.fc2.weight"])
     diverse = FL.chiavi_diverse(cfgs)
-    check("config F1/4: diverse solo per blocco, rami, NorMuon (tensori) e pesi iniziali",
-          set(diverse) == {"vision_feature_block", "rami_ausiliari", "ottimizzatore"}, diverse)
+    altri_ottimizzatore = {json.dumps({**c["ottimizzatore"], "normuon": {**c["ottimizzatore"]["normuon"],
+                                                                         "tensori": None}}, sort_keys=True)
+                           for c in cfgs.values()}
+    check("config F1/4: diverse solo per blocco, rami, NorMuon (tensori) e pesi iniziali (digest e origine propri)",
+          set(diverse) == {"vision_feature_block", "rami_ausiliari", "ottimizzatore", "inizializzazione"}
+          and len(altri_ottimizzatore) == 1, diverse)
+    check("config F1/4: serie 2 uguale alla serie 1 salvo la LayerNorm con γ e β e i pesi iniziali",
+          all(FL.chiavi_diverse({"1": cfgs[x], "2": cfgs2[x]}) == ["inizializzazione", "projector_input_norm"]
+              and cfgs2[x]["projector_input_norm"] == FA.NORM_SERIE[FA.NOME_LN] for x in FA.VARIANTI))
     c = cfgs["C"]
     bad = [{**c, "rami_ausiliari": [{"blocco_vit": 26, "inserimento": 0}]},
            {**c, "rami_ausiliari": [{"blocco_vit": 8, "inserimento": 48}]},
@@ -419,7 +434,7 @@ def test_gruppi_effettivi():
     model = variante("C")
     model.set_trainable("f1")
     trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
-    cfg = FA.config_variante(trainer.carica_config(RICETTA), "C", "a" * 64, "prova")
+    cfg = config_registrata("C")
     opt, _, groups = trainer.costruisci_ottimizzatore(cfg, trainable, 10, "cpu")
     eff = trainer.gruppi_effettivi(opt, trainable, groups)
     check("gruppi effettivi: ogni tensore una volta, NorMuon sulle sei matrici, AdamW sul resto",
@@ -467,9 +482,8 @@ def scene_finte(n: int = 160, root: Path | None = None):
 
 def test_trainer_tre_passi(tmp: Path):
     scenes, pngs = scene_finte(48)
-    ricetta = ricetta_finta()
     for x in ("C", "D"):
-        cfg = FA.config_variante(trainer.valida_config(ricetta), x, "a" * 64, "prova")
+        cfg = config_registrata(x, **RIDOTTA)
         model = variante(x)
         run = tmp / x
         run.mkdir()
@@ -494,9 +508,6 @@ def test_trainer_tre_passi(tmp: Path):
         check(f"trainer {x}: checkpoint multilivello ricaricato con gli stessi logit e gli stessi tensori",
               torch.equal(prima, FA.logit_su(nuovo, batch, "eval")) and FL.adapter_uguali(FL.adapter_cpu(nuovo), state))
         nuovo.remove_hooks()
-    rec = [{"passo": k, "lr_tensori": {"projector.fc1.weight": 0.012 * (k + 1) / 2}, "norme_gradiente_tensori": {},
-            "norma_aggiornamento_tensori": {}} for k in range(2)]
-    del rec
 
 
 # ---------------------------------------------------------------- LayerNorm appresa (serie 2, scheda §19)
@@ -504,9 +515,13 @@ def test_trainer_tre_passi(tmp: Path):
 AFF = "layernorm-affine"
 
 
-def test_norm_appresa(tmp: Path):
-    from safetensors.torch import load_file
+def nomi_norm(x: str) -> list[str]:
+    """γ e β (norm.weight, norm.bias) della LayerNorm appresa del principale e dei rami della variante."""
+    return ["projector.norm.weight", "projector.norm.bias"] + [
+        f"aux_projectors.{b}.norm.{t}" for b, _ in FA.VARIANTI[x][1] for t in ("weight", "bias")]
 
+
+def test_norm_appresa(tmp: Path):
     batch, _, _ = lotto_diagnostico()
     for x in ("B", "C", "F"):
         old = variante(x)
@@ -515,7 +530,7 @@ def test_norm_appresa(tmp: Path):
         old.remove_hooks()
         new = variante(x, projector_input_norm=AFF)
         sd_new = FL.adapter_cpu(new)
-        nomi = FA.nomi_norm(x)
+        nomi = nomi_norm(x)
         check(f"norm appresa {x}: tensori della serie 1 uguali, più γ e β del principale e di ogni ramo",
               sorted(set(sd_new) - set(sd_old)) == sorted(nomi) and set(sd_old) <= set(sd_new)
               and all(FL.uguali(sd_new[k], sd_old[k]) for k in sd_old), sorted(set(sd_new) - set(sd_old)))
@@ -587,23 +602,18 @@ def test_norm_appresa(tmp: Path):
     with torch.no_grad():
         o.aux_projectors["8"].fc2.weight.normal_(0, 0.1)
     o.save_adapter(str(tmp / "vecchio"))
-    logit_o = FA.logit_su(o, batch, "eval")
     rif_o = raises(lambda: o.load_adapter(str(tmp / "nuovo")), ValueError)
     o.remove_hooks()
     n2 = variante("B", projector_input_norm=AFF)
     before = FL.adapter_cpu(n2)
     rif_n = raises(lambda: n2.load_adapter(str(tmp / "vecchio")), ValueError) and FL.adapter_uguali(before, FL.adapter_cpu(n2))
     check("norm appresa: le due serie rifiutano gli adapter dell'altra senza toccare i pesi", rif_o and rif_n)
-    st = FA.estendi_stato(load_file(str(tmp / "vecchio" / modeling.ADAPTER_WEIGHTS)), FA.nomi_norm("B"), 32)
-    n2.load_adapter_state(st, "vecchio esteso")
-    check("norm appresa: adapter addestrato della serie 1 esteso con γ = 1 e β = 0, stessi logit nel modello nuovo",
-          torch.equal(logit_o, FA.logit_su(n2, batch, "eval")))
-    check("norm appresa: stato senza un tensore rifiutato",
-          raises(lambda: n2.load_adapter_state({k: v for k, v in st.items() if k != "projector.norm.bias"}), ValueError))
+    n2.load_adapter_state(sd1, "nuovo")
+    check("norm appresa: stato del modello con γ e β accettato; lo stesso senza un tensore rifiutato",
+          FL.adapter_uguali(FL.adapter_cpu(n2), sd1)
+          and raises(lambda: n2.load_adapter_state({k: v for k, v in sd1.items() if k != "projector.norm.bias"}),
+                     ValueError))
     n2.remove_hooks()
-    check("norm appresa: estendi_stato rifiuta nomi già presenti o che non sono γ e β",
-          raises(lambda: FA.estendi_stato(st, ["projector.norm.weight"], 32), ValueError)
-          and raises(lambda: FA.estendi_stato({}, ["projector.fc1.weight"], 32), ValueError))
     check("norm appresa: i rami non accettano la norm assente",
           raises(lambda: modeling.aux_projector(8, 8, 8, "rows", "none"), ValueError))
 
@@ -612,10 +622,9 @@ def test_gruppi_norm():
     model = variante("C", projector_input_norm=AFF)
     model.set_trainable("f1")
     trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
-    norms = set(FA.nomi_norm("C"))
-    for wd in (0.0, 0.1):
-        ricetta = {**trainer.carica_config(RICETTA), "weight_decay": wd}
-        cfg = FA.config_variante(ricetta, "C", "a" * 64, "prova", serie=FA.NOME_LN)
+    norms = set(nomi_norm("C"))
+    for wd in (0.0, 0.1):  # la config registrata ha weight decay zero; 0.1 è la controprova
+        cfg = config_registrata("C", FA.NOME_LN, weight_decay=wd)
         opt, _, groups = trainer.costruisci_ottimizzatore(cfg, trainable, 10, "cpu")
         eff = trainer.gruppi_effettivi(opt, trainable, groups)
         adam = opt.ottimizzatori["adamw"]
@@ -640,7 +649,7 @@ def test_gruppi_norm():
     vecchio = variante("C")
     vecchio.set_trainable("f1")
     tv = [(n, p) for n, p in vecchio.named_parameters() if p.requires_grad]
-    cfg_v = FA.config_variante(trainer.carica_config(RICETTA), "C", "a" * 64, "prova")
+    cfg_v = config_registrata("C")
     opt_v, _, groups_v = trainer.costruisci_ottimizzatore(cfg_v, tv, 10, "cpu")
     eff_v = trainer.gruppi_effettivi(opt_v, tv, groups_v)
     check("gruppi della serie 1: AdamW con un solo gruppo come nei run precedenti, nessuna norm appresa",
@@ -652,10 +661,9 @@ def test_trainer_norm(tmp: Path):
     from safetensors.torch import load_file
 
     scenes, pngs = scene_finte(48)
-    ricetta = ricetta_finta()
     batch, _, _ = lotto_diagnostico()
     for x in ("C", "E"):
-        cfg = FA.config_variante(trainer.valida_config(ricetta), x, "a" * 64, "prova", serie=FA.NOME_LN)
+        cfg = config_registrata(x, FA.NOME_LN, **RIDOTTA)
         model = variante(x, projector_input_norm=AFF)
         run = tmp / x
         run.mkdir()
@@ -674,7 +682,7 @@ def test_trainer_norm(tmp: Path):
                       for b in rami_gb for v in primi[b].values()), primi)
         check(f"trainer {x} con γ e β: γ e β nei gruppi effettivi registrati dal trainer, AdamW senza weight decay",
               out["gruppi_effettivi"]["norm_apprese_in_adamw_senza_weight_decay"]
-              and sorted(out["gruppi_effettivi"]["norm_apprese"]) == sorted(FA.nomi_norm(x)))
+              and sorted(out["gruppi_effettivi"]["norm_apprese"]) == sorted(nomi_norm(x)))
         ck = trainer.ultimo_checkpoint(run)
         stato_ck = load_file(str(ck / modeling.ADAPTER_WEIGHTS))
         prima = FA.logit_su(model, batch, "eval")
@@ -683,7 +691,7 @@ def test_trainer_norm(tmp: Path):
         nuovo = variante(x, projector_input_norm=AFF)
         nuovo.load_adapter(str(ck))
         check(f"trainer {x} con γ e β: γ e β addestrati nel checkpoint, ricaricato con gli stessi logit",
-              all(n in stato_ck for n in FA.nomi_norm(x)) and not bool((stato_ck["projector.norm.weight"] == 1.0).all())
+              all(n in stato_ck for n in nomi_norm(x)) and not bool((stato_ck["projector.norm.weight"] == 1.0).all())
               and torch.equal(prima, FA.logit_su(nuovo, batch, "eval")) and FL.adapter_uguali(FL.adapter_cpu(nuovo), state))
         nuovo.remove_hooks()
 
@@ -691,13 +699,13 @@ def test_trainer_norm(tmp: Path):
 # ---------------------------------------------------------------- pesi dei rami e analisi dei passi
 
 def test_pesi_ausiliari():
-    w = FA.pesi_ausiliario(16, 4608, 1280, 1280)
+    w = inizializzazione.pesi_ausiliario(16, 4608, 1280, 1280)
     b = 1 / math.sqrt(4608)
     b32 = float(torch.tensor(b, dtype=torch.float32))
     m = float(w["fc1.weight"].abs().max())
     check("rami: prima matrice entro il limite float32 (il ramo 16 lo tocca: oltre il limite in doppia precisione)",
           m <= b32 and m > b, (m, b, b32))
-    again = FA.pesi_ausiliario(16, 4608, 1280, 1280)
+    again = inizializzazione.pesi_ausiliario(16, 4608, 1280, 1280)
     check("rami: stessi tensori dal seme, seconda matrice e bias a zero", all(torch.equal(w[k], again[k]) for k in w)
           and not w["fc2.weight"].any() and not w["fc2.bias"].any() and w["fc1.weight"].dtype == torch.float32)
 

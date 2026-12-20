@@ -1,72 +1,46 @@
-#!/usr/bin/env python3
-"""Sei architetture F1 per passare le informazioni visive da SigLIP2 SO400M NaFlex a Limite-1B Violetto
-(docs/SCHEDA_PILOTA_1.md §18; incarico di Davide del 2026-12-03): pesi iniziali e config.
+"""Funzioni diagnostiche condivise delle sei architetture F1 A–F (docs/SCHEDA_PILOTA_1.md §§18-19), senza riga di
+comando.
 
-Varianti (config/runs/f1-architetture-1-<X>.json, formato limite-vl-f1/4; blocchi indicizzati da zero):
+Varianti (config/runs/f1-architetture-1-<X>.json; f1-architetture-2-<X>.json con la LayerNorm per patch con γ e β
+appresi; blocchi indicizzati da zero):
 - A: principale 24 da solo;
 - B: principale 24 con gli ausiliari 8 e 16 sommati all'ingresso;
 - C: principale 24 all'ingresso, ausiliario 8 dopo il blocco 0 del decoder e 16 dopo il blocco 1;
 - D: principale 26 da solo;
 - E: principale 26 con gli ausiliari 8, 16 e 24 sommati all'ingresso;
 - F: principale 26 all'ingresso, ausiliari 8, 16 e 24 dopo i blocchi 0, 1 e 2 del decoder.
-SigLIP2 e Violetto congelati (MUDD e xSA nativi). Principale: proiettore 4608 → 2560 → 1280 coi pesi iniziali del job
-32045 (5a0d619a…, proiettore e delimitatori); il 24 riceve post_layernorm(hidden_states[25]), il 26 last_hidden_state.
-Ausiliari: uscita del blocco (hidden_states[k + 1]), LayerNorm per patch senza parametri, 2×2, MLP 4608 → 1280 → 1280
-con GELU, prima matrice e primo bias casuali, seconda matrice e bias d'uscita a zero, somma sulle sole posizioni
-immagine (limite_vl.modeling, VLConfig.vision_aux). Ricetta del 31992: NorMuon sulle matrici, AdamW su bias e
-delimitatori; mix data/f1/mm-1, 57.676 esposizioni in 3.605 passi, ordine congelato.
+Ausiliari: uscita del blocco (hidden_states[k + 1]), LayerNorm per patch, 2×2, MLP con GELU, seconda matrice e bias
+d'uscita a zero all'inizio, somma sulle sole posizioni immagine (limite_vl.modeling, VLConfig.vision_aux).
 
-`inizializza --ricetta R --base DIR32045 --out DIR` (CPU): sei cartelle DIR/<X> in sola lettura.
-- A e D: vl_adapter.safetensors copiato byte per byte dal 32045 (sha256 BASE_SHA256), vl_config col proprio blocco;
-  si registra anche se save_adapter avrebbe scritto gli stessi byte.
-- Rami: per il blocco k, prima matrice e primo bias U(±1/√4608) (la distribuzione di nn.Linear) da un generatore CPU
-  dedicato col seme seme_ausiliario(k); seconda matrice e bias a zero. Lo stesso ramo k è identico in tutte le
-  varianti che lo hanno, quindi B e C (come E e F) hanno gli stessi byte; cambia solo vl_config (inserimenti).
-- Modello reale su CPU (modello_reale): stato salvato con save_adapter e riletto con load_adapter stretto.
-Record in DIR.json: sha256 dei pesi e di vl_config per variante, impronte, semi, controlli.
+Contenuto: modello di una variante su encoder e decoder condivisi (costruisci); catture di un forward e confronto di due
+tracce (x0, blocchi del decoder, tap del MUDD, logit), coerenza del MUDD ed estrazione in una passata del ViT;
+perturbazione delle seconde matrici dei rami e suoi esiti attesi; logit e parità della generazione con la cache contro
+il forward completo; analisi dei registri del trainer per passo (gradienti e aggiornamenti dei rami, γ e β, schedule);
+esempi del lotto diagnostico. Le usano scripts/f1_architetture_diagnosi.py e i test, che le provano su CPU coi modelli
+piccoli (tests/test_f1_architetture.py e le suite della diagnosi, della reiniezione riscalata e della serie 3).
 
-`configura --ricetta R --record DIR.json --out config/runs` (Mac): le sei config dalla ricetta
-(config/runs/f1-mm-1-collaudo.json), coi rami, il blocco, i tensori di NorMuon e lo sha256 dei pesi iniziali.
-
-Esce con 1 se un controllo fallisce. Solo in un job SLURM, salvo `configura`; le funzioni, con modelli piccoli, si
-provano su CPU in tests/test_f1_architetture.py. Il collaudo GPU breve delle due serie (`collaudo`, job 32110 e 32113)
-e i launcher slurm/f1_architetture_*.sbatch sono ritirati: si leggono alla revisione 3a7b6b1, per esempio con
-`git show 3a7b6b1:scripts/f1_architetture.py`.
-
-Ricetta del 2026-12-04 (serie f1-architetture-2, scheda §19; decisione di Davide): LayerNorm per patch prima del 2×2
-con γ e β appresi nel proiettore principale di tutte e sei le varianti e in ciascun ramo ausiliario (projector_input_norm
-"layernorm-affine", 1.152 elementi per vettore, γ = 1 e β = 0 all'inizio, AdamW con weight decay zero); SigLIP2, con la
-sua post_layernorm, e Violetto congelati. La serie f1-architetture-1, il collaudo 32110 e i suoi checkpoint restano
-come sono e si rileggono col codice nuovo.
-- `estendi --configs config/runs --precedenti outputs/f1-architetture-1/iniziale --out DIR` (CPU): per variante i
-  tensori del 32108, verificati con lo sha256 delle config della serie 1, più γ e β (estendi_stato); vl_config con
-  la sola norm cambiata; A = D, B = C, E = F byte per byte. Record in DIR.json.
-- `configura --serie f1-architetture-2 --ricetta R --record DIR.json --out config/runs` (Mac): le sei config della
-  serie 2, uguali a quelle della serie 1 salvo projector_input_norm e pesi iniziali.
+Le dodici config delle serie 1 e 2 e i loro pesi iniziali restano registrati; i nuovi adapter iniziali si preparano
+dalla ricetta col percorso comune (src/limite_vl/inizializzazione.py). I sottocomandi storici `inizializza` (adapter
+iniziali delle sei varianti dai pesi del job 32045), `estendi` (pesi iniziali della serie 2 da quelli della serie 1, con
+γ = 1 e β = 0), `configura` (le config delle due serie dalla ricetta) e `scala` (ampiezza degli stati nei punti della
+somma di A e D, scheda §18.5, job 32111) si leggono alla revisione 8fff3c1, per esempio con
+`git show 8fff3c1:scripts/f1_architetture.py`. Il collaudo GPU breve delle due serie (`collaudo`, job 32110 e 32113) e i
+launcher slurm/f1_architetture_*.sbatch sono ritirati: si leggono alla revisione 3a7b6b1.
 """
 from __future__ import annotations
 
-import argparse
-import copy
-import json
 import math
-import os
-import shutil
 import sys
-import time
 from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
-from limite_vl import provenance  # noqa: E402
-from limite_vl.inizializzazione import pesi_ausiliario, seme_ausiliario  # noqa: E402
 
 NOME = "f1-architetture-1"
 NOME_LN = "f1-architetture-2"  # ricetta del 2026-12-04: LayerNorm per patch con γ e β appresi (scheda §19)
 NORM_SERIE = {NOME: "layernorm", NOME_LN: "layernorm-affine"}
-ELEMENTI_NORM = 1152  # elementi di γ e di β: canali di SigLIP2 SO400M (hidden_size)
 # variante -> (blocco del principale, rami ausiliari (blocco, inserimento))
 VARIANTI = {
     "A": (24, ()),
@@ -77,12 +51,7 @@ VARIANTI = {
     "F": (26, ((8, 0), (16, 1), (24, 2))),
 }
 RIFERIMENTO = {"A": "A", "B": "A", "C": "A", "D": "D", "E": "D", "F": "D"}
-GEMELLE = (("A", "D"), ("B", "C"), ("E", "F"))  # stessi byte dei pesi iniziali
-BASE_SHA256 = "5a0d619a18d2ea95b2a6751a53bdfe07b0c218f0f74ee7a09870088eb2d145d9"  # job 32045
-PROIETTORE_NASCOSTO = 2560
-AUSILIARIO_NASCOSTO = 1280
 PASSI = 3605
-PASSI_COLLAUDO = 12
 SITI_MUDD = {24: (0, 12, 24), 47: (0, 23, 47)}
 SIGMA_PERTURBAZIONE = 0.02
 SIGMA_CACHE = 0.1  # residui ben diversi da zero nel controllo della cache
@@ -90,7 +59,6 @@ SEME_PERTURBAZIONE = 7
 TOLLERANZA_CACHE = 1.0  # |Δ logit| massima (logit dopo il softcap, 0..23; in bf16 l'ulp vale 0,125 sopra 16) fra cache e
 # forward completo; si registra anche la stessa misura senza residui (termine di confronto numerico)
 NUOVI_TOKEN_CACHE = 8
-NUOVE = ("grafici", "formule", "pagine")
 DOMANDA_TESTO = "What is 2 + 3?"
 
 
@@ -102,52 +70,7 @@ def nome_config(x: str, serie: str = NOME) -> str:
     return f"{serie}-{x}.json"
 
 
-# ---------------------------------------------------------------- config e pesi iniziali
-
-def config_variante(ricetta: dict, x: str, sha: str, origine: str, serie: str = NOME) -> dict:
-    """Config limite-vl-f1/4 della variante dalla ricetta (formato F1/3): norm della serie, blocco, rami, NorMuon su
-    tutte le matrici dell'adapter, pesi iniziali."""
-    import pilota1_addestramento as trainer
-
-    cfg = copy.deepcopy(ricetta)
-    cfg["formato"] = trainer.FORMATO_F1_4
-    cfg["projector_input_norm"] = NORM_SERIE[serie]
-    cfg["vision_feature_block"] = VARIANTI[x][0]
-    cfg["rami_ausiliari"] = rami_json(x)
-    if cfg["ottimizzatore"]["tipo"] != "normuon":
-        raise ValueError("la ricetta deve usare NorMuon (job 31992)")
-    cfg["ottimizzatore"]["normuon"]["tensori"] = trainer.matrici_adapter(cfg["rami_ausiliari"])
-    cfg["inizializzazione"] = {"adapter_sha256": sha, "origine": origine}
-    return trainer.valida_config(cfg)
-
-
-def nomi_norm(x: str) -> list[str]:
-    """γ e β (norm.weight, norm.bias) della LayerNorm appresa del principale e dei rami della variante (serie 2)."""
-    out = ["projector.norm.weight", "projector.norm.bias"]
-    for b, _ in VARIANTI[x][1]:
-        out += [f"aux_projectors.{b}.norm.weight", f"aux_projectors.{b}.norm.bias"]
-    return out
-
-
-def estendi_stato(state: dict, nomi: list[str], dim: int) -> dict:
-    """Stato dell'adapter con la norm senza parametri -> lo stesso con γ = 1 (norm.weight) e β = 0 (norm.bias) in
-    float32, `dim` elementi per nome; gli altri tensori restano gli stessi oggetti. ValueError se un nome c'è già o non
-    è γ o β di una norm."""
-    import torch
-
-    gia = sorted(set(nomi) & set(state))
-    if gia:
-        raise ValueError(f"tensori della norm appresa già presenti: {gia}")
-    out = dict(state)
-    for n in nomi:
-        if n.endswith(".norm.weight"):
-            out[n] = torch.ones(dim, dtype=torch.float32)
-        elif n.endswith(".norm.bias"):
-            out[n] = torch.zeros(dim, dtype=torch.float32)
-        else:
-            raise ValueError(f"{n}: non è γ o β di una norm")
-    return out
-
+# ---------------------------------------------------------------- modello di una variante
 
 def costruisci(cfg: dict, lm, vision, device, adapter: Path | None = None, controlla_blocco: bool = True,
                percorsi: tuple[str, str] = ("-", "-")):
@@ -164,262 +87,6 @@ def costruisci(cfg: dict, lm, vision, device, adapter: Path | None = None, contr
     if adapter is not None:
         model.load_adapter(str(adapter), check_block=controlla_blocco)
     return model
-
-
-def cmd_inizializza(args) -> int:
-    import torch
-    from safetensors.torch import load_file
-
-    import f1_livello as FL
-    import pilota1_addestramento as trainer
-    from limite_vl.modeling import ADAPTER_CONFIG, ADAPTER_WEIGHTS
-
-    t0 = time.time()
-    record = args.out.parent / f"{args.out.name}.json"
-    provenance.refuse_existing(args.out, record)
-    ricetta = trainer.carica_config(args.ricetta)
-    base_path = args.base / ADAPTER_WEIGHTS
-    base_sha = provenance.sha256_file(base_path)
-    if base_sha != BASE_SHA256:
-        raise ValueError(f"{base_path}: sha256 {base_sha[:16]}, atteso {BASE_SHA256[:16]} (job 32045)")
-    base = load_file(str(base_path))
-    base_vl = json.loads((args.base / ADAPTER_CONFIG).read_text(encoding="utf-8"))
-    cfgs = {x: config_variante(ricetta, x, "0" * 64, "provvisoria") for x in VARIANTI}
-    model0, _, info = trainer.modello_reale(cfgs["A"], torch.device("cpu"))
-    lm, vision = model0.language_model, model0.vision
-    model0.remove_hooks()
-    del model0
-    percorsi = (info["violetto"], info["snapshot_encoder"])
-    ingresso = int(vision.config.hidden_size) * 4
-    uscita = int(lm.config.hidden_size)
-    aux = {b: pesi_ausiliario(b, ingresso, AUSILIARIO_NASCOSTO, uscita) for b in (8, 16, 24)}
-    voluti, sha, sha_vl, vl, riscritti = {}, {}, {}, {}, {}
-    for x, cfg in cfgs.items():
-        m = costruisci(cfg, lm, vision, "cpu", percorsi=percorsi)
-        state = dict(base)
-        for b, _ in m.aux:
-            state.update({f"aux_projectors.{b}.{k}": v for k, v in aux[b].items()})
-        if set(state) != set(m.adapter_state_dict()):
-            raise RuntimeError(f"{x}: tensori {sorted(state)} invece di {sorted(m.adapter_state_dict())}")
-        with torch.no_grad():
-            m.projector.load_state_dict({k[len("projector."):]: v for k, v in state.items() if k.startswith("projector.")})
-            m.vision_token_embeds.copy_(state["vision_token_embeds"])
-            if m.aux_projectors is not None:
-                m.aux_projectors.load_state_dict({k[len("aux_projectors."):]: v for k, v in state.items()
-                                                  if k.startswith("aux_projectors.")})
-        m.save_adapter(str(args.out / x))
-        m.remove_hooks()
-        if not m.aux:  # A e D: gli stessi byte del 32045
-            riscritti[x] = provenance.sha256_file(args.out / x / ADAPTER_WEIGHTS) == BASE_SHA256
-            shutil.copyfile(base_path, args.out / x / ADAPTER_WEIGHTS)
-        voluti[x] = state
-        sha[x] = provenance.sha256_file(args.out / x / ADAPTER_WEIGHTS)
-        sha_vl[x] = provenance.sha256_file(args.out / x / ADAPTER_CONFIG)
-        vl[x] = json.loads((args.out / x / ADAPTER_CONFIG).read_text(encoding="utf-8"))
-    # rilettura con load_adapter stretto, in un modello nuovo per variante
-    riletti, verifiche = {}, {}
-    for x, cfg in cfgs.items():
-        m = costruisci(cfg, lm, vision, "cpu", adapter=args.out / x, percorsi=percorsi)
-        riletti[x] = FL.adapter_uguali(FL.adapter_cpu(m), voluti[x])
-        m.remove_hooks()
-        verifiche[x] = trainer.verifica_inizializzazione(config_variante(ricetta, x, sha[x], "verifica"), args.out / x)
-    files = {x: load_file(str(args.out / x / ADAPTER_WEIGHTS)) for x in VARIANTI}
-    again = {b: pesi_ausiliario(b, ingresso, AUSILIARIO_NASCOSTO, uscita) for b in aux}
-    bound = 1.0 / math.sqrt(ingresso)
-    bound32 = float(torch.tensor(bound, dtype=torch.float32))  # uniform_ in float32 arriva al limite arrotondato
-    for x in VARIANTI:
-        for f in (args.out / x / ADAPTER_WEIGHTS, args.out / x / ADAPTER_CONFIG):
-            os.chmod(f, 0o444)
-    controlli = {
-        "base_32045_con_lo_sha256_atteso": base_sha == BASE_SHA256,
-        "A_e_D_stessi_byte_del_32045": sha["A"] == sha["D"] == BASE_SHA256,
-        "B_e_C_stessi_byte": sha["B"] == sha["C"],
-        "E_e_F_stessi_byte": sha["E"] == sha["F"],
-        "riletti_uguali_allo_stato_voluto": all(riletti.values()),
-        "principale_e_delimitatori_del_32045_in_tutte": all(
-            all(torch.equal(files[x][k], base[k]) for k in base) for x in VARIANTI),
-        "ramo_identico_in_tutte_le_varianti": all(
-            torch.equal(files[x][f"aux_projectors.{b}.{k}"], aux[b][k]) for x in VARIANTI for b, _ in VARIANTI[x][1]
-            for k in aux[b]),
-        "seconda_matrice_e_bias_a_zero": all(
-            not files[x][f"aux_projectors.{b}.fc2.{k}"].any() for x in VARIANTI for b, _ in VARIANTI[x][1]
-            for k in ("weight", "bias")),
-        "prima_matrice_e_bias_entro_il_limite_e_non_nulli": all(
-            float(aux[b][k].abs().max()) <= bound32 and bool(aux[b][k].any()) for b in aux for k in ("fc1.weight", "fc1.bias")),
-        "rami_riproducibili_dal_seme": all(torch.equal(aux[b][k], again[b][k]) for b in aux for k in aux[b]),
-        "rami_diversi_fra_blocchi": not torch.equal(aux[8]["fc1.weight"], aux[16]["fc1.weight"])
-                                   and not torch.equal(aux[16]["fc1.weight"], aux[24]["fc1.weight"]),
-        "vl_config_coerenti": all(
-            vl[x].get("vision_feature_block") == VARIANTI[x][0] and (vl[x].get("vision_aux") or []) == rami_json(x)
-            and vl[x].get("aux_hidden") == AUSILIARIO_NASCOSTO and vl[x].get("projector_hidden") == PROIETTORE_NASCOSTO
-            and vl[x].get("projector_input_norm") == ricetta["projector_input_norm"]
-            and vl[x].get("vision_precision") == ricetta["vision_precision"] for x in VARIANTI),
-        "verifica_inizializzazione_del_trainer": all(v["adapter_sha256"] == sha[x] for x, v in verifiche.items()),
-    }
-    res = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT),
-           "versioni": {"torch": torch.__version__},
-           "ricetta": {"file": str(args.ricetta), "sha256": provenance.sha256_file(args.ricetta)},
-           "base": {"cartella": str(args.base), "adapter_sha256": base_sha, "vl_config": base_vl}, "modello": info,
-           "varianti": {x: {"principale": VARIANTI[x][0], "rami_ausiliari": rami_json(x), "cartella": str(args.out / x),
-                            "adapter_sha256": sha[x], "vl_config_sha256": sha_vl[x], "vl_config": vl[x],
-                            "impronta_tensori": verifiche[x]["impronta_tensori"],
-                            "parametri": sum(v.numel() for v in voluti[x].values())} for x in VARIANTI},
-           "rami": {str(b): {"seme": seme_ausiliario(b), "limite": bound, "limite_float32": bound32,
-                             "massimo_fc1_weight": float(aux[b]["fc1.weight"].abs().max()),
-                             "massimo_fc1_bias": float(aux[b]["fc1.bias"].abs().max()), "ingresso": ingresso,
-                             "nascosto": AUSILIARIO_NASCOSTO, "uscita": uscita,
-                             "regola": "fc1.weight poi fc1.bias, uniform_(-1/√ingresso, 1/√ingresso) dal generatore CPU "
-                                       "col seme; fc2.weight e fc2.bias a zero",
-                             "norma_fc1_weight": float(aux[b]["fc1.weight"].norm()),
-                             "norma_fc1_bias": float(aux[b]["fc1.bias"].norm())} for b in aux},
-           "save_adapter_avrebbe_scritto_gli_stessi_byte_del_32045": riscritti,
-           "controlli": controlli, "durata_s": round(time.time() - t0, 1)}
-    res["esito"] = "conforme" if all(controlli.values()) else "non conforme"
-    provenance.write_new_json(record, res)
-    print(json.dumps({"sha256": sha, "controlli": controlli}, ensure_ascii=False, indent=1))
-    print(f"ESITO: {res['esito']} ({res['durata_s']} s) -> {args.out}", flush=True)
-    return 0 if res["esito"] == "conforme" else 1
-
-
-def cmd_estendi(args) -> int:
-    """Pesi iniziali della serie 2 (f1-architetture-2) da quelli della serie 1 (job 32108): stessi tensori, più γ = 1
-    e β = 0 per il principale e ogni ramo; vl_config della serie 1 con projector_input_norm "layernorm-affine"."""
-    import torch
-    from safetensors.torch import load_file, save_file
-
-    import f1_livello as FL
-    import pilota1_addestramento as trainer
-    from limite_vl.modeling import ADAPTER_CONFIG, ADAPTER_WEIGHTS, MERGE
-
-    t0 = time.time()
-    record = args.out.parent / f"{args.out.name}.json"
-    provenance.refuse_existing(args.out, record)
-    files_prec = {x: args.configs / nome_config(x, NOME) for x in VARIANTI}
-    cfgs_prec = {x: trainer.carica_config(f) for x, f in files_prec.items()}
-    rec_prec_path = args.precedenti.parent / f"{args.precedenti.name}.json"
-    rec_prec = json.loads(rec_prec_path.read_text(encoding="utf-8"))
-    ver_prec = {x: trainer.verifica_inizializzazione(cfgs_prec[x], args.precedenti / x) for x in VARIANTI}
-    vecchi, voluti, sha, sha_vl, vl, vl_prec, verifiche, dims = {}, {}, {}, {}, {}, {}, {}, {}
-    for x in VARIANTI:
-        vecchi[x] = load_file(str(args.precedenti / x / ADAPTER_WEIGHTS))
-        dims[x] = int(vecchi[x]["projector.fc1.weight"].shape[1]) // (MERGE * MERGE)
-        voluti[x] = estendi_stato(vecchi[x], nomi_norm(x), dims[x])
-        (args.out / x).mkdir(parents=True)
-        # come save_adapter: tensori contigui su CPU, vl_config con indent=1 e a capo finale
-        save_file({k: v.contiguous().cpu() for k, v in voluti[x].items()}, str(args.out / x / ADAPTER_WEIGHTS))
-        vl_prec[x] = json.loads((args.precedenti / x / ADAPTER_CONFIG).read_text(encoding="utf-8"))
-        vl[x] = {**vl_prec[x], "projector_input_norm": NORM_SERIE[NOME_LN]}
-        (args.out / x / ADAPTER_CONFIG).write_text(json.dumps(vl[x], indent=1) + "\n")
-        sha[x] = provenance.sha256_file(args.out / x / ADAPTER_WEIGHTS)
-        sha_vl[x] = provenance.sha256_file(args.out / x / ADAPTER_CONFIG)
-        cfg_x = trainer.valida_config({**cfgs_prec[x], "projector_input_norm": NORM_SERIE[NOME_LN],
-                                       "inizializzazione": {"adapter_sha256": sha[x], "origine": "verifica"}})
-        verifiche[x] = trainer.verifica_inizializzazione(cfg_x, args.out / x)
-    riletti = {x: load_file(str(args.out / x / ADAPTER_WEIGHTS)) for x in VARIANTI}
-    for x in VARIANTI:
-        for f in (args.out / x / ADAPTER_WEIGHTS, args.out / x / ADAPTER_CONFIG):
-            os.chmod(f, 0o444)
-    norm_ok = all(
-        tuple(riletti[x][n].shape) == (dims[x],) and riletti[x][n].dtype == torch.float32
-        and bool((riletti[x][n] == (1.0 if n.endswith(".weight") else 0.0)).all())
-        and not bool(torch.signbit(riletti[x][n]).any()) for x in VARIANTI for n in nomi_norm(x))
-    controlli = {
-        "precedenti_conformi_e_con_lo_sha256_delle_config": rec_prec.get("esito") == "conforme" and all(
-            ver_prec[x]["adapter_sha256"] == rec_prec["varianti"][x]["adapter_sha256"]
-            == cfgs_prec[x]["inizializzazione"]["adapter_sha256"] for x in VARIANTI),
-        "tensori_precedenti_copiati_uguali": all(
-            all(FL.uguali(riletti[x][k], vecchi[x][k]) for k in vecchi[x]) for x in VARIANTI),
-        "tensori_nuovi_solo_gamma_e_beta": all(
-            sorted(set(riletti[x]) - set(vecchi[x])) == sorted(nomi_norm(x)) and set(vecchi[x]) <= set(riletti[x])
-            for x in VARIANTI),
-        "gamma_uno_e_beta_zero_float32_da_1152": norm_ok and set(dims.values()) == {ELEMENTI_NORM},
-        "riletti_uguali_allo_stato_voluto": all(FL.adapter_uguali(riletti[x], voluti[x]) for x in VARIANTI),
-        "gemelle_stessi_byte": all(sha[a] == sha[b] for a, b in GEMELLE),
-        "vl_config_diversi_solo_nella_norm": all(
-            FL.chiavi_diverse({"prima": vl_prec[x], "dopo": vl[x]}) == ["projector_input_norm"]
-            and vl_prec[x]["projector_input_norm"] == NORM_SERIE[NOME] for x in VARIANTI),
-        "verifica_inizializzazione_del_trainer": all(v["adapter_sha256"] == sha[x] for x, v in verifiche.items()),
-    }
-    res = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT), "serie": NOME_LN,
-           "versioni": {"torch": torch.__version__},
-           "precedente": {"serie": NOME, "cartella": str(args.precedenti), "record": str(rec_prec_path),
-                          "record_sha256": provenance.sha256_file(rec_prec_path), "job": rec_prec.get("job_id"),
-                          "config": {x: {"file": str(f), "sha256": provenance.sha256_file(f)} for x, f in files_prec.items()}},
-           "regola": "tensori della serie 1 copiati; per il principale e ogni ramo norm.weight = 1 e norm.bias = 0, "
-                     "float32, un elemento per canale dell'encoder; vl_config della serie 1 con projector_input_norm "
-                     "layernorm-affine",
-           "varianti": {x: {"principale": VARIANTI[x][0], "rami_ausiliari": rami_json(x), "cartella": str(args.out / x),
-                            "adapter_sha256": sha[x], "vl_config_sha256": sha_vl[x], "vl_config": vl[x],
-                            "precedente_sha256": ver_prec[x]["adapter_sha256"], "norm_apprese": nomi_norm(x),
-                            "elementi_per_vettore": dims[x], "impronta_tensori": verifiche[x]["impronta_tensori"],
-                            "parametri": sum(v.numel() for v in voluti[x].values()),
-                            "parametri_norm": sum(voluti[x][n].numel() for n in nomi_norm(x))} for x in VARIANTI},
-           "controlli": controlli, "durata_s": round(time.time() - t0, 1)}
-    res["esito"] = "conforme" if all(controlli.values()) else "non conforme"
-    provenance.write_new_json(record, res)
-    print(json.dumps({"sha256": sha, "controlli": controlli}, ensure_ascii=False, indent=1))
-    print(f"ESITO: {res['esito']} ({res['durata_s']} s) -> {args.out}", flush=True)
-    return 0 if res["esito"] == "conforme" else 1
-
-
-def origine_ln(x: str, record: dict) -> str:
-    """Origine dei pesi iniziali della serie 2, per inizializzazione.origine."""
-    v = record["varianti"][x]
-    commit = (record.get("codice") or {}).get("commit", "")[:7]
-    rami = ", ".join(str(b) for b, _ in VARIANTI[x][1])
-    gemella = next(a if b == x else b for a, b in GEMELLE if x in (a, b))
-    return (f"outputs/{NOME_LN}/iniziale/{x} (job {record.get('job_id')}, commit {commit}, sola lettura): tensori dei "
-            f"pesi iniziali outputs/{NOME}/iniziale/{x} (job {record['precedente']['job']}, "
-            f"{v['precedente_sha256'][:8]}…) copiati uguali, più γ = 1 e β = 0 (float32, {v['elementi_per_vettore']} "
-            f"elementi) della LayerNorm appresa del principale" + (f" e dei rami {rami}" if rami else "")
-            + f"; stessi byte di {gemella}")
-
-
-def origine(x: str, record: dict) -> str:
-    v = record["varianti"][x]
-    job = record.get("job_id")
-    commit = (record.get("codice") or {}).get("commit", "")[:7]
-    testa = (f"outputs/{NOME}/iniziale/{x} (job {job}, commit {commit}, sola lettura): principale e delimitatori uguali "
-             f"byte per byte ai pesi del job 32045 ({BASE_SHA256[:8]}…: proiettore col seme 0 come nel 31988, "
-             "delimitatori N(0, σ²) col seme 1)")
-    if not VARIANTI[x][1]:
-        return testa + f"; stesso file del 32045; vl_config col blocco {VARIANTI[x][0]} e senza rami"
-    rami = ", ".join(str(b) for b, _ in VARIANTI[x][1])
-    semi = ", ".join(str(seme_ausiliario(b)) for b, _ in VARIANTI[x][1])
-    gemella = next(a if b == x else b for a, b in GEMELLE if x in (a, b))
-    return (testa + f"; ausiliari {rami}: prima matrice e primo bias U(±1/√4608) dal generatore CPU coi semi {semi}, "
-            f"seconda matrice e bias d'uscita a zero; stessi byte di {gemella}, vl_config coi propri inserimenti")
-
-
-def cmd_configura(args) -> int:
-    import f1_livello as FL
-    import pilota1_addestramento as trainer
-
-    serie = getattr(args, "serie", NOME)
-    ricetta = trainer.carica_config(args.ricetta)
-    record = json.loads(args.record.read_text(encoding="utf-8"))
-    if record.get("esito") != "conforme":
-        raise ValueError(f"{args.record}: esito {record.get('esito')!r}")
-    if record.get("serie", NOME) != serie:
-        raise ValueError(f"{args.record}: record della serie {record.get('serie', NOME)!r}, richiesta {serie!r}")
-    paths = {x: args.out / nome_config(x, serie) for x in VARIANTI}
-    provenance.refuse_existing(*paths.values())
-    cfgs = {}
-    for x in VARIANTI:
-        sha = record["varianti"][x]["adapter_sha256"]
-        cfgs[x] = config_variante(ricetta, x, sha, origine_ln(x, record) if serie == NOME_LN else origine(x, record), serie)
-        if serie == NOME_LN:  # stesse config della serie 1 salvo la norm e i pesi iniziali
-            prec = trainer.carica_config(args.out / nome_config(x, NOME))
-            diverse = FL.chiavi_diverse({"prima": prec, "dopo": cfgs[x]})
-            if diverse != ["inizializzazione", "projector_input_norm"]:
-                raise ValueError(f"{x}: la config nuova differisce dalla serie 1 in {diverse}")
-            if record["varianti"][x]["precedente_sha256"] != prec["inizializzazione"]["adapter_sha256"]:
-                raise ValueError(f"{x}: pesi iniziali estesi da {record['varianti'][x]['precedente_sha256'][:16]}, "
-                                 f"la serie 1 usa {prec['inizializzazione']['adapter_sha256'][:16]}")
-    for x, path in paths.items():
-        path.write_text(json.dumps(cfgs[x], indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-        print(f"{path}: sha256 {provenance.sha256_file(path)}")
-    return 0
 
 
 # ---------------------------------------------------------------- catture e confronti (provati su CPU)
@@ -817,25 +484,6 @@ def patch_png(data: bytes) -> tuple[int, int]:
     return im.height // 16, im.width // 16
 
 
-def scegli_diagnostici(scene: list[dict], pngs: dict[str, bytes]) -> dict:
-    """Scene dei primi lotti per il lotto diagnostico e per le latenze: la griglia più rettangolare (entro 1200 patch),
-    due immagini diverse per la riga con due immagini (una formula e una geometria se ci sono) e una scena per famiglia."""
-    def ratio(s):
-        r, c = patch_png(pngs[s["scena"]])
-        return (abs(r - c) / max(r, c), -r * c) if r * c <= 1200 else (-1, 0)
-
-    rett = max(scene, key=ratio)
-    resto = [s for s in scene if s["scena"] != rett["scena"]]
-    formula = next((s for s in resto if s["famiglia"] == "formule"), resto[0])
-    geo = next((s for s in resto if s["famiglia"] not in NUOVE and s["scena"] != formula["scena"]),
-               next(s for s in resto if s["scena"] != formula["scena"]))
-    famiglie = {}
-    for s in scene:
-        fam = s["famiglia"] if s["famiglia"] in NUOVE else "geometria"
-        famiglie.setdefault(fam, s)
-    return {"rettangolare": rett, "due": (formula, geo), "famiglie": famiglie}
-
-
 def logit_su_lm(lm, batch: dict):
     """Logit float32 su CPU di Violetto da solo (senza hook del modello VL), in valutazione."""
     import torch
@@ -844,123 +492,3 @@ def logit_su_lm(lm, batch: dict):
     with torch.no_grad():
         out = lm.model(input_ids=batch["input_ids"], use_cache=False, return_dict=True)
         return lm._softcapped_logits(out.last_hidden_state).float().cpu()
-
-
-# ---------------------------------------------------------------- scala nel punto della somma (CPU, dopo il 32110)
-
-BLOCCHI_SCALA = (0, 1, 2, 3, 11, 23)  # uscite dei blocchi del decoder misurate (0-2: siti della reiniezione)
-QUANTILI_SCALA = (0.1, 0.5, 0.9)
-
-
-def rms_posizioni(t, mask) -> dict:
-    """RMS lungo l'ultima dimensione per ogni posizione della maschera: media, quantili 10-50-90, minimo e massimo."""
-    import torch
-
-    v = t.float()[mask].pow(2).mean(-1).sqrt()
-    if not v.numel():
-        return {"posizioni": 0}
-    q = torch.quantile(v, torch.tensor(QUANTILI_SCALA))
-    return {"posizioni": int(v.numel()), "media": float(v.mean()), "p10": float(q[0]), "mediana": float(q[1]),
-            "p90": float(q[2]), "min": float(v.min()), "max": float(v.max())}
-
-
-def scala_stati(cat: dict, valide) -> dict:
-    """Dalle catture di un forward: RMS per posizione degli stati in cui un residuo si somma, sulle posizioni immagine
-    e su quelle di testo valide. «embedding» è l'ingresso della RMSNorm iniziale (uscita del proiettore sulle posizioni
-    immagine), dove si somma la fusione; «uscita_j» lo stato dopo il blocco j, dove si somma la reiniezione dopo j. Il
-    rapporto di ciascuno stato con l'embedding dice quanto un residuo dovrebbe essere più ampio dopo il blocco j per
-    cambiare lo stato della stessa frazione che all'ingresso."""
-    img = cat["img_mask"] & valide
-    txt = ~cat["img_mask"] & valide
-    stati = {"embedding": cat["emb"], "x0": cat["dec_in"][0]}
-    stati.update({f"uscita_{j}": cat["dec_post"][j] for j in BLOCCHI_SCALA if j in cat["dec_post"]})
-    out = {k: {"immagine": rms_posizioni(v, img), "testo": rms_posizioni(v, txt)} for k, v in stati.items()}
-    base = out["embedding"]["immagine"]["mediana"]
-    out["rapporto_mediane_immagine_su_embedding"] = {k: v["immagine"]["mediana"] / base for k, v in out.items()
-                                                     if isinstance(v, dict) and "immagine" in v}
-    return out
-
-
-def cmd_scala(args, device=None) -> int:
-    """Ampiezza nel punto della somma (nota di ricerca, «Gradiente e misura»): coi pesi iniziali di A e D, sulle scene
-    del lotto diagnostico del collaudo (una per famiglia e la griglia più rettangolare, dai primi 12 lotti), RMS per
-    posizione dell'embedding (uscita del proiettore principale), di x0 e delle uscite dei blocchi BLOCCHI_SCALA del
-    decoder. Al passo zero i residui sono nulli: si misura la scala degli stati a cui si sommano. Nessun training,
-    nessun ottimizzatore; device CPU nel job."""
-    import torch
-
-    import pilota1_addestramento as trainer
-    from limite_vl import f1_dati
-    from limite_vl import pilota1_dati as dati
-
-    t0 = time.time()
-    device = torch.device("cpu") if device is None else torch.device(device)
-    provenance.refuse_existing(args.out)
-    args.out.mkdir(parents=True)
-    cfgs = {x: trainer.carica_config(args.configs / nome_config(x)) for x in ("A", "D")}
-    scenes, _ = f1_dati.scene_selezione(args.dati / "selezione.jsonl")
-    batches = dati.lotti(dati.ordine(scenes, cfgs["A"]["seme"], cfgs["A"]["epoche"]), cfgs["A"]["esempi_per_passo"])
-    by_name = {s["scena"]: s for s in scenes}
-    primi = [by_name[n] for b in batches[:PASSI_COLLAUDO] for n in b]
-    pngs = dati.carica_png(args.dati / "png/addestramento.tar", primi)
-    sel = scegli_diagnostici(primi, pngs)
-    scelte = [sel["rettangolare"]] + [s for f, s in sorted(sel["famiglie"].items()) if s["scena"] != sel["rettangolare"]["scena"]]
-    res: dict = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT),
-                 "dispositivo": str(device), "scene": [{k: s[k] for k in ("scena", "famiglia")} for s in scelte],
-                 "blocchi": list(BLOCCHI_SCALA), "varianti": {}}
-    model0, processor, info = trainer.modello_reale(cfgs["A"], device, adapter=args.iniziali / "A", controlla_blocco=False)
-    lm, vision = model0.language_model, model0.vision
-    percorsi = (info.get("violetto", "-"), info.get("snapshot_encoder", "-"))
-    model0.remove_hooks()
-    esempi = [dati.esempio(processor, pngs[s["scena"]], s["domanda"], s["risposta"], cfgs["A"]["contratto"]) for s in scelte]
-    batch = lotto_su(trainer.collate(esempi), device)
-    valide = torch.zeros(batch["input_ids"].shape, dtype=torch.bool)  # un esempio per riga, padding in coda
-    for i, e in enumerate(esempi):
-        valide[i, :len(e)] = True
-    res["token_per_riga"] = [len(e) for e in esempi]
-    res["token_immagine_per_riga"] = (batch["input_ids"] == trainer.IMAGE_PAD_ID).sum(1).tolist()
-    for x in ("A", "D"):
-        model = costruisci(cfgs[x], lm, vision, device, adapter=args.iniziali / x, percorsi=percorsi)
-        cat = cattura(model, batch, "eval")
-        model.remove_hooks()
-        res["varianti"][x] = {"principale": VARIANTI[x][0], **scala_stati(cat, valide)}
-        print(x, json.dumps(res["varianti"][x]["rapporto_mediane_immagine_su_embedding"]), flush=True)
-    res["durata_s"] = round(time.time() - t0, 1)
-    res["esito"] = "conforme" if all(v["embedding"]["immagine"].get("posizioni") for v in res["varianti"].values()) \
-        else "non conforme"
-    provenance.write_new_json(args.out / "scala.json", res)
-    print(f"ESITO: {res['esito']} ({res['durata_s']} s) -> {args.out}", flush=True)
-    return 0 if res["esito"] == "conforme" else 1
-
-
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("inizializza")
-    p.add_argument("--ricetta", type=Path, required=True, help="config/runs/f1-mm-1-collaudo.json")
-    p.add_argument("--base", type=Path, required=True, help="outputs/f1-livello-1/iniziale (job 32045)")
-    p.add_argument("--out", type=Path, required=True)
-    e = sub.add_parser("estendi")
-    e.add_argument("--configs", type=Path, required=True, help=f"config/runs (config della serie {NOME})")
-    e.add_argument("--precedenti", type=Path, required=True, help=f"outputs/{NOME}/iniziale (job 32108)")
-    e.add_argument("--out", type=Path, required=True, help=f"outputs/{NOME_LN}/iniziale")
-    q = sub.add_parser("configura")
-    q.add_argument("--serie", choices=tuple(NORM_SERIE), default=NOME)
-    q.add_argument("--ricetta", type=Path, required=True)
-    q.add_argument("--record", type=Path, required=True, help="record di inizializza (<out>.json)")
-    q.add_argument("--out", type=Path, required=True, help="config/runs")
-    sc = sub.add_parser("scala")
-    sc.add_argument("--configs", type=Path, required=True, help="config/runs")
-    sc.add_argument("--iniziali", type=Path, required=True, help=f"outputs/{NOME}/iniziale")
-    sc.add_argument("--dati", type=Path, required=True, help="data/f1/mm-1")
-    sc.add_argument("--out", type=Path, required=True)
-    args = ap.parse_args(argv)
-    if args.cmd == "configura":
-        return cmd_configura(args)
-    if not os.environ.get("SLURM_JOB_ID"):
-        sys.exit("f1_architetture.py inizializza, estendi e scala vanno eseguiti in un job SLURM")
-    return {"inizializza": cmd_inizializza, "estendi": cmd_estendi, "scala": cmd_scala}[args.cmd](args)
-
-
-if __name__ == "__main__":
-    sys.exit(main())
