@@ -1,17 +1,13 @@
-"""Preparazione della serie 3, bootstrap per componente e confronti per stile (scheda del pilota, §23).
+"""Config registrata di C3, bootstrap per componente e confronti per stile (scheda del pilota, §23).
 
-**Varianti** (blocchi indicizzati da zero):
-- C3: principale 24, rami 8 e 16 reiniettati dopo i blocchi 0 e 1 del decoder con h + rms(h).detach() · r, norm dei
-  rami dopo il 2×2 (norma_rami "post-shuffle": LayerNorm affine sui 4.608 canali del blocco, γ e β di 4.608 elementi
-  per ramo); F3: principale 26, rami 8, 16 e 24 dopo i blocchi 0, 1 e 2, stessa somma e stessa norm dei rami.
-- C2 e F2: le C ed F storiche del §22 (job 32166 e 32169, serie f1-architetture-2), con la LayerNorm per patch prima
-  del 2×2 nei rami (1.152 elementi di γ e β per ramo, "pre-shuffle").
-Il principale ha in tutte la LayerNorm affine per patch prima del 2×2. Le config nuove sono quelle storiche salvo
-`formato`, `norma_rami` e `inizializzazione` (CAMPI_DIVERSI); i pesi iniziali sono quelli del job 32112 coi tensori
-compatibili copiati e γ = 1, β = 0 nuovi per la norm dei rami.
+C3: principale 24, rami 8 e 16 reiniettati dopo i blocchi 0 e 1 del decoder con h + rms(h).detach() · r; LayerNorm
+affine per patch prima del 2×2 nel principale, norm dei rami dopo il 2×2 (norma_rami "post-shuffle": LayerNorm affine
+sui 4.608 canali del blocco, γ e β di 4.608 elementi per ramo).
 
-L'encoder BF16 e i proiettori usano `bootstrap_componenti` per ricampionare gli stessi grappoli di
-`f1_selezione.bootstrap` e ottenere anche i tassi per componente e per stile.
+L'encoder BF16 legge la config registrata di C3 (CONFIG, CONFIG_SHA256). L'encoder BF16 e i proiettori usano
+`bootstrap_componenti` per ricampionare gli stessi grappoli di `f1_selezione.bootstrap` e ottenere anche i tassi per
+componente e per stile. Le costanti della preparazione dei pesi iniziali e delle config di C3 e F3 (config e pesi di
+partenza C2 e F2, impronte dei pesi del 32191, campi diversi dalle config storiche) si leggono alla revisione e70b5d6.
 
 Solo libreria standard, più numpy nel bootstrap.
 """
@@ -21,23 +17,10 @@ from fractions import Fraction
 
 from . import f1_selezione as S
 
-SERIE = "f1-architetture-3"
-SERIE_STORICA = "f1-architetture-2"
 NORMA_RAMI = "post-shuffle"
-NORMA_RAMI_STORICA = "pre-shuffle"
-CONFIG = {"C3": f"config/runs/{SERIE}-C.json", "F3": f"config/runs/{SERIE}-F.json",
-          "C2": f"config/runs/{SERIE_STORICA}-rms-C.json", "F2": f"config/runs/{SERIE_STORICA}-rms-F.json"}
-# Config e pesi iniziali di C3 e F3 (job 32191, §23.2) e delle varianti di partenza C2 e F2 (pesi del 32112).
-CONFIG_SHA256 = {"C3": "77482bbc3bd54a3dfa961e48b543f41b65ef74449051298a8522e2cfe9e7f5b2",
-                 "F3": "fe46699c22989458590e47bf76532ff38fdc2e8187a4dc508f21897526a4aa8a",
-                 "C2": "4825817eefdb82a5b1b6c65fe37f9b62776e6d93fa46f61b387a88c7d09ca53f",
-                 "F2": "ef4527a3847c4f8df884fc4acc762ad927524d939a6989d9f108a6cf9df96838"}
-INIZIALE_SHA256 = {"C3": "3fe9a1ae9ca74a28ec52511cfc73e00642f1e7cb6c06d26f6a7a5ccd7ac76e0e",
-                   "F3": "a9fd68c6331e446d5c3a4003ca075c7eb7a481a6af8d422ce1bff195f02579aa",
-                   "C2": "5f35772539095f026e1162cd9892a736d258021cf0e58801a38791079987d947",
-                   "F2": "84b3c1b15097b628eb1992eadd7a0db283d6a5dea312c071032ed60b59a6cf61"}
-CAMPI_DIVERSI = ("formato", "inizializzazione", "norma_rami")  # config nuova contro la storica della stessa variante
-ELEMENTI_NORM_RAMI = 4608  # elementi di γ e di β per ramo post-shuffle
+# Config registrata di C3 (job 32191, §23.2; run 32194).
+CONFIG = {"C3": "config/runs/f1-architetture-3-C.json"}
+CONFIG_SHA256 = {"C3": "77482bbc3bd54a3dfa961e48b543f41b65ef74449051298a8522e2cfe9e7f5b2"}
 
 COORDINATE = S.nome("geometria", "pilota-sviluppo", "coords")
 QUASI_PAREGGIO = 0.125  # distanza fra i primi due logit sotto cui un disaccordo bf16 col generate() è ammesso

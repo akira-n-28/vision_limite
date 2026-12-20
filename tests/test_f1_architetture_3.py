@@ -11,12 +11,13 @@ tests/test_f1_architetture.py (SigLIP2 di 27 blocchi e 32 canali, Violetto di 48
   sconosciuto rifiutato;
 - ricarica: vl_config.json registra l'ordine; checkpoint storico senza campo = "pre-shuffle"; rifiuti incrociati prima
   di toccare i pesi; senza rami l'ordine non conta;
-- trainer: formato limite-vl-f1/6 (norma_rami obbligatoria e fra quelle ammesse), vl_config dei formati precedenti
-  "pre-shuffle", γ e β di block_norm in AdamW senza weight decay, verifica_inizializzazione con l'ordine dei pesi; tre
-  passi del trainer sul C piccolo: γ e β di block_norm fermi al passo 0 (seconde matrici dei rami a zero), raggiunti
-  dal gradiente al passo 1 e aggiornati;
-- pesi iniziali: stato_nuovo (norm per patch tolta solo se vale 1 e 0, block_norm 1 e 0 aggiunta), digest per tensore;
+- trainer, con la config registrata di C3 (limite-vl-f1/6): norma_rami obbligatoria e fra quelle ammesse, vl_config
+  dei formati precedenti "pre-shuffle", γ e β di block_norm in AdamW senza weight decay, verifica_inizializzazione con
+  l'ordine dei pesi; tre passi del trainer sul C piccolo: γ e β di block_norm fermi al passo 0 (seconde matrici dei
+  rami a zero), raggiunti dal gradiente al passo 1 e aggiornati;
 - metriche comuni del bootstrap per componente, tassi per stile e differenze appaiate.
+La conversione dei pesi iniziali e delle config della serie 2 (stato_nuovo, config_nuova, digest per tensore) e i suoi
+controlli si leggono alla revisione e70b5d6.
 La simulazione del punteggio dei quattro run della serie 3 si legge alla revisione 5947968.
 Il collaudo finto da capo a fondo della serie 3 (run storici finti di C e F, inizializza, configura e collaudo su CPU,
 con manomissioni) è alla revisione 5410c38.
@@ -213,23 +214,24 @@ def test_modello_e_ricarica(tmp: Path):
     a2.remove_hooks()
 
 
-# ---------------------------------------------------------------- trainer e pesi iniziali
+# ---------------------------------------------------------------- trainer
 
-def test_trainer_e_pesi(tmp: Path):
-    check("pesi iniziali: hash delle config e degli adapter dichiarati nelle config di C3 e F3",
-          all(provenance.sha256_file(ROOT / S3.CONFIG[v]) == S3.CONFIG_SHA256[v]
-              and trainer.carica_config(ROOT / S3.CONFIG[v])["inizializzazione"]["adapter_sha256"]
-              == S3.INIZIALE_SHA256[v] for v in ("C3", "F3")))
-    c5 = TR.config_c("rms")
-    c6 = FA3.config_nuova(c5, "b" * 64, "prova")
-    check("trainer: config F1/6 dalla F1/5 rms, diversa solo in formato, norma_rami e inizializzazione",
-          c6["formato"] == trainer.FORMATO_F1_6 and c6["norma_rami"] == POST
-          and FL.chiavi_diverse({"a": c5, "b": c6}) == sorted(S3.CAMPI_DIVERSI))
+# Nomi attesi del C piccolo (rami 8 e 16), scritti per esteso: γ e β di block_norm dei rami, γ e β appresi (principale
+# per patch e block_norm dei rami) e matrici di NorMuon.
+BLOCK_NORM_C = ["aux_projectors.8.block_norm.weight", "aux_projectors.8.block_norm.bias",
+                "aux_projectors.16.block_norm.weight", "aux_projectors.16.block_norm.bias"]
+NORM_APPRESE_C = ["projector.norm.weight", "projector.norm.bias"] + BLOCK_NORM_C
+MATRICI_C = ["projector.fc1.weight", "projector.fc2.weight", "aux_projectors.8.fc1.weight", "aux_projectors.8.fc2.weight",
+             "aux_projectors.16.fc1.weight", "aux_projectors.16.fc2.weight"]
+
+
+def test_trainer(tmp: Path):
+    c5 = TR.config_c("rms")  # F1/5 a somma rms del C piccolo, senza norma_rami ("pre-shuffle")
+    c6 = trainer.carica_config(ROOT / S3.CONFIG["C3"])  # config registrata di C3 (F1/6), run 32194
     senza = {k: v for k, v in c6.items() if k != "norma_rami"}
-    check("trainer: F1/6 senza norma_rami o con un ordine sconosciuto rifiutata",
-          raises(lambda: trainer.valida_config(senza)) and raises(lambda: trainer.valida_config({**c6, "norma_rami": "boh"})))
-    check("trainer: config_nuova rifiuta una config a somma diretta", raises(lambda: FA3.config_nuova(TR.config_c("diretta"),
-                                                                                                   "b" * 64, "prova")))
+    check("trainer: config registrata di C3 in F1/6 con 'post-shuffle'; senza norma_rami o con un ordine sconosciuto "
+          "rifiutata", c6["formato"] == trainer.FORMATO_F1_6 and c6["norma_rami"] == POST
+          and raises(lambda: trainer.valida_config(senza)) and raises(lambda: trainer.valida_config({**c6, "norma_rami": "boh"})))
     check("trainer: vl_config con l'ordine della config (F1/6) e 'pre-shuffle' per i formati precedenti",
           trainer.vl_config(c6, "-", "-").aux_norm_order == POST and trainer.vl_config(c5, "-", "-").aux_norm_order == PRE)
     nomi = ["projector.norm.weight", "aux_projectors.8.block_norm.bias", "aux_projectors.8.fc1.weight",
@@ -245,8 +247,8 @@ def test_trainer_e_pesi(tmp: Path):
     eff = trainer.gruppi_effettivi(opt, trainable, groups)
     check("trainer: γ e β di block_norm e del principale in AdamW senza weight decay, NorMuon sulle matrici",
           eff["una_volta"] and eff["norm_apprese_in_adamw_senza_weight_decay"]
-          and sorted(eff["norm_apprese"]) == sorted(FA3.nomi_norm_apprese("C"))
-          and sorted(n for n, o in groups.items() if o == "normuon") == sorted(trainer.matrici_adapter(FA.rami_json("C"))))
+          and sorted(eff["norm_apprese"]) == sorted(NORM_APPRESE_C)
+          and sorted(n for n, o in groups.items() if o == "normuon") == sorted(MATRICI_C))
     m.save_adapter(str(tmp / "ini"))
     sha = provenance.sha256_file(tmp / "ini" / modeling.ADAPTER_WEIGHTS)
     ver = trainer.verifica_inizializzazione({**c6, "inizializzazione": {"adapter_sha256": sha, "origine": "x"}}, tmp / "ini",
@@ -257,8 +259,9 @@ def test_trainer_e_pesi(tmp: Path):
           raises(lambda: trainer.verifica_inizializzazione({**c5, "inizializzazione": {"adapter_sha256": sha, "origine": "x"}},
                                                            tmp / "ini", projector_hidden=48, aux_hidden=40), ValueError))
     m.remove_hooks()
-    # tre passi del trainer (dal collaudo finto della serie 3, ritirato, l'unico che li esaminava): γ e β di block_norm
-    # fermi al passo 0 con le seconde matrici dei rami a zero, poi raggiunti dal gradiente e aggiornati
+    # tre passi del trainer (dal collaudo finto della serie 3, ritirato, l'unico che li esaminava) con gli iperparametri
+    # della config registrata (warmup di 100 passi): γ e β di block_norm fermi al passo 0 con le seconde matrici dei rami
+    # a zero, poi raggiunti dal gradiente e aggiornati
     scenes, pngs = TA.scene_finte(48)
     m = TA.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
     (tmp / "tre-passi").mkdir()
@@ -267,32 +270,9 @@ def test_trainer_e_pesi(tmp: Path):
     an = FA.analisi_passi(dati.leggi_jsonl(tmp / "tre-passi" / "passi.jsonl"), c6, [8, 16], totale=3)
     esaminati = sorted(n for b in ("8", "16") for n in an["primi_passi_gamma_e_beta"].get(b, {}))
     check("trainer: tre passi conformi; γ e β di block_norm esaminati, fermi al passo 0, raggiunti dal gradiente al "
-          "passo 1 e aggiornati", out["ok"] and an["ok"] and esaminati == sorted(FA3.nomi_block_norm("C")),
+          "passo 1 e aggiornati", out["ok"] and an["ok"] and esaminati == sorted(BLOCK_NORM_C),
           {b: v for b, v in an["rami"].items() if not v["ok"]} or an["primi_passi_gamma_e_beta"])
     m.remove_hooks()
-    st = TA.variante("C", lm, vision, projector_input_norm="layernorm-affine")
-    vecchio = FL.adapter_cpu(st)
-    st.remove_hooks()
-    nuovo_stato, cambi = FA3.stato_nuovo(vecchio, "C", 128)
-    check("pesi iniziali: stato_nuovo toglie la norm per patch dei rami e aggiunge block_norm 1 e 0 da 128",
-          sorted(set(vecchio) - set(nuovo_stato)) == sorted(FA3.nomi_norm_patch_rami("C"))
-          and sorted(set(nuovo_stato) - set(vecchio)) == sorted(FA3.nomi_block_norm("C"))
-          and all(nuovo_stato[n].numel() == 128 and bool((nuovo_stato[n] == (1.0 if n.endswith("weight") else 0.0)).all())
-                  for n in cambi["aggiunti"])
-          and all(nuovo_stato[k] is vecchio[k] for k in vecchio if k in nuovo_stato))
-    rotto = dict(vecchio)
-    rotto["aux_projectors.8.norm.weight"] = vecchio["aux_projectors.8.norm.weight"] * 2
-    check("pesi iniziali: stato_nuovo rifiuta una norm per patch diversa da 1 e 0 e block_norm già presente",
-          raises(lambda: FA3.stato_nuovo(rotto, "C", 128), ValueError)
-          and raises(lambda: FA3.stato_nuovo(nuovo_stato | {k: vecchio[k] for k in FA3.nomi_norm_patch_rami("C")}, "C", 128),
-                     ValueError))
-    t = torch.arange(6, dtype=torch.float32)
-    check("pesi iniziali: digest per tensore deterministico, sensibile a dtype e forma",
-          FA3.digest_tensore(t) == FA3.digest_tensore(t.clone()) and FA3.digest_tensore(t) != FA3.digest_tensore(t.double())
-          and FA3.digest_tensore(t) != FA3.digest_tensore(t.reshape(2, 3)))
-    check("pesi iniziali: larghezze lette dallo stato", FA3.dimensioni(vecchio, "C") == {
-        "vision_dim": 32, "text_dim": int(vecchio["vision_token_embeds"].shape[1]),
-        "hidden": int(vecchio["projector.fc1.weight"].shape[0]), "aux_hidden": 40})
 
 
 # ---------------------------------------------------------------- metriche condivise
@@ -335,7 +315,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as td:
         test_modello_e_ricarica(Path(td))
     with tempfile.TemporaryDirectory() as td:
-        test_trainer_e_pesi(Path(td))
+        test_trainer(Path(td))
     with tempfile.TemporaryDirectory() as td:
         test_metriche(Path(td))
     print("\nfalliti:", FAILS or "nessuno")

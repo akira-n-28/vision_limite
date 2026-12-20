@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Preparazione dei pesi iniziali e delle configurazioni C3 e F3 (scheda del pilota, §23).
+"""Diagnostica condivisa della norm dei rami DeepStack dopo il 2×2 (serie 3, scheda del pilota, §23).
 
 Normalizzazione dei rami (VLConfig.aux_norm_order "post-shuffle", trainer limite-vl-f1/6 con `norma_rami`): in ogni ramo
 le quattro patch del blocco 2×2 (hidden_states[k + 1], grezze) si concatenano riga per riga, poi una LayerNorm affine
@@ -7,43 +6,29 @@ standard sui 4.608 canali del vettore (block_norm, 4.608 γ e 4.608 β propri de
 Il principale resta con LayerNorm(1.152) per patch prima del 2×2. Reiniezione h + rms(h).detach() · r, RMS e somma in
 FP32. C: principale 24, rami 8 e 16 dopo i blocchi 0 e 1 del decoder; F: principale 26, rami 8, 16, 24 dopo 0, 1, 2.
 
-Sottocomandi:
-- `inizializza --configs config/runs --precedenti outputs/f1-architetture-2/iniziale --out
-  outputs/f1-architetture-3/iniziale` (CPU): per C e F i pesi iniziali del passo zero del job 32112, verificati con
-  gli sha256 registrati; tensori compatibili (stesso nome e stessa forma) copiati e riletti con lo stesso digest per
-  tensore; γ = 1 e β = 0 della norm per patch dei rami (1.152 elementi) tolti dopo averne verificato i valori; γ = 1 e
-  β = 0 di block_norm (4.608 elementi, float32) aggiunti per ogni ramo; nomi e forme uguali all'adapter del modello della
-  serie 3; vl_config.json con aux_reinjection "rms" e aux_norm_order "post-shuffle". Record in DIR.json.
-- `configura --configs config/runs --record DIR.json --out config/runs` (Mac): config/runs/f1-architetture-3-{C,F}.json,
-  uguali a f1-architetture-2-rms-{C,F}.json salvo `formato` (limite-vl-f1/6), `norma_rami` ("post-shuffle") e
-  `inizializzazione` (sha256 del record).
+Modulo senza riga di comando. Le funzioni servono agli script dell'encoder BF16 e dell'efficienza e ai test di BF16,
+efficienza e precisione mista: ordine delle patch e calcolo indipendente dell'ingresso della prima matrice (norm per
+patch o dopo il 2×2), struttura delle norm, dtype dei residui, ricarica delle predizioni e diagnosi del primo token
+diverso nella generazione. Si provano su CPU coi modelli piccoli in tests/test_f1_architetture_3.py.
 
-Solo in job SLURM, salvo `configura`; le funzioni, con modelli piccoli, si provano su CPU in
-tests/test_f1_architetture_3.py. Il collaudo GPU di 12 passi (`collaudo`, job 32193) e i launcher
-slurm/f1_architetture_3_*.sbatch sono ritirati: si leggono alla revisione 3a7b6b1, per esempio con
-`git show 3a7b6b1:scripts/f1_architetture_3.py`; il collaudo finto su CPU alla revisione 5410c38.
-I sottocomandi storici `verifica` e `punteggio` e le simulazioni del confronto si leggono alla revisione 5947968.
+I sottocomandi storici `inizializza` (pesi iniziali di C3 e F3 convertiti da quelli del passo zero del job 32112) e
+`configura` (config di C3 e F3 dalle f1-architetture-2-rms) si leggono alla revisione e70b5d6, per esempio con
+`git show e70b5d6:scripts/f1_architetture_3.py`. Il collaudo GPU di 12 passi (`collaudo`, job 32193) e i launcher
+slurm/f1_architetture_3_*.sbatch sono ritirati: si leggono alla revisione 3a7b6b1; il collaudo finto su CPU alla
+revisione 5410c38. I sottocomandi storici `verifica` e `punteggio` e le simulazioni del confronto si leggono alla
+revisione 5947968.
 """
 from __future__ import annotations
 
-import argparse
 import copy
-import json
-import os
 import sys
-import time
-import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 from limite_vl import f1_selezione_3 as S3  # noqa: E402
-from limite_vl import provenance  # noqa: E402
 
-import f1_architetture as FA  # noqa: E402
-
-VARIANTI = ("C", "F")
 VISION_DIM = 1152  # canali di SigLIP2 SO400M: γ e β per patch del principale, 4·VISION_DIM per block_norm dei rami
 SEME_PATCH = 20261205  # quattro patch distinguibili
 SEME_GAMMA_BETA = 20261206  # γ e β casuali della prova indipendente
@@ -51,237 +36,6 @@ TOLLERANZA_PATCH = 1e-4  # |Δ| massima / max(1, max |atteso|) fra l'ingresso di
 SCARTO_DISCRIMINANTE = 0.1  # le alternative sbagliate devono scostarsi almeno di tanto (stessa misura relativa)
 RIGHE_RICARICA = 8  # ingressi per pacchetto nella ricarica dei checkpoint storici
 CANDIDATI_DISACCORDO = 20  # token candidati esaminati al primo token diverso
-
-
-def storica(x: str) -> str:
-    return f"{x}2"
-
-
-def nuova(x: str) -> str:
-    return f"{x}3"
-
-
-def nome_config(x: str) -> str:
-    return Path(S3.CONFIG[nuova(x)]).name
-
-
-def rami_di(x: str) -> list[int]:
-    return [b for b, _ in FA.VARIANTI[x][1]]
-
-
-def nomi_block_norm(x: str) -> list[str]:
-    return [f"aux_projectors.{b}.block_norm.{t}" for b in rami_di(x) for t in ("weight", "bias")]
-
-
-def nomi_norm_patch_rami(x: str) -> list[str]:
-    return [f"aux_projectors.{b}.norm.{t}" for b in rami_di(x) for t in ("weight", "bias")]
-
-
-def nomi_norm_apprese(x: str) -> list[str]:
-    """γ e β in AdamW senza weight decay nella serie 3: principale (per patch) e block_norm dei rami."""
-    return ["projector.norm.weight", "projector.norm.bias"] + nomi_block_norm(x)
-
-
-# ---------------------------------------------------------------- pesi iniziali
-
-def stato_nuovo(vecchio: dict, x: str, elementi: int) -> tuple[dict, dict]:
-    """Stato della serie 3 da quello del 32112: i tensori compatibili restano gli stessi oggetti; γ = 1 e β = 0 della
-    norm per patch dei rami tolti (ValueError se non valgono 1 e 0 o mancano); block_norm.weight = 1 e block_norm.bias
-    = 0 (float32, `elementi`) aggiunti per ogni ramo. Restituisce (stato, {"tolti": ..., "aggiunti": ...})."""
-    import torch
-
-    tolti = nomi_norm_patch_rami(x)
-    mancanti = sorted(set(tolti) - set(vecchio))
-    if mancanti:
-        raise ValueError(f"norm per patch dei rami assenti: {mancanti}")
-    gia = sorted(set(nomi_block_norm(x)) & set(vecchio))
-    if gia:
-        raise ValueError(f"block_norm già presente: {gia}")
-    for n in tolti:
-        t = vecchio[n]
-        atteso = 1.0 if n.endswith(".weight") else 0.0
-        if t.dtype != torch.float32 or t.dim() != 1 or not bool((t == atteso).all()):
-            raise ValueError(f"{n}: non è {atteso} float32 (pesi iniziali del passo zero)")
-    out = {k: v for k, v in vecchio.items() if k not in set(tolti)}
-    for n in nomi_block_norm(x):
-        out[n] = (torch.ones if n.endswith(".weight") else torch.zeros)(elementi, dtype=torch.float32)
-    return out, {"tolti": tolti, "aggiunti": nomi_block_norm(x)}
-
-
-def dimensioni(stato: dict, x: str) -> dict[str, int]:
-    """Larghezze dell'adapter lette dallo stato del 32112: canali dell'encoder (γ del principale), del decoder
-    (delimitatori), strato nascosto del principale e dei rami."""
-    b = rami_di(x)[0]
-    return {"vision_dim": int(stato["projector.norm.weight"].numel()), "text_dim": int(stato["vision_token_embeds"].shape[1]),
-            "hidden": int(stato["projector.fc1.weight"].shape[0]),
-            "aux_hidden": int(stato[f"aux_projectors.{b}.fc1.weight"].shape[0])}
-
-
-def forme_attese(x: str, vision_dim: int = VISION_DIM, text_dim: int = 1280, hidden: int = FA.PROIETTORE_NASCOSTO,
-                 aux_hidden: int = FA.AUSILIARIO_NASCOSTO) -> dict[str, tuple[list[int], str]]:
-    """Nomi, forme e dtype dei tensori dell'adapter del modello della serie 3 per la variante, dai moduli del proiettore
-    e dei rami costruiti da soli (senza encoder e decoder): principale con la norm per patch affine, rami con
-    aux_norm_order "post-shuffle", delimitatori (2, text_dim)."""
-    import torch
-
-    from limite_vl import modeling
-
-    out = {}
-    proj = modeling.PixelShuffleProjector(vision_dim, text_dim, hidden, input_norm="layernorm-affine")
-    out.update({f"projector.{k}": (list(v.shape), str(v.dtype)) for k, v in proj.state_dict().items()})
-    for b in rami_di(x):
-        ramo = modeling.aux_projector(vision_dim, text_dim, aux_hidden, "rows", "layernorm-affine", S3.NORMA_RAMI)
-        out.update({f"aux_projectors.{b}.{k}": (list(v.shape), str(v.dtype)) for k, v in ramo.state_dict().items()})
-    out["vision_token_embeds"] = ([2, text_dim], str(torch.float32))
-    return out
-
-
-def config_nuova(cfg_storica: dict, sha: str, origine: str) -> dict:
-    """Config limite-vl-f1/6 della serie 3 dalla config storica (limite-vl-f1/5, reiniezione "rms"): stesse chiavi e
-    stessi valori salvo formato, norma_rami ("post-shuffle") e inizializzazione."""
-    import pilota1_addestramento as trainer
-
-    if cfg_storica["formato"] != trainer.FORMATO_F1_5 or cfg_storica.get("reiniezione") != "rms":
-        raise ValueError(f"config storica attesa in {trainer.FORMATO_F1_5} con reiniezione rms")
-    cfg = copy.deepcopy(cfg_storica)
-    cfg["formato"] = trainer.FORMATO_F1_6
-    cfg["inizializzazione"] = {"adapter_sha256": sha, "origine": origine}
-    cfg["norma_rami"] = S3.NORMA_RAMI
-    return trainer.valida_config(cfg)
-
-
-def digest_tensore(t) -> str:
-    """sha256 dei byte del tensore (contiguo, su CPU), con dtype e forma in testa."""
-    import hashlib
-
-    import torch
-
-    data = t.detach().to("cpu").contiguous().reshape(-1)
-    h = hashlib.sha256(f"{data.dtype}|{list(t.shape)}|".encode())
-    if data.numel():
-        h.update(data.view(torch.uint8).numpy().tobytes())
-    return h.hexdigest()
-
-
-def cmd_inizializza(args) -> int:
-    import torch
-    from safetensors.torch import load_file, save_file
-
-    import f1_livello as FL
-    import pilota1_addestramento as trainer
-    from limite_vl.modeling import ADAPTER_CONFIG, ADAPTER_WEIGHTS
-
-    t0 = time.time()
-    record = args.out.parent / f"{args.out.name}.json"
-    provenance.refuse_existing(args.out, record)
-    res: dict = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT), "serie": S3.SERIE,
-                 "versioni": {"torch": torch.__version__}, "precedenti": str(args.precedenti),
-                 "regola": "tensori dei pesi iniziali del 32112 con nome e forma compatibili copiati (digest per tensore "
-                           "uguale dopo la rilettura); norm per patch dei rami (γ = 1, β = 0, 1.152 elementi) tolta; "
-                           "block_norm dei rami γ = 1, β = 0, 4.608 elementi float32; vl_config.json del 32112 con "
-                           "aux_reinjection rms e aux_norm_order post-shuffle", "varianti": {}}
-    controlli: dict[str, bool] = {}
-    try:
-        for x in VARIANTI:
-            v_st = storica(x)
-            f_st = args.configs / Path(S3.CONFIG[v_st]).name
-            cfg_st = trainer.carica_config(f_st)
-            controlli[f"{x}_config_storica_registrata"] = provenance.sha256_file(f_st) == S3.CONFIG_SHA256[v_st]
-            ver_st = trainer.verifica_inizializzazione(cfg_st, args.precedenti / x)
-            controlli[f"{x}_pesi_del_32112_registrati"] = ver_st["adapter_sha256"] == S3.INIZIALE_SHA256[v_st]
-            vecchio = load_file(str(args.precedenti / x / ADAPTER_WEIGHTS))
-            elementi = S3.ELEMENTI_NORM_RAMI
-            voluto, cambi = stato_nuovo(vecchio, x, elementi)
-            (args.out / x).mkdir(parents=True)
-            save_file({k: v.contiguous().cpu() for k, v in voluto.items()}, str(args.out / x / ADAPTER_WEIGHTS))
-            vl_st = json.loads((args.precedenti / x / ADAPTER_CONFIG).read_text(encoding="utf-8"))
-            vl = {**vl_st, "aux_reinjection": "rms", "aux_norm_order": S3.NORMA_RAMI}
-            (args.out / x / ADAPTER_CONFIG).write_text(json.dumps(vl, indent=1) + "\n")
-            sha = provenance.sha256_file(args.out / x / ADAPTER_WEIGHTS)
-            riletto = load_file(str(args.out / x / ADAPTER_WEIGHTS))
-            for f in (args.out / x / ADAPTER_WEIGHTS, args.out / x / ADAPTER_CONFIG):
-                os.chmod(f, 0o444)
-            cfg_n = config_nuova(cfg_st, sha, "verifica")
-            ver = trainer.verifica_inizializzazione(cfg_n, args.out / x)
-            copiati = sorted(set(vecchio) - set(cambi["tolti"]))
-            dig = {k: {"32112": digest_tensore(vecchio[k]), "nuovo": digest_tensore(riletto[k])} for k in copiati}
-            forme = {k: (list(v.shape), str(v.dtype)) for k, v in riletto.items()}
-            dim = dimensioni(vecchio, x)
-            attese = forme_attese(x, **dim)
-            gb_ok = all(tuple(riletto[n].shape) == (elementi,) and riletto[n].dtype == torch.float32
-                        and bool((riletto[n] == (1.0 if n.endswith(".weight") else 0.0)).all())
-                        and not bool(torch.signbit(riletto[n]).any()) for n in cambi["aggiunti"])
-            controlli.update({
-                f"{x}_tensori_compatibili_copiati_con_lo_stesso_digest": bool(copiati) and all(
-                    d["32112"] == d["nuovo"] for d in dig.values()) and all(FL.uguali(riletto[k], vecchio[k]) for k in copiati),
-                f"{x}_tolta_solo_la_norm_per_patch_dei_rami_che_valeva_1_e_0": sorted(set(vecchio) - set(riletto))
-                == sorted(cambi["tolti"]),
-                f"{x}_aggiunti_solo_gamma_1_e_beta_0_di_block_norm_da_4608": sorted(set(riletto) - set(vecchio))
-                == sorted(cambi["aggiunti"]) and gb_ok,
-                f"{x}_principale_con_la_norm_per_patch_invariata": all(
-                    k in copiati for k in ("projector.norm.weight", "projector.norm.bias")),
-                f"{x}_nomi_e_forme_uguali_all_adapter_della_serie_3": forme == attese,
-                f"{x}_larghezze_di_siglip2_e_violetto": dim == {"vision_dim": VISION_DIM, "text_dim": 1280,
-                                                                 "hidden": FA.PROIETTORE_NASCOSTO,
-                                                                 "aux_hidden": FA.AUSILIARIO_NASCOSTO}
-                and elementi == 4 * VISION_DIM,
-                f"{x}_riletto_uguale_allo_stato_voluto": FL.adapter_uguali(riletto, voluto),
-                f"{x}_vl_config_diverso_solo_in_reiniezione_e_norma_rami": set(FL.chiavi_diverse(
-                    {"a": vl_st, "b": vl})) <= {"aux_reinjection", "aux_norm_order"}
-                and vl_st.get("aux_norm_order", S3.NORMA_RAMI_STORICA) == S3.NORMA_RAMI_STORICA
-                and vl_st.get("aux_reinjection", "diretta") == "diretta",
-                f"{x}_verifica_inizializzazione_del_trainer": ver["adapter_sha256"] == sha
-                and ver["norma_rami"] == {"pesi_iniziali": S3.NORMA_RAMI, "config": S3.NORMA_RAMI},
-            })
-            res["varianti"][x] = {
-                "cartella": str(args.out / x), "adapter_sha256": sha,
-                "vl_config_sha256": provenance.sha256_file(args.out / x / ADAPTER_CONFIG), "vl_config": vl,
-                "precedente": {"cartella": str(args.precedenti / x), "adapter_sha256": ver_st["adapter_sha256"],
-                               "config": str(f_st), "config_sha256": provenance.sha256_file(f_st)},
-                "tolti": cambi["tolti"], "aggiunti": cambi["aggiunti"], "elementi_block_norm": elementi,
-                "digest_tensori_copiati": dig, "impronta_tensori": ver["impronta_tensori"],
-                "dimensioni": dim, "parametri": sum(v.numel() for v in voluto.values()),
-                "parametri_32112": sum(v.numel() for v in vecchio.values())}
-    except Exception as exc:  # noqa: BLE001 - l'errore va nel record
-        res["errore"] = f"{type(exc).__name__}: {exc}"
-        traceback.print_exc()
-    res["controlli"] = controlli
-    res["durata_s"] = round(time.time() - t0, 1)
-    res["esito"] = "conforme" if controlli and all(controlli.values()) and "errore" not in res else "non conforme"
-    provenance.write_new_json(record, res)
-    print(json.dumps({"sha256": {x: v["adapter_sha256"] for x, v in res["varianti"].items()}, "controlli": controlli,
-                      "errore": res.get("errore")}, ensure_ascii=False, indent=1))
-    print(f"ESITO: {res['esito']} ({res['durata_s']} s) -> {record}", flush=True)
-    return 0 if res["esito"] == "conforme" else 1
-
-
-def origine(x: str, record: dict) -> str:
-    v = record["varianti"][x]
-    commit = (record.get("codice") or {}).get("commit", "")[:7]
-    return (f"outputs/{S3.SERIE}/iniziale/{x} (job {record.get('job_id')}, commit {commit}, sola lettura): pesi iniziali "
-            f"del passo zero outputs/{S3.SERIE_STORICA}/iniziale/{x} (job 32112, {v['precedente']['adapter_sha256'][:8]}…) "
-            f"coi tensori compatibili copiati; norm per patch dei rami tolta; block_norm dei rami γ = 1 e β = 0 "
-            f"(float32, {v['elementi_block_norm']} elementi)")
-
-
-def cmd_configura(args) -> int:
-    import f1_livello as FL
-    import pilota1_addestramento as trainer
-
-    record = json.loads(args.record.read_text(encoding="utf-8"))
-    if record.get("esito") != "conforme" or record.get("serie") != S3.SERIE:
-        raise ValueError(f"{args.record}: esito {record.get('esito')!r}, serie {record.get('serie')!r}")
-    paths = {x: args.out / nome_config(x) for x in VARIANTI}
-    provenance.refuse_existing(*paths.values())
-    for x, path in paths.items():
-        st = trainer.carica_config(args.configs / Path(S3.CONFIG[storica(x)]).name)
-        cfg = config_nuova(st, record["varianti"][x]["adapter_sha256"], origine(x, record))
-        diverse = FL.chiavi_diverse({"storica": st, "nuova": cfg})
-        if diverse != sorted(S3.CAMPI_DIVERSI):
-            raise ValueError(f"{x}: la config nuova differisce dalla storica in {diverse}")
-        path.write_text(json.dumps(cfg, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-        print(f"{path}: sha256 {provenance.sha256_file(path)}")
-    return 0
 
 
 # ---------------------------------------------------------------- ingresso della prima matrice: calcolo indipendente
@@ -630,24 +384,3 @@ def ricarica_predizioni(model, processor, cfg: dict, pacchetti: dict, predizioni
         out["uguali"] += uguali
     out["ok"] = out["righe"] == RIGHE_RICARICA * len(pacchetti) and all(d["quasi_pareggio"] for d in out["diverse"])
     return out
-
-
-# ---------------------------------------------------------------- main
-
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    i = sub.add_parser("inizializza", help="pesi iniziali della serie 3 dal 32112 (CPU)")
-    for name in ("configs", "precedenti", "out"):
-        i.add_argument(f"--{name}", type=Path, required=True)
-    q = sub.add_parser("configura", help="config della serie 3 (Mac)")
-    for name in ("configs", "record", "out"):
-        q.add_argument(f"--{name}", type=Path, required=True)
-    args = ap.parse_args(argv)
-    if args.cmd == "inizializza":
-        return cmd_inizializza(args)
-    return cmd_configura(args)
-
-
-if __name__ == "__main__":
-    sys.exit(main())
