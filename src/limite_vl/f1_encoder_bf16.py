@@ -59,13 +59,13 @@ SERIE = "f1-encoder-bf16"
 VARIANTE = "C3"
 RUN = "outputs/f1-architetture-3/run/C"
 JOB_RUN = 32194
-PASSO = S3.PASSO_FINALE  # 3.605
+PASSO = 3605
 CHECKPOINT = f"{RUN}/checkpoint/passo-{PASSO:06d}"
 ADAPTER_SHA256 = "8b5e5c19c8c887cc49478161c2ae2f36750bfde7164979472cc2b265f7603e80"
 CONFIG = S3.CONFIG[VARIANTE]
 CONFIG_SHA256 = S3.CONFIG_SHA256[VARIANTE]
-ARCHITETTURA = S3.ARCHITETTURA[VARIANTE]  # (24, ((8, 0), (16, 1)), "rms", "post-shuffle")
-GPU_RUN = S3.GPU_32162_32171  # H100 dei run 32162-32224
+ARCHITETTURA = (24, ((8, 0), (16, 1)), "rms", S3.NORMA_RAMI)
+GPU_RUN = "23fa2f27-82fd-0d5c-540f-29ab2bef077a"  # H100 dei run 32162-32224
 
 CONDIZIONI = ("FP32", "BF16")
 RIFERIMENTO, PROVA = "FP32", "BF16"
@@ -79,7 +79,7 @@ PACCHETTI_DESCRITTIVI = ("f1-sviluppo", "elenco-sviluppo")
 PACCHETTI = PACCHETTI_PRIMARIO + PACCHETTI_DESCRITTIVI
 RIGHE_CAMPIONE = 8  # riproduzione FP32: le prime 8 righe di ogni pacchetto (56 in tutto)
 QUASI_PAREGGIO = S3.QUASI_PAREGGIO  # 0,125
-MAX_NUOVI_TOKEN = S3.MAX_NUOVI_TOKEN  # 32
+MAX_NUOVI_TOKEN = 32
 TOLLERANZA_NORM = 1e-4  # ingresso della prima matrice contro il calcolo indipendente in float64 (scarto relativo)
 
 # predizioni archiviate del run 32194 al passo 3.605 (rapporto 32191-32197, run/C/predizioni)
@@ -124,13 +124,22 @@ CAMPIONE_LATENZA = "config/diagnosi/f1-architetture-2-rami-campione.json"
 CAMPIONE_LATENZA_SHA256 = "fede23cf0e41e74ba51b81bbba3fc5b2f87efc77f4f83ab30e88fd1c511256bc"
 
 LATENZA = {
-    "ingressi": S.LATENZA["ingressi"],
+    "ingressi": "i 40 esempi di config/diagnosi/f1-architetture-2-rami-campione.json (job 32127, sha256 fede23cf…): "
+                "geometria v4 2 per famiglia, grafici, formule e pagine 4 per stile noto e 4 per stile nuovo, 4 PlotQA "
+                "(compresi i due grafici da 40×76 patch) e 4 UniMER; byte dei PNG e domande dei pacchetti, sha256 "
+                "controllati",
     "modelli": "C3 al passo 3.605 in FP32 e in BF16 (stesso adapter, stessi snapshot), caricati insieme nello stesso "
                "job sulla stessa H100",
     "batch": 1, "riscaldamento": 3, "giri": 5, "ripetizioni": 5,
     "ordine": "nel giro k le condizioni nell'ordine FP32, BF16 ruotato di k posizioni (alternate); dentro la condizione "
               "gli ingressi nell'ordine del campione, ciascuno ripetuto `ripetizioni` volte di fila",
-    "ttft": S.LATENZA["ttft"], "prefill": S.LATENZA["prefill"], "sintesi": S.LATENZA["sintesi"],
+    "ttft": "dal PNG in memoria e dal testo della domanda (decodifica, patch, token) al primo token greedy sulla CPU: "
+            "processore, copia sulla GPU, forward con la cache (encoder, proiettori, decoder), logit dell'ultima "
+            "posizione, argmax e .item()",
+    "prefill": "dal lotto già sulla GPU (sincronizzato) alla fine del forward con la cache e dei logit dell'ultima "
+               "posizione (sincronizzato)",
+    "sintesi": "per variante e giro la media sui 40 ingressi della mediana delle ripetizioni; latenza = mediana dei "
+               "giri; variabilità = massimo − minimo dei giri",
     "parita": "|TTFT_FP32 − TTFT_BF16| ≤ massimo fra le due variabilità",
     "controllo": "il token di ogni misura cronometrata (argmax calcolato dentro il tempo) è uguale a quello di "
                  "generate() con un token nuovo nella stessa condizione, salvo quasi-pareggi bf16 (distanza fra i primi "

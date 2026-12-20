@@ -1,4 +1,4 @@
-"""Preparazione e latenza della serie 3, bootstrap per componente e confronti per stile (scheda del pilota, §23).
+"""Preparazione della serie 3, bootstrap per componente e confronti per stile (scheda del pilota, §23).
 
 **Varianti** (blocchi indicizzati da zero):
 - C3: principale 24, rami 8 e 16 reiniettati dopo i blocchi 0 e 1 del decoder con h + rms(h).detach() · r, norm dei
@@ -10,7 +10,6 @@ Il principale ha in tutte la LayerNorm affine per patch prima del 2×2. Le confi
 `formato`, `norma_rami` e `inizializzazione` (CAMPI_DIVERSI); i pesi iniziali sono quelli del job 32112 coi tensori
 compatibili copiati e γ = 1, β = 0 nuovi per la norm dei rami.
 
-La latenza si misura nella stessa rotazione per C3, F3 e i due riferimenti storici C2 e F2.
 L'encoder BF16 e i proiettori usano `bootstrap_componenti` per ricampionare gli stessi grappoli di
 `f1_selezione.bootstrap` e ottenere anche i tassi per componente e per stile.
 
@@ -24,53 +23,24 @@ from . import f1_selezione as S
 
 SERIE = "f1-architetture-3"
 SERIE_STORICA = "f1-architetture-2"
-NUOVE = ("C3", "F3")
-STORICHE = ("C2", "F2")
-VARIANTI = NUOVE + STORICHE
 NORMA_RAMI = "post-shuffle"
 NORMA_RAMI_STORICA = "pre-shuffle"
 CONFIG = {"C3": f"config/runs/{SERIE}-C.json", "F3": f"config/runs/{SERIE}-F.json",
-          "C2": S.CONFIG["C"], "F2": S.CONFIG["F"]}
+          "C2": f"config/runs/{SERIE_STORICA}-rms-C.json", "F2": f"config/runs/{SERIE_STORICA}-rms-F.json"}
 # Config e pesi iniziali di C3 e F3 (job 32191, §23.2) e delle varianti di partenza C2 e F2 (pesi del 32112).
 CONFIG_SHA256 = {"C3": "77482bbc3bd54a3dfa961e48b543f41b65ef74449051298a8522e2cfe9e7f5b2",
                  "F3": "fe46699c22989458590e47bf76532ff38fdc2e8187a4dc508f21897526a4aa8a",
-                 "C2": S.CONFIG_SHA256["C"], "F2": S.CONFIG_SHA256["F"]}
+                 "C2": "4825817eefdb82a5b1b6c65fe37f9b62776e6d93fa46f61b387a88c7d09ca53f",
+                 "F2": "ef4527a3847c4f8df884fc4acc762ad927524d939a6989d9f108a6cf9df96838"}
 INIZIALE_SHA256 = {"C3": "3fe9a1ae9ca74a28ec52511cfc73e00642f1e7cb6c06d26f6a7a5ccd7ac76e0e",
                    "F3": "a9fd68c6331e446d5c3a4003ca075c7eb7a481a6af8d422ce1bff195f02579aa",
                    "C2": "5f35772539095f026e1162cd9892a736d258021cf0e58801a38791079987d947",
                    "F2": "84b3c1b15097b628eb1992eadd7a0db283d6a5dea312c071032ed60b59a6cf61"}
-ARCHITETTURA = {  # blocco principale, rami (blocco, inserimento), somma della reiniezione, ordine della norm dei rami
-    "C3": (24, ((8, 0), (16, 1)), "rms", NORMA_RAMI), "F3": (26, ((8, 0), (16, 1), (24, 2)), "rms", NORMA_RAMI),
-    "C2": (24, ((8, 0), (16, 1)), "rms", NORMA_RAMI_STORICA),
-    "F2": (26, ((8, 0), (16, 1), (24, 2)), "rms", NORMA_RAMI_STORICA)}
 CAMPI_DIVERSI = ("formato", "inizializzazione", "norma_rami")  # config nuova contro la storica della stessa variante
 ELEMENTI_NORM_RAMI = 4608  # elementi di γ e di β per ramo post-shuffle
-PASSO_FINALE = 3605
-
-CHECKPOINT_STORICO_SHA256 = {  # vl_adapter.safetensors al passo 3.605 (latenza 32170)
-    "C2": "099d0f0000a5e63b7083443b1703404d1f18d02dd90b1e488a844dda8a38503a",
-    "F2": "332e666e46f53c4ac8b362766b06d4593f5eabc52d5814c5976a06295717aca9"}
-GPU_32162_32171 = "23fa2f27-82fd-0d5c-540f-29ab2bef077a"
 
 COORDINATE = S.nome("geometria", "pilota-sviluppo", "coords")
-MAX_NUOVI_TOKEN = 32  # limite della generazione: un'uscita senza EOS con 32 token l'ha raggiunto
 QUASI_PAREGGIO = 0.125  # distanza fra i primi due logit sotto cui un disaccordo bf16 col generate() è ammesso
-
-LATENZA = {**S.LATENZA,
-           "modelli": "i due checkpoint finali nuovi (C3, F3, passo 3.605) e, come riferimento descrittivo nella stessa "
-                      "rotazione, i due finali storici (C2 del 32166, F2 del 32169), caricati insieme nello stesso job "
-                      "sulla stessa H100",
-           "ordine": "nel giro k le varianti nell'ordine C3, F3, C2, F2 ruotato di k posizioni; dentro la variante gli "
-                     "ingressi nell'ordine del campione, ciascuno ripetuto `ripetizioni` volte di fila",
-           "controllo": "il primo token di ogni misura cronometrata (l'argmax calcolato dentro il tempo misurato) è "
-                        "uguale a quello di generate() con un token nuovo sullo stesso ingresso, salvo quasi-pareggi "
-                        "bf16 (distanza fra i primi due logit della misura ≤ 0,125, calcolata dopo la fine del tempo)",
-           "regola": "solo C3 e F3; C2 e F2 non entrano nella regola"}
-
-
-def registrate() -> bool:
-    """Config e pesi iniziali nuovi registrati (sha256 non nulli)."""
-    return all(CONFIG_SHA256[v] and INIZIALE_SHA256[v] for v in NUOVE)
 
 
 # ---------------------------------------------------------------- bootstrap con i componenti

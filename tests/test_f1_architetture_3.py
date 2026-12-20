@@ -217,9 +217,9 @@ def test_modello_e_ricarica(tmp: Path):
 
 def test_trainer_e_pesi(tmp: Path):
     check("pesi iniziali: hash delle config e degli adapter dichiarati nelle config di C3 e F3",
-          S3.registrate() and all(provenance.sha256_file(ROOT / S3.CONFIG[v]) == S3.CONFIG_SHA256[v]
-                                 and trainer.carica_config(ROOT / S3.CONFIG[v])["inizializzazione"]["adapter_sha256"]
-                                 == S3.INIZIALE_SHA256[v] for v in S3.NUOVE))
+          all(provenance.sha256_file(ROOT / S3.CONFIG[v]) == S3.CONFIG_SHA256[v]
+              and trainer.carica_config(ROOT / S3.CONFIG[v])["inizializzazione"]["adapter_sha256"]
+              == S3.INIZIALE_SHA256[v] for v in ("C3", "F3")))
     c5 = TR.config_c("rms")
     c6 = FA3.config_nuova(c5, "b" * 64, "prova")
     check("trainer: config F1/6 dalla F1/5 rms, diversa solo in formato, norma_rami e inizializzazione",

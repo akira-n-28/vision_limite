@@ -49,4 +49,6 @@ Per il confronto fra le sei architetture A–F ([scheda del pilota](docs/SCHEDA_
 
 Per la serie 3, [scripts/f1_architetture_3.py](scripts/f1_architetture_3.py) conserva `inizializza` e `configura`. La revisione `5947968` conserva i sottocomandi ritirati `verifica` e `punteggio`, le regole di scelta e le simulazioni dei quattro run C3, F3, C2 e F2. Per consultare lo script si può usare `git show 5947968:scripts/f1_architetture_3.py`. Il punteggio storico del job 32224 resta associato alla revisione `84693c7` ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §23.9).
 
+Le due CLI di latenza ritirate si leggono con `git show b1f80aa:scripts/f1_architetture_latenza.py` (A–F) e `git show b1f80aa:scripts/f1_architetture_3_latenza.py` (C2/F2/C3/F3). [f1_architetture_latenza.py](scripts/f1_architetture_latenza.py) conserva le funzioni di misura condivise da BF16 ed efficienza.
+
 È ritirato il punteggio del primo run F1 col confronto col run 31912 (`scripts/f1_punteggio.py` con `slurm/f1_valutazione_cpu.sbatch`, scheda del pilota, §11): `scripts/f1_punteggio.py` è ora l'ingresso della valutazione di un run e il launcher è `slurm/evaluate.sbatch`. La versione precedente si legge alla revisione `63fb554`, per esempio con `git show 63fb554:scripts/f1_punteggio.py`.

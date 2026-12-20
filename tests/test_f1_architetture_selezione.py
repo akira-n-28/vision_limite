@@ -6,7 +6,6 @@ su chiavi e predizioni finte.
 - punteggio primario esatto (frazioni) e sensibilità 60/15/15/10, media dei soli compiti presenti nello stile;
 - sintesi della latenza: mediana delle ripetizioni, media sugli ingressi, mediana e ampiezza dei giri;
 - bootstrap: riproducibile col seme, differenza nulla fra varianti uguali, coppie e istanze ricampionate intere;
-- ordine dei giri della latenza (rotazione);
 - un passo valutato da predizioni con errori in posizioni note: ogni file di predizioni aperto una volta, con lo
   sha256 dei byte letti; risposte sbagliate per ID, famiglie, primario e sensibilità esatti, PlotQA 63/64 e UniMER
   fuori dal primario, coppie a domanda identica con l'immagine scambiata ricavata. Se un ID manca, è duplicato o
@@ -24,7 +23,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import test_f1_continuazione_punteggio as tcp  # noqa: E402
 from limite_vl import f1_selezione as S  # noqa: E402
@@ -175,8 +173,6 @@ def test_punteggi(keys: dict):
 
 
 def test_latenza():
-    import f1_architetture_latenza as LAT
-
     righe = []
     for v, base in (("A", 0.100), ("B", 0.120)):
         for g in range(5):
@@ -189,8 +185,6 @@ def test_latenza():
     check("latenza: mediana dei giri", abs(s["A"]["ttft_s"]["mediana"] - 0.107) < 1e-12, s["A"]["ttft_s"])
     check("latenza: ampiezza = massimo − minimo dei giri", abs(s["A"]["ttft_s"]["ampiezza"] - 0.004) < 1e-12)
     check("latenza: per famiglia", abs(s["B"]["ttft_s"]["per_famiglia"]["formule"] - 0.132) < 1e-12)
-    check("latenza: rotazione delle varianti nei giri", LAT.ordine_giro(0) == list("ABCDEF")
-          and LAT.ordine_giro(2) == list("CDEFAB") and LAT.ordine_giro(6) == list("ABCDEF"))
     rotte = [r for r in righe if not (r["variante"] == "A" and r["giro"] == 3 and r["id"] == "i2")]
     check("latenza: ingressi mancanti in un giro rifiutati", raises(lambda: S.riassumi_latenza(rotte), ValueError))
 

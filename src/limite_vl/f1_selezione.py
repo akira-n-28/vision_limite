@@ -1,13 +1,6 @@
 """Punteggi per famiglia, bootstrap appaiato a grappoli e sintesi della latenza (scheda del pilota, §22).
 
 Le metriche servono alla valutazione comune e ai confronti di precisione ed efficienza.
-Le configurazioni e le architetture A–F servono alle misure di latenza.
-
-**Varianti** (blocchi indicizzati da zero; config in config/runs/, impronte in CONFIG_SHA256):
-- A: principale 24 da solo; B: 24 con 8 e 16 fusi all'ingresso; C: 24 con 8 e 16 reiniettati dopo i blocchi 0 e 1
-  del decoder, somma riscalata ("rms");
-- D: principale 26 da solo; E: 26 con 8, 16 e 24 fusi all'ingresso; F: 26 con 8, 16 e 24 reiniettati dopo i blocchi
-  0, 1 e 2, somma riscalata.
 
 **Componenti.** Un componente è un tasso su grappoli di uno strato:
 - `coppie`: un grappolo è una coppia (le due varianti con la stessa domanda), corretto se entrambe le risposte lo sono;
@@ -41,23 +34,6 @@ import statistics
 from collections import defaultdict
 from fractions import Fraction
 
-VARIANTI = ("A", "B", "C", "D", "E", "F")
-CONFIG = {"A": "config/runs/f1-architetture-2-A.json", "B": "config/runs/f1-architetture-2-B.json",
-          "C": "config/runs/f1-architetture-2-rms-C.json", "D": "config/runs/f1-architetture-2-D.json",
-          "E": "config/runs/f1-architetture-2-E.json", "F": "config/runs/f1-architetture-2-rms-F.json"}
-CONFIG_SHA256 = {
-    "A": "9f78c69d9a3b8f90c31f78cd23f7e061ef6ce10b7befef50da27f8df2b9e956a",
-    "B": "96a194f5918770e7e94179fb6e8cca87f95e4a14290dff11109adefe045e4aec",
-    "C": "4825817eefdb82a5b1b6c65fe37f9b62776e6d93fa46f61b387a88c7d09ca53f",
-    "D": "75b488c4ae790a88cc5b30940e7a43ea9ac24b217d17ed77e3809658544421ad",
-    "E": "0e5c3157bc906ff7c65bf2559d27303e16edaec6266fa94b4d29e981519eef6c",
-    "F": "ef4527a3847c4f8df884fc4acc762ad927524d939a6989d9f108a6cf9df96838"}
-ARCHITETTURA = {  # blocco principale, rami ausiliari (blocco, inserimento), somma nei punti di reiniezione
-    "A": (24, (), "diretta"), "B": (24, ((8, "ingresso"), (16, "ingresso")), "diretta"),
-    "C": (24, ((8, 0), (16, 1)), "rms"), "D": (26, (), "diretta"),
-    "E": (26, ((8, "ingresso"), (16, "ingresso"), (24, "ingresso")), "diretta"),
-    "F": (26, ((8, 0), (16, 1), (24, 2)), "rms")}
-
 FAMIGLIE = ("geometria", "grafici", "formule", "pagine")
 PESI = {"primario": {"geometria": Fraction(1, 4), "grafici": Fraction(1, 4), "formule": Fraction(1, 4),
                      "pagine": Fraction(1, 4)},
@@ -81,29 +57,6 @@ BOOTSTRAP = {
     "unita": "coppia (pilota, lettere), istanza con tutte le sue domande (multimodali), esempio (supplemento)",
     "strati": "compito e pacchetto (stile)", "intervallo": "percentile al 95%, appaiato"}
 PUNTEGGI = ("primario",) + FAMIGLIE + ("sensibilita_esposizioni", "plotqa", "unimer")
-
-# Latenza (scripts/f1_architetture_latenza.py), registrata prima dei run.
-LATENZA = {
-    "ingressi": "i 40 esempi di config/diagnosi/f1-architetture-2-rami-campione.json (job 32127, sha256 fede23cf…): "
-                "geometria v4 2 per famiglia, grafici, formule e pagine 4 per stile noto e 4 per stile nuovo, 4 PlotQA "
-                "(compresi i due grafici da 40×76 patch) e 4 UniMER; byte dei PNG e domande dei pacchetti, sha256 "
-                "controllati",
-    "modelli": "i sei checkpoint finali (passo 3.605), caricati insieme nello stesso job, sulla stessa H100",
-    "batch": 1, "riscaldamento": 3, "giri": 5, "ripetizioni": 5,
-    "ordine": "nel giro k le varianti nell'ordine A-F ruotato di k posizioni; dentro la variante gli ingressi "
-              "nell'ordine del campione, ciascuno ripetuto `ripetizioni` volte di fila",
-    "ttft": "dal PNG in memoria e dal testo della domanda (decodifica, patch, token) al primo token greedy sulla CPU: "
-            "processore, copia sulla GPU, forward con la cache (encoder, proiettori, decoder), logit dell'ultima "
-            "posizione, argmax e .item()",
-    "prefill": "dal lotto già sulla GPU (sincronizzato) alla fine del forward con la cache e dei logit dell'ultima "
-               "posizione (sincronizzato)",
-    "sintesi": "per variante e giro la media sui 40 ingressi della mediana delle ripetizioni; latenza = mediana dei "
-               "giri; variabilità = massimo − minimo dei giri",
-    "parita": "|TTFT_X − TTFT_più veloce| ≤ massimo fra le due variabilità",
-    "parametri_visivi_attivi": "parametri di SigLIP2 eseguiti (embedding, blocchi 0..principale, post_layernorm) più "
-                               "tutti quelli dell'adapter (proiettori con γ e β, rami, delimitatori)",
-    "controllo": "il primo token misurato è uguale a quello di generate() con un token nuovo su ogni ingresso"}
-
 
 # ---------------------------------------------------------------- struttura dei componenti
 

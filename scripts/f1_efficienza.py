@@ -39,6 +39,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
+import f1_architetture_latenza as LAT  # noqa: E402
 import f1_encoder_bf16 as EB  # noqa: E402
 from limite_vl import f1_efficienza as F  # noqa: E402
 from limite_vl import f1_encoder_bf16 as E  # noqa: E402
@@ -413,7 +414,7 @@ def cmd_verifica(args) -> int:
     st, _ = V.stime_passo(s, keys, strutt) if V.ha_primario(s) else ({}, {})
     res["riproduzione_32240"] = {k: float(x) for k, x in st.items()}
     c["punteggio_32240_riprodotto_dalle_uscite_archiviate"] = res["riproduzione_32240"] == F.PUNTEGGI_32240_BF16
-    _, info_lat = EB.ingressi_latenza(args.campione_latenza, args.dati)
+    _, info_lat = LAT.ingressi_campione(args.campione_latenza, args.dati)
     res["campione_latenza"] = info_lat
     c["campione_latenza_registrato_40_ingressi"] = info_lat["sha256"] == E.CAMPIONE_LATENZA_SHA256 and info_lat["esempi"] == 40
     # campione del batching (punto 3), scritto qui prima dei job GPU
@@ -512,7 +513,7 @@ def cmd_collaudo(args) -> int:
         rifiuta(lambda: mod["PBF16"]["model"].save_adapter(str(args.out / "non-deve-esistere")))
         and rifiuta(lambda: mod["PBF16"]["model"].set_trainable("f1"))
         and not (args.out / "non-deve-esistere").exists())
-    ingressi, info_lat = EB.ingressi_latenza(args.campione, args.dati)
+    ingressi, info_lat = LAT.ingressi_campione(args.campione, args.dati)
     c["campione_latenza_registrato"] = info_lat["sha256"] == E.CAMPIONE_LATENZA_SHA256 and len(ingressi) == 40
     contratto = base["contratto"]
     righe, stessi, cont_ok = [], True, {k: True for k in F.CONDIZIONI_P}
@@ -685,7 +686,7 @@ def cmd_memoria(args) -> int:
     c["checkpoint_registrato"] = res["checkpoint"]["ok"]
     base, info, cfg = config_p()
     c.update(controlli_config_p(base, info, cfg))
-    ingressi, info_lat = EB.ingressi_latenza(args.campione, args.dati)
+    ingressi, info_lat = LAT.ingressi_campione(args.campione, args.dati)
     c["campione_latenza_registrato"] = info_lat["sha256"] == E.CAMPIONE_LATENZA_SHA256 and len(ingressi) == 40
     torch.cuda.init()
     prima = {"allocata": torch.cuda.memory_allocated(device), "riservata": torch.cuda.memory_reserved(device)}
@@ -834,9 +835,6 @@ def sintesi_giri(righe: list[dict], chiave: str, famiglia_di: dict[str, str]) ->
 def cmd_latenza(args) -> int:
     import torch
 
-    import f1_architetture_3_latenza as L3
-    import f1_architetture_latenza as L22
-
     t_start = time.time()
     res, c, device = inizio_gpu(args, "latenza")
     provenance.refuse_existing(args.out)
@@ -847,7 +845,7 @@ def cmd_latenza(args) -> int:
     c["checkpoint_registrato"] = res["checkpoint"]["ok"]
     base, info, cfg = config_p()
     c.update(controlli_config_p(base, info, cfg))
-    ingressi, info_ing = EB.ingressi_latenza(args.campione, args.dati)
+    ingressi, info_ing = LAT.ingressi_campione(args.campione, args.dati)
     res["ingressi"] = {**info_ing, "elenco": [{k: x[k] for k in ("chiave", "strato", "famiglia", "griglia")} for x in ingressi]}
     c["campione_registrato_40_ingressi"] = info_ing["sha256"] == E.CAMPIONE_LATENZA_SHA256 and len(ingressi) == 40
     mod = carica_p(cfg, args.checkpoint, device)
@@ -855,7 +853,7 @@ def cmd_latenza(args) -> int:
     res["condizioni"] = {}
     for k, m in mod.items():
         x0 = ingressi[0]
-        par = L22.parametri_visivi_attivi(m["model"], EB.lotto(m["processor"], x0["png"], x0["domanda"], contratto, device),
+        par = LAT.parametri_visivi_attivi(m["model"], EB.lotto(m["processor"], x0["png"], x0["domanda"], contratto, device),
                                           F.ARCHITETTURA[0])
         res["condizioni"][k] = {"preparazione": m["preparazione"], "dtype_pesi": dtype_pesi_p(m["model"], k),
                                 "parametri_visivi_attivi": par["totale"]}
@@ -866,7 +864,7 @@ def cmd_latenza(args) -> int:
         torch.cuda.synchronize(device)
 
     fam = {x["chiave"]: x["famiglia"] for x in ingressi}
-    gen = {k: [{"chiave": x["chiave"], **L22.controllo_generate(m["model"], m["processor"], x, contratto, device)}
+    gen = {k: [{"chiave": x["chiave"], **LAT.controllo_generate(m["model"], m["processor"], x, contratto, device)}
                for x in ingressi] for k, m in mod.items()}
     res["primo_token"] = {k: {"uguali": sum(g["uguale"] for g in rs), "ingressi": len(rs),
                               "disaccordi": [g for g in rs if not g["uguale"]]} for k, rs in gen.items()}
@@ -876,7 +874,7 @@ def cmd_latenza(args) -> int:
     for k in F.CONDIZIONI_P:
         for x in ingressi:
             for _ in range(met["riscaldamento"]):
-                L3.misura_una(mod[k]["model"], mod[k]["processor"], x, contratto, device, sync)
+                LAT.misura_una(mod[k]["model"], mod[k]["processor"], x, contratto, device, sync)
     righe = []
     with open(args.out / "misure.jsonl", "x", encoding="utf-8") as fh:
         for g in range(met["giri"]):
@@ -884,7 +882,7 @@ def cmd_latenza(args) -> int:
                 m = mod[k]
                 for x in ingressi:
                     for r in range(met["ripetizioni"]):
-                        mi = L3.misura_una(m["model"], m["processor"], x, contratto, device, sync)
+                        mi = LAT.misura_una(m["model"], m["processor"], x, contratto, device, sync)
                         mi["token_generate"] = tok_gen[(k, x["chiave"])]
                         mi["uguale_a_generate"] = mi["token"] == mi["token_generate"]
                         row = {"variante": k, "condizione": k, "giro": g, "id": x["chiave"], "famiglia": x["famiglia"],
