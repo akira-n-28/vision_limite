@@ -13,7 +13,8 @@ disposizione della cache Hugging Face (blob per sha256, model.safetensors colleg
    subito prima di from_pretrained (stessa inizializzazione a ogni costruzione, diversa con un altro seme), adapter
    caricato tensore per tensore, blocco controllato salvo controlla_blocco=False, processore col tokenizer di Violetto e
    l'ordine delle patch, pesi contro il nome del blob, ordine delle patch e blocchi controllati.
-4. Ingresso ricetta col vero modello_reale e i veri pesi sui modelli ridotti: verifica CPU e avvio conformi,
+4. Adapter iniziale riproducibile e confrontabile fra varianti, poi ingresso ricetta col vero modello_reale e i veri
+   pesi sui modelli ridotti: verifica CPU e avvio conformi,
    inizializzazione verificata (tensori addestrabili all'ingresso di addestra uguali all'adapter iniziale), decoder
    uguale a Violetto caricato da solo, ripresa dopo un'interruzione con checkpoint, loss e consumati uguali al run
    ininterrotto; pesi diversi dalla ricetta rifiutati.
@@ -53,8 +54,10 @@ from limite_vl import ricetta as ricette  # noqa: E402
 FAILS: list[str] = []
 SILENZIO = (lambda s: None)
 # Moduli dei collaudi e delle serie sperimentali che il caricamento operativo non deve più importare.
-SPERIMENTALI = {"pilota1_minibatch", "f1_encoder_bf16", "f1_efficienza", "f1_selezione_3"}
+SPERIMENTALI = {"pilota1_minibatch", "f1_encoder_bf16", "f1_efficienza", "f1_selezione_3",
+                "f1_livello", "f1_architetture", "f1_architetture_3", "f1_reiniezione_rms"}
 OPERATIVI = {"src/limite_vl/caricamento.py": SPERIMENTALI | {"pilota1_addestramento", "algebra_grafico"},
+             "src/limite_vl/inizializzazione.py": SPERIMENTALI | {"pilota1_addestramento"},
              "src/limite_vl/riferimento_c3.py": SPERIMENTALI | {"pilota1_addestramento", "algebra_grafico"},
              "scripts/pilota1_addestramento.py": SPERIMENTALI,
              "scripts/algebra_grafico.py": SPERIMENTALI | {"pilota1_addestramento"}}
@@ -327,6 +330,85 @@ def test_costruisci(home: Path, sha: dict[str, str]):
 
 # ---------------------------------------------------------------- 4. ingresso ricetta col percorso reale
 
+def test_inizializza(tmp: Path, home: Path, sha: dict[str, str]):
+    from safetensors.torch import load_file
+
+    base = TR.con(TR.riferimento(), nome="prova", modello__pesi_sha256=sha, modello__adapter_iniziale={"seme": 0},
+                  addestramento__ottimizzatore__normuon__tensori=KeyError)
+
+    def genera(caso, **campi):
+        env = {"OUTPUT_ROOT": str(tmp / caso)}
+        src = TR.scrivi(tmp / caso / "input.json", TR.con(base, **campi))
+        rng = torch.get_rng_state()
+        percorso = trainer.inizializza(src, env)
+        ric, cfg, digest = trainer.carica_ricetta(percorso)
+        cartella = percorso.parent
+        meta = json.loads((cartella / "inizializzazione.json").read_text())
+        file = cartella / modeling.ADAPTER_WEIGHTS
+        stato = load_file(str(file))
+        ini = ric["modello"]["adapter_iniziale"]
+        check(f"{caso}: generatore CPU ripristinato, percorso e impronte effettive",
+              torch.equal(rng, torch.get_rng_state()) and ricette.risolvi(ini["percorso"], env) == cartella
+              and ini["sha256"] == provenance.sha256_file(file) and meta["ricetta_sha256"] == digest
+              and meta["impronta_tensori"] == trainer.impronta_file_adapter(file), ini["sha256"])
+        m, _, _ = caricamento.costruisci(cfg, "cpu", adapter=cartella)
+        m.set_trainable("f1")
+        gruppi = trainer.gruppi_ottimizzatore(cfg, [(n, p) for n, p in m.named_parameters() if p.requires_grad])
+        matrici = {k for k in stato if k.endswith((".fc1.weight", ".fc2.weight"))}
+        check(f"{caso}: ricarica stretta, addestrabili FP32 e NorMuon sulle sole matrici dei proiettori",
+              uguali(stato, adapter(m)) and all(t.dtype == torch.float32 for t in stato.values())
+              and set(gruppi) == set(stato) == m.adapter_parameter_names()
+              and {k for k, g in gruppi.items() if g == "normuon"} == matrici)
+        m.remove_hooks()
+        return stato, ini["sha256"]
+
+    with ambiente_hf(home):
+        prima = TR.istantanea(home)
+        c, digest = genera("c3")
+        torch.rand(127)
+        bis, digest_bis = genera("bis")
+        check("stessa ricetta dopo aver perturbato il generatore: tensori identici", uguali(c, bis))
+        check("stessa ricetta: stesso sha256 del safetensors", digest == digest_bis)
+        altro, _ = genera("seme", modello__adapter_iniziale__seme=7)
+        costanti = set(caricamento.norm_adapter(c)) | {k for k in c if k.startswith("aux_") and ".fc2." in k}
+        check("altro seme: cambiano tutti e soli i tensori casuali",
+              {k for k in c if torch.equal(c[k], altro[k])} == costanti)
+        solo, _ = genera("solo", modello__rami_ausiliari=[], modello__reiniezione="diretta", modello__vision_feature_block=26)
+        rami = [{"blocco_vit": 16, "inserimento": 4}, {"blocco_vit": 3, "inserimento": "ingresso"},
+                {"blocco_vit": 8, "inserimento": 2}]
+        esteso, _ = genera("esteso", modello__rami_ausiliari=rami, modello__reiniezione="diretta", piano__seme=42)
+        pre, _ = genera("pre", modello__norma_rami="pre-shuffle")
+        check("principale e delimitatori invariati senza rami e con altro blocco principale",
+              uguali(solo, {k: t for k, t in c.items() if not k.startswith("aux_")}))
+        check("blocco 3 prima di 8 e 16, altri inserimenti, somma diretta e altro seme dati: identici tutti i condivisi",
+              uguali(c, {k: t for k, t in esteso.items() if not k.startswith("aux_projectors.3.")}))
+        check("pre/post-shuffle: identici tutti i compatibili, norm affini 1 e 0, uscite dei rami nulle",
+              all(torch.equal(c[k], pre[k]) for k in c.keys() & pre.keys())
+              and all(len(caricamento.norm_adapter(s)) == n and all(
+                  bool((s[k] == int(k.endswith(".weight"))).all()) for k in caricamento.norm_adapter(s))
+                  and all(not t.any() for k, t in s.items() if k.startswith("aux_") and ".fc2." in k)
+                  for s, n in ((c, 6), (esteso, 8), (pre, 6))))
+        embed = TA.componenti()[0].get_input_embeddings().weight.detach()
+        rows = embed[[modeling.VISION_START_ID, modeling.VISION_END_ID]].float()
+        attesi = torch.randn(rows.shape, generator=torch.Generator().manual_seed(1)) * rows.square().mean().sqrt()
+        check("seme 0: delimitatori casuali dalla scala delle due righe di Violetto, snapshot intatti",
+              torch.equal(c["vision_token_embeds"], attesi) and not torch.equal(attesi, rows) and TR.istantanea(home) == prima)
+        for b in (8, 16):
+            g = torch.Generator().manual_seed(2026120300 + b)
+            w, bias = (c[f"aux_projectors.{b}.fc1.{k}"] for k in ("weight", "bias"))
+            limite = 1 / w.shape[1] ** 0.5
+            check(f"seme 0: prima matrice e bias del blocco {b} secondo la regola del §18",
+                  all(torch.equal(t, torch.empty_like(t).uniform_(-limite, limite, generator=g)) for t in (w, bias)))
+        env = {"OUTPUT_ROOT": str(tmp / "c3")}
+        salvati = TR.istantanea(tmp / "c3")
+        check("seconda pubblicazione rifiutata, file invariati",
+              raises(lambda: trainer.inizializza(tmp / "c3/input.json", env), FileExistsError)
+              and TR.istantanea(tmp / "c3") == salvati)
+        check("NorMuon incoerente: rifiuto senza pubblicazione",
+              raises(lambda: genera("invalida", addestramento__ottimizzatore__normuon__tensori=["projector.fc1.weight"]),
+                     ValueError, "normuon_sulle_matrici") and not (tmp / "invalida/iniziali/prova").exists())
+
+
 @contextlib.contextmanager
 def addestra_osservata(entrate: list):
     """Solo addestra osservata (TR.addestra_osservato), con i tensori addestrabili registrati all'ingresso; modello_reale
@@ -353,12 +435,14 @@ def test_ingresso_ricetta(tmp: Path, home: Path, sha: dict[str, str]):
 
     amb = TR.ambiente(tmp / "ingresso")
     env, out_root = amb["env"], amb["out_root"]
-    iniziale = out_root / "iniziale/C"
-    ric = TR.con(amb["ric"], modello__pesi_sha256=dict(sha), destinazione="${OUTPUT_ROOT}/runs/reale")
-    percorso = TR.scrivi(tmp / "ricette/reale.json", ric)
+    prep = TR.con(amb["ric"], modello__pesi_sha256=dict(sha), destinazione="${OUTPUT_ROOT}/runs/reale",
+                  modello__adapter_iniziale={"seme": 0})
     entrate: list[dict] = []
     with ambiente_hf(home), addestra_osservata(entrate):
         PROCESSORI.clear()
+        percorso = trainer.inizializza(TR.scrivi(tmp / "ricette/reale.json", prep), env)
+        iniziale = percorso.parent
+        ric = ricette.carica(percorso)
         cv = trainer.esegui_ricetta(percorso, "v-reale", verifica=True, out=tmp / "verifiche/v-reale", env=env, log=SILENZIO)
         ver = json.loads((tmp / "verifiche/v-reale/verifica-v-reale.json").read_text())
         check("ricetta, verifica CPU coi pesi reali dei modelli ridotti: conforme, nessun modello costruito",
@@ -524,6 +608,7 @@ if __name__ == "__main__":
         sha = hub_piccolo(home)
         test_snapshot(tmp, home)
         test_costruisci(home, sha)
+        test_inizializza(tmp / "inizializza", home, sha)
         test_ingresso_ricetta(tmp, home, sha)
         test_riferimento(tmp, home)
     print("\nfalliti:", FAILS or "nessuno")

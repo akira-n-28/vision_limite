@@ -14,6 +14,33 @@ Limite-VL studia quanto un’interfaccia visiva addestrabile permetta a Violetto
 
 Un training nuovo parte da una ricetta `limite-vl-ricetta/1`, un JSON per run con modello e adapter iniziale, corpus, piano di consumo, addestramento, valutazioni e destinazione sotto `outputs/runs/`; batch e seme si cambiano nella sola ricetta. La verifica CPU attraversa gli stessi controlli e lo stesso piano dell'avvio e si ferma prima di CUDA. Il launcher del 32194 documenta ambiente, dati e adapter iniziale del run storico; con il sottocomando `addestra --config` che invocava, si legge alla revisione eseguita dal job, `8f8a87e`, ed è rimasto invariato fino a `e295126`. Gli snapshot, gli shard e i checkpoint utilizzati dai job si trovano su Lagrange. Per replicare una misura storica, la scheda e il registro indicano la revisione del codice effettivamente eseguita.
 
+### Preparare un adapter iniziale su CPU
+
+Per riusare un adapter verificato basta la ricetta con `percorso`, `sha256` e `origine`. Il riferimento 32194 continua a usare il file del job 32191. Per un esperimento nuovo, ad esempio, copia [la ricetta di riferimento](config/runs/c3-mm1-riferimento-32194.json) in `config/runs/prova.json`, imposta `nome` a `prova`, aggiorna `scopo`, scegli `${OUTPUT_ROOT}/runs/prova` come `destinazione` e `nuova` come `addestramento.coda`. Sostituisci tutto il valore di `modello.adapter_iniziale` con
+
+```json
+{"seme": 0}
+```
+
+In questa fase puoi omettere `addestramento.ottimizzatore.normuon.tensori`. Il comando ricava le matrici dal principale e dai rami, oppure controlla l'elenco se presente. Con gli snapshot locali in `HF_HOME` e `OUTPUT_ROOT` assoluto, dalla radice del progetto esegui
+
+```sh
+python scripts/pilota1_addestramento.py inizializza config/runs/prova.json
+```
+
+Il comando stampa il percorso di `ricetta.json`, pronta per il trainer. La pubblica in `$OUTPUT_ROOT/iniziali/prova/` con `vl_adapter.safetensors`, `vl_config.json` e `inizializzazione.json` (semi, scala, impronte e revisione). La cartella deve essere nuova. Per cambiare l'ordine dei dati riusa questa ricetta con un altro `piano.seme` e una nuova destinazione.
+
+[L'inizializzazione](src/limite_vl/inizializzazione.py) usa il seme `s` (intero da 0 a 2³⁰−1) per il principale, `s+1` per i delimitatori gaussiani alla scala RMS delle due righe di Violetto e `(20261203+s)×100+k` per la prima matrice e il bias del ramo visivo `k`. La seconda proiezione dei rami parte a zero, le norm affini da γ = 1 e β = 0. Anche con `s=0` si generano nuovi pesi, senza garanzia di identità byte per byte col 32191.
+
+Su Lagrange la preparazione richiederà l'integrazione in un job CPU. Non eseguirla sul frontend. Per la ricetta definitiva sono già disponibili i due launcher seguenti, da usare dopo aver caricato `config/paths.env`, attendendo l'esito conforme della verifica prima del training.
+
+```sh
+sbatch slurm/train_verifica_cpu.sbatch "$OUTPUT_ROOT/iniziali/prova/ricetta.json"
+sbatch slurm/train.sbatch "$OUTPUT_ROOT/iniziali/prova/ricetta.json"
+```
+
+### Valutare un run
+
 Un run concluso si valuta in un job CPU, con le chiavi aperte solo lì:
 
 ```sh

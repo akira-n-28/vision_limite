@@ -39,7 +39,7 @@ scripts/pilota1_addestramento.py). Controlla:
   diverso dal manifest, PNG diverso dalla selezione, compito escluso, manifest degli insiemi diverso dalla ricetta)
   rifiutate nell'avvio prima del modello e della registrazione; main() con --verifica e il criterio, senza CUDA e senza
   criterio;
-  la CLI espone solo ricetta e predici, e il sottocomando ritirato addestra è rifiutato da argparse (uscita 2);
+  la CLI espone inizializza, ricetta e predici, e il sottocomando ritirato addestra è rifiutato da argparse (uscita 2);
 - diagnostica per tensore (addestramento.diagnostica_tensori_ogni_passi): campo facoltativo, 0, 1 e 3 accettati, valori
   negativi, booleani, decimali, stringhe e null rifiutati dalla ricetta e da valida_config; nella config solo se
   dichiarato, quindi la ricetta del 32194 risolve la config di prima e una destinazione registrata con quella si
@@ -243,6 +243,12 @@ def test_riferimento():
 def test_validazione():
     ric = riferimento()
     check("validazione: ricetta di riferimento accettata", not rifiutata(ric))
+    prep = con(ric, modello__adapter_iniziale={"seme": 0})
+    check("inizializza e training: seme dei pesi e identità dell'adapter si escludono",
+          ricette.valida_preparazione(prep) == prep and rifiutata(prep)
+          and raises(lambda: ricette.valida_preparazione(ric), ValueError)
+          and all(raises(lambda: ricette.valida_preparazione(con(ric, modello__adapter_iniziale=a)), ValueError)
+                  for a in ({}, {"seme": False}, {"seme": -1}, {"seme": 2**30}, {"seme": 1, "origine": "x"})))
     b8 = con(ric, piano__esempi_per_passo=8)
     cfg8, cfg16 = (trainer.valida_config(ricette.config_trainer(r)) for r in (b8, ric))
     check("validazione: batch 8 nella sola ricetta accettato, config diversa solo in esempi_per_passo",
@@ -1128,8 +1134,8 @@ def test_ingresso(amb: dict):
                   "rispettato"] is True and senza_cuda and not (out_root / "runs/prova-senza-cuda").exists()
               and not ricette.file_esclusiva(out_root / "runs/prova-senza-cuda").exists()
               and out_senza_verifica and senza_criterio and not (tmp / "verifiche/m3").exists())
-        check("main: la CLI espone solo ricetta e predici; il sottocomando ritirato addestra è rifiutato da argparse "
-              "(uscita 2) senza scrivere", cli["aiuto"][0] == 0 and "{predici,ricetta}" in cli["aiuto"][1]
+        check("main: la CLI espone predici, inizializza e ricetta; il sottocomando ritirato addestra è rifiutato da argparse "
+              "(uscita 2) senza scrivere", cli["aiuto"][0] == 0 and "{predici,inizializza,ricetta}" in cli["aiuto"][1]
               and cli["ritirato"][0] == 2 and "invalid choice" in cli["ritirato"][1] and "'addestra'" in cli["ritirato"][1]
               and not (tmp / "ritirato").exists(), {k: v[0] for k, v in cli.items()})
 

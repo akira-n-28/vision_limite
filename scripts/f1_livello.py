@@ -68,9 +68,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 from limite_vl import provenance  # noqa: E402
+from limite_vl.inizializzazione import SEME_DELIMITATORI, delimitatori_casuali, scala_righe  # noqa: E402
 
 NOME = "f1-livello-1"
-SEME_DELIMITATORI = 1
 BLOCCHI = {"ultimo": 26, "penultimo": 25, "terzultimo": 24}
 RAMI = tuple(BLOCCHI)
 NUOVI = ("penultimo", "terzultimo")  # i rami che leggono un blocco intermedio
@@ -98,25 +98,6 @@ def chiavi_diverse(cfgs: dict[str, dict]) -> list[str]:
 
 
 # ---------------------------------------------------------------- delimitatori
-
-def scala_righe(rows) -> float:
-    """σ in float32: radice della media dei quadrati degli elementi."""
-    import torch
-
-    r = rows.detach().to(torch.float32)
-    return float(torch.sqrt(torch.mean(r * r)))
-
-
-def delimitatori_casuali(rows, seme: int = SEME_DELIMITATORI):
-    """(delimitatori, σ): N(0, σ²) in float32 con la forma di rows, da un generatore CPU dedicato col seme dato; σ è
-    scala_righe(rows), usata come float32."""
-    import torch
-
-    sigma = scala_righe(rows)
-    g = torch.Generator(device="cpu").manual_seed(seme)
-    z = torch.randn(tuple(rows.shape), generator=g, dtype=torch.float32)
-    return z * torch.tensor(sigma, dtype=torch.float32), sigma
-
 
 def esadecimale_float32(x: float) -> str:
     return struct.pack(">f", x).hex()

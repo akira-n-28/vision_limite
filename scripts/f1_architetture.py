@@ -61,6 +61,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 from limite_vl import provenance  # noqa: E402
+from limite_vl.inizializzazione import pesi_ausiliario, seme_ausiliario  # noqa: E402
 
 NOME = "f1-architetture-1"
 NOME_LN = "f1-architetture-2"  # ricetta del 2026-12-04: LayerNorm per patch con γ e β appresi (scheda §19)
@@ -78,7 +79,6 @@ VARIANTI = {
 RIFERIMENTO = {"A": "A", "B": "A", "C": "A", "D": "D", "E": "D", "F": "D"}
 GEMELLE = (("A", "D"), ("B", "C"), ("E", "F"))  # stessi byte dei pesi iniziali
 BASE_SHA256 = "5a0d619a18d2ea95b2a6751a53bdfe07b0c218f0f74ee7a09870088eb2d145d9"  # job 32045
-SEME_AUSILIARI = 20261203
 PROIETTORE_NASCOSTO = 2560
 AUSILIARIO_NASCOSTO = 1280
 PASSI = 3605
@@ -96,10 +96,6 @@ DOMANDA_TESTO = "What is 2 + 3?"
 
 def rami_json(x: str) -> list[dict]:
     return [{"blocco_vit": b, "inserimento": d} for b, d in VARIANTI[x][1]]
-
-
-def seme_ausiliario(blocco: int) -> int:
-    return SEME_AUSILIARI * 100 + blocco
 
 
 def nome_config(x: str, serie: str = NOME) -> str:
@@ -123,19 +119,6 @@ def config_variante(ricetta: dict, x: str, sha: str, origine: str, serie: str = 
     cfg["ottimizzatore"]["normuon"]["tensori"] = trainer.matrici_adapter(cfg["rami_ausiliari"])
     cfg["inizializzazione"] = {"adapter_sha256": sha, "origine": origine}
     return trainer.valida_config(cfg)
-
-
-def pesi_ausiliario(blocco: int, ingresso: int, nascosto: int, uscita: int) -> dict:
-    """Tensori float32 del ramo del blocco: fc1 U(±1/√ingresso) (peso, poi bias) dal generatore CPU col seme
-    seme_ausiliario(blocco); fc2 a zero."""
-    import torch
-
-    g = torch.Generator(device="cpu").manual_seed(seme_ausiliario(blocco))
-    bound = 1.0 / math.sqrt(ingresso)
-    w1 = torch.empty(nascosto, ingresso, dtype=torch.float32).uniform_(-bound, bound, generator=g)
-    b1 = torch.empty(nascosto, dtype=torch.float32).uniform_(-bound, bound, generator=g)
-    return {"fc1.weight": w1, "fc1.bias": b1, "fc2.weight": torch.zeros(uscita, nascosto, dtype=torch.float32),
-            "fc2.bias": torch.zeros(uscita, dtype=torch.float32)}
 
 
 def nomi_norm(x: str) -> list[str]:

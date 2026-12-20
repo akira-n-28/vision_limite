@@ -23,6 +23,7 @@ ingressi_neutri.jsonl per il controllo T2) e scrive predizioni con l'ID opaco e 
 apre: il punteggio si calcola dopo, con scripts/pilota1_punteggio.py. Il riservato richiede --conferma-riservato.
 
 Sottocomandi:
+- `inizializza RICETTA`: prepara su CPU adapter e ricetta definitiva in `${OUTPUT_ROOT}/iniziali/<nome>`;
 - `ricetta RICETTA [--verifica --out DIR [--riferimento-consumati TSV --criterio coppie|sequenza]]`: l'ingresso unico
   del training (`sbatch slurm/train.sbatch config/runs/<run>.json`), con checkpoint ogni `checkpoint_ogni_passi` passi
   e alla fine (adapter, ottimizzatore, schedule, passo) e ripresa dall'ultimo checkpoint;
@@ -149,8 +150,8 @@ In ogni formato i gruppi effettivi dell'ottimizzatore si controllano dopo la cos
 compare in esattamente un gruppo, nessun altro tensore vi compare e γ e β stanno in AdamW con weight decay zero
 (gruppi_effettivi).
 
-Ogni job scrive manifest-<job>.json ed esito-<job>.json nella cartella del run. Solo in un job GPU (la verifica della
-ricetta in un job CPU); le funzioni si provano su CPU con modelli finti in tests/test_pilota1_addestramento.py e
+Il training scrive manifest-<job>.json ed esito-<job>.json nella cartella del run. Su Lagrange solo in un job GPU
+(inizializzazione e verifica della ricetta in job CPU); le funzioni si provano su CPU in tests/test_pilota1_addestramento.py e
 tests/test_ricetta.py e sui dati veri in scripts/pilota1_percorso_cpu.py.
 """
 from __future__ import annotations
@@ -163,6 +164,7 @@ import math
 import os
 import platform
 import sys
+import tempfile
 import time
 import traceback
 from datetime import datetime
@@ -1320,6 +1322,47 @@ def carica_ricetta(path: Path) -> tuple[dict, dict, str]:
     return ric, cfg, hashlib.sha256(raw).hexdigest()
 
 
+def inizializza(path: Path, env=None) -> Path:
+    """Pubblica insieme i pesi iniziali, la config VL, la ricetta per il trainer e la provenienza. Nessun dato del corpus."""
+    import safetensors
+
+    from limite_vl.inizializzazione import salva_iniziale
+    from limite_vl.modeling import ADAPTER_CONFIG, ADAPTER_WEIGHTS
+
+    ric = ricette.valida_preparazione(json.loads(path.read_text(encoding="utf-8")))
+    modello = ric["modello"]
+    seme = modello["adapter_iniziale"]["seme"]
+    percorso = "${OUTPUT_ROOT}/iniziali/" + ric["nome"]
+    out = ricette.risolvi(percorso, os.environ if env is None else env)
+    provenance.refuse_existing(out)
+    if modello["encoder"] not in BLOCCHI_ENCODER:
+        raise ValueError(f"encoder senza vision_feature_block: {modello['encoder']!r}")
+    # In preparazione si può omettere l'elenco deducibile dai rami. Se dichiarato lo controlla valida_config.
+    opt = ric["addestramento"]["ottimizzatore"]
+    if opt.get("tipo") == "normuon" and isinstance(opt.get("normuon"), dict):
+        opt["normuon"].setdefault("tensori", matrici_adapter(modello["rami_ausiliari"]))
+    ricette.controlla_pesi(ric, pesi(modello))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=f".{out.name}.") as tmp:
+        stage = Path(tmp) / "adapter"
+        semi = salva_iniziale(modello, seme, stage)
+        modello["adapter_iniziale"] = {
+            "percorso": percorso, "sha256": provenance.sha256_file(stage / ADAPTER_WEIGHTS),
+            "origine": f"limite_vl.inizializzazione, seme {seme}, principale nn.Linear, delimitatori gaussiani alla "
+                       "scala RMS di Violetto, fc1 per blocco e fc2 nulla nei rami (inizializzazione.json)"}
+        provenance.write_new_json(stage / "ricetta.json", ric)
+        _, cfg, sha = carica_ricetta(stage / "ricetta.json")
+        verifica = verifica_inizializzazione(cfg, stage)
+        provenance.write_new_json(stage / "inizializzazione.json", {
+            "codice": provenance.code_identity(ROOT), "job_id": os.environ.get("SLURM_JOB_ID"),
+            "torch": torch.__version__, "safetensors": safetensors.__version__, **semi,
+            "ricetta_sha256": sha, "vl_config_sha256": provenance.sha256_file(stage / ADAPTER_CONFIG),
+            "impronta_tensori": verifica["impronta_tensori"]})
+        provenance.refuse_existing(out)
+        stage.rename(out)
+    return out / "ricetta.json"
+
+
 # Codici d'uscita del sottocomando `ricetta` (slurm/train.sbatch e slurm/train_verifica_cpu.sbatch li riportano nel
 # ledger); argparse usa 2 per gli argomenti non validi.
 USCITA_CONFORME = 0
@@ -1554,6 +1597,8 @@ def main() -> int:
     p.add_argument("--out", type=Path, required=True, help="predizioni.jsonl (file nuovo)")
     p.add_argument("--solo-id", type=Path, help="file con gli ID da valutare (verifica su poche immagini)")
     p.add_argument("--generazione-batch", type=int, help="sostituisce generazione_batch della config del run")
+    i = sub.add_parser("inizializza", help="CPU: adapter nuovo e ricetta in ${OUTPUT_ROOT}/iniziali/<nome>")
+    i.add_argument("ricetta", type=Path, help="ricetta con il solo seme in modello.adapter_iniziale")
     r = sub.add_parser("ricetta", help="ingresso unico: training (o verifica CPU) da una ricetta limite-vl-ricetta/1")
     r.add_argument("ricetta", type=Path, help="config/runs/<run>.json")
     r.add_argument("--verifica", action="store_true",
@@ -1564,6 +1609,9 @@ def main() -> int:
     r.add_argument("--criterio", choices=sorted(piani.CRITERI),
                    help="con --riferimento-consumati: " + "; ".join(f"{k}: {v}" for k, v in piani.CRITERI.items()))
     args = ap.parse_args()
+    if args.cmd == "inizializza":
+        print(inizializza(args.ricetta))
+        return 0
     if not os.environ.get("SLURM_JOB_ID"):
         sys.exit("pilota1_addestramento.py va eseguito in un job SLURM")
     job = os.environ["SLURM_JOB_ID"]

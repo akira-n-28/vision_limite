@@ -6,7 +6,8 @@ Sezioni, tutte obbligatorie e senza chiavi in più salvo i campi facoltativi di 
 - `modello`: `encoder`; `pesi_sha256` di Violetto e dell'encoder; `vision_precision` (calcolo dell'encoder congelato);
   `prodotti_proiettori` (calcolo delle matrici dei proiettori); `projector_input_norm`, `vision_feature_block`,
   `rami_ausiliari`, `reiniezione`, `norma_rami` (architettura dell'adapter); `adapter_iniziale` con `percorso`, `sha256`
-  di vl_adapter.safetensors e `origine`;
+  di vl_adapter.safetensors e `origine`. Solo per il comando CPU `inizializza`, al loro posto si scrive `seme`
+  (valida_preparazione). La ricetta risultante ha di nuovo i tre campi obbligatori;
 - `corpus`: `percorso` della cartella preparata (scripts/f1_mix.py, scripts/f1_mm.py) e `manifest_sha256`, lo sha256
   del suo manifest.json. Il manifest originale resta il riferimento per gli sha256 dei file, la selezione e le immagini;
 - `piano`: `seme`, `epoche`, `esempi_per_passo`, `esempi_per_riga`. Da questi e dalle scene del corpus si costruisce il
@@ -147,13 +148,23 @@ def microbatch_ammesso(esempi_per_passo: int, esempi_per_microbatch: int) -> boo
 def valida_ricetta(ric: dict) -> dict:
     """Struttura, tipi, sha256, percorsi, destinazione e valori ammessi in questo intervento. Il resto (valori di
     ottimizzatore, architettura, pacchetti) lo controlla pilota1_addestramento.valida_config sulla config_trainer."""
+    return _valida(ric, preparazione=False)
+
+
+def valida_preparazione(ric: dict) -> dict:
+    """Stessa struttura, con il solo seme al posto dell'identità dell'adapter ancora da produrre."""
+    return _valida(ric, preparazione=True)
+
+
+def _valida(ric: dict, *, preparazione: bool) -> dict:
     _controlla_chiavi("radice", ric, SCHEMA)
     if ric["formato"] != FORMATO:
         raise ValueError(f"ricetta: formato {ric['formato']!r}, atteso {FORMATO!r}")
     for k, schema in SEZIONI.items():
         _controlla_chiavi(k, ric[k], schema, OPZIONALI.get(k))
     m, a, v = ric["modello"], ric["addestramento"], ric["valutazione"]
-    _controlla_chiavi("modello.adapter_iniziale", m["adapter_iniziale"], ADAPTER)
+    adapter = m["adapter_iniziale"]
+    _controlla_chiavi("modello.adapter_iniziale", adapter, {"seme": int} if preparazione else ADAPTER)
     if v["insiemi"] is not None:
         _controlla_chiavi("valutazione.insiemi", v["insiemi"], INSIEMI)
     checks = {
@@ -162,8 +173,6 @@ def valida_ricetta(ric: dict) -> dict:
         "modello.pesi_sha256": (set(m["pesi_sha256"]) == {"violetto", m["encoder"]}
                                 and all(isinstance(x, str) and _SHA256.fullmatch(x) for x in m["pesi_sha256"].values())),
         "modello.prodotti_proiettori": m["prodotti_proiettori"] in PRODOTTI_PROIETTORI,
-        "modello.adapter_iniziale.sha256": bool(_SHA256.fullmatch(m["adapter_iniziale"]["sha256"])),
-        "modello.adapter_iniziale.percorso": _percorso_ok(m["adapter_iniziale"]["percorso"]),
         "corpus.manifest_sha256": bool(_SHA256.fullmatch(ric["corpus"]["manifest_sha256"])),
         "corpus.percorso": _percorso_ok(ric["corpus"]["percorso"]),
         "piano.seme": ric["piano"]["seme"] >= 0,
@@ -175,6 +184,12 @@ def valida_ricetta(ric: dict) -> dict:
         "destinazione": (_percorso_ok(ric["destinazione"]) and ric["destinazione"].startswith(RADICE_RUN)
                          and all(_NOME.fullmatch(x) for x in ric["destinazione"][len(RADICE_RUN):].split("/"))),
     }
+    if preparazione:
+        # 100 * seme + costante per ramo ha periodo 2**30 sui 32 bit del generatore CPU.
+        checks["modello.adapter_iniziale.seme"] = 0 <= adapter["seme"] < 2**30
+    else:
+        checks["modello.adapter_iniziale.sha256"] = bool(_SHA256.fullmatch(adapter["sha256"]))
+        checks["modello.adapter_iniziale.percorso"] = _percorso_ok(adapter["percorso"])
     pilota = any(p in f1_dati.PACCHETTI_PILOTA for p in v["intermedie"] + v["finali"])
     checks["valutazione.insiemi"] = (v["insiemi"] is not None) == pilota
     if v["insiemi"] is not None:
