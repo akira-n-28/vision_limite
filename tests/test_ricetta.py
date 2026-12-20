@@ -71,6 +71,12 @@ scripts/pilota1_addestramento.py). Controlla:
   secondo, lasciato troncato o con un prefisso come dal codice precedente; il primo resta identico byte per byte e non
   si rigenera, il secondo si rigenera con gli ID attesi, il run prosegue ed è uguale al continuo (predizioni,
   checkpoint, loss); un file estraneo con lo stesso numero di righe ferma il run senza toccarlo;
+- identità dei pacchetti di valutazione (mm-sviluppo del corpus, pilota-sviluppo con immagini originali e neutre
+  degli insiemi): con dati invariati righe, immagini e identità uguali coi manifest letti dall'avvio e con quelli su
+  disco; dopo una sostituzione coerente di file e manifest con gli stessi ID (immagini, domanda, immagini neutre) i
+  manifest su disco la accettano, quelli dell'avvio la rifiutano col file nel messaggio; ricetta senza insiemi coi soli
+  pacchetti del corpus; nel run, sostituzione dopo l'avvio rifiutata prima della generazione e, in ripresa con le
+  predizioni complete già presenti, prima di riusarle;
 - processi veri (questo file con --figlio, come un job): due avvii sulla stessa destinazione (il secondo e il padre
   escono con 4 senza toccare nulla), SIGKILL del proprietario e rilancio che riprende dal suo checkpoint, SIGKILL durante
   la registrazione (destinazione assente, rilancio che la rifà) e durante il modello (destinazione completa, ripresa dal
@@ -1842,6 +1848,175 @@ def test_ripresa_predizioni(amb: dict):
           (codici["pred-estraneo"], x["esito"].get("errore"), x["generati"]))
 
 
+# ---------------------------------------------------------------- identità dei pacchetti di valutazione
+
+def rifai_manifest(c: Path, rel: str) -> None:
+    """sha256 di `rel` rifatto nel manifest di `c`, il resto (esito compreso) invariato: una nuova versione dei dati
+    internamente coerente."""
+    m = json.loads((c / "manifest.json").read_text())
+    for f in m["file"]:
+        if f["file"] == rel:
+            f["sha256"] = provenance.sha256_file(c / rel)
+    (c / "manifest.json").write_text(json.dumps(m))
+
+
+def sostituisci_png(c: Path, rel: str) -> None:
+    """Primo PNG del tar `rel` sostituito da un altro, con gli stessi nomi dei membri (quindi gli stessi ID)."""
+    with tarfile.open(c / rel) as t:
+        membri = [(m.name, t.extractfile(m).read()) for m in t]
+    with tarfile.open(c / rel, "w") as t:
+        for i, (nome, byte) in enumerate(membri):
+            tpa.tar_add(t, nome, tpa.png(64, 96, 4242) if i == 0 else byte)
+    rifai_manifest(c, rel)
+
+
+def sostituisci_domanda(c: Path, rel: str) -> None:
+    """Domanda della prima riga degli ingressi `rel` cambiata, con gli stessi ID e immagini."""
+    righe = (c / rel).read_text().splitlines(True)
+    righe[0] = json.dumps({**json.loads(righe[0]), "domanda": "In which quadrant is the other point?"}) + "\n"
+    (c / rel).write_text("".join(righe))
+    rifai_manifest(c, rel)
+
+
+def test_identita_valutazione(amb: dict):
+    """Pacchetti di valutazione legati ai manifest letti e verificati dall'avvio (prepara_ricetta), per il corpus
+    (mm-sviluppo, manifest conforme) e per lo sviluppo del pilota con immagini originali e neutre (insiemi, senza
+    requisiti sull'esito). Con dati invariati, righe, immagini e identità uguali al caricamento coi manifest su disco.
+    Dopo una sostituzione coerente (file e manifest aggiornati insieme, stessi ID) i manifest su disco, come nel
+    codice precedente, la accettano; quelli della ricetta la rifiutano col file nel messaggio. Nel run: sostituzione
+    dopo l'avvio e prima del primo caricamento rifiutata prima della generazione; in ripresa, con le predizioni complete
+    già presenti per gli stessi ID, rifiutata prima di riusarle."""
+    tmp, env, out_root, ric = amb["tmp"], amb["env"], amb["out_root"], amb["ric"]
+    data_root = Path(env["DATA_ROOT"])
+    pacchetti = ["pilota-sviluppo", "pilota-sviluppo-neutre", "mm-sviluppo"]
+    sostituzioni = {"mm-sviluppo": ("mm-1", "valutazione/mm-sviluppo/immagini.tar", sostituisci_png),
+                    "pilota-sviluppo": ("insiemi", "valutazione/sviluppo/ingressi.jsonl", sostituisci_domanda),
+                    "pilota-sviluppo-neutre": ("insiemi", "valutazione/sviluppo/neutre.tar", sostituisci_png)}
+    attesi = {"mm-1": ric["corpus"]["manifest_sha256"], "insiemi": ric["valutazione"]["insiemi"]["manifest_sha256"]}
+
+    def ricetta(nome: str) -> tuple[Path, Path]:  # copia di corpus e insiemi, con gli stessi manifest
+        radice = data_root / "sostituiti" / nome
+        for cartella in ("mm-1", "insiemi"):
+            shutil.copytree(data_root / cartella, radice / cartella)
+        r = con(ric, corpus={**ric["corpus"], "percorso": f"${{DATA_ROOT}}/sostituiti/{nome}/mm-1"},
+                valutazione__insiemi={**ric["valutazione"]["insiemi"],
+                                      "percorso": f"${{DATA_ROOT}}/sostituiti/{nome}/insiemi"},
+                valutazione__intermedie=pacchetti, destinazione=f"${{OUTPUT_ROOT}}/runs/{nome}")
+        return scrivi(tmp / f"ricette/{nome}.json", r), radice
+
+    def sostituisci(radice: Path, nome: str) -> Path:
+        cartella, rel, fn = sostituzioni[nome]
+        fn(radice / cartella, rel)
+        return radice / cartella / rel
+
+    def rifiutato(msg: str, nome: str, file: Path) -> bool:  # errore che nomina il file e il manifest della ricetta
+        return msg.startswith(f"{file}: sha256 ") and f"(sha256 {attesi[sostituzioni[nome][0]][:16]})" in msg
+
+    def errore(fn) -> str:
+        try:
+            fn()
+        except ValueError as exc:
+            return str(exc)
+        return ""
+
+    # 1. caricamento diretto dopo l'avvio
+    path, radice = ricetta("sost-diretta")
+    with finti():
+        prep = trainer.prepara_ricetta(path, env, SILENZIO)
+    corpus, insiemi = prep["percorsi"]["corpus"], prep["percorsi"]["insiemi"]
+    letti = {n: trainer.pacchetto_valutazione(n, corpus, insiemi, prep["manifest"]) for n in pacchetti}
+    su_disco = {n: trainer.pacchetto_valutazione(n, corpus, insiemi) for n in pacchetti}
+    check("dati invariati: mm-sviluppo (corpus) e pilota-sviluppo con immagini originali e neutre (insiemi) uguali coi "
+          "manifest della ricetta e con quelli su disco (righe, immagini, identità), manifest_sha256 della ricetta",
+          letti == su_disco and all(len(letti[n][0]) == len(letti[n][1]) > 0 for n in pacchetti)
+          and all(letti[n][2]["manifest_sha256"] == attesi[sostituzioni[n][0]] for n in pacchetti),
+          {n: (len(letti[n][0]), sorted(letti[n][2]["file"])) for n in pacchetti})
+    senza = scrivi(tmp / "ricette/sost-senza-insiemi.json",
+                   con(ric, valutazione__insiemi=None, valutazione__intermedie=["mm-sviluppo"],
+                       valutazione__finali=["mm-sviluppo"], destinazione="${OUTPUT_ROOT}/runs/sost-senza-insiemi"))
+    with finti():
+        prep0 = trainer.prepara_ricetta(senza, env, SILENZIO)
+    check("ricetta senza insiemi del pilota: nessun manifest degli insiemi letto, mm-sviluppo caricato col manifest "
+          "del corpus della ricetta come con gli insiemi",
+          prep0["manifest"]["insiemi"] is None and prep0["rapporto"]["insiemi"] is None
+          and trainer.pacchetto_valutazione("mm-sviluppo", prep0["percorsi"]["corpus"], None, prep0["manifest"])
+          == letti["mm-sviluppo"])
+    esiti = {}
+    for n in pacchetti:
+        file = sostituisci(radice, n)
+        nuovo = trainer.pacchetto_valutazione(n, corpus, insiemi)
+        msg = errore(lambda: trainer.pacchetto_valutazione(n, corpus, insiemi, prep["manifest"]))
+        esiti[n] = {"stessi_id": [r["id"] for r in nuovo[0]] == [r["id"] for r in letti[n][0]],
+                    "dati_nuovi_su_disco": (nuovo[0], nuovo[1]) != (letti[n][0], letti[n][1])
+                    and nuovo[2]["manifest_sha256"] != attesi[sostituzioni[n][0]],
+                    "rifiutato": rifiutato(msg, n, file), "errore": msg}
+    check("sostituzione coerente dopo l'avvio, stessi ID (immagini di mm-sviluppo, domanda di pilota-sviluppo, "
+          "immagini neutre): coi manifest su disco il pacchetto si carica con i dati nuovi, coi manifest della ricetta "
+          "è rifiutato col file e lo sha256 del manifest della ricetta nel messaggio",
+          all(e["stessi_id"] and e["dati_nuovi_su_disco"] and e["rifiutato"] for e in esiti.values()), esiti)
+
+    # 2. nel run, con la sostituzione fatta alla costruzione del modello: dopo l'avvio, prima del primo caricamento
+    originale = trainer.predici_misurato
+    generati: list[str] = []
+
+    def osservato(model, processor, rows, images, cfg, device):
+        generati.append(next(n for n in pacchetti if [(r["id"], r["immagine"]) for r in rows]
+                             == [(r["id"], r["immagine"]) for r in letti[n][0]]))
+        return originale(model, processor, rows, images, cfg, device)
+
+    def esegui(path: Path, job: str, altera=None) -> int:
+        def costruisci(*a, **kw):
+            if altera is not None:
+                altera()
+            return modello_finto(*a, **kw)
+        trainer.predici_misurato = osservato
+        try:
+            with finti():
+                trainer.modello_reale = costruisci
+                return trainer.esegui_ricetta(path, job, env=env, device="cpu", log=SILENZIO)
+        finally:
+            trainer.predici_misurato = originale
+
+    path, radice = ricetta("sost-avvio")
+    dest, file = out_root / "runs/sost-avvio", []
+    del generati[:]
+    codice = esegui(path, "8201", lambda: file.append(sostituisci(radice, "pilota-sviluppo-neutre")))
+    esito = json.loads((dest / "esito-8201.json").read_text())
+    val = [(v["passo"], v["pacchetto"]) for v in dati.leggi_jsonl(dest / "valutazioni.jsonl")]
+    pred = sorted(p.name for p in (dest / "predizioni").iterdir())
+    check("run con le immagini neutre sostituite in modo coerente dopo l'avvio, prima del primo caricamento: "
+          "pilota-sviluppo generato, pilota-sviluppo-neutre rifiutato prima della generazione col file nell'errore, "
+          "mm-sviluppo non raggiunto; uscita 1, nessun passo dopo il checkpoint 2",
+          codice == 1
+          and rifiutato(esito.get("errore", "").removeprefix("ValueError: "), "pilota-sviluppo-neutre", file[0])
+          and generati == ["pilota-sviluppo"] and val == [(2, "pilota-sviluppo")]
+          and pred == ["pilota-sviluppo-passo-000002.jsonl"] and trainer.ultimo_checkpoint(dest).name == "passo-000002",
+          {"codice": codice, "errore": esito.get("errore"), "generati": generati, "valutazioni": val})
+
+    # 3. ripresa dal checkpoint 2 con le predizioni dei tre pacchetti già complete, mm-sviluppo sostituito dopo l'avvio
+    path, radice = ricetta("sost-ripresa")
+    dest, file = out_root / "runs/sost-ripresa", []
+    with finti():
+        DOPO_PASSO[3] = interrompi  # dopo il checkpoint e le valutazioni del passo 2
+        codici = [trainer.esegui_ricetta(path, "8202", env=env, device="cpu", log=SILENZIO)]
+    prima, righe_val = istantanea(dest / "predizioni"), len(dati.leggi_jsonl(dest / "valutazioni.jsonl"))
+    del generati[:]
+    codici.append(esegui(path, "8203", lambda: file.append(sostituisci(radice, "mm-sviluppo"))))
+    esito = json.loads((dest / "esito-8203.json").read_text())
+    nuove = [(v["pacchetto"], v.get("gia_presenti")) for v in dati.leggi_jsonl(dest / "valutazioni.jsonl")[righe_val:]]
+    ids = [r["id"] for r in dati.ingressi_valutazione(radice / "mm-1/valutazione/mm-sviluppo/ingressi.jsonl")]
+    stato = dati.stato_predizioni(dest / "predizioni/mm-sviluppo-passo-000002.jsonl", ids)["stato"]
+    check("ripresa con le predizioni complete dei tre pacchetti e le immagini di mm-sviluppo sostituite in modo "
+          "coerente dopo l'avvio (stessi ID: file di predizioni completo per gli ID): pilota-sviluppo e "
+          "pilota-sviluppo-neutre riusati, mm-sviluppo rifiutato prima di riusarlo, col file nell'errore; nessuna "
+          "generazione, predizioni intatte, uscite 1 (interruzione) e 1, nessun passo dopo il checkpoint 2",
+          codici == [1, 1] and "InterruzioneSimulata" in json.loads((dest / "esito-8202.json").read_text())["errore"]
+          and stato == "completo" and rifiutato(esito["errore"].removeprefix("ValueError: "), "mm-sviluppo", file[0])
+          and nuove == [("pilota-sviluppo", True), ("pilota-sviluppo-neutre", True)] and generati == []
+          and istantanea(dest / "predizioni") == prima and trainer.ultimo_checkpoint(dest).name == "passo-000002",
+          {"codici": codici, "errore": esito.get("errore"), "registrate": nuove, "generati": generati, "stato": stato})
+
+
 # ---------------------------------------------------------------- processi concorrenti e interruzioni vere
 
 def figlio(spec_path: str) -> None:
@@ -2071,6 +2246,7 @@ if __name__ == "__main__":
         test_integrazione(amb)
         test_scrittura_predizioni(tmp / "predizioni")
         test_ripresa_predizioni(amb)
+        test_identita_valutazione(amb)
         test_processi(amb)
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

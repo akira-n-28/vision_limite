@@ -38,7 +38,9 @@ ciclo di training della ricetta e dei collaudi.
 piano di consumo, addestramento, valutazioni e destinazione; i percorsi usano le radici di config/paths.env. La ricetta
 si traduce nella config piatta limite-vl-f1/7 (ricette.config_trainer, poi valida_config), quindi ciclo di training,
 ottimizzatori, checkpoint e valutazioni sono quelli di addestra. L'identità del corpus (sha256 del manifest nella
-ricetta, poi file, selezione e PNG col manifest originale) è separata dal piano di consumo (limite_vl.piano: seme,
+ricetta, poi file, selezione e PNG col manifest originale; gli insiemi allo stesso modo) vincola anche i pacchetti di
+valutazione, verificati al primo caricamento con i manifest letti all'avvio, prima di riusarne o generarne le
+predizioni. L'identità è separata dal piano di consumo (limite_vl.piano: seme,
 epoche, esempi per passo, con pilota1_dati.ordine e lotti): il batch o il seme cambiano nella sola ricetta. Il piano
 verificato si registra nella destinazione (piano.tsv, piano.json, nel formato di consumati.tsv) e si passa ad
 `addestra`, che lo consuma così com'è; il flusso registrato dalla preparazione vincola il piano solo a parità di seme ed
@@ -377,12 +379,14 @@ def _controlli_ottimizzatore(spec: dict) -> dict[str, bool]:
     return out
 
 
-def verifica_file_insiemi(insiemi: Path, nomi=FILE_INSIEMI, manifest: tuple[dict, str] | None = None) -> dict:
+def verifica_file_insiemi(insiemi: Path, nomi=FILE_INSIEMI, manifest: tuple[dict, str] | None = None,
+                          letti: dict[str, bytes] | None = None) -> dict:
     """sha256 dei file usati uguali a quelli del manifest degli insiemi (campo file), senza requisiti sull'esito.
-    `manifest`: (contenuto, sha256) già restituiti da f1_dati.leggi_manifest; senza, il manifest si legge qui."""
+    `manifest`: (contenuto, sha256) già restituiti da f1_dati.leggi_manifest; senza, il manifest si legge qui.
+    `letti`: come in f1_dati.sha256_registrati."""
     contenuto, sha = f1_dati.leggi_manifest(insiemi) if manifest is None else manifest
     return {"manifest_sha256": sha, "job_insiemi": contenuto.get("job_id"),
-            "file": f1_dati.sha256_registrati(insiemi, contenuto, nomi, "degli insiemi")}
+            "file": f1_dati.sha256_registrati(insiemi, (contenuto, sha), nomi, "degli insiemi", letti)}
 
 
 def lr_lambda(cfg: dict, total: int):
@@ -1087,14 +1091,18 @@ def predici_misurato(model, processor, righe: list[dict], immagini: dict[str, by
     return preds, info
 
 
-def pacchetto(insiemi: Path, insieme: str, neutre: bool) -> tuple[list[dict], dict[str, bytes], dict]:
-    """Righe e immagini di valutazione/<insieme>/ (ingressi o ingressi neutri), con gli sha256 del manifest."""
+def pacchetto(insiemi: Path, insieme: str, neutre: bool,
+              manifest: tuple[dict, str] | None = None) -> tuple[list[dict], dict[str, bytes], dict]:
+    """Righe e immagini di valutazione/<insieme>/ (ingressi o ingressi neutri), con gli sha256 del manifest degli
+    insiemi: `manifest` (contenuto, sha256) già verificato da chi chiama (prepara_ricetta), altrimenti quello su disco.
+    Ogni file si legge una volta: righe e immagini vengono dai byte verificati."""
     sub = f"valutazione/{insieme}"
     ingressi, tar = (f"{sub}/ingressi_neutri.jsonl", f"{sub}/neutre.tar") if neutre else (f"{sub}/ingressi.jsonl",
                                                                                          f"{sub}/immagini.tar")
-    ident = verifica_file_insiemi(insiemi, (ingressi, tar))
-    rows = dati.ingressi_valutazione(insiemi / ingressi)
-    images = dati.immagini_tar(insiemi / tar, {r["immagine"] for r in rows})
+    letti: dict[str, bytes] = {}
+    ident = verifica_file_insiemi(insiemi, (ingressi, tar), manifest, letti)
+    rows = dati.ingressi_valutazione(insiemi / ingressi, letti[ingressi])
+    images = dati.immagini_tar(insiemi / tar, {r["immagine"] for r in rows}, letti[tar])
     return rows, images, ident
 
 
@@ -1122,16 +1130,24 @@ PILOTA_VALUTAZIONE = ("valutazione/sviluppo/ingressi.jsonl", "valutazione/svilup
                       "valutazione/sviluppo/ingressi_neutri.jsonl", "valutazione/sviluppo/neutre.tar")
 
 
-def pacchetto_valutazione(nome: str, dati_f1: Path, insiemi: Path) -> tuple[list[dict], dict[str, bytes], dict]:
-    """Righe, immagini e identità di un pacchetto di valutazione del formato F1 (f1_dati.PACCHETTI_*)."""
+def pacchetto_valutazione(nome: str, dati_f1: Path, insiemi: Path,
+                          manifest: dict | None = None) -> tuple[list[dict], dict[str, bytes], dict]:
+    """Righe, immagini e identità di un pacchetto di valutazione del formato F1 (f1_dati.PACCHETTI_*): i pacchetti del
+    corpus da `dati_f1` (manifest conforme, f1_dati.verifica_file), quelli del pilota, con le immagini originali o
+    neutre, dagli insiemi (pacchetto, senza requisiti sull'esito). `manifest`: {"corpus", "insiemi"} (contenuto,
+    sha256) letti e verificati da prepara_ricetta, contro i quali si verificano i file al caricamento, senza rileggere
+    i manifest; senza (chiamanti senza ricetta), i manifest su disco. Ogni file si legge una volta: righe e immagini
+    vengono dai byte verificati."""
     if nome in f1_dati.PACCHETTI_PILOTA:
-        return pacchetto(insiemi, "sviluppo", nome == "pilota-sviluppo-neutre")
+        return pacchetto(insiemi, "sviluppo", nome == "pilota-sviluppo-neutre",
+                         None if manifest is None else manifest["insiemi"])
     if nome not in f1_dati.PACCHETTI_F1:
         raise ValueError(f"pacchetto {nome!r}")
     ingressi, tar = f1_dati.file_pacchetto(nome)
-    ident = f1_dati.verifica_file(dati_f1, (ingressi, tar))
-    rows = dati.ingressi_valutazione(dati_f1 / ingressi)
-    return rows, dati.immagini_tar(dati_f1 / tar, {r["immagine"] for r in rows}), ident
+    letti: dict[str, bytes] = {}
+    ident = f1_dati.verifica_file(dati_f1, (ingressi, tar), None if manifest is None else manifest["corpus"], letti)
+    rows = dati.ingressi_valutazione(dati_f1 / ingressi, letti[ingressi])
+    return rows, dati.immagini_tar(dati_f1 / tar, {r["immagine"] for r in rows}, letti[tar]), ident
 
 
 def predizioni_da_riprendere(out: Path, rows: list[dict]) -> dict:
@@ -1147,10 +1163,12 @@ def predizioni_da_riprendere(out: Path, rows: list[dict]) -> dict:
 
 
 def valutatore(model, processor, cfg: dict, run: Path, dati_f1: Path, insiemi: Path, total: int, device, esito: dict,
-               log=print, predici_fn=None):
+               log=print, predici_fn=None, manifest: dict | None = None):
     """La funzione valuta(passo) di addestra per il formato F1: predizioni sui pacchetti del passo (intermedi o
     finali), un file per pacchetto e passo, saltando quelli già completi (predizioni_da_riprendere: gli ID del pacchetto
-    nell'ordine) e rigenerando quelli incompleti, con lo stato sostituito nel registro; registro in valutazioni.jsonl."""
+    nell'ordine) e rigenerando quelli incompleti, con lo stato sostituito nel registro; registro in valutazioni.jsonl.
+    Ogni pacchetto si carica e si verifica al primo uso (pacchetto_valutazione, coi manifest della ricetta in
+    `manifest`), prima di riusarne o generarne le predizioni, poi resta in memoria per i passi successivi."""
     predici_fn = predici_fn or predici_misurato
     cache: dict[str, tuple] = {}
 
@@ -1159,7 +1177,7 @@ def valutatore(model, processor, cfg: dict, run: Path, dati_f1: Path, insiemi: P
         (run / "predizioni").mkdir(exist_ok=True)
         for nome in names:
             if nome not in cache:
-                cache[nome] = pacchetto_valutazione(nome, dati_f1, insiemi)
+                cache[nome] = pacchetto_valutazione(nome, dati_f1, insiemi, manifest)
             rows, images, ident = cache[nome]
             out = run / "predizioni" / f"{nome}-passo-{passo:06d}.jsonl"
             stato = predizioni_da_riprendere(out, rows)
@@ -1323,8 +1341,9 @@ def prepara_ricetta(path: Path, env=None, log=stampa, caricata: tuple | None = N
     4. adapter iniziale (verifica_inizializzazione) e pesi di Violetto e dell'encoder (pesi) contro la ricetta;
     5. PNG del tar con gli sha256 della selezione;
     6. destinazione: nuova, oppure ripresa con ricetta, config e piano uguali (ricette.stato_destinazione).
-    Restituisce ricetta, config, percorsi, scene, PNG, piano e il rapporto per il manifest; ValueError al primo
-    controllo che fallisce. `caricata`: (ricetta, config, sha256) già restituiti da carica_ricetta per lo stesso file."""
+    Restituisce ricetta, config, percorsi, scene, PNG, piano, i manifest letti (corpus e insiemi, (contenuto, sha256):
+    il valutatore vi verifica i pacchetti al caricamento) e il rapporto per il manifest; ValueError al primo controllo
+    che fallisce. `caricata`: (ricetta, config, sha256) già restituiti da carica_ricetta per lo stesso file."""
     ric, cfg, sha = carica_ricetta(path) if caricata is None else caricata
     paths = ricette.percorsi(ric, env)
     report = {"ricetta": {"file": str(path), "sha256": sha, "nome": ric["nome"], "contenuto": ric},
@@ -1361,7 +1380,7 @@ def prepara_ricetta(path: Path, env=None, log=stampa, caricata: tuple | None = N
         report["destinazione"]["ultimo_checkpoint"] = None if last is None else last.name
     log(f"destinazione {paths['destinazione']}: {report['destinazione']['stato']}")
     return {"ricetta": ric, "cfg": cfg, "percorsi": paths, "scene": scenes, "png": pngs, "piano": pn,
-            "rapporto": report}
+            "manifest": {"corpus": man_corpus, "insiemi": man_insiemi}, "rapporto": report}
 
 
 def verifica_ricetta(path: Path, job: str, out: Path, riferimento: Path | None = None, criterio: str | None = None,
@@ -1500,7 +1519,7 @@ def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, de
         if effettiva != report["precisione"]["attesa"]:
             raise RuntimeError(f"precisione del modello {effettiva}, attesa {report['precisione']['attesa']}")
         valuta = valutatore(model, processor, cfg, dest, paths["corpus"], paths["insiemi"], len(pn.lotti), device,
-                            esito, log=log)
+                            esito, log=log, manifest=prep["manifest"])
         a = addestra(model, processor, prep["scene"], prep["png"], cfg, dest, device, log=log, riprendi=not nuova,
                      valuta=valuta, piano=pn)
         esito["addestramento"] = a

@@ -189,9 +189,11 @@ def esempio(processor, data: bytes, domanda: str, risposta: str | None, contratt
     return processor.encode(messaggi(domanda, risposta, contratto), [image], max_patches=n)
 
 
-def ingressi_valutazione(path: Path) -> list[dict]:
-    """Righe di ingressi.jsonl o ingressi_neutri.jsonl: solo id, immagine e domanda, ID unici."""
-    rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+def ingressi_valutazione(path: Path, letti: bytes | None = None) -> list[dict]:
+    """Righe di ingressi.jsonl o ingressi_neutri.jsonl: solo id, immagine e domanda, ID unici. `letti`: i byte del
+    file già letti (e verificati) da chi chiama, al posto di una nuova lettura."""
+    testo = path.read_text(encoding="utf-8") if letti is None else letti.decode("utf-8")
+    rows = [json.loads(x) for x in testo.splitlines() if x.strip()]
     bad = [r.get("id") for r in rows if tuple(sorted(r)) != tuple(sorted(CAMPI_INGRESSI))]
     if bad:
         raise ValueError(f"{path}: righe con campi diversi da {CAMPI_INGRESSI}: {bad[:5]}")
@@ -201,10 +203,11 @@ def ingressi_valutazione(path: Path) -> list[dict]:
     return rows
 
 
-def immagini_tar(tar_path: Path, nomi: set[str]) -> dict[str, bytes]:
-    """membro -> byte per i membri richiesti del tar del pacchetto; errore se ne manca uno."""
+def immagini_tar(tar_path: Path, nomi: set[str], letti: bytes | None = None) -> dict[str, bytes]:
+    """membro -> byte per i membri richiesti del tar del pacchetto; errore se ne manca uno. `letti`: i byte del tar già
+    letti (e verificati) da chi chiama, al posto di una nuova lettura."""
     out: dict[str, bytes] = {}
-    with tarfile.open(tar_path) as tar:
+    with tarfile.open(tar_path, fileobj=None if letti is None else io.BytesIO(letti)) as tar:
         for member in tar:
             if member.name in nomi:
                 out[member.name] = tar.extractfile(member).read()
