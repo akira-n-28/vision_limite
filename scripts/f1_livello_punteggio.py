@@ -2,7 +2,7 @@
 """Punteggio del confronto F1 fra livelli di SigLIP2, ultimo (A, blocco 26), penultimo (B, 25) e terzultimo (C, 24)
 (docs/SCHEDA_PILOTA_1.md §15), dopo i tre run, in un job CPU. Le chiavi si aprono solo qui; il riservato non si apre.
 Metriche e controlli sugli ID sono quelli del punteggio 31993 (scripts/f1_zero_punteggio.py e
-f1_continuazione_punteggio.py).
+f1_continuazione_punteggio.py), oggi in limite_vl.f1_valutazione.
 
 **Criterio di scelta** (`CRITERIO`, registrato prima dei tre run):
 - primario, per B e per C: media sui tre compiti del pilota (quadrant, coords, intersections) della quota di coppie di
@@ -55,6 +55,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import f1_continuazione_punteggio as fcp  # noqa: E402
 import f1_livello as fl  # noqa: E402
 import f1_zero_punteggio as fz  # noqa: E402
+from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import pilota1_confronto as cf  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 
@@ -255,9 +256,9 @@ def controlli_validita(paths: dict[str, Path], runs: dict, dati_dir: Path, colla
 # ---------------------------------------------------------------- punteggio
 
 def cmd_punteggio(args) -> int:
-    keys = fz.carica_chiavi(args.chiave, args.chiave_pilota)
+    keys = V.carica_chiavi(args.chiave, args.chiave_pilota, fz.PACCHETTI_CHIAVE)
     paths = {r: getattr(args, r) for r in RAMI}
-    runs = {r: fz.valuta_run(q, keys) for r, q in paths.items()}
+    runs = {r: V.valuta_run(q, keys) for r, q in paths.items()}
     collaudo = json.loads(args.collaudo.read_text(encoding="utf-8"))
     controlli, info = controlli_validita(paths, runs, args.dati, collaudo)
     validi = all(controlli.values())
@@ -267,7 +268,7 @@ def cmd_punteggio(args) -> int:
                         "job_id": collaudo.get("job_id"), "esito": collaudo.get("esito")},
            "costo_stessa_gpu": {**{k: v for k, v in (collaudo.get("costo_stessa_gpu") or {}).items() if k != "secondi"},
                                 "gpu": collaudo.get("gpu"), "job_collaudo": collaudo.get("job_id")},
-           "passi": fcp.pubblico(runs),
+           "passi": V.pubblico(runs),
            "tempi_dei_run": {r: {**fcp.costo(q), "gpu": gpu_del_run(q, info["tentativi"][r]),
                                  "durata_s_tentativo_scelto": fcp.esito_scelto(q, info["tentativi"][r]).get("durata_s")}
                              for r, q in paths.items()}}
@@ -276,8 +277,8 @@ def cmd_punteggio(args) -> int:
         A = runs["ultimo"][finale]
         conf = {r: fz.confronto(runs[r][finale], A) for r in NUOVI}
         c_b = fz.confronto(runs["terzultimo"][finale], runs["penultimo"][finale])
-        res["confronti_fine"] = {**{f"{r}_meno_ultimo": fcp.pubblico(conf[r]) for r in NUOVI},
-                                 "terzultimo_meno_penultimo": fcp.pubblico(c_b)}
+        res["confronti_fine"] = {**{f"{r}_meno_ultimo": V.pubblico(conf[r]) for r in NUOVI},
+                                 "terzultimo_meno_penultimo": V.pubblico(c_b)}
         res["sensibilita_primario"] = {
             **{f"{r}_meno_ultimo": {"randomizzazione_esatta": test_esatto_stratificato(conf[r]["pilota"]["per_compito"]),
                                     "bonferroni": primario_simultaneo(runs[r][finale], A)} for r in NUOVI},
@@ -285,7 +286,7 @@ def cmd_punteggio(args) -> int:
         lettura = {}
         for step in sorted(set.intersection(*(set(runs[r]) for r in RAMI))):
             if step != finale:
-                lettura[str(step)] = {f"{r}_meno_ultimo": fcp.pubblico(fz.confronto(runs[r][step], runs["ultimo"][step]))
+                lettura[str(step)] = {f"{r}_meno_ultimo": V.pubblico(fz.confronto(runs[r][step], runs["ultimo"][step]))
                                       for r in NUOVI}
         res["letture_intermedie"] = lettura
         res["decisione"] = decisione({r: {"primario": conf[r]["pilota"]["media"], "tenuta": conf[r]["tenuta"]["media"],
@@ -295,11 +296,11 @@ def cmd_punteggio(args) -> int:
         res["decisione"] = {"esito": "nessuna decisione: run o valutazioni non conformi", "scelta": None,
                             "controlli_falliti": sorted(k for k, v in controlli.items() if not v)}
     if args.riferimento_31992:
-        rp = fcp.predizioni_per_passo(args.riferimento_31992).get(finale, {})
-        ref = fz.valuta_pacchetti(rp, keys)
-        res["contesto_31992"] = {"run": str(args.riferimento_31992), "passo": finale, "punteggi": fcp.pubblico(ref)}
+        rp = V.predizioni_per_passo(args.riferimento_31992).get(finale, {})
+        ref = V.valuta_passo(rp, keys)
+        res["contesto_31992"] = {"run": str(args.riferimento_31992), "passo": finale, "punteggi": V.pubblico(ref)}
         if validi and not ref["incompleti"]:
-            res["contesto_31992"]["ultimo_meno_31992"] = fcp.pubblico(fz.confronto(runs["ultimo"][finale], ref))
+            res["contesto_31992"]["ultimo_meno_31992"] = V.pubblico(fz.confronto(runs["ultimo"][finale], ref))
     provenance.refuse_existing(args.out)
     args.out.mkdir(parents=True)
     provenance.write_new_json(args.out / "punteggi.json", res)

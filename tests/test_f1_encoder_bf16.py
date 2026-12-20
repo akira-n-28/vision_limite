@@ -21,7 +21,6 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import f1_architetture_3 as FA3  # noqa: E402
-import f1_architetture_punteggio as P  # noqa: E402
 import f1_encoder_bf16 as FEB  # noqa: E402
 import f1_reiniezione_rms as RR  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
@@ -31,6 +30,7 @@ import test_f1_continuazione_punteggio as tcp  # noqa: E402
 from limite_vl import f1_encoder_bf16 as E  # noqa: E402
 from limite_vl import f1_selezione as S  # noqa: E402
 from limite_vl import f1_selezione_3 as S3  # noqa: E402
+from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import modeling, provenance  # noqa: E402
 
 FAILS: list[str] = []
@@ -213,7 +213,7 @@ def scrivi_pacchetti(d: Path, keys: dict, errori: dict, senza_eos: set[str] = fr
 
 def test_punteggio_finto(tmp: Path):
     ck, pk = TSEL.chiavi_complete(tmp)
-    keys = P.carica_chiavi(ck, pk)
+    keys = V.carica_chiavi(ck, pk)
     strutt = S.struttura(keys)
     coords = strutt[S3.COORDINATE]["grappoli"]
     pag = {k["id"] for k in keys["mm-sviluppo"] if k["compito"] == "pagine/cella"}
@@ -230,7 +230,7 @@ def test_punteggio_finto(tmp: Path):
     try:
         E.PREDIZIONI_ARCHIVIATE_SHA256 = {p: provenance.sha256_file(arch / f"{p}-passo-{E.PASSO:06d}.jsonl") for p in E.PACCHETTI}
         E.RIGHE_PACCHETTO = {p: len(keys[p]) for p in E.PACCHETTI}
-        st, ct = P.stime_passo(P.valuta_passo(FEB.pacchetti_predizioni(arch), keys), keys, strutt)
+        st, ct = V.stime_passo(V.valuta_passo(FEB.pacchetti_predizioni(arch), keys), keys, strutt)
         E.PUNTEGGI_32224 = {k: float(x) for k, x in st.items()}
         E.COMPONENTI_32224 = {n: (v["totale_c"], v["totale_n"]) for n, v in ct.items()}
         ck_ok = {"adapter_sha256": E.ADAPTER_SHA256}

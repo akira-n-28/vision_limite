@@ -54,6 +54,7 @@ import test_f1_continuazione_punteggio as tcp  # noqa: E402
 import test_f1_ottimizzatore as tfo  # noqa: E402
 import test_pilota1_minibatch as tmb  # noqa: E402
 from limite_vl import modeling, provenance  # noqa: E402
+from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import pilota1_confronto as cf  # noqa: E402
 
 FAILS: list[str] = []
@@ -399,7 +400,7 @@ def run_livello(root: Path, nome: str, keys: dict, blocco: int, quota: float, se
 def test_punteggio_completo(tmp: Path):
     ck, pk, _ = tcp.chiavi_finte(tmp)
     chiave_elenco(ck)
-    keys = fz.carica_chiavi(ck, pk)
+    keys = V.carica_chiavi(ck, pk, fz.PACCHETTI_CHIAVE)
     dati_dir = tmp / "dati"
     dati_dir.mkdir()
     (dati_dir / "manifest.json").write_text(json.dumps({"ordine": {"passi": 500}}))

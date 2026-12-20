@@ -32,15 +32,14 @@ import argparse
 import json
 import os
 import sys
-from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 import f1_continuazione_punteggio as fcp  # noqa: E402
-from limite_vl import elenco, provenance  # noqa: E402
-from limite_vl import pilota1_confronto as cf  # noqa: E402
+from limite_vl import provenance  # noqa: E402
+from limite_vl import f1_valutazione as V  # noqa: E402
 
 MARGINE, MARGINE_TENUTA, RAPPORTO_COSTO = 0.05, 0.03, 1.10
 PASSO_LETTURA, PASSO_BASE = 500, 3080
@@ -59,78 +58,6 @@ CRITERIO = {
     "lettura_intermedia": f"passo {PASSO_LETTURA}, descrittiva",
 }
 PACCHETTI_CHIAVE = fcp.PACCHETTI_CHIAVE + ("elenco-sviluppo",)
-leggi = fcp.leggi
-
-
-def carica_chiavi(chiave: Path, chiave_pilota: Path) -> dict[str, list[dict]]:
-    keys = {n: leggi(chiave / n / "chiave.jsonl") for n in PACCHETTI_CHIAVE}
-    keys["pilota-sviluppo"] = leggi(chiave_pilota / "sviluppo" / "chiave.jsonl")
-    keys["pilota-sviluppo-neutre"] = keys["pilota-sviluppo"]
-    return keys
-
-
-# ---------------------------------------------------------------- elenco
-
-def _gruppo(rows: list[tuple[dict, dict]]) -> dict:
-    n = len(rows)
-    seq = sum(r["esito"] == "corretto" for _, r in rows)
-    ins = sum(r["insieme_esatto"] for _, r in rows)
-    att = sum(r["lettere_attese"] for _, r in rows)
-    trov = sum(r["lettere_trovate"] for _, r in rows)
-    date = sum(r["lettere_date"] for _, r in rows)
-    per_punti = defaultdict(lambda: [0, 0])
-    for k, r in rows:
-        per_punti[str(k["punti"])][0] += r["esito"] == "corretto"
-        per_punti[str(k["punti"])][1] += 1
-    return {"immagini": n, "sequenza_esatta": seq, "quota_sequenza": seq / n if n else None,
-            "ic95_sequenza": list(cf.wilson(seq, n)) if n else None, "insieme_esatto": ins,
-            "quota_insieme": ins / n if n else None, "lettere_attese": att, "lettere_trovate": trov,
-            "richiamo_lettere": trov / att if att else None, "lettere_date": date,
-            "precisione_lettere": trov / date if date else None,
-            "lettere_in_piu": sum(r["lettere_in_piu"] for _, r in rows),
-            "non_interpretabili": sum(r["esito"] == "non interpretabile" for _, r in rows),
-            "sequenza_per_punti": {p: {"esatte": a, "di": b} for p, (a, b) in sorted(per_punti.items())}}
-
-
-def punteggio_elenco(chiave: list[dict], preds: list[dict]) -> dict:
-    texts = {p["id"]: p["testo"] for p in preds}
-    rows = [(k, elenco.valuta(texts.get(k["id"]), k["risposta"])) for k in chiave]
-    out = {"totale": _gruppo(rows)}
-    for origin in sorted({k["origine"] for k in chiave}):
-        out[origin] = _gruppo([(k, r) for k, r in rows if k["origine"] == origin])
-    pairs: dict[str, list[tuple[int, int]]] = defaultdict(list)
-    for k, r in rows:
-        if k["origine"] == "lettere-sviluppo":
-            pairs[k["coppia"]].append((int(r["esito"] == "corretto"), int(r["insieme_esatto"])))
-    seq_pairs = {c: int(len(v) == 2 and all(a for a, _ in v)) for c, v in sorted(pairs.items())}
-    set_pairs = {c: int(len(v) == 2 and all(b for _, b in v)) for c, v in sorted(pairs.items())}
-    out["coppie_lettere"] = {"coppie": len(pairs), "sequenze_esatte_entrambe": sum(seq_pairs.values()),
-                             "insiemi_esatti_entrambi": sum(set_pairs.values())}
-    out["_unita"] = {"sequenza": {"elenco": {k["id"]: int(r["esito"] == "corretto") for k, r in rows}},
-                     "insieme": {"elenco": {k["id"]: int(r["insieme_esatto"]) for k, r in rows}},
-                     "coppie": {"lettere-sviluppo": seq_pairs}}
-    return out
-
-
-def valuta_pacchetti(packs: dict[str, Path], keys: dict[str, list[dict]]) -> dict:
-    s = fcp.valuta_pacchetti({n: p for n, p in packs.items() if n != "elenco-sviluppo"}, keys)
-    if "elenco-sviluppo" in packs:
-        path = packs["elenco-sviluppo"]
-        s["file"]["elenco-sviluppo"] = {"file": str(path), "sha256": provenance.sha256_file(path)}
-        preds = leggi(path)
-        comp = fcp.completezza(preds, fcp.ids(keys["elenco-sviluppo"]))
-        s["completezza"]["elenco-sviluppo"] = comp
-        if comp["completa"]:
-            s["elenco-sviluppo"] = punteggio_elenco(keys["elenco-sviluppo"], preds)
-        else:
-            s["incompleti"].append("elenco-sviluppo")
-    return s
-
-
-def valuta_run(run: Path, keys: dict[str, list[dict]]) -> dict[int, dict]:
-    return {step: valuta_pacchetti(packs, keys) for step, packs in sorted(fcp.predizioni_per_passo(run).items())}
-
-
 # ---------------------------------------------------------------- decisione
 
 def decisione(primario: dict, tenuta: dict, rapporto_costo: float, validi: bool) -> dict:
@@ -200,9 +127,9 @@ def controlli_validita(paths: dict[str, Path], runs: dict, dati_dir: Path, calib
 
 
 def cmd_punteggio(args) -> int:
-    keys = carica_chiavi(args.chiave, args.chiave_pilota)
+    keys = V.carica_chiavi(args.chiave, args.chiave_pilota, PACCHETTI_CHIAVE)
     paths = {"adamw": args.adamw, "normuon": args.normuon}
-    runs = {r: valuta_run(q, keys) for r, q in paths.items()}
+    runs = {r: V.valuta_run(q, keys) for r, q in paths.items()}
     calib = json.loads(args.calibrazione.read_text(encoding="utf-8"))
     controlli, info = controlli_validita(paths, runs, args.dati, calib)
     validi = all(controlli.values())
@@ -210,16 +137,16 @@ def cmd_punteggio(args) -> int:
            "run": {r: str(q) for r, q in paths.items()}, "controlli": controlli, "validi": validi, **info,
            "calibrazione": {"file": str(args.calibrazione), "sha256": provenance.sha256_file(args.calibrazione),
                             "proposta": calib.get("proposta"), "costo": calib.get("costo"), "regola": calib.get("regola")},
-           "passi": fcp.pubblico(runs), "tempi_dei_run": {r: fcp.costo(q) for r, q in paths.items()}}
+           "passi": V.pubblico(runs), "tempi_dei_run": {r: fcp.costo(q) for r, q in paths.items()}}
     finale = info["passi_dati"]
     if validi:
         A, B = runs["adamw"][finale], runs["normuon"][finale]
         conf = confronto(B, A)
-        res["confronti_fine_normuon_meno_adamw"] = fcp.pubblico(conf)
+        res["confronti_fine_normuon_meno_adamw"] = V.pubblico(conf)
         lettura = {}
         for step in sorted(set(runs["adamw"]) & set(runs["normuon"])):
             if step != finale:
-                lettura[str(step)] = fcp.pubblico(confronto(runs["normuon"][step], runs["adamw"][step]))
+                lettura[str(step)] = V.pubblico(confronto(runs["normuon"][step], runs["adamw"][step]))
         res["letture_intermedie_normuon_meno_adamw"] = lettura
         res["decisione"] = decisione(conf["pilota"]["media"], conf["tenuta"]["media"],
                                      calib["costo"]["rapporto_normuon_su_adamw"], validi)
@@ -227,9 +154,9 @@ def cmd_punteggio(args) -> int:
         res["decisione"] = {"esito": "nessuna decisione: run o valutazioni non conformi",
                             "controlli_falliti": sorted(k for k, v in controlli.items() if not v)}
     if args.base_f1:
-        bp = fcp.predizioni_per_passo(args.base_f1).get(PASSO_BASE, {})
-        base = valuta_pacchetti({n: bp[n] for n in ("pilota-sviluppo", "f1-sviluppo") if n in bp}, keys)
-        res["contesto_31949_passo_3080"] = fcp.pubblico(base)
+        bp = V.predizioni_per_passo(args.base_f1).get(PASSO_BASE, {})
+        base = V.valuta_passo({n: bp[n] for n in ("pilota-sviluppo", "f1-sviluppo") if n in bp}, keys)
+        res["contesto_31949_passo_3080"] = V.pubblico(base)
     provenance.refuse_existing(args.out)
     args.out.mkdir(parents=True)
     provenance.write_new_json(args.out / "punteggi.json", res)

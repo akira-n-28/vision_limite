@@ -25,7 +25,6 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import f1_architetture_3 as FA3  # noqa: E402
-import f1_architetture_punteggio as P  # noqa: E402
 import f1_efficienza as FE  # noqa: E402
 import f1_encoder_bf16 as FEB  # noqa: E402
 import f1_reiniezione_rms as RR  # noqa: E402
@@ -37,6 +36,7 @@ from limite_vl import f1_efficienza as F  # noqa: E402
 from limite_vl import f1_encoder_bf16 as E  # noqa: E402
 from limite_vl import f1_selezione as S  # noqa: E402
 from limite_vl import f1_selezione_3 as S3  # noqa: E402
+from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import modeling, provenance, train_utils  # noqa: E402
 
 FAILS: list[str] = []
@@ -464,7 +464,7 @@ def scrivi_pacchetti(d: Path, keys: dict, errori: dict, senza_eos: set[str] = fr
 
 def test_punteggio_e_sintesi(tmp: Path):
     ck, pk = TSEL.chiavi_complete(tmp)
-    keys = P.carica_chiavi(ck, pk)
+    keys = V.carica_chiavi(ck, pk)
     strutt = S.struttura(keys)
     coords = strutt[S3.COORDINATE]["grappoli"]
     pag = {k["id"] for k in keys["mm-sviluppo"] if k["compito"] == "pagine/cella"}

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Test CPU del punteggio della continuazione F1 (scripts/f1_continuazione_punteggio.py) su chiavi e predizioni finte:
+"""Test CPU del punteggio della continuazione F1 (scripts/f1_continuazione_punteggio.py, coi punteggi comuni di
+limite_vl.f1_valutazione) su chiavi e predizioni finte:
 - immagini scambiate ricavate dalle coppie: testo dell'altra variante, punteggio uguale a quello delle predizioni
   generate quando queste coincidono; una coppia con domande diverse ferma la derivazione; una predizione mancante le
   rende incomplete;
@@ -27,8 +28,8 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import f1_continuazione_punteggio as P  # noqa: E402
-import f1_punteggio as fp  # noqa: E402
 import test_pilota1_correttore as tcorr  # noqa: E402
+from limite_vl import f1_valutazione as V  # noqa: E402
 
 FAILS: list[str] = []
 
@@ -52,7 +53,7 @@ def test_scambiate():
     rng = random.Random(0)
     preds = [{"id": k["id"], "testo": k["risposta"] if rng.random() < 0.6 else "boh", "eos": True, "token_generati": 3}
              for k in key]
-    derived, info = P.scambiate_da_coppie(key, preds)
+    derived, info = V.scambiate_da_coppie(key, preds)
     by = {(k["coppia"], k["variante"]): k for k in key}
     texts = {p["id"]: p["testo"] for p in preds}
     ok = all(d["testo"] == texts[by[(k["coppia"], "b" if k["variante"] == "a" else "a")]["id"]] for d, k in zip(derived, key))
@@ -60,14 +61,15 @@ def test_scambiate():
     other = {(k["coppia"], k["variante"]): k for k in key}
     sw_key = [{**k, "risposta_immagine_mostrata": other[(k["coppia"], "b" if k["variante"] == "a" else "a")]["risposta"]}
               for k in key]
-    reale = fp.punteggio_pilota(key, preds)
+    reale = V.punteggio_pilota(key, preds)
     generated = derived  # un run deterministico genererebbe esattamente questi testi
-    a = fp.punteggio_scambiate(sw_key, generated, reale)
-    b = fp.punteggio_scambiate(sw_key, derived, reale)
+    a = V.punteggio_scambiate(sw_key, generated, reale)
+    b = V.punteggio_scambiate(sw_key, derived, reale)
     check("scambiate: punteggio uguale a quello delle predizioni generate", a == b)
     bad = [dict(k) for k in key]
     bad[0]["domanda"] = bad[0]["domanda"] + " altra"
-    check("scambiate: coppia con domande diverse rifiutata", raises(lambda: P.scambiate_da_coppie(bad, preds), ValueError))
+    check("scambiate: coppia con domande diverse rifiutata",
+          raises(lambda: V.scambiate_da_coppie(bad, preds), ValueError))
 
 
 def test_lettere():
@@ -79,7 +81,7 @@ def test_lettere():
                 chiave.append({"id": i, "coppia": f"{t}-{c}", "compito": t, "variante": v, "risposta": ans, "opzioni": opts})
                 ok = not (c == 1 and v == "b")  # la seconda coppia di ogni compito ha una variante sbagliata
                 preds.append({"id": i, "testo": ans if ok else opts[0]})
-    r = P.punteggio_lettere(chiave, preds)
+    r = V.punteggio_lettere(chiave, preds)
     check("lettere: coppia corretta solo con entrambe le varianti, per compito e in totale",
           all(v["coppie_corrette"] == 1 and v["coppie"] == 2 for v in r["per_compito"].values())
           and r["totale"]["coppie_corrette"] == 2 and r["completa"], r["per_compito"])
@@ -109,11 +111,11 @@ def test_completezza_e_scambiate_incomplete():
     casi = {"esatta": (["A1", "A2", "A3"], True), "mancante": (["A1", "A2"], False),
             "duplicato": (["A1", "A2", "A3", "A3"], False), "inatteso": (["A1", "A2", "A3", "ZZ"], False)}
     for nome, (lst, atteso) in casi.items():
-        c = P.completezza([{"id": i, "testo": "x"} for i in lst], want)
+        c = V.completezza([{"id": i, "testo": "x"} for i in lst], want)
         check(f"completezza: {nome}", c["completa"] is atteso, {k: c[k] for k in ("duplicati", "mancanti", "inattesi")})
     key = [{**k, "domanda": f"q {k['coppia']}"} for k in tcorr.fake_key("sviluppo", seed=5)]
     preds = [{"id": k["id"], "testo": k["risposta"]} for k in key][1:]
-    derived, info = P.scambiate_da_coppie(key, preds)
+    derived, info = V.scambiate_da_coppie(key, preds)
     check("scambiate: una predizione mancante le rende incomplete", not info["completa"] and info["senza_altra_variante"] == 1
           and len(derived) == len(key) - 1, info)
 
@@ -217,7 +219,7 @@ def run_completo(root: Path, nome: str, keys: dict, quota: float, seed: int, cfg
 
 def test_punteggio_completo(tmp: Path):
     ck, pk, key_p = chiavi_finte(tmp)
-    keys = P.carica_chiavi(ck, pk)
+    keys = V.carica_chiavi(ck, pk, P.PACCHETTI_CHIAVE)
     base = tmp / "base"
     for n in ("pilota-sviluppo", "f1-sviluppo"):
         scrivi(base / f"predizioni/{n}-passo-003080.jsonl", predizioni(keys[n], 0.3, 1))
@@ -237,14 +239,14 @@ def test_punteggio_completo(tmp: Path):
           and "normuon_meno_3080" in res["confronti_passo_500"] and res["base_3080"]["completa"],
           {k: v for k, v in res["controlli"].items() if not v})
     b2 = run_completo(tmp / "manca", "normuon", keys, 0.7, 20)
-    rows = P.leggi(b2 / "predizioni/f1-sviluppo-passo-000500.jsonl")[1:]
+    rows = V.leggi(b2 / "predizioni/f1-sviluppo-passo-000500.jsonl")[1:]
     (b2 / "predizioni/f1-sviluppo-passo-000500.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     code, res = punteggio(a, b2, "p-manca")
     check("punteggio: un ID mancante in f1-sviluppo al passo 500 → nessuna decisione, mancanza riportata",
           code == 1 and not res["validi"] and res["decisione"]["esito"].startswith("nessuna decisione")
           and any(m["pacchetto"] == "f1-sviluppo" and m["mancanti"] == 1 for m in res["mancanze"]["normuon"]), res["mancanze"])
     a3 = run_completo(tmp / "dup", "adamw", keys, 0.4, 10)
-    rows = P.leggi(a3 / "predizioni/lettere-sviluppo-passo-000500.jsonl")
+    rows = V.leggi(a3 / "predizioni/lettere-sviluppo-passo-000500.jsonl")
     (a3 / "predizioni/lettere-sviluppo-passo-000500.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows + rows[:1]))
     code, res = punteggio(a3, b, "p-dup")
     check("punteggio: un ID duplicato nelle lettere al passo 500 → nessuna decisione",

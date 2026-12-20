@@ -38,6 +38,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from limite_vl import f1_encoder_bf16 as E  # noqa: E402
 from limite_vl import f1_selezione as S  # noqa: E402
 from limite_vl import f1_selezione_3 as S3  # noqa: E402
+from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 
 FORMATO = {k: f"{E.SERIE}-{k}/1" for k in ("verifica", "collaudo", "inferenza", "memoria", "latenza", "punteggio")}
@@ -390,12 +391,10 @@ def scenari_lettura() -> dict:
 
 def riproduci_32224(pred_dir: Path, keys: dict, strutt: dict) -> dict:
     """Punteggi, componenti e uscite UniMER senza EOS al limite di C3 dalle predizioni archiviate, contro il 32224."""
-    import f1_architetture_punteggio as P
-
-    s = P.valuta_passo(pacchetti_predizioni(pred_dir), keys)
-    if not P.ha_primario(s):
+    s = V.valuta_passo(pacchetti_predizioni(pred_dir), keys)
+    if not V.ha_primario(s):
         return {"ok": False, "motivo": "primario incompleto", "incompleti": s["incompleti"]}
-    st, cont = P.stime_passo(s, keys, strutt)
+    st, cont = V.stime_passo(s, keys, strutt)
     punt = {k: float(x) for k, x in st.items()}
     comp = {n: (c["totale_c"], c["totale_n"]) for n, c in cont.items()}
     sup = supplemento(s, keys)
@@ -408,7 +407,7 @@ def riproduci_32224(pred_dir: Path, keys: dict, strutt: dict) -> dict:
 
 def cmd_verifica(args) -> int:
     nel_job("verifica")
-    import f1_architetture_punteggio as P
+    import f1_architetture_3 as FA3
     from limite_vl import f1_dati
     from limite_vl import pilota1_dati as D
 
@@ -424,10 +423,11 @@ def cmd_verifica(args) -> int:
                                             for k, v in cfgs.items()}}
     c.update(controlli_config(base, info, cfgs))
     c["costanti_coerenti"] = (E.CONFIG_SHA256 == S3.CONFIG_SHA256["C3"] and E.RIGHE_CAMPIONE == 8
-                              and E.QUASI_PAREGGIO == S3.QUASI_PAREGGIO and E.CAMPIONE_LATENZA_SHA256 == P.CAMPIONE_LATENZA_SHA256)
+                              and E.QUASI_PAREGGIO == S3.QUASI_PAREGGIO
+                              and E.CAMPIONE_LATENZA_SHA256 == FA3.CAMPIONE_LATENZA_SHA256)
     res["archivio"] = archivio(args.archivio)
     c["predizioni_archiviate_registrate"] = res["archivio"]["ok"]
-    keys = P.carica_chiavi(args.chiave, args.chiave_pilota)
+    keys = V.carica_chiavi(args.chiave, args.chiave_pilota)
     strutt = S.struttura(keys)
     righe = {}
     for p in E.PACCHETTI:
@@ -933,11 +933,11 @@ def supplemento(s: dict, keys: dict) -> dict:
 
 
 def esiti_per_id(s: dict, keys: dict) -> dict[str, dict[str, int]]:
-    """Esito 0/1 per pacchetto e ID: componenti del primario e del supplemento (P.corretti) e sviluppo v4."""
-    import f1_architetture_punteggio as P
+    """Esito 0/1 per pacchetto e ID: componenti del primario e del supplemento (f1_valutazione.corretti) e sviluppo
+    v4."""
     from limite_vl import f1_correttore
 
-    out = P.corretti(s, keys)
+    out = V.corretti(s, keys)
     testi = {q["id"]: q["testo"] for q in s["_preds"]["f1-sviluppo"]}
     out["f1-sviluppo"] = {k["id"]: int(f1_correttore.valuta(k["compito"], testi.get(k["id"]), k["risposta"],
                                                             k.get("opzioni"))["esito"] == "corretto")
@@ -982,11 +982,8 @@ def controlli_punteggio(inf: dict, lat: dict, mem: dict[str, dict], dirs: dict[s
 def cmd_punteggio(args) -> int:
     import numpy as np
 
-    import f1_architetture_punteggio as P
-    import f1_continuazione_punteggio as fcp
-
     t0 = time.time()
-    keys = P.carica_chiavi(args.chiave, args.chiave_pilota)
+    keys = V.carica_chiavi(args.chiave, args.chiave_pilota)
     strutt = S.struttura(keys)
     inf = json.loads((args.inferenza / "inferenza.json").read_text(encoding="utf-8"))
     lat = json.loads((args.costi / "latenza" / "latenza.json").read_text(encoding="utf-8"))
@@ -1002,10 +999,10 @@ def cmd_punteggio(args) -> int:
     c = controlli_punteggio(inf, lat, mem, dirs)
     res["archivio"] = archivio(args.archivio)
     c["predizioni_archiviate_registrate"] = res["archivio"]["ok"]
-    val = {k: P.valuta_passo(pacchetti_predizioni(dirs[k]), keys) for k in E.CONDIZIONI}
-    val["archivio"] = P.valuta_passo(pacchetti_predizioni(args.archivio), keys)
+    val = {k: V.valuta_passo(pacchetti_predizioni(dirs[k]), keys) for k in E.CONDIZIONI}
+    val["archivio"] = V.valuta_passo(pacchetti_predizioni(args.archivio), keys)
     for k, s in val.items():
-        c[f"primario_completo_{k}"] = P.ha_primario(s)
+        c[f"primario_completo_{k}"] = V.ha_primario(s)
         c[f"descrittivi_completi_{k}"] = "f1-sviluppo" in s and "elenco-sviluppo" in s and not s["incompleti"]
     res["completezza"] = {k: s["completezza"] for k, s in val.items()}
     if not all(c.values()):
@@ -1014,7 +1011,7 @@ def cmd_punteggio(args) -> int:
         return scrivi_punteggio(args.out, res, None)
     stime, cont = {}, {}
     for k, s in val.items():
-        stime[k], cont[k] = P.stime_passo(s, keys, strutt)
+        stime[k], cont[k] = V.stime_passo(s, keys, strutt)
     # riferimento: FP32 rigenerato; contro l'archivio ID per ID e contro il 32224
     rip = inf["fp32_contro_archivio"]
     res["riferimento_fp32"] = {
@@ -1048,7 +1045,7 @@ def cmd_punteggio(args) -> int:
     res["supplemento"] = {k: supplemento(val[k], keys) for k in (*E.CONDIZIONI, "archivio")}
     res["cambi_di_esito"] = cambi_esito(cor, keys)
     res["descrittivi"] = {k: {"f1-sviluppo": {q: val[k]["f1-sviluppo"][q] for q in ("media_compiti", "per_famiglia", "per_compito")},
-                              "elenco": fcp.pubblico(val[k]["elenco-sviluppo"])} for k in E.CONDIZIONI}
+                              "elenco": V.pubblico(val[k]["elenco-sviluppo"])} for k in E.CONDIZIONI}
     res["uscite_bf16_uguali_a_fp32"] = inf["bf16_contro_fp32"]
     # costi
     sint = lat["sintesi"]

@@ -44,6 +44,7 @@ from limite_vl import f1_efficienza as F  # noqa: E402
 from limite_vl import f1_encoder_bf16 as E  # noqa: E402
 from limite_vl import f1_selezione as S  # noqa: E402
 from limite_vl import f1_selezione_3 as S3  # noqa: E402
+from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 
 FORMATO = {k: f"{F.SERIE}-{k}/1" for k in ("verifica", "collaudo", "inferenza", "memoria", "latenza", "loss",
@@ -378,7 +379,6 @@ def scenari_letture() -> dict:
 
 def cmd_verifica(args) -> int:
     nel_job("verifica")
-    import f1_architetture_punteggio as P
     from limite_vl import f1_dati
     from limite_vl import pilota1_dati as D
 
@@ -393,7 +393,7 @@ def cmd_verifica(args) -> int:
     c.update(controlli_config_p(base, info, cfg))
     res["archivio"] = archivio_p(args.archivio)
     c["uscite_bf16_archiviate_dal_32238_registrate"] = res["archivio"]["ok"]
-    keys = P.carica_chiavi(args.chiave, args.chiave_pilota)
+    keys = V.carica_chiavi(args.chiave, args.chiave_pilota)
     righe = {}
     for p in F.PACCHETTI:
         ingressi = (args.insiemi / "valutazione/sviluppo/ingressi.jsonl" if p in f1_dati.PACCHETTI_PILOTA
@@ -409,8 +409,8 @@ def cmd_verifica(args) -> int:
     rif = json.loads(args.punteggio_32240.read_text(encoding="utf-8"))
     c["costanti_uguali_al_file_32240"] = rif["punteggi"]["BF16"] == F.PUNTEGGI_32240_BF16
     strutt = S.struttura(keys)
-    s = P.valuta_passo(EB.pacchetti_predizioni(args.archivio), keys)
-    st, _ = P.stime_passo(s, keys, strutt) if P.ha_primario(s) else ({}, {})
+    s = V.valuta_passo(EB.pacchetti_predizioni(args.archivio), keys)
+    st, _ = V.stime_passo(s, keys, strutt) if V.ha_primario(s) else ({}, {})
     res["riproduzione_32240"] = {k: float(x) for k, x in st.items()}
     c["punteggio_32240_riprodotto_dalle_uscite_archiviate"] = res["riproduzione_32240"] == F.PUNTEGGI_32240_BF16
     _, info_lat = EB.ingressi_latenza(args.campione_latenza, args.dati)
@@ -1478,11 +1478,8 @@ def cmd_diagnosi_loss(args) -> int:
 def cmd_punteggio(args) -> int:
     import numpy as np
 
-    import f1_architetture_punteggio as P
-    import f1_continuazione_punteggio as fcp
-
     t0 = time.time()
-    keys = P.carica_chiavi(args.chiave, args.chiave_pilota)
+    keys = V.carica_chiavi(args.chiave, args.chiave_pilota)
     strutt = S.struttura(keys)
     inf = json.loads((args.inferenza / "inferenza.json").read_text(encoding="utf-8"))
     lat = json.loads((args.costi / "latenza" / "latenza.json").read_text(encoding="utf-8"))
@@ -1508,9 +1505,9 @@ def cmd_punteggio(args) -> int:
     c["memoria_un_processo_per_condizione"] = (mem["PF32"].get("job_id") == mem["PBF16"].get("job_id")
                                                and (mem["PF32"].get("passo_slurm"), mem["PF32"].get("pid"))
                                                != (mem["PBF16"].get("passo_slurm"), mem["PBF16"].get("pid")))
-    val = {k: P.valuta_passo(EB.pacchetti_predizioni(dirs[k]), keys) for k in F.CONDIZIONI_P}
+    val = {k: V.valuta_passo(EB.pacchetti_predizioni(dirs[k]), keys) for k in F.CONDIZIONI_P}
     for k, s in val.items():
-        c[f"primario_completo_{k}"] = P.ha_primario(s)
+        c[f"primario_completo_{k}"] = V.ha_primario(s)
         c[f"descrittivi_completi_{k}"] = "f1-sviluppo" in s and "elenco-sviluppo" in s and not s["incompleti"]
     if not all(c.values()):
         res.update(controlli=c, validi=False, lettura={"esito": "nessuna lettura: controlli non conformi",
@@ -1518,7 +1515,7 @@ def cmd_punteggio(args) -> int:
         return scrivi(args.out, res, None, tabella_p)
     stime, cont = {}, {}
     for k, s in val.items():
-        stime[k], cont[k] = P.stime_passo(s, keys, strutt)
+        stime[k], cont[k] = V.stime_passo(s, keys, strutt)
     rip = inf["pf32_contro_archivio"]
     res["riferimento"] = {"identico_all_archivio_32238": rip["identiche"], "uguali": rip["uguali"], "righe": rip["righe"],
                           "disaccordi": len(rip["disaccordi"]),
@@ -1553,7 +1550,7 @@ def cmd_punteggio(args) -> int:
         cambi[p] = per
     res["cambi_di_esito"] = cambi
     res["descrittivi"] = {k: {"f1-sviluppo": {q: val[k]["f1-sviluppo"][q] for q in ("media_compiti", "per_famiglia")},
-                              "elenco": fcp.pubblico(val[k]["elenco-sviluppo"])} for k in F.CONDIZIONI_P}
+                              "elenco": V.pubblico(val[k]["elenco-sviluppo"])} for k in F.CONDIZIONI_P}
     res["uscite_pbf16_uguali_a_pf32"] = inf["pbf16_contro_pf32"]
     sint = lat["sintesi"]
     res["latenza"] = {k: {"ttft_s": sint[k]["ttft_s"]["mediana"], "ttft_ampiezza_s": sint[k]["ttft_s"]["ampiezza"],
@@ -1761,11 +1758,10 @@ def cmd_batch(args) -> int:
 # ---------------------------------------------------------------- sintesi (CPU)
 
 def cmd_sintesi(args) -> int:
-    import f1_architetture_punteggio as P
     from limite_vl import pilota1_dati as D
 
     t0 = time.time()
-    keys = P.carica_chiavi(args.chiave, args.chiave_pilota)
+    keys = V.carica_chiavi(args.chiave, args.chiave_pilota)
     strutt = S.struttura(keys)
     pun = json.loads((args.punteggio / "punteggi.json").read_text(encoding="utf-8"))
     bat = json.loads((args.batch / "batch.json").read_text(encoding="utf-8"))
@@ -1804,10 +1800,10 @@ def cmd_sintesi(args) -> int:
             for p in F.PACCHETTI:
                 righe = [{k: v for k, v in sost.get((p, q["id"]), q).items() if k != "pacchetto"} for q in rif[p]]
                 D.scrivi_predizioni(cart / f"{p}-passo-{F.PASSO:06d}.jsonl", righe)
-            s = P.valuta_passo(EB.pacchetti_predizioni(cart), keys)
-            c[f"primario_completo_batch_{b}"] = P.ha_primario(s)
-            if P.ha_primario(s):
-                stime[b], _ = P.stime_passo(s, keys, strutt)
+            s = V.valuta_passo(EB.pacchetti_predizioni(cart), keys)
+            c[f"primario_completo_batch_{b}"] = V.ha_primario(s)
+            if V.ha_primario(s):
+                stime[b], _ = V.stime_passo(s, keys, strutt)
                 cor[b] = EB.esiti_per_id(s, keys)
     res["punteggi_con_il_campione_sostituito"] = {b: {q: float(x) for q, x in st.items()} for b, st in stime.items()}
     res["differenze_dal_batch_1_punti"] = {b: {q: 100 * float(stime[b][q] - stime[1][q]) for q in stime[1]}

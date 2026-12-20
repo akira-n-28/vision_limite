@@ -2,11 +2,12 @@
 """Punteggio della continuazione F1 (docs/SCHEDA_PILOTA_1.md §12), dopo l'inferenza, in un job CPU. Le chiavi si
 aprono solo qui; il riservato non si apre.
 
-**Immagini scambiate ricavate dalle coppie** (`scambiate_da_coppie`). Nel pacchetto pilota-sviluppo-scambiate un ID ha
-la domanda della sua immagine e l'immagine dell'altra variante della coppia. Le due varianti di una coppia hanno la
-stessa domanda, quindi quell'ingresso è identico a quello dell'altra variante nel pacchetto pilota-sviluppo: con la
-generazione greedy a batch 1 dello stesso run la predizione si ricava su CPU da quella dell'altra variante, senza
-generarla di nuovo. `verifica-scambiate` lo controlla sul run 31949, che ha generato entrambi i pacchetti.
+**Immagini scambiate ricavate dalle coppie** (limite_vl.f1_valutazione.scambiate_da_coppie). Nel pacchetto
+pilota-sviluppo-scambiate un ID ha la domanda della sua immagine e l'immagine dell'altra variante della coppia. Le due
+varianti di una coppia hanno la stessa domanda, quindi quell'ingresso è identico a quello dell'altra variante nel
+pacchetto pilota-sviluppo: con la generazione greedy a batch 1 dello stesso run la predizione si ricava su CPU da
+quella dell'altra variante, senza generarla di nuovo. `verifica-scambiate` lo controlla sul run 31949, che ha generato
+entrambi i pacchetti.
 
 **Criterio di scelta** (`CRITERIO`, registrato prima dei due run da 500 passi):
 - primario: media sui tre compiti del pilota (quadrant, coords, intersections) della quota di coppie con entrambe le
@@ -29,9 +30,9 @@ la variabilità fra run con semi diversi.
   tentativi.jsonl (evento di fine al passo finale) e passi.jsonl (passi 0..totale-1 una volta); gli altri tentativi si
   riportano. Prima si leggeva il primo file in ordine alfabetico, cioè l'eventuale tentativo interrotto;
 - ogni pacchetto di predizioni, dei due run e della base del passo 3080, deve avere esattamente gli ID della sua
-  chiave, senza duplicati, mancanti o inattesi (`completezza`); un pacchetto incompleto non si punteggia e, al passo
-  500 dei due run, rende il confronto non valido. Prima una predizione mancante dei pacchetti F1 e delle lettere
-  contava come errore senza fermare la decisione, e ID duplicati o inattesi delle lettere passavano;
+  chiave, senza duplicati, mancanti o inattesi (limite_vl.f1_valutazione.completezza); un pacchetto incompleto non si
+  punteggia e, al passo 500 dei due run, rende il confronto non valido. Prima una predizione mancante dei pacchetti F1
+  e delle lettere contava come errore senza fermare la decisione, e ID duplicati o inattesi delle lettere passavano;
 - le immagini scambiate ricavate sono complete solo se ogni ID ha la predizione dell'altra variante;
 - costo: mediana dei secondi per passo senza i primi 5 passi eseguiti in ciascun tentativo (per un run senza
   interruzioni, i primi 5 del run).
@@ -50,18 +51,15 @@ import os
 import re
 import statistics
 import sys
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "scripts"))
-import f1_punteggio as fp  # noqa: E402  (punteggi F1 e del pilota del primo run)
-from limite_vl import f1_correttore, provenance  # noqa: E402
+from limite_vl import provenance  # noqa: E402
+from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import pilota1_confronto as cf  # noqa: E402
-from limite_vl import pilota1_correttore as pc  # noqa: E402
 
-NOME = re.compile(r"^(?P<pacchetto>.+)-passo-(?P<passo>\d{6})\.jsonl$")
 MARGINE, MARGINE_TENUTA, RAPPORTO_COSTO = 0.05, 0.03, 1.10
 PASSO_FINALE, PASSO_BASE, ESCLUSI_TEMPI = 500, 3080, 5
 CRITERIO = {
@@ -75,29 +73,6 @@ CRITERIO = {
                "AdamW: primario ≤ −margine con IC95 < 0, oppure NorMuon non supera tenuta o costo",
                "altrimenti nessun vincitore chiaro: si resta su AdamW"],
 }
-
-
-def leggi(path: Path) -> list[dict]:
-    return [json.loads(x) for x in Path(path).read_text(encoding="utf-8").splitlines() if x.strip()]
-
-
-def predizioni_per_passo(run: Path) -> dict[int, dict[str, Path]]:
-    out: dict[int, dict[str, Path]] = defaultdict(dict)
-    for f in sorted((run / "predizioni").glob("*-passo-*.jsonl")):
-        m = NOME.match(f.name)
-        if m:
-            out[int(m["passo"])][m["pacchetto"]] = f
-    return dict(out)
-
-
-def completezza(preds: list[dict], attesi: set[str]) -> dict:
-    """ID delle predizioni contro quelli attesi della chiave: completa se coincidono, senza duplicati."""
-    ids = [p["id"] for p in preds]
-    dup = sorted(i for i, n in Counter(ids).items() if n > 1)
-    missing, extra = sorted(attesi - set(ids)), sorted(set(ids) - attesi)
-    return {"righe": len(ids), "id_attesi": len(attesi), "duplicati": len(dup), "mancanti": len(missing),
-            "inattesi": len(extra), "esempi": {"duplicati": dup[:5], "mancanti": missing[:5], "inattesi": extra[:5]},
-            "completa": not dup and not missing and not extra and len(ids) == len(attesi)}
 
 
 def _job(path: Path) -> int:
@@ -117,10 +92,10 @@ def esito_completato(run: Path) -> dict:
     buoni = [t for t in tutti if t["esito"] == "conforme" and t["completo"] is True and t["ok"] is True
              and t["passo_finale"] == t["passi_totali"]]
     scelto = buoni[-1] if buoni else None
-    eventi = leggi(run / "tentativi.jsonl") if (run / "tentativi.jsonl").is_file() else []
+    eventi = V.leggi(run / "tentativi.jsonl") if (run / "tentativi.jsonl").is_file() else []
     inizi = [e for e in eventi if e["evento"] == "inizio"]
     fini = [e for e in eventi if e["evento"] == "fine"]
-    passi = leggi(run / "passi.jsonl") if (run / "passi.jsonl").is_file() else []
+    passi = V.leggi(run / "passi.jsonl") if (run / "passi.jsonl").is_file() else []
     tot = scelto["passi_totali"] if scelto else None
     controlli = {"esito_conforme_e_completo": scelto is not None,
                  "fine_al_passo_finale": bool(scelto) and any(e["passo_finale"] == tot for e in fini),
@@ -131,45 +106,23 @@ def esito_completato(run: Path) -> dict:
 
 # ---------------------------------------------------------------- immagini scambiate
 
-def scambiate_da_coppie(chiave_pilota: list[dict], preds: list[dict]) -> tuple[list[dict], dict]:
-    """Predizioni del pacchetto scambiato ricavate da quelle del pacchetto del pilota: per ogni ID il testo dell'altra
-    variante della stessa coppia. Errore se una coppia ha domande diverse o manca una variante."""
-    by = {(k["coppia"], k["variante"]): k for k in chiave_pilota}
-    texts = {p["id"]: p for p in preds}
-    out, diverse, senza = [], [], []
-    for k in chiave_pilota:
-        o = by[(k["coppia"], "b" if k["variante"] == "a" else "a")]
-        if o["domanda"] != k["domanda"]:
-            diverse.append(k["coppia"])
-            continue
-        if o["id"] in texts:
-            p = texts[o["id"]]
-            out.append({"id": k["id"], **{f: p[f] for f in ("testo", "eos", "token_generati") if f in p}})
-        else:
-            senza.append(k["id"])
-    if diverse:
-        raise ValueError(f"coppie con domande diverse: {sorted(set(diverse))[:5]}")
-    return out, {"id": len(chiave_pilota), "ricavate": len(out), "senza_altra_variante": len(senza),
-                 "domande_uguali_nelle_coppie": len(chiave_pilota), "completa": not senza and len(out) == len(chiave_pilota)}
-
-
 def cmd_verifica_scambiate(args) -> int:
     cfg = json.loads((args.run / "config.json").read_text(encoding="utf-8"))
-    key = leggi(args.chiave_pilota / "sviluppo" / "chiave.jsonl")
-    sw_key = leggi(args.chiave_scambiate)
+    key = V.leggi(args.chiave_pilota / "sviluppo" / "chiave.jsonl")
+    sw_key = V.leggi(args.chiave_scambiate)
     res = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT), "run": str(args.run),
            "generazione": {k: cfg.get(k) for k in ("generazione_batch", "max_nuovi_token", "contratto")}, "passi": {}}
     ok = cfg.get("generazione_batch") == 1
-    for step, packs in sorted(predizioni_per_passo(args.run).items()):
+    for step, packs in sorted(V.predizioni_per_passo(args.run).items()):
         if not {"pilota-sviluppo", "pilota-sviluppo-scambiate"} <= set(packs):
             continue
-        real = leggi(packs["pilota-sviluppo"])
-        actual = {p["id"]: p["testo"] for p in leggi(packs["pilota-sviluppo-scambiate"])}
-        derived, info = scambiate_da_coppie(key, real)
+        real = V.leggi(packs["pilota-sviluppo"])
+        actual = {p["id"]: p["testo"] for p in V.leggi(packs["pilota-sviluppo-scambiate"])}
+        derived, info = V.scambiate_da_coppie(key, real)
         same = sum(actual.get(p["id"]) == p["testo"] for p in derived)
-        reale = fp.punteggio_pilota(key, real)
-        s_act = fp.punteggio_scambiate(sw_key, leggi(packs["pilota-sviluppo-scambiate"]), reale)
-        s_der = fp.punteggio_scambiate(sw_key, derived, reale)
+        reale = V.punteggio_pilota(key, real)
+        s_act = V.punteggio_scambiate(sw_key, V.leggi(packs["pilota-sviluppo-scambiate"]), reale)
+        s_der = V.punteggio_scambiate(sw_key, derived, reale)
         uguali = {t: s_act["per_compito"][t]["originale"] == s_der["per_compito"][t]["originale"]
                   and s_act["per_compito"][t]["immagine_mostrata"] == s_der["per_compito"][t]["immagine_mostrata"]
                   for t in s_act["per_compito"]}
@@ -183,38 +136,6 @@ def cmd_verifica_scambiate(args) -> int:
     print(json.dumps({s: {k: v[k] for k in ("testi_uguali", "di")} for s, v in res["passi"].items()}), flush=True)
     print(f"ESITO: {res['esito']} -> {args.out}", flush=True)
     return 0 if ok else 1
-
-
-# ---------------------------------------------------------------- lettere
-
-def corrette_lettere(chiave: list[dict], preds: list[dict]) -> dict[str, int]:
-    texts = {p["id"]: p["testo"] for p in preds}
-    return {k["id"]: int(f1_correttore.valuta(k["compito"], texts.get(k["id"]), k["risposta"], k["opzioni"])["esito"]
-                         == "corretto") for k in chiave}
-
-
-def coppie_corrette(chiave: list[dict], corr: dict[str, int]) -> dict[str, dict[str, int]]:
-    """compito -> coppia -> 1 se entrambe le varianti sono corrette."""
-    by: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
-    for k in chiave:
-        by[k["compito"]][k["coppia"]].append(corr[k["id"]])
-    return {t: {c: int(len(v) == 2 and all(v)) for c, v in sorted(d.items())} for t, d in sorted(by.items())}
-
-
-def punteggio_lettere(chiave: list[dict], preds: list[dict]) -> dict:
-    comp = completezza(preds, {k["id"] for k in chiave})
-    corr = corrette_lettere(chiave, preds)
-    pairs = coppie_corrette(chiave, corr)
-    per = {}
-    for t, d in pairs.items():
-        imgs = [corr[k["id"]] for k in chiave if k["compito"] == t]
-        per[t] = {"coppie": len(d), "coppie_corrette": sum(d.values()), "quota": sum(d.values()) / len(d),
-                  "ic95": list(cf.wilson(sum(d.values()), len(d))), "accuratezza_immagini": sum(imgs) / len(imgs)}
-    tot = sum(v["coppie_corrette"] for v in per.values())
-    n = sum(v["coppie"] for v in per.values())
-    return {"completa": comp["completa"], "completezza": comp, "per_compito": per,
-            "totale": {"coppie": n, "coppie_corrette": tot, "quota": tot / n, "ic95": list(cf.wilson(tot, n))},
-            "_coppie": pairs}
 
 
 # ---------------------------------------------------------------- confronti
@@ -239,19 +160,10 @@ def appaiato(xb: dict[str, dict[str, int]], xa: dict[str, dict[str, int]]) -> di
             "nota": "differenza = primo − secondo (quota_a = primo)"}
 
 
-def scene_f1(chiave: list[dict], preds: list[dict]) -> dict[str, dict[str, int]]:
-    texts = {p["id"]: p["testo"] for p in preds}
-    out: dict[str, dict[str, int]] = defaultdict(dict)
-    for k in chiave:
-        r = f1_correttore.valuta(k["compito"], texts.get(k["id"]), k["risposta"], k.get("opzioni"))
-        out[k["compito"]][k["id"]] = int(r["esito"] == "corretto")
-    return dict(out)
-
-
 def costo(run: Path) -> dict:
     """Passi di passi.jsonl senza i primi ESCLUSI_TEMPI eseguiti in ciascun tentativo (campo tentativo)."""
     per_tentativo: dict[int, list[dict]] = defaultdict(list)
-    for r in leggi(run / "passi.jsonl"):
+    for r in V.leggi(run / "passi.jsonl"):
         per_tentativo[r["tentativo"]].append(r)
     steps = [r for rs in per_tentativo.values() for r in sorted(rs, key=lambda r: r["passo"])[ESCLUSI_TEMPI:]]
     mem = [r["memoria_picco_byte"] for rs in per_tentativo.values() for r in rs if "memoria_picco_byte" in r]
@@ -284,60 +196,6 @@ PACCHETTI_CHIAVE = ("f1-addestramento-campione", "f1-sviluppo-campione", "f1-svi
                     "lettere-sviluppo")
 
 
-def carica_chiavi(chiave: Path, chiave_pilota: Path) -> dict[str, list[dict]]:
-    """Chiavi per pacchetto: quelle copiate nella cartella delle chiavi della continuazione e, per lo sviluppo del
-    pilota e le sue immagini neutre (stessi ID), quella dello sviluppo del job 31880."""
-    keys = {n: leggi(chiave / n / "chiave.jsonl") for n in PACCHETTI_CHIAVE}
-    keys["pilota-sviluppo"] = leggi(chiave_pilota / "sviluppo" / "chiave.jsonl")
-    keys["pilota-sviluppo-neutre"] = keys["pilota-sviluppo"]
-    return keys
-
-
-def ids(chiave: list[dict]) -> set[str]:
-    return {k["id"] for k in chiave}
-
-
-def valuta_pacchetti(packs: dict[str, Path], keys: dict[str, list[dict]]) -> dict:
-    """Completezza degli ID di ogni pacchetto contro la sua chiave; punteggi solo dei pacchetti completi. Le immagini
-    scambiate si ricavano dallo sviluppo del pilota completo e devono essere complete a loro volta."""
-    s: dict = {"file": {n: {"file": str(q), "sha256": provenance.sha256_file(q)} for n, q in packs.items()},
-               "completezza": {}, "incompleti": []}
-    for n, path in sorted(packs.items()):
-        if n not in keys:
-            s["completezza"][n] = {"senza_chiave": True}
-            continue
-        preds = leggi(path)
-        comp = completezza(preds, ids(keys[n]))
-        s["completezza"][n] = comp
-        if not comp["completa"]:
-            s["incompleti"].append(n)
-            continue
-        if n == "pilota-sviluppo":
-            s["_pilota"] = fp.punteggio_pilota(keys[n], preds)
-            s[n] = {k: v for k, v in s["_pilota"].items() if k != "_per_id"}
-            derived, info = scambiate_da_coppie(keys[n], preds)
-            dc = completezza(derived, ids(keys["pilota-sviluppo-scambiate"]))
-            s["completezza"]["pilota-sviluppo-scambiate-ricavate"] = {**dc, "ricavate": info}
-            if info["completa"] and dc["completa"]:
-                s["pilota-sviluppo-scambiate-ricavate"] = {
-                    **fp.punteggio_scambiate(keys["pilota-sviluppo-scambiate"], derived, s["_pilota"]), "ricavate": info}
-            else:
-                s["incompleti"].append("pilota-sviluppo-scambiate-ricavate")
-        elif n in ("f1-addestramento-campione", "f1-sviluppo-campione", "f1-sviluppo"):
-            s[n] = fp.punteggio_f1(keys[n], preds)
-            if n == "f1-sviluppo":
-                s["_scene_f1"] = scene_f1(keys[n], preds)
-        elif n == "lettere-sviluppo":
-            s[n] = punteggio_lettere(keys[n], preds)
-        elif n == "pilota-sviluppo-neutre":
-            s[n] = {k: v for k, v in fp.punteggio_pilota(keys["pilota-sviluppo"], preds).items() if k != "_per_id"}
-    return s
-
-
-def valuta_run(run: Path, keys: dict[str, list[dict]]) -> dict[int, dict]:
-    return {step: valuta_pacchetti(packs, keys) for step, packs in sorted(predizioni_per_passo(run).items())}
-
-
 def pacchetti_attesi(run: Path, passi_totali: int | None) -> dict[int, list[str]]:
     """Pacchetti che la config del run prescrive per passo: intermedi ai passi di valutazione, finali all'ultimo."""
     cfg = json.loads((run / "config.json").read_text(encoding="utf-8"))
@@ -363,22 +221,14 @@ def mancanze(attesi: dict[int, list[str]], valutati: dict[int, dict]) -> list[di
     return out
 
 
-def pubblico(x):
-    if isinstance(x, dict):
-        return {str(k): pubblico(v) for k, v in x.items() if not str(k).startswith("_")}
-    if isinstance(x, list):
-        return [pubblico(v) for v in x]
-    return x
-
-
 def esito_scelto(run: Path, scelta: dict) -> dict:
     return json.loads((run / scelta["scelto"]["file"]).read_text(encoding="utf-8")) if scelta["scelto"] else {}
 
 
 def cmd_punteggio(args) -> int:
-    keys = carica_chiavi(args.chiave, args.chiave_pilota)
+    keys = V.carica_chiavi(args.chiave, args.chiave_pilota, PACCHETTI_CHIAVE)
     paths = {"adamw": args.adamw, "normuon": args.normuon}
-    runs = {r: valuta_run(q, keys) for r, q in paths.items()}
+    runs = {r: V.valuta_run(q, keys) for r, q in paths.items()}
     tentativi = {r: esito_completato(q) for r, q in paths.items()}
     attesi = {r: pacchetti_attesi(q, (tentativi[r]["scelto"] or {}).get("passi_totali")) for r, q in paths.items()}
     manca = {r: mancanze(attesi[r], runs[r]) for r in paths}
@@ -394,18 +244,18 @@ def cmd_punteggio(args) -> int:
                  "stessa_sequenza_di_scene": bool(seq["adamw"]) and seq["adamw"] == seq["normuon"],
                  "stesso_passo_finale": finale["adamw"] == finale["normuon"] == PASSO_FINALE}
     validi = all(controlli.values())
-    bp = predizioni_per_passo(args.base_f1).get(PASSO_BASE, {})
-    base = valuta_pacchetti({n: bp[n] for n in ("pilota-sviluppo", "f1-sviluppo") if n in bp}, keys)
-    lett = leggi(args.base_lettere)
-    base["completezza"]["lettere-sviluppo"] = completezza(lett, ids(keys["lettere-sviluppo"]))
+    bp = V.predizioni_per_passo(args.base_f1).get(PASSO_BASE, {})
+    base = V.valuta_passo({n: bp[n] for n in ("pilota-sviluppo", "f1-sviluppo") if n in bp}, keys)
+    lett = V.leggi(args.base_lettere)
+    base["completezza"]["lettere-sviluppo"] = V.completezza(lett, V.ids(keys["lettere-sviluppo"]))
     if base["completezza"]["lettere-sviluppo"]["completa"]:
-        base["lettere-sviluppo"] = punteggio_lettere(keys["lettere-sviluppo"], lett)
+        base["lettere-sviluppo"] = V.punteggio_lettere(keys["lettere-sviluppo"], lett)
     base_ok = "_pilota" in base and "_scene_f1" in base and "lettere-sviluppo" in base
     res = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT), "criterio": CRITERIO,
            "run": {r: str(q) for r, q in paths.items()}, "controlli": controlli, "validi": validi,
            "tentativi": tentativi, "pacchetti_attesi": {r: {str(k): v for k, v in a.items()} for r, a in attesi.items()},
-           "mancanze": manca, "config_diverse": diverse, "sequenze": seq, "passi": pubblico(runs),
-           "base_3080": {**pubblico(base), "completa": base_ok,
+           "mancanze": manca, "config_diverse": diverse, "sequenze": seq, "passi": V.pubblico(runs),
+           "base_3080": {**V.pubblico(base), "completa": base_ok,
                          "file_lettere": {"file": str(args.base_lettere), "sha256": provenance.sha256_file(args.base_lettere)}}}
     if validi:
         A, B = runs["adamw"][PASSO_FINALE], runs["normuon"][PASSO_FINALE]
@@ -460,21 +310,22 @@ def tabella(res: dict) -> str:
 
 
 def cmd_verifica_completezza(args) -> int:
-    keys = carica_chiavi(args.chiave, args.chiave_pilota)
+    keys = V.carica_chiavi(args.chiave, args.chiave_pilota, PACCHETTI_CHIAVE)
     res = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT), "run": str(args.run),
            "tentativo": esito_completato(args.run), "passi": {}}
-    for step, packs in sorted(predizioni_per_passo(args.run).items()):
+    for step, packs in sorted(V.predizioni_per_passo(args.run).items()):
         out = {}
         for n, path in sorted(packs.items()):
-            preds = leggi(path)
-            out[n] = completezza(preds, ids(keys[n])) if n in keys else {"senza_chiave": True}
+            preds = V.leggi(path)
+            out[n] = V.completezza(preds, V.ids(keys[n])) if n in keys else {"senza_chiave": True}
             if n == "pilota-sviluppo":
-                derived, info = scambiate_da_coppie(keys[n], preds)
-                out["pilota-sviluppo-scambiate-ricavate"] = {**completezza(derived, ids(keys["pilota-sviluppo-scambiate"])),
-                                                              "ricavate": info}
+                derived, info = V.scambiate_da_coppie(keys[n], preds)
+                out["pilota-sviluppo-scambiate-ricavate"] = {
+                    **V.completezza(derived, V.ids(keys["pilota-sviluppo-scambiate"])), "ricavate": info}
         res["passi"][str(step)] = out
     if args.lettere:
-        res["lettere"] = {"file": str(args.lettere), **completezza(leggi(args.lettere), ids(keys["lettere-sviluppo"]))}
+        res["lettere"] = {"file": str(args.lettere),
+                          **V.completezza(V.leggi(args.lettere), V.ids(keys["lettere-sviluppo"]))}
     tutte = [c for o in res["passi"].values() for c in o.values() if not c.get("senza_chiave")]
     tutte += [res["lettere"]] if args.lettere else []
     res["complete"] = sum(bool(c.get("completa")) for c in tutte)

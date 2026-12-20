@@ -43,6 +43,7 @@ import os
 import sys
 import time
 import traceback
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +51,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 from limite_vl import f1_selezione as S  # noqa: E402
 from limite_vl import f1_selezione_3 as S3  # noqa: E402
+from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 
 import f1_architetture as FA  # noqa: E402
@@ -652,12 +654,67 @@ F_C_22_10 = {  # F − C del rapporto 32162-32171 (analisi.py), punti arrotondat
 COORDINATE_22_10 = {"C2": (123, 150), "F2": (89, 150)}
 
 
-def valuta_varianti(paths: dict[str, Path], keys: dict) -> dict:
-    import f1_architetture_punteggio as P
+CAMPIONE_LATENZA_SHA256 = "fede23cf0e41e74ba51b81bbba3fc5b2f87efc77f4f83ab30e88fd1c511256bc"
+CLASSE_VISTA = "stessa immagine e stessa domanda"
+
+
+def ordine_registrato(dati: Path) -> list[tuple[int, str]]:
+    lines = (dati / "ordine.tsv").read_text(encoding="utf-8").splitlines()
+    head = lines[0].split("\t")
+    ip, isc = head.index("passo"), head.index("scena")
+    return [(int(x.split("\t")[ip]), x.split("\t")[isc]) for x in lines[1:] if x]
+
+
+def consumati(run: Path) -> list[tuple[int, str]]:
+    path = run / "consumati.tsv"
+    if not path.is_file():
+        return []
+    return [(int(a), b) for a, b in (x.split("\t") for x in path.read_text(encoding="utf-8").splitlines()[1:] if x)]
+
+
+def esiti_tutti(run: Path) -> list[dict]:
     import f1_continuazione_punteggio as fcp
 
-    return {v: {step: P.valuta_passo(packs, keys) for step, packs in sorted(fcp.predizioni_per_passo(q).items())}
-            for v, q in paths.items()}
+    return [json.loads(f.read_text(encoding="utf-8")) for f in sorted(run.glob("esito-*.json"), key=fcp._job)]
+
+
+def costi(run: Path) -> dict:
+    import f1_continuazione_punteggio as fcp
+
+    es = esiti_tutti(run)
+    c = fcp.costo(run)
+    mem_val = [r.get("memoria_picco_byte", 0) for r in (V.leggi(run / "valutazioni.jsonl") if (run / "valutazioni.jsonl").is_file() else [])]
+    sec_val = sum(r.get("secondi", 0) or 0 for r in (V.leggi(run / "valutazioni.jsonl") if (run / "valutazioni.jsonl").is_file() else []))
+    return {**c, "ore_gpu": round(sum(e.get("durata_s", 0) for e in es) / 3600, 3), "tentativi": len(es),
+            "ore_valutazioni": round(sec_val / 3600, 3),
+            "memoria_picco_valutazioni_gib": round(max(mem_val) / 2**30, 2) if mem_val else None}
+
+
+def ids_visti_32109(tsv: Path) -> tuple[set[str], dict]:
+    lines = tsv.read_text(encoding="utf-8").splitlines()
+    head = lines[0].split("\t")
+    righe = [dict(zip(head, x.split("\t"))) for x in lines[1:] if x]
+    classi = Counter(r["classe"] for r in righe)
+    return {r["id"] for r in righe if r["classe"] == CLASSE_VISTA}, {"righe": len(righe), "classi": dict(classi),
+                                                                      "sha256": provenance.sha256_file(tsv)}
+
+
+def addestramento_visto(s: dict, keys: dict, ids_visti: set[str]) -> dict | None:
+    preds = s.get("_preds", {}).get("f1-addestramento-campione")
+    if preds is None:
+        return None
+    key = keys["f1-addestramento-campione"]
+    vis = [k for k in key if k["id"] in ids_visti]
+    altri = [k for k in key if k["id"] not in ids_visti]
+    pv, pa = V.punteggio_f1(vis, preds, sottoinsieme=False), V.punteggio_f1(altri, preds, sottoinsieme=False)
+    tot = lambda r: {"n": sum(v["n"] for v in r["per_compito"].values()),  # noqa: E731
+                     "corrette": sum(v["corrette"] for v in r["per_compito"].values())}
+    return {"visti_106": {**tot(pv), "media_compiti": pv["media_compiti"], "per_famiglia": pv["per_famiglia"]},
+            "altri_80": {**tot(pa), "media_compiti": pa["media_compiti"]}}
+
+
+def valuta_varianti(paths: dict[str, Path], keys: dict) -> dict:
+    return {v: V.valuta_run(q, keys) for v, q in paths.items()}
 
 
 def predizioni_storiche_registrate(storici: Path) -> dict:
@@ -677,12 +734,10 @@ def riproduzione_32171(valutati: dict, keys: dict, strutt: dict, rif: dict) -> t
     f1_selezione.bootstrap; F2 − C2 contro il §22.10; coppie coords del pilota. Restituisce anche le stime esatte."""
     import numpy as np
 
-    import f1_architetture_punteggio as P
-
     fin = S3.PASSO_FINALE
     stime, cont = {}, {}
     for v in S3.STORICHE:
-        stime[v], cont[v] = P.stime_passo(valutati[v][fin], keys, strutt)
+        stime[v], cont[v] = V.stime_passo(valutati[v][fin], keys, strutt)
     rep = S.bootstrap(cont)
     rep3, comp = S3.bootstrap_componenti(cont)
     diff = S.differenze(stime, rep, confronti=S3.CONFRONTI_DESCRITTIVI)["F2-C2"]
@@ -728,7 +783,6 @@ def scenari_regola(stime_storiche: dict) -> dict:
 
 def cmd_verifica(args) -> int:
     """Prima dei run (CPU): config, pesi iniziali, dati, ID, latenza, storici registrati e riproduzione del 32171."""
-    import f1_architetture_punteggio as P
     import f1_livello as FL
     import pilota1_addestramento as trainer
     from limite_vl import f1_dati
@@ -769,13 +823,13 @@ def cmd_verifica(args) -> int:
     lotti = dati.lotti(dati.ordine(scenes, a["seme"], a["epoche"]), a["esempi_per_passo"])
     attese = [(i, s) for i, b in enumerate(lotti) for s in b]
     c["esposizioni_57676_passi_3605"] = len(scenes) == S.ESPOSIZIONI and len(lotti) == S.PASSO_FINALE
-    c["ordine_tsv_uguale_ai_lotti_del_trainer"] = P.ordine_registrato(args.dati) == attese
+    c["ordine_tsv_uguale_ai_lotti_del_trainer"] = ordine_registrato(args.dati) == attese
     for x in VARIANTI:
-        c[f"consumati_del_run_storico_uguali_all_ordine_{x}"] = (P.consumati(args.storici / x) == attese
+        c[f"consumati_del_run_storico_uguali_all_ordine_{x}"] = (consumati(args.storici / x) == attese
                                                                 and provenance.sha256_file(args.storici / x / "consumati.tsv")
                                                                 == S3.CONSUMATI_STORICI_SHA256)
     res["insiemi"] = trainer.verifica_file_insiemi(args.insiemi, trainer.PILOTA_VALUTAZIONE)
-    keys = P.carica_chiavi(args.chiave, args.chiave_pilota)
+    keys = V.carica_chiavi(args.chiave, args.chiave_pilota)
     for p in sorted(set(a["valutazioni_intermedie"] + a["valutazioni_finali"])):
         ingressi = (args.insiemi / "valutazione/sviluppo/ingressi.jsonl" if p in f1_dati.PACCHETTI_PILOTA
                     else args.dati / f1_dati.file_pacchetto(p)[0])
@@ -784,7 +838,7 @@ def cmd_verifica(args) -> int:
     strutt = S.struttura(keys)
     # latenza
     camp = json.loads(args.campione_latenza.read_text(encoding="utf-8"))
-    c["campione_latenza_registrato"] = provenance.sha256_file(args.campione_latenza) == P.CAMPIONE_LATENZA_SHA256
+    c["campione_latenza_registrato"] = provenance.sha256_file(args.campione_latenza) == CAMPIONE_LATENZA_SHA256
     trovati = 0
     for p in sorted({e["pacchetto"] for e in camp["elenco"]}):
         rows = {r["id"]: r for r in dati.ingressi_valutazione(args.dati / f1_dati.file_pacchetto(p)[0])}
@@ -834,11 +888,10 @@ def controlli_run(paths: dict[str, Path], valutati: dict, dati: Path, latenza: d
     passo 0, congelati identici e con le impronte dei run storici, ordine effettivo uguale a ordine.tsv e ai consumati
     storici, stessa sequenza, architettura e norma nel checkpoint finale, stesso commit), storici (predizioni,
     checkpoint e config registrati), latenza (formato, esito, checkpoint finali e GPU)."""
-    import f1_architetture_punteggio as P
     import f1_continuazione_punteggio as fcp
 
     controlli, info = {}, {"per_variante": {}}
-    ordine = P.ordine_registrato(dati)
+    ordine = ordine_registrato(dati)
     passi_dati = json.loads((dati / "manifest.json").read_text(encoding="utf-8"))["ordine"]["passi"]
     commit, sequenze = {}, {}
     for v in S3.NUOVE:
@@ -849,7 +902,7 @@ def controlli_run(paths: dict[str, Path], valutati: dict, dati: Path, latenza: d
         tot = (tent["scelto"] or {}).get("passi_totali")
         attesi = fcp.pacchetti_attesi(run, tot) if cfg else {}
         manca = fcp.mancanze(attesi, valutati[v])
-        es = P.esiti_tutti(run)
+        es = esiti_tutti(run)
         add = [e.get("addestramento") or {} for e in es]
         primo = next((a for a in add if a.get("passo_iniziale") == 0), {})
         scelto = fcp.esito_scelto(run, tent).get("addestramento") or {}
@@ -871,7 +924,7 @@ def controlli_run(paths: dict[str, Path], valutati: dict, dati: Path, latenza: d
             "valutazioni_complete": bool(attesi) and not manca,
             "pesi_iniziali_verificati_al_passo_0": primo.get("inizializzazione_verificata") is True,
             "congelati_identici_e_con_le_impronte_dei_run_storici": imp_ok,
-            "ordine_effettivo_uguale_a_ordine_tsv_e_ai_consumati_storici": P.consumati(run) == ordine
+            "ordine_effettivo_uguale_a_ordine_tsv_e_ai_consumati_storici": consumati(run) == ordine
                 and len(ordine) == S3.ESPOSIZIONI
                 and provenance.sha256_file(run / "consumati.tsv") == S3.CONSUMATI_STORICI_SHA256,
             "sequenza_registrata": sequenze[v] == S3.SEQUENZA_SHA256,
@@ -910,16 +963,14 @@ def controlli_run(paths: dict[str, Path], valutati: dict, dati: Path, latenza: d
 def righe_passi(valutati: dict, keys: dict, strutt: dict, ids_visti: set[str]) -> dict:
     """Come il punteggio del §22: per variante e passo, completezza, punteggi e componenti, sviluppo v4, elenco,
     pacchetti multimodali, coppie a domanda identica e training visto."""
-    import f1_architetture_punteggio as P
-    import f1_continuazione_punteggio as fcp
     from limite_vl import f1_dati
 
     passi = {}
     for v in S3.VARIANTI:
         for step, s in valutati[v].items():
             row = {"completezza": s["completezza"], "incompleti": s["incompleti"]}
-            if P.ha_primario(s):
-                st, cont = P.stime_passo(s, keys, strutt)
+            if V.ha_primario(s):
+                st, cont = V.stime_passo(s, keys, strutt)
                 row["punteggi"] = {k: float(x) for k, x in st.items()}
                 row["componenti"] = {n: {"corrette": c["totale_c"], "n": c["totale_n"], "grappoli": len(c["n"])}
                                      for n, c in cont.items()}
@@ -928,12 +979,12 @@ def righe_passi(valutati: dict, keys: dict, strutt: dict, ids_visti: set[str]) -
                     row[n] = {"media_compiti": s[n]["media_compiti"], "per_famiglia": s[n]["per_famiglia"],
                               "per_compito": s[n]["per_compito"]}
             if "elenco-sviluppo" in s:
-                row["elenco"] = fcp.pubblico(s["elenco-sviluppo"])
+                row["elenco"] = V.pubblico(s["elenco-sviluppo"])
             for p in f1_dati.PACCHETTI_MM:
                 if p in s:
                     row[p] = {k: s[p][k] for k in s[p] if k.startswith("per_") and k != "per_id"}
-            row["coppie_domanda_identica"] = P.coppie_domanda_identica(s, keys)
-            vis = P.addestramento_visto(s, keys, ids_visti)
+            row["coppie_domanda_identica"] = V.coppie_domanda_identica(s, keys)
+            vis = addestramento_visto(s, keys, ids_visti)
             if vis:
                 row["addestramento_visto"] = vis
             passi.setdefault(v, {})[str(step)] = row
@@ -964,12 +1015,11 @@ def supplemento_senza_eos(valutati: dict, keys: dict) -> dict:
 def per_id_finale(valutati: dict, keys: dict) -> list[dict]:
     """Esito per ID delle quattro varianti al passo finale nei pacchetti del primario, del supplemento e dello sviluppo
     v4, con testo, EOS e token generati del supplemento."""
-    import f1_architetture_punteggio as P
     from limite_vl import f1_correttore, f1_dati
 
     fin = S3.PASSO_FINALE
     rows = []
-    cor = {v: P.corretti(valutati[v][fin], keys) for v in S3.VARIANTI}
+    cor = {v: V.corretti(valutati[v][fin], keys) for v in S3.VARIANTI}
     sup = {v: {p["id"]: p for p in valutati[v][fin]["_preds"]["supplemento-32090"]} for v in S3.VARIANTI}
     for p in ("pilota-sviluppo", "lettere-sviluppo") + f1_dati.PACCHETTI_MM:
         for k in keys[p]:
@@ -990,9 +1040,7 @@ def per_id_finale(valutati: dict, keys: dict) -> list[dict]:
 def cmd_punteggio(args) -> int:
     import numpy as np
 
-    import f1_architetture_punteggio as P
-
-    keys = P.carica_chiavi(args.chiave, args.chiave_pilota)
+    keys = V.carica_chiavi(args.chiave, args.chiave_pilota)
     strutt = S.struttura(keys)
     paths = {**{nuova(x): args.runs / x for x in VARIANTI}, **{storica(x): args.storici / x for x in VARIANTI}}
     valutati = valuta_varianti(paths, keys)
@@ -1000,15 +1048,15 @@ def cmd_punteggio(args) -> int:
     controlli, info = controlli_run(paths, valutati, args.dati, latenza, args.storici)
     rif = json.loads(args.punteggio_32171.read_text(encoding="utf-8"))
     controlli["punteggio_32171_registrato"] = provenance.sha256_file(args.punteggio_32171) == S3.PUNTEGGIO_32171_SHA256
-    ids_visti, tsv_info = P.ids_visti_32109(args.tsv_32109)
+    ids_visti, tsv_info = ids_visti_32109(args.tsv_32109)
     res = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT), "criterio": S3.CRITERIO,
            "runs": {v: str(q) for v, q in paths.items()}, **info,
            "latenza_file": {"file": str(args.latenza), "sha256": provenance.sha256_file(args.latenza),
                             "job_id": latenza.get("job_id"), "gpu": latenza.get("gpu")},
-           "tsv_32109": tsv_info, "costi": {v: P.costi(q) for v, q in paths.items()},
+           "tsv_32109": tsv_info, "costi": {v: costi(q) for v, q in paths.items()},
            "passi": righe_passi(valutati, keys, strutt, ids_visti)}
     fin = S3.PASSO_FINALE
-    completi = all(fin in valutati[v] and P.ha_primario(valutati[v][fin]) for v in S3.VARIANTI)
+    completi = all(fin in valutati[v] and V.ha_primario(valutati[v][fin]) for v in S3.VARIANTI)
     controlli["primario_completo_al_passo_finale"] = completi
     if completi:
         rip, _ = riproduzione_32171(valutati, keys, strutt, rif)
@@ -1019,7 +1067,7 @@ def cmd_punteggio(args) -> int:
     if validi:
         stime, cont = {}, {}
         for v in S3.VARIANTI:
-            stime[v], cont[v] = P.stime_passo(valutati[v][fin], keys, strutt)
+            stime[v], cont[v] = V.stime_passo(valutati[v][fin], keys, strutt)
         rep, comp = S3.bootstrap_componenti(cont)
         tutti = S3.CONFRONTI + S3.CONFRONTI_DESCRITTIVI
         res["confronti"] = S.differenze(stime, rep, confronti=tutti)
@@ -1037,10 +1085,10 @@ def cmd_punteggio(args) -> int:
         res["supplemento"] = supplemento_senza_eos(valutati, keys)
         lettura = {}
         for step in S.PASSI_DESCRITTIVI:
-            if all(step in valutati[v] and P.ha_primario(valutati[v][step]) for v in S3.VARIANTI):
+            if all(step in valutati[v] and V.ha_primario(valutati[v][step]) for v in S3.VARIANTI):
                 st, ct = {}, {}
                 for v in S3.VARIANTI:
-                    st[v], ct[v] = P.stime_passo(valutati[v][step], keys, strutt)
+                    st[v], ct[v] = V.stime_passo(valutati[v][step], keys, strutt)
                 lettura[str(step)] = {"punteggi": {v: {k: float(x) for k, x in st[v].items()} for v in S3.VARIANTI},
                                       "confronti": S.differenze(st, S.bootstrap(ct), confronti=tutti)}
         res["letture_intermedie"] = lettura

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test CPU del confronto F1 da zero: preparazione (scripts/f1_zero.py), regola di calibrazione e costo
-(scripts/f1_zero_calibrazione.py), punteggio dell'elenco e decisione (scripts/f1_zero_punteggio.py), su scene disegnate
-dal generatore v4 e su dati finti.
+(scripts/f1_zero_calibrazione.py), punteggio dell'elenco (limite_vl.f1_valutazione) e decisione
+(scripts/f1_zero_punteggio.py), su scene disegnate dal generatore v4 e su dati finti.
 - verifica_scena: stessi byte, stessi pixel con byte diversi, disegno diverso, scena non idonea;
 - elenco sulle coppie con le lettere: solo coppie intere (una variante alterata scarta la coppia), gold diversi fra le
   varianti, scene e coppie proprie con gli stessi PNG;
@@ -27,6 +27,7 @@ import f1_zero_calibrazione as C  # noqa: E402
 import f1_zero_punteggio as P  # noqa: E402
 import pilota1_sviluppo as base  # noqa: E402
 from limite_vl import elenco, lettere, pilota1, synth  # noqa: E402
+from limite_vl import f1_valutazione as V  # noqa: E402
 
 FAILS: list[str] = []
 
@@ -215,7 +216,7 @@ def test_punteggio():
            {"id": "4", "coppia": "s4", "origine": "f1-sviluppo", "risposta": "F, G", "punti": 2}]
     preds = [{"id": "1", "testo": "A, B"}, {"id": "2", "testo": "A, B"}, {"id": "3", "testo": "D, C, E"},
              {"id": "4", "testo": "F, G, H"}]
-    s = P.punteggio_elenco(key, preds)
+    s = V.punteggio_elenco(key, preds)
     t = s["totale"]
     check("punteggio elenco: sequenze, insiemi, lettere trovate e in più",
           t["sequenza_esatta"] == 1 and t["insieme_esatto"] == 3 and t["lettere_trovate"] == 9 and t["lettere_attese"] == 9

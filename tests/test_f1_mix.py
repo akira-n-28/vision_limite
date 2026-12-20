@@ -7,7 +7,7 @@
   ripresa che salta le predizioni complete;
 - preparazione (scripts/f1_mix.py prepara) con lettore e manifest iniettati: uscite, pacchetti ciechi, immagini
   scambiate, separazione dal pilota;
-- punteggio (scripts/f1_punteggio.py) su chiavi finte."""
+- punteggio (limite_vl.f1_valutazione) e confronto col 31912 (scripts/f1_punteggio.py) su chiavi finte."""
 from __future__ import annotations
 
 import argparse
@@ -33,6 +33,7 @@ import pilota1_addestramento as trainer  # noqa: E402
 import test_pilota1_addestramento as tad  # noqa: E402
 import test_pilota1_correttore as tcorr  # noqa: E402
 from limite_vl import f1_correttore as fc, f1_dati, f1_mix, synth  # noqa: E402
+from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
 
 FAILS = []
@@ -368,7 +369,7 @@ def test_punteggio():
          ("polygon/side_len", "10", ["10", "12"]), ("shapes/count", "3", [])])]
     preds = [{"id": "I0", "testo": "above"}, {"id": "I1", "testo": "above"}, {"id": "I2", "testo": "10"}, {"id": "I3", "testo": "3"}]
     key[0]["istanza_in_train"] = True
-    r = score.punteggio_f1(key, preds)
+    r = V.punteggio_f1(key, preds)
     check("punteggio F1: sottoinsieme a geometria nuova senza le scene con la geometria di train",
           r["geometria_nuova"]["escluse"] == 1 and r["geometria_nuova"]["per_compito"]["coord/side_x"]["n"] == 1)
     check("punteggio F1 per compito e capacità", r["per_compito"]["coord/side_x"]["corrette"] == 1
@@ -376,8 +377,8 @@ def test_punteggio():
     pk = tcorr.fake_key("sviluppo", seed=5)
     other = {(k["coppia"], k["variante"]): k for k in pk}
     sw = [{**k, "risposta_immagine_mostrata": other[(k["coppia"], "b" if k["variante"] == "a" else "a")]["risposta"]} for k in pk]
-    real = score.punteggio_pilota(pk, [{"id": k["id"], "testo": k["risposta"]} for k in pk])
-    s = score.punteggio_scambiate(sw, [{"id": k["id"], "testo": k["risposta_immagine_mostrata"]} for k in sw], real)
+    real = V.punteggio_pilota(pk, [{"id": k["id"], "testo": k["risposta"]} for k in pk])
+    s = V.punteggio_scambiate(sw, [{"id": k["id"], "testo": k["risposta_immagine_mostrata"]} for k in sw], real)
     q = s["per_compito"]["quadrant"]
     check("scambiate: il modello segue l'immagine → 0% sulla domanda originale, 100% sull'immagine, differenza +100 punti",
           q["quota_originale"] == 0 and q["quota_immagine_mostrata"] == 1 and q["corretta_meno_scambiata"]["differenza"] == 1)

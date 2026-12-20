@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Test CPU del punteggio condiviso dei pacchetti F1 (limite_vl.f1_selezione e le funzioni comuni di
-scripts/f1_architetture_punteggio.py), su chiavi e predizioni finte:
+"""Test CPU del punteggio condiviso dei pacchetti F1 (limite_vl.f1_selezione e limite_vl.f1_valutazione; esempi del
+training visti secondo il TSV del 32109 con scripts/f1_architetture_3.py), su chiavi e predizioni finte:
 - struttura dei componenti: coppie del pilota e delle lettere, istanze multimodali con tutte le loro domande, esempi del
   supplemento; errori con una coppia senza variante, un'istanza con due compiti, una sorgente in più;
 - punteggio primario esatto (frazioni) e sensibilità 60/15/15/10, media dei soli compiti presenti nello stile;
@@ -9,16 +9,18 @@ scripts/f1_architetture_punteggio.py), su chiavi e predizioni finte:
 - sintesi della latenza: mediana delle ripetizioni, media sugli ingressi, mediana e ampiezza dei giri;
 - bootstrap: riproducibile col seme, differenza nulla fra varianti uguali, coppie e istanze ricampionate intere;
 - ordine dei giri della latenza (rotazione);
-- un passo valutato da predizioni con errori in posizioni note: risposte sbagliate per ID, famiglie, primario e
-  sensibilità esatti, PlotQA 63/64 e UniMER fuori dal primario, coppie a domanda identica con l'immagine scambiata
-  ricavata, esempi del training visti secondo il TSV e gli altri; un pacchetto con un ID mancante, duplicato o
-  inatteso resta senza punteggio e il primario non si calcola.
+- un passo valutato da predizioni con errori in posizioni note: ogni file di predizioni aperto una volta, con lo
+  sha256 dei byte letti; risposte sbagliate per ID, famiglie, primario e sensibilità esatti, PlotQA 63/64 e UniMER
+  fuori dal primario, coppie a domanda identica con l'immagine scambiata ricavata, esempi del training visti secondo
+  il TSV e gli altri; un pacchetto con un ID mancante, duplicato o inatteso resta senza punteggio e il primario non
+  si calcola.
 Chiavi finte (chiavi_complete), predizioni con errori, dati e TSV finti, ORDINE e stime servono anche a
 tests/test_f1_architetture_3.py, test_f1_encoder_bf16.py e test_f1_efficienza.py. La simulazione dei sei run A–F da
 3.605 passi per la CLI ritirata (punta a punta, caso noto) si legge alla revisione 795316a.
 Solo libreria standard, numpy e il codice del progetto (nessun torch)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import tempfile
@@ -29,10 +31,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
+import f1_architetture_3 as FA3  # noqa: E402
 import f1_architetture_latenza as LAT  # noqa: E402
-import f1_architetture_punteggio as P  # noqa: E402
 import test_f1_continuazione_punteggio as tcp  # noqa: E402
 from limite_vl import f1_selezione as S  # noqa: E402
+from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 
 FAILS: list[str] = []
@@ -280,7 +283,7 @@ def predizioni_con_errori(key: list[dict], sbagliati: set[str]) -> list[dict]:
 
 def tsv_finto(path: Path, keys: dict) -> Path:
     ids = [k["id"] for k in keys["f1-addestramento-campione"]]
-    lines = ["id\tsha256\tclasse"] + [f"{i}\t{'0' * 64}\t{P.CLASSE_VISTA if j < 10 else 'immagine assente'}"
+    lines = ["id\tsha256\tclasse"] + [f"{i}\t{'0' * 64}\t{FA3.CLASSE_VISTA if j < 10 else 'immagine assente'}"
                                      for j, i in enumerate(ids)]
     path.write_text("\n".join(lines) + "\n")
     return path
@@ -298,9 +301,19 @@ def scrivi_passo(d: Path, righe: dict[str, list[dict]]) -> dict[str, Path]:
     return {p: d / f"{p}.jsonl" for p in righe}
 
 
+def aperture(f, cartella: Path):
+    """Risultato di f() e file aperti sotto `cartella` durante la chiamata (evento di audit «open»)."""
+    aperti, attivo = [], [True]
+    sys.addaudithook(lambda ev, a: aperti.append(str(a[0])) if attivo[0] and ev == "open" else None)
+    try:
+        return f(), [x for x in aperti if x.startswith(str(cartella))]
+    finally:
+        attivo[0] = False
+
+
 def test_valutazione(tmp: Path):
     ck, pk = chiavi_complete(tmp)
-    keys = P.carica_chiavi(ck, pk)
+    keys = V.carica_chiavi(ck, pk)
     strutt = S.struttura(keys)
     cella = {k["id"] for k in keys["mm-sviluppo-stile-nuovo"] if k["compito"] == "pagine/cella"}
     errori = {"pilota-sviluppo": {k["id"] for k in keys["pilota-sviluppo"]  # coords: 149 coppie su 150
@@ -314,14 +327,19 @@ def test_valutazione(tmp: Path):
     for r in righe["mm-sviluppo"]:
         if r["id"] == "luppo-grafici-valore-c0b":
             r["testo"] = "5"
-    s = P.valuta_passo(scrivi_passo(tmp / "passo", righe), keys)
-    check("valutazione: pacchetti completi, primario e supplemento calcolabili", not s["incompleti"] and P.ha_primario(s),
-          s["incompleti"])
-    cor = P.corretti(s, keys)
+    passo = scrivi_passo(tmp / "passo", righe)
+    s, aperti = aperture(lambda: V.valuta_passo(passo, keys), tmp / "passo")
+    check("valutazione: ogni file di predizioni aperto una volta, sha256 registrato dei byte letti",
+          sorted(aperti) == sorted(str(q) for q in passo.values())
+          and all(s["file"][p] == {"file": str(q), "sha256": hashlib.sha256(q.read_bytes()).hexdigest()}
+                  for p, q in passo.items()), f"{len(aperti)} aperture per {len(passo)} file")
+    check("valutazione: pacchetti completi, primario e supplemento calcolabili",
+          not s["incompleti"] and V.ha_primario(s), s["incompleti"])
+    cor = V.corretti(s, keys)
     check("valutazione: ID di ogni pacchetto, risposte sbagliate uguali agli errori scelti",
           sorted(cor) == sorted(PACCHETTI[:5]) and all(sorted(cor[p]) == sorted(k["id"] for k in keys[p])
                                                        and {i for i, x in cor[p].items() if not x} == errori[p] for p in cor))
-    st, cont = P.stime_passo(s, keys, strutt)
+    st, cont = V.stime_passo(s, keys, strutt)
     geo = 1 - (Fraction(1, 150) + Fraction(1, 30)) / 6  # media dei sei tassi di coppie
     gra = (Fraction(20, 21) + 1) / 2  # stili noti (6/7 + 1 + 1) / 3, stile nuovo 1
     form = (1 + Fraction(13, 14)) / 2  # stili noti 1, stile nuovo (1 + 6/7) / 2
@@ -336,7 +354,7 @@ def test_valutazione(tmp: Path):
           st["plotqa"] == Fraction(63, 64) and st["unimer"] == Fraction(58, 60)
           and (cont["geometria|pilota-sviluppo|coords"]["totale_c"], cont["geometria|pilota-sviluppo|coords"]["totale_n"])
           == (149, 150), {k: str(st[k]) for k in ("plotqa", "unimer")})
-    cdi = P.coppie_domanda_identica(s, keys)
+    cdi = V.coppie_domanda_identica(s, keys)
     val, serie = cdi["mm-sviluppo"]["grafici|grafici/valore"], cdi["mm-sviluppo"]["grafici|grafici/serie"]
     check("coppie a domanda identica: b risponde col gold di a, scambiata ricavata corretta per a, un cambio su due",
           (val["coppie"], val["coppie_corrette"], val["corrette"], val["scambiate_corrette"], val["cambi"]) == (2, 1, 3, 1, 1)
@@ -349,26 +367,26 @@ def test_valutazione(tmp: Path):
           lr["coppie_corrette"] == 29 and lr["corretta_meno_scambiata"] == 59 / 60
           and cdi["pilota-sviluppo"]["coords"]["coppie_corrette"] == 149
           and all(v["immagine_scambiata"] is not None for v in cdi["pilota-sviluppo"].values()), lr)
-    visti, info = P.ids_visti_32109(tsv_finto(tmp / "campione.tsv", keys))
-    vis = P.addestramento_visto(s, keys, visti)
+    visti, info = FA3.ids_visti_32109(tsv_finto(tmp / "campione.tsv", keys))
+    vis = FA3.addestramento_visto(s, keys, visti)
     check("esempi del training: 10 visti nel TSV con 9 corrette, 8 altri con 7",
-          info["righe"] == 18 and info["classi"] == {P.CLASSE_VISTA: 10, "immagine assente": 8}
+          info["righe"] == 18 and info["classi"] == {FA3.CLASSE_VISTA: 10, "immagine assente": 8}
           and (vis["visti_106"]["n"], vis["visti_106"]["corrette"], vis["altri_80"]["n"], vis["altri_80"]["corrette"])
           == (10, 9, 8, 7), vis)
     difetti = {"mm-sviluppo": ("mancanti", "mancante", lambda r: r[1:]),
                "supplemento-32090": ("duplicati", "duplicato", lambda r: r + r[:1]),
                "lettere-sviluppo": ("inattesi", "inatteso", lambda r: r + [{**r[0], "id": "inatteso"}])}
     for i, (p, (campo, difetto, guasta)) in enumerate(difetti.items()):
-        si = P.valuta_passo(scrivi_passo(tmp / f"incompleto-{i}", {**righe, p: guasta(righe[p])}), keys)
+        si = V.valuta_passo(scrivi_passo(tmp / f"incompleto-{i}", {**righe, p: guasta(righe[p])}), keys)
         check(f"pacchetto incompleto ({p}, un ID {difetto}): senza punteggio, primario non calcolato",
-              si["incompleti"] == [p] and si["completezza"][p][campo] == 1 and p not in si and not P.ha_primario(si),
+              si["incompleti"] == [p] and si["completezza"][p][campo] == 1 and p not in si and not V.ha_primario(si),
               si["incompleti"])
 
 
 def main() -> int:
     with tempfile.TemporaryDirectory() as td:
         ck, pk = chiavi_complete(Path(td))
-        keys = P.carica_chiavi(ck, pk)
+        keys = V.carica_chiavi(ck, pk)
         test_struttura(keys)
         test_punteggi(keys)
         test_bootstrap(keys)

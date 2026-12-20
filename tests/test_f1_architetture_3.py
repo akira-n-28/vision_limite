@@ -43,7 +43,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import f1_architetture as FA  # noqa: E402
 import f1_architetture_3 as FA3  # noqa: E402
-import f1_architetture_punteggio as P  # noqa: E402
 import f1_livello as FL  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import test_f1_architetture as TA  # noqa: E402
@@ -52,6 +51,7 @@ import test_f1_continuazione_punteggio as tcp  # noqa: E402
 import test_f1_reiniezione_rms as TR  # noqa: E402
 from limite_vl import f1_selezione as S  # noqa: E402
 from limite_vl import f1_selezione_3 as S3  # noqa: E402
+from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import modeling, provenance  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
 
@@ -299,7 +299,7 @@ def test_trainer_e_pesi(tmp: Path):
 
 def test_selezione(tmp: Path):
     ck, pk = TSEL.chiavi_complete(tmp)
-    keys = P.carica_chiavi(ck, pk)
+    keys = V.carica_chiavi(ck, pk)
     strutt = S.struttura(keys)
     rng = np.random.default_rng(3)
     corr = {v: {p: {k["id"]: int(rng.random() < q) for k in keys[p]} for p in ("pilota-sviluppo", "lettere-sviluppo",
@@ -379,7 +379,7 @@ def run_nuovo_finto(base: Path, x: str, keys: dict, errori: dict, cfg: dict, arc
 
 def test_punteggio_finto(tmp: Path):
     ck, pk = TSEL.chiavi_complete(tmp)
-    keys = P.carica_chiavi(ck, pk)
+    keys = V.carica_chiavi(ck, pk)
     strutt = S.struttura(keys)
     dati_d = TSEL.dati_finti(tmp)
     tsv = TSEL.tsv_finto(tmp / "campione.tsv", keys)
@@ -419,7 +419,7 @@ def test_punteggio_finto(tmp: Path):
         val = FA3.valuta_varianti({v: storici / S3.LETTERA[v] for v in S3.STORICHE}, keys)
         st, ct = {}, {}
         for v in S3.STORICHE:
-            st[v], ct[v] = P.stime_passo(val[v][S.PASSO_FINALE], keys, strutt)
+            st[v], ct[v] = V.stime_passo(val[v][S.PASSO_FINALE], keys, strutt)
         rep = S.bootstrap({S3.LETTERA[v]: ct[v] for v in S3.STORICHE})
         rif = {"passi": {S3.LETTERA[v]: {str(S.PASSO_FINALE): {"punteggi": {k: float(x) for k, x in st[v].items()}}}
                          for v in S3.STORICHE},
