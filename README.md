@@ -32,9 +32,10 @@ Il comando stampa il percorso di `ricetta.json`, pronta per il trainer. La pubbl
 
 [L'inizializzazione](src/limite_vl/inizializzazione.py) usa il seme `s` (intero da 0 a 2³⁰−1) per il principale, `s+1` per i delimitatori gaussiani alla scala RMS delle due righe di Violetto e `(20261203+s)×100+k` per la prima matrice e il bias del ramo visivo `k`. La seconda proiezione dei rami parte a zero, le norm affini da γ = 1 e β = 0. Anche con `s=0` si generano nuovi pesi, senza garanzia di identità byte per byte col 32191.
 
-Su Lagrange la preparazione richiederà l'integrazione in un job CPU. Non eseguirla sul frontend. Per la ricetta definitiva sono già disponibili i due launcher seguenti, da usare dopo aver caricato `config/paths.env`, attendendo l'esito conforme della verifica prima del training.
+Su Lagrange carica `config/paths.env` e prepara i pesi con il [launcher CPU](slurm/train_inizializza_cpu.sbatch). Attendi la fine del job e usa la ricetta definitiva indicata nel log per la verifica CPU. Avvia il training solo dopo una verifica conforme.
 
 ```sh
+sbatch slurm/train_inizializza_cpu.sbatch config/runs/prova.json
 sbatch slurm/train_verifica_cpu.sbatch "$OUTPUT_ROOT/iniziali/prova/ricetta.json"
 sbatch slurm/train.sbatch "$OUTPUT_ROOT/iniziali/prova/ricetta.json"
 ```

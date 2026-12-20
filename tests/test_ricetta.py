@@ -20,6 +20,7 @@ scripts/pilota1_addestramento.py). Controlla:
   traslati: rifiutato alla riga 2, mentre il vecchio criterio sequenza lo accettava), salto, ritorno, confini cambiati
   validi, lotti di lunghezza variabile; piani a batch 16 e 8 dell'accettazione 32365 letti e confrontati, e la loro
   versione traslata rifiutata;
+- launcher slurm/train_inizializza_cpu.sbatch con srun finto: seme dei pesi, comando, ricetta definitiva e uscita;
 - launcher slurm/train_verifica_cpu.sbatch (bash con un srun finto): invocazioni incomplete, fra cui RICETTA "" coppie e
   il criterio vuoto, rifiutate con 2 prima di srun e del ledger; la sola ricetta e le forme a tre argomenti accettate;
 - piano passato ad addestra: parametri della config e scene note, altrimenti rifiutato;
@@ -2163,7 +2164,45 @@ def test_processi(amb: dict):
                 f.wait()
 
 
-# ---------------------------------------------------------------- launcher della verifica CPU
+# ---------------------------------------------------------------- launcher CPU
+
+def test_launcher_inizializza(tmp: Path):
+    """Prologo, ledger e srun simulati in una radice isolata. La lettura del seme usa il vero interprete."""
+    (tmp / "slurm").mkdir(parents=True)
+    (tmp / "slurm/prologue.sh").write_text("""
+lagrange_prologue() { echo "$1 $SEED $CONFIG_PATH"; }
+ledger_note() { echo "$1 $2" >> ledger; }
+git() { echo revisione; }
+srun() { printf '%s\\n' "$@" > comando; echo /iniziali/prova/ricetta.json; return "$ESITO"; }
+""")
+    launcher = (ROOT / "slurm/train_inizializza_cpu.sbatch").read_text()
+    script = launcher.replace("source /home/lebone/vision_limite/config/paths.env", "source ./paths.env")
+    if script == launcher:
+        raise RuntimeError("paths.env del launcher non isolato")
+    (tmp / "paths.env").write_text('PROJECT_ROOT=$PWD CACHE_ROOT=$PWD VENVS_DIR=$PWD\n')
+    ric = "con spazi.json"
+    scrivi(tmp / ric, con(riferimento(), modello__adapter_iniziale={"seme": 7}, piano__seme=42))
+
+    def lancia(*args, esito=0):
+        env = {**os.environ, "RUN_PYTHON": sys.executable, "SLURM_JOB_ID": "test", "ESITO": str(esito)}
+        return subprocess.run(["bash", "-c", script, "launcher", *args], env=env, cwd=tmp, capture_output=True,
+                              text=True, timeout=30)
+
+    check("inizializzazione: argomenti errati e file assente rifiutati prima di srun e del ledger",
+          all(lancia(*args).returncode == 2 for args in ((), ("",), (ric, ric), ("assente.json",)))
+          and not (tmp / "comando").exists() and not (tmp / "ledger").exists())
+    r = lancia(ric)
+    atteso = [sys.executable, "-u", "-B", "scripts/pilota1_addestramento.py", "inizializza", ric]
+    check("inizializzazione: prologo CPU, seme dei pesi, comando e percorso della ricetta definitiva",
+          r.returncode == 0 and f"cpu 7 {ric}" in r.stdout and "/iniziali/prova/ricetta.json" in r.stdout
+          and (tmp / "comando").read_text().splitlines() == atteso
+          and (tmp / "ledger").read_text().startswith("ok ") and "--gres=gpu" not in launcher, r.stdout + r.stderr)
+    scrivi(tmp / "definitiva.json", riferimento())
+    r = lancia("definitiva.json", esito=37)
+    check("inizializzazione: anche senza seme la diagnosi spetta a Python, errore propagato e registrato",
+          r.returncode == 37 and "cpu - definitiva.json" in r.stdout
+          and (tmp / "ledger").read_text().splitlines()[-1].startswith("failed ")
+          and "uscita 37" in (tmp / "ledger").read_text(), r.stdout + r.stderr)
 
 def test_launcher_verifica(tmp: Path):
     """slurm/train_verifica_cpu.sbatch eseguito con bash, con un srun finto che lascia un segno: argomenti incompleti
@@ -2241,6 +2280,7 @@ if __name__ == "__main__":
         test_piano(tmp / "piano")
         (tmp / "numerazione").mkdir()
         test_numerazione(tmp / "numerazione")
+        test_launcher_inizializza(tmp / "inizializza")
         test_launcher_verifica(tmp / "launcher")
         test_piano_in_addestra()
         test_destinazione(tmp)
