@@ -12,6 +12,8 @@ finti nei due ordini delle patch, processore finto con la stessa interfaccia di 
   allineati all'ultimo checkpoint, passo rifatto in passi-scartati.jsonl, tempi del tentativo interrotto distinti dal
   costo dei passi del run;
 - predizioni con soli immagine e domanda, file con ID opaco e testo, punteggio dopo l'inferenza con la chiave;
+  generazione effettiva a lotti per lunghezza con un modello finto: testo e token fino al primo EOS, ordine degli
+  ingressi;
 - config con tutte e sole le chiavi previste;
 - coda del collator (scheda §27.4): limite-vl-f1/7 con `coda` obbligatoria fra "nuova" e "storica", formati precedenti
   (tutte le config registrate) con la storica, collate col default nuovo; il ciclo di training passa al collator la
@@ -359,6 +361,7 @@ def test_predictions(pngs, tmp: Path):
     check("predizioni: ID opaco, testo, eos e token generati, nell'ordine degli ingressi",
           [p["id"] for p in preds] == [r["id"] for r in rows] and all(set(p) == {"id", "testo", "eos", "token_generati"}
                                                                      for p in preds))
+    predizioni_generate(pngs[names[0]])
     out = tmp / "predizioni.jsonl"
     dati.scrivi_predizioni(out, preds)
     check("predizioni: file nuovo, riletto uguale", dati.leggi_jsonl(out) == preds
@@ -373,6 +376,39 @@ def test_predictions(pngs, tmp: Path):
           and raises(lambda: dati.ingressi_valutazione(leak), ValueError))
     check("immagini del pacchetto: membro mancante rifiutato", raises(
         lambda: dati.immagini_tar(tmp / "vuoto.tar", {"immagini/X.png"}), Exception))
+
+
+def predizioni_generate(png: bytes):
+    """predici con la generazione effettiva (generation.generate_all) e un modello finto: le domande «x»·k ricevono la
+    continuazione cont[k] (151666 è </think>), col padding EOS dopo le righe più corte del lotto, come generate."""
+    x = FakeProcessor.text_ids("x")[0]
+    cont = {5: [EOS_ID], 1: [5, 6, EOS_ID], 3: [7] * 8, 4: [151666, 9, EOS_ID], 2: [11, EOS_ID]}
+    lotti = []
+
+    class Modello:
+        def eval(self):
+            return self
+
+        def generate(self, input_ids, attention_mask, max_new_tokens, pad_token_id, **kw):
+            lotti.append(attention_mask.sum(1).tolist())
+            nuovi = [cont[int((r == x).sum())][:max_new_tokens] for r in input_ids]
+            width = max(map(len, nuovi))
+            return torch.cat([input_ids, torch.tensor([n + [pad_token_id] * (width - len(n)) for n in nuovi])], 1)
+
+    class Tok:
+        def decode(self, ids, skip_special_tokens=True):
+            return " ".join(str(i) for i in ids if not (skip_special_tokens and i >= EOS_ID))
+
+    proc = FakeProcessor("rows")
+    proc.tokenizer = Tok()
+    rows = [{"id": f"G{k}", "immagine": "i.png", "domanda": "x" * k} for k in cont]
+    preds = trainer.predici(Modello(), proc, rows, {"i.png": png}, config(), CPU)
+    check("predizioni: generazione a lotti per lunghezza (4 e 1 con generazione_batch 4), testo e token fino al "
+          "primo EOS escluso (token speciali compresi, padding fuori), eos, nell'ordine degli ingressi",
+          [[n - lotti[0][0] for n in b] for b in lotti] == [[0, 1, 2, 3], [4]]
+          and [(p["id"], p["testo"], p["eos"], p["token_generati"]) for p in preds]
+          == [("G5", "", True, 0), ("G1", "5 6", True, 2), ("G3", "7 7 7 7 7 7 7 7", False, 8),
+              ("G4", "151666 9", True, 2), ("G2", "11", True, 1)], (lotti, preds))
 
 
 def test_scoring(tmp: Path):

@@ -21,12 +21,14 @@ dall'esito noto fissati prima di vedere le predizioni:
   config incompatibile, budget per riga alterato, generazione troncata o budget diverso in tutta l'inferenza sono
   rifiutate senza scrivere nulla; gli abbinamenti della condizione neutra_trascritta sono conformi e uno scambio di testi
   o d'immagine è segnalato;
-- `<think>` aperto (§28.11): prefill e prefisso del correttore; risposte dall'esito noto valutate dopo «<think>» (conta il
-  testo dopo l'ultimo </think>, un ragionamento non chiuso resta senza risposta finale); config registrata con lotto,
-  ID, budget e correttori della misura chiusa; lettura secondaria del ragionamento. Coi dati autentici (anche
-  inferenza 32771 e punteggio 32772): il codice generalizzato riproduce il punteggio del 32772; ingressi uguali a quelli
-  del 32771; punteggio completo su un'inferenza finta dall'esito noto; rifiuto di un'inferenza col <think> aperto
-  attribuita alla config chiusa e di prompt registrati col prefill vuoto.
+- `<think>` aperto (§28.11): prefill e prefisso del correttore, il <think> aperto fuori dai contratti di addestramento;
+  prompt di C3 dei due contratti preparati come quello di generazione del trainer, salvo il prefill; risposte
+  dall'esito noto valutate dopo «<think>» (conta il testo dopo l'ultimo </think>, un ragionamento non chiuso resta
+  senza risposta finale); config registrata con lotto, ID, budget e correttori della misura chiusa; lettura secondaria
+  del ragionamento. Coi dati autentici (anche inferenza 32771 e punteggio 32772): il codice generalizzato riproduce il
+  punteggio del 32772; ingressi uguali a quelli del 32771; punteggio completo su un'inferenza finta dall'esito noto;
+  rifiuto di un'inferenza col <think> aperto attribuita alla config chiusa e di prompt registrati col prefill vuoto;
+- `genera` con un modello finto: testo e token generati fino al primo EOS, token grezzi, arresto, sincronizzazioni.
 Il rendering usa matplotlib (in un job CPU o sul portatile)."""
 from __future__ import annotations
 
@@ -366,11 +368,36 @@ def test_corrispondenza():
 # ---------------------------------------------------------------- <think> aperto (§28.11)
 
 def test_think():
+    from PIL import Image
+
     from limite_vl import pilota1_dati as D
 
-    check("think: il prefill vuoto è quello di pilota1_dati, il <think> aperto è un solo tag senza a capo",
-          S.PREFILL[S.CONTRATTO] == D.CONTRATTI[S.CONTRATTO] and S.PREFILL[S.CONTRATTO_THINK] == "<think>"
+    check("think: prefill «<think></think>» (il contratto di addestramento) e «<think>», senza a capo; il <think> "
+          "aperto non è un contratto di addestramento",
+          S.PREFILL == {S.CONTRATTO: "<think></think>", S.CONTRATTO_THINK: "<think>"}
+          and D.CONTRATTI == {S.CONTRATTO: "<think></think>"}
           and S.PREFISSO_CORRETTORE == {S.CONTRATTO: "", S.CONTRATTO_THINK: "<think>"})
+    visti = []
+
+    class Registra:  # interfaccia di LimiteVLProcessor.encode: registra la chiamata
+        def encode(self, messages, images, **kw):
+            visti.append((messages, [im.size for im in images], kw))
+
+    png = synth.png_bytes(Image.new("RGB", (96, 64), "white"))
+    for c in (S.CONTRATTO, S.CONTRATTO_THINK):
+        S.esempio_c3(Registra(), png, "q", c)
+    D.esempio(Registra(), png, "q", None, S.CONTRATTO)
+    user = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "q"}]}]
+    check("think: prompt di C3 dei due contratti come il prompt di generazione del trainer (stessi messaggi, immagine "
+          "96×64 alla risoluzione nativa, 24 patch); cambia solo il prefill",
+          visti == [(user, [(96, 64)], {"max_patches": 24, "add_generation_prompt": True, "prefill": p})
+                    for p in ("<think></think>", "<think>", "<think></think>")], visti)
+    try:
+        D.esempio(Registra(), png, "q", "13/2", S.CONTRATTO_THINK)
+        rifiutato = False
+    except KeyError:
+        rifiutato = True
+    check("think: il <think> aperto rifiutato come contratto di un esempio di addestramento", rifiutato)
     k = {"istanza": "x", "compito": "somma", "coppia": None, "variante": None, "domanda": "q", "risposta": "13/2"}
 
     def esito(testo, prefisso="<think>"):
@@ -421,6 +448,46 @@ def test_think():
           and d["chiusure_multiple"] == 1 and d["chiusure_col_token"] == 2
           and d["token_prima_della_chiusura"]["somma"] == 2 and d["token_dopo_l_ultima_chiusura"]["somma"] == 2
           and d["lettura_secondaria"] == {"non_chiusi": 2, "corretti_leggendo_il_testo_non_chiuso": 1, "id": ["B"]}, d)
+
+
+def test_genera():
+    """genera, batch 1, con un modello finto sulla CPU e le sincronizzazioni CUDA contate al posto di eseguirle."""
+    import torch
+
+    class Modello:
+        def __init__(self, nuovi):
+            self.nuovi = nuovi
+
+        def generate(self, input_ids, max_new_tokens, stopping_criteria, **kw):
+            for t in self.nuovi[:max_new_tokens]:  # come generate: un passo per token, arresto dopo l'EOS
+                input_ids = torch.cat([input_ids, torch.tensor([[t]])], 1)
+                stopping_criteria[0](input_ids, None)
+                if t == EOS_ID:
+                    break
+            return input_ids
+
+    class Tok:
+        def decode(self, ids, skip_special_tokens=True):
+            return "|".join(str(i) for i in ids if not (skip_special_tokens and i >= EOS_ID))
+
+    batch = {"input_ids": torch.tensor([[1, 2, 3]]), "attention_mask": torch.ones(1, 3, dtype=torch.long)}
+    sync = []
+    prima = torch.cuda.synchronize
+    torch.cuda.synchronize = lambda *a: sync.append(1)
+    try:
+        res = [S.genera(Modello(n), batch, False, 4, Tok()) for n in
+               ([EOS_ID], [5, S.THINK_END_ID, 6, EOS_ID], [7, 7, 7, 7, 7, 7])]
+    finally:
+        torch.cuda.synchronize = prima
+    campi = ("testo", "token_ids", "eos", "arresto", "token_generati", "token_prompt", "passi")
+    attesi = [("", [EOS_ID], True, "eos", 0, 3, 1),
+              (f"5|{S.THINK_END_ID}|6", [5, S.THINK_END_ID, 6, EOS_ID], True, "eos", 3, 3, 4),
+              ("7|7|7|7", [7, 7, 7, 7], False, "limite", 4, 3, 4)]
+    check("genera: testo e token_generati fino al primo EOS escluso (token speciali compresi), token_ids grezzi con "
+          "l'EOS, arresto per EOS o al limite; due sincronizzazioni più una per passo",
+          [tuple(r[k] for k in campi) for r in res] == attesi
+          and all(set(r) == set(campi) | {"tempo_s", "ttft_s"} for r in res)
+          and len(sync) == sum(2 + r["passi"] for r in res), (res, len(sync)))
 
 
 # ---------------------------------------------------------------- dati autentici del job 32730
@@ -877,6 +944,7 @@ if __name__ == "__main__":
     test_componi()
     test_corrispondenza()
     test_think()
+    test_genera()
     test_trascritta_think()
     test_punteggio_32730()
     test_think_dati()

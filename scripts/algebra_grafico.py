@@ -72,14 +72,16 @@ from limite_vl import algebra_grafico as G  # noqa: E402
 from limite_vl import algebra_grafico_correttore as C  # noqa: E402
 from limite_vl import algebra_grafico_verifica as VF  # noqa: E402
 from limite_vl import caricamento, cieco, pilota1, provenance, synth, synth_check  # noqa: E402
+from limite_vl import pilota1_dati as D  # noqa: E402
 from limite_vl import riferimento_c3 as R  # noqa: E402
 
 CONDIZIONI = ("figura", "neutra", "trascritta")
 CONTRATTO = "f1-prefill-vuoto"
 CONTRATTO_THINK = "f1-think-aperto"  # solo inferenza (§28.11): il prompt apre il ragionamento, il modello lo chiude
-# Prefill dopo il prompt di generazione: ragionamento vuoto e chiuso (pilota1_dati.CONTRATTI) oppure aperto, nel formato
-# di Violetto senza a capo.
-PREFILL = {CONTRATTO: "<think></think>", CONTRATTO_THINK: "<think>"}
+# Prefill dopo il prompt di generazione: ragionamento vuoto e chiuso (quello del contratto di addestramento) oppure
+# aperto, nel formato di Violetto senza a capo. Il <think> aperto non è in pilota1_dati.CONTRATTI: è un prefill di sola
+# inferenza, passato a pilota1_dati.prompt.
+PREFILL = {CONTRATTO: D.CONTRATTI[CONTRATTO], CONTRATTO_THINK: "<think>"}
 # Testo del turno dell'assistente che precede la generazione, dato al correttore davanti al testo generato. Col prefill
 # vuoto il ragionamento è già chiuso e si valuta il testo generato, come nei job 32731 e 32772. Col <think> aperto si
 # valuta «<think>» + testo: conta solo il testo dopo l'ultimo </think>, e un ragionamento mai chiuso resta senza risposta
@@ -814,16 +816,9 @@ def prompt_testo(tokenizer, ids: list[int]) -> str:
 
 
 def esempio_c3(proc, data: bytes, testo: str, contratto: str = CONTRATTO):
-    """Prompt di generazione di C3 (immagine alla risoluzione nativa e testo) col prefill del contratto. Col prefill vuoto
-    è pilota1_dati.esempio; col <think> aperto cambia solo il prefill in coda (stessi messaggi, immagine e patch)."""
-    from limite_vl import pilota1_dati as D
-    from limite_vl.processing import exact_patches
-
-    if contratto == CONTRATTO:
-        return D.esempio(proc, data, testo, None, CONTRATTO)
-    image = D.immagine(data)
-    return proc.encode(D.messaggi(testo, None, contratto), [image], max_patches=exact_patches(image.height, image.width),
-                       add_generation_prompt=True, prefill=PREFILL[contratto])
+    """Prompt di generazione di C3 col prefill del contratto: la preparazione del trainer (pilota1_dati.prompt), con
+    l'immagine alla risoluzione nativa e il testo; i due contratti differiscono solo per il prefill in coda."""
+    return D.prompt(proc, data, testo, PREFILL[contratto])
 
 
 def esempio_violetto(proc, testo: str, contratto: str = CONTRATTO):
@@ -855,6 +850,7 @@ def genera(model, batch: dict, con_immagine: bool, max_new: int, tokenizer) -> d
     import torch
     from transformers import StoppingCriteria, StoppingCriteriaList
 
+    from limite_vl.generation import decode_until_eos
     from limite_vl.processing import EOS_ID
 
     stamps: list[float] = []
@@ -877,10 +873,9 @@ def genera(model, batch: dict, con_immagine: bool, max_new: int, tokenizer) -> d
     torch.cuda.synchronize()
     t1 = time.perf_counter()
     row = out[0, batch["input_ids"].shape[1]:].tolist()
-    eos = EOS_ID in row
-    toks = row[: row.index(EOS_ID)] if eos else row
-    return {"testo": tokenizer.decode(toks, skip_special_tokens=False), "token_ids": row, "eos": eos,
-            "arresto": "eos" if eos else "limite", "token_generati": len(toks), "token_prompt": int(batch["input_ids"].shape[1]),
+    testo, eos, n = decode_until_eos(tokenizer, row)
+    return {"testo": testo, "token_ids": row, "eos": eos, "arresto": "eos" if eos else "limite", "token_generati": n,
+            "token_prompt": int(batch["input_ids"].shape[1]),
             "tempo_s": round(t1 - t0, 4), "ttft_s": round(stamps[0] - t0, 4) if stamps else None, "passi": len(stamps)}
 
 

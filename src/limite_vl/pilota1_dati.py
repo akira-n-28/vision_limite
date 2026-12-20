@@ -16,7 +16,9 @@ Il file definitivo compare solo completo (temporaneo nella stessa cartella, poi 
 
 **Contratto di risposta** (`CONTRATTI`). `f1-prefill-vuoto` è quello del passo tecnico del job 31878: prefill
 `<think></think>` senza label, poi la risposta aperta del gold con label e `<|endoftext|>`; in valutazione lo stesso
-prefill dopo il prompt di generazione. È provvisorio finché Davide non fissa il contratto D3.
+prefill dopo il prompt di generazione. È provvisorio finché Davide non fissa il contratto D3. `esempio` accetta solo
+i contratti di CONTRATTI; `prompt` prepara lo stesso prompt di generazione con un prefill esplicito, anche di sola
+inferenza (il `<think>` aperto di scripts/algebra_grafico.py), che non diventa un contratto di addestramento.
 
 Solo libreria standard, Pillow e numpy; il processore (LimiteVLProcessor) arriva da chi chiama.
 """
@@ -160,7 +162,7 @@ def coppie_segnalate(coppie: Path, insieme: str, soglia_gradi: float = SOGLIA_GR
     return out
 
 
-def messaggi(domanda: str, risposta: str | None, contratto: str) -> list[dict]:
+def messaggi(domanda: str, risposta: str | None = None, contratto: str | None = None) -> list[dict]:
     """Messaggi del processore: immagine e domanda; in addestramento la risposta del gold col prefill del contratto."""
     user = {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": domanda}]}
     if risposta is None:
@@ -178,15 +180,24 @@ def immagine(data: bytes):
 
 def esempio(processor, data: bytes, domanda: str, risposta: str | None, contratto: str):
     """Example alla risoluzione nativa (max_patches = patch esatte dell'immagine), nell'ordine delle patch del
-    processore. Con risposta=None è il prompt di generazione, col prefill del contratto e senza label."""
+    processore. Con risposta=None è il prompt di generazione (prompt) col prefill del contratto, senza label."""
+    if risposta is None:
+        return prompt(processor, data, domanda, CONTRATTI[contratto])
     from .processing import exact_patches
 
     image = immagine(data)
-    n = exact_patches(image.height, image.width)
-    if risposta is None:
-        return processor.encode(messaggi(domanda, None, contratto), [image], max_patches=n, add_generation_prompt=True,
-                                prefill=CONTRATTI[contratto])
-    return processor.encode(messaggi(domanda, risposta, contratto), [image], max_patches=n)
+    return processor.encode(messaggi(domanda, risposta, contratto), [image],
+                            max_patches=exact_patches(image.height, image.width))
+
+
+def prompt(processor, data: bytes, domanda: str, prefill: str):
+    """Prompt di generazione alla risoluzione nativa, come esempio: immagine e domanda, poi `prefill` subito dopo il
+    prompt del template, tutto senza label."""
+    from .processing import exact_patches
+
+    image = immagine(data)
+    return processor.encode(messaggi(domanda), [image], max_patches=exact_patches(image.height, image.width),
+                            add_generation_prompt=True, prefill=prefill)
 
 
 def ingressi_valutazione(path: Path, letti: bytes | None = None) -> list[dict]:

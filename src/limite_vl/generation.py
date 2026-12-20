@@ -3,7 +3,8 @@
 Limite ricava le posizioni dalla maschera (cumsum - 1) e gestisce la cache con padding (modeling_limite.py), quindi
 basta allineare i prompt a destra. Le immagini vanno nello stesso ordine dei loro token <|image_pad|> nel batch
 (riga per riga): l'hook degli embedding le inserisce con masked_scatter in quell'ordine. Il controllo contro la
-generazione a un esempio alla volta è scripts/check_batched_generation.py.
+generazione a un esempio alla volta è scripts/check_batched_generation.py. La decodifica fino al primo EOS
+(decode_until_eos) è comune alla generazione a batch 1 del pilota di algebra (scripts/algebra_grafico.py, genera).
 """
 from __future__ import annotations
 
@@ -56,11 +57,17 @@ def generate_batch(model, tokenizer, examples: list[Example], max_new_tokens: in
                          pad_token_id=EOS_ID, **kwargs)
     results = []
     for row in out[:, batch["input_ids"].shape[1]:].tolist():
-        eos = EOS_ID in row
-        if eos:
-            row = row[: row.index(EOS_ID)]
-        results.append({"text": tokenizer.decode(row, skip_special_tokens=False), "eos": eos, "new_tokens": len(row)})
+        text, eos, n = decode_until_eos(tokenizer, row)
+        results.append({"text": text, "eos": eos, "new_tokens": n})
     return results
+
+
+def decode_until_eos(tokenizer, row: list[int]) -> tuple[str, bool, int]:
+    """Token generati dopo il prompt: (testo fino al primo EOS escluso, decodificato coi token speciali; EOS presente;
+    token prima dell'EOS). Il padding dopo l'EOS resta fuori; senza EOS vale tutta la riga."""
+    eos = EOS_ID in row
+    toks = row[: row.index(EOS_ID)] if eos else row
+    return tokenizer.decode(toks, skip_special_tokens=False), eos, len(toks)
 
 
 def generate_all(model, tokenizer, examples: list[Example], max_new_tokens: int, batch_size: int = 16,
