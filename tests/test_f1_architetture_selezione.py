@@ -1,27 +1,22 @@
 #!/usr/bin/env python3
-"""Test CPU del punteggio condiviso dei pacchetti F1 (limite_vl.f1_selezione e limite_vl.f1_valutazione; esempi del
-training visti secondo il TSV del 32109 con scripts/f1_architetture_3.py), su chiavi e predizioni finte:
+"""Test CPU del punteggio condiviso dei pacchetti F1 (limite_vl.f1_selezione e limite_vl.f1_valutazione)
+su chiavi e predizioni finte.
 - struttura dei componenti: coppie del pilota e delle lettere, istanze multimodali con tutte le loro domande, esempi del
   supplemento; errori con una coppia senza variante, un'istanza con due compiti, una sorgente in più;
 - punteggio primario esatto (frazioni) e sensibilità 60/15/15/10, media dei soli compiti presenti nello stile;
-- regola: riferimento, ammissione coi margini (estremi inclusi), la più veloce fra le ammesse, parità entro la
-  variabilità con meno parametri e poi primario maggiore;
 - sintesi della latenza: mediana delle ripetizioni, media sugli ingressi, mediana e ampiezza dei giri;
 - bootstrap: riproducibile col seme, differenza nulla fra varianti uguali, coppie e istanze ricampionate intere;
 - ordine dei giri della latenza (rotazione);
 - un passo valutato da predizioni con errori in posizioni note: ogni file di predizioni aperto una volta, con lo
   sha256 dei byte letti; risposte sbagliate per ID, famiglie, primario e sensibilità esatti, PlotQA 63/64 e UniMER
-  fuori dal primario, coppie a domanda identica con l'immagine scambiata ricavata, esempi del training visti secondo
-  il TSV e gli altri; un pacchetto con un ID mancante, duplicato o inatteso resta senza punteggio e il primario non
-  si calcola.
-Chiavi finte (chiavi_complete), predizioni con errori, dati e TSV finti, ORDINE e stime servono anche a
-tests/test_f1_architetture_3.py, test_f1_encoder_bf16.py e test_f1_efficienza.py. La simulazione dei sei run A–F da
-3.605 passi per la CLI ritirata (punta a punta, caso noto) si legge alla revisione 795316a.
+  fuori dal primario, coppie a domanda identica con l'immagine scambiata ricavata. Se un ID manca, è duplicato o
+  inatteso, il pacchetto resta senza punteggio e il primario non si calcola.
+Le fixture chiavi_complete e predizioni_con_errori sono condivise con i test della valutazione di un run,
+dei componenti della serie 3, dell'encoder BF16 e dell'efficienza.
 Solo libreria standard, numpy e il codice del progetto (nessun torch)."""
 from __future__ import annotations
 
 import hashlib
-import json
 import sys
 import tempfile
 from fractions import Fraction
@@ -31,12 +26,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
-import f1_architetture_3 as FA3  # noqa: E402
-import f1_architetture_latenza as LAT  # noqa: E402
 import test_f1_continuazione_punteggio as tcp  # noqa: E402
 from limite_vl import f1_selezione as S  # noqa: E402
 from limite_vl import f1_valutazione as V  # noqa: E402
-from limite_vl import provenance  # noqa: E402
 
 FAILS: list[str] = []
 scrivi = tcp.scrivi
@@ -182,38 +174,9 @@ def test_punteggi(keys: dict):
     check("punteggi: UniMER 57/60 fuori dal primario, PlotQA 1", s["unimer"] == Fraction(57, 60) and s["plotqa"] == 1)
 
 
-def stime(primario, geo=1.0, gra=1.0, form=1.0, pag=1.0) -> dict:
-    return {"primario": Fraction(primario).limit_denominator(10**6), "geometria": Fraction(geo).limit_denominator(10**6),
-            "grafici": Fraction(gra).limit_denominator(10**6), "formule": Fraction(form).limit_denominator(10**6),
-            "pagine": Fraction(pag).limit_denominator(10**6), "sensibilita_esposizioni": Fraction(0), "plotqa": Fraction(0),
-            "unimer": Fraction(0)}
-
-
-def test_regola():
-    lat = lambda **kw: {v: {"ttft": kw.get(v, (0.2, 0.001))[0], "ampiezza": kw.get(v, (0.2, 0.001))[1]}  # noqa: E731
-                        for v in S.VARIANTI}
-    par = {"A": 10, "B": 20, "C": 20, "D": 11, "E": 30, "F": 30}
-    st = {"A": stime(0.60), "B": stime(0.62), "C": stime(0.59, geo=0.5), "D": stime(0.50), "E": stime(0.59), "F": stime(0.59)}
-    r = S.scelta(st, lat(B=(0.25, 0.001), E=(0.19, 0.001)), par)
-    check("regola: riferimento = primario maggiore", r["riferimento"] == "B")
-    check("regola: ammessa entro 3 punti, esclusa oltre (D) e con una famiglia oltre −5 (C)",
-          r["ammesse"] == ["A", "B", "E", "F"] and set(r["escluse"]) == {"C", "D"}, r["escluse"])
-    check("regola: fra le ammesse la più veloce al primo token (E)", r["scelta"] == "E" and r["pari_latenza"] == ["E"])
-    st2 = {**st, "A": stime(0.59)}  # esattamente −3 punti: ammessa
-    r2 = S.scelta(st2, lat(B=(0.25, 0.001)), par)
-    check("regola: estremo −3 punti incluso", "A" in r2["ammesse"])
-    st3 = {**st, "A": stime(0.60, gra=0.95)}  # esattamente −5 nella famiglia: ammessa
-    check("regola: estremo −5 punti nella famiglia incluso", "A" in S.scelta(st3, lat(), par)["ammesse"])
-    r4 = S.scelta(st, lat(A=(0.2005, 0.001), B=(0.25, 0.001), E=(0.2, 0.0002), F=(0.2, 0.0002)), par)
-    check("regola: alla pari entro la variabilità sceglie meno parametri visivi (A)",
-          r4["scelta"] == "A" and set(r4["pari_latenza"]) == {"A", "E", "F"}, r4["pari_latenza"])
-    st5 = {**st, "E": stime(0.595)}
-    r5 = S.scelta(st5, lat(A=(0.3, 0.001), B=(0.3, 0.001), E=(0.2, 0.001), F=(0.2, 0.001)), par)
-    check("regola: a parità di latenza e parametri il primario maggiore (E su F)", r5["scelta"] == "E")
-    check("graduatoria: ordine del primario", S.graduatoria(st)[:2] == ["B", "A"])
-
-
 def test_latenza():
+    import f1_architetture_latenza as LAT
+
     righe = []
     for v, base in (("A", 0.100), ("B", 0.120)):
         for g in range(5):
@@ -259,40 +222,11 @@ def test_bootstrap(keys: dict):
           set(cont["A"]["geometria|pilota-sviluppo|coords"]["n"]) == {1})
 
 
-# ---------------------------------------------------------------- predizioni, dati e TSV finti
-
-ORDINE = [(i // 16, f"scena-{i:05d}") for i in range(S.ESPOSIZIONI)]
-
-
-def dati_finti(root: Path) -> Path:
-    d = root / "dati"
-    d.mkdir()
-    with open(d / "ordine.tsv", "w", encoding="utf-8") as fh:
-        fh.write("passo\tposizione\tscena\tsha256_png\n")
-        for i, (p, s) in enumerate(ORDINE):
-            fh.write(f"{p}\t{i % 16}\t{s}\t{'0' * 64}\n")
-    (d / "manifest.json").write_text(json.dumps({"ordine": {"passi": S.PASSO_FINALE,
-                                                            "ordine_tsv_sha256": provenance.sha256_file(d / "ordine.tsv")}}))
-    return d
-
+# ---------------------------------------------------------------- un passo valutato dalle predizioni
 
 def predizioni_con_errori(key: list[dict], sbagliati: set[str]) -> list[dict]:
     return [{"id": k["id"], "testo": "nessuna" if k["id"] in sbagliati else k["risposta"], "eos": True, "token_generati": 2}
             for k in key]
-
-
-def tsv_finto(path: Path, keys: dict) -> Path:
-    ids = [k["id"] for k in keys["f1-addestramento-campione"]]
-    lines = ["id\tsha256\tclasse"] + [f"{i}\t{'0' * 64}\t{FA3.CLASSE_VISTA if j < 10 else 'immagine assente'}"
-                                     for j, i in enumerate(ids)]
-    path.write_text("\n".join(lines) + "\n")
-    return path
-
-
-# ---------------------------------------------------------------- un passo valutato dalle predizioni
-
-PACCHETTI = ("pilota-sviluppo", "lettere-sviluppo", "mm-sviluppo", "mm-sviluppo-stile-nuovo", "supplemento-32090",
-             "f1-addestramento-campione")
 
 
 def scrivi_passo(d: Path, righe: dict[str, list[dict]]) -> dict[str, Path]:
@@ -321,9 +255,8 @@ def test_valutazione(tmp: Path):
               "lettere-sviluppo": {"Llr00b"},  # pair_lr: 29 coppie su 30
               "mm-sviluppo": {"luppo-grafici-valore-c0b"},  # risponde 5, il gold della variante a: valore 6/7
               "mm-sviluppo-stile-nuovo": {"nuovo-formule-dettaglio-s0"} | cella,  # dettaglio 6/7, cella 0
-              "supplemento-32090": {"plotqa000", "unimer000", "unimer001"},
-              "f1-addestramento-campione": {"Fsha0", "Fpol0"}}  # uno dei 10 visti nel TSV, uno degli altri 8
-    righe = {p: predizioni_con_errori(keys[p], errori[p]) for p in PACCHETTI}
+              "supplemento-32090": {"plotqa000", "unimer000", "unimer001"}}
+    righe = {p: predizioni_con_errori(keys[p], errori[p]) for p in errori}
     for r in righe["mm-sviluppo"]:
         if r["id"] == "luppo-grafici-valore-c0b":
             r["testo"] = "5"
@@ -337,8 +270,8 @@ def test_valutazione(tmp: Path):
           not s["incompleti"] and V.ha_primario(s), s["incompleti"])
     cor = V.corretti(s, keys)
     check("valutazione: ID di ogni pacchetto, risposte sbagliate uguali agli errori scelti",
-          sorted(cor) == sorted(PACCHETTI[:5]) and all(sorted(cor[p]) == sorted(k["id"] for k in keys[p])
-                                                       and {i for i, x in cor[p].items() if not x} == errori[p] for p in cor))
+          cor.keys() == errori.keys() and all(sorted(cor[p]) == sorted(k["id"] for k in keys[p])
+                                              and {i for i, x in cor[p].items() if not x} == errori[p] for p in cor))
     st, cont = V.stime_passo(s, keys, strutt)
     geo = 1 - (Fraction(1, 150) + Fraction(1, 30)) / 6  # media dei sei tassi di coppie
     gra = (Fraction(20, 21) + 1) / 2  # stili noti (6/7 + 1 + 1) / 3, stile nuovo 1
@@ -367,12 +300,6 @@ def test_valutazione(tmp: Path):
           lr["coppie_corrette"] == 29 and lr["corretta_meno_scambiata"] == 59 / 60
           and cdi["pilota-sviluppo"]["coords"]["coppie_corrette"] == 149
           and all(v["immagine_scambiata"] is not None for v in cdi["pilota-sviluppo"].values()), lr)
-    visti, info = FA3.ids_visti_32109(tsv_finto(tmp / "campione.tsv", keys))
-    vis = FA3.addestramento_visto(s, keys, visti)
-    check("esempi del training: 10 visti nel TSV con 9 corrette, 8 altri con 7",
-          info["righe"] == 18 and info["classi"] == {FA3.CLASSE_VISTA: 10, "immagine assente": 8}
-          and (vis["visti_106"]["n"], vis["visti_106"]["corrette"], vis["altri_80"]["n"], vis["altri_80"]["corrette"])
-          == (10, 9, 8, 7), vis)
     difetti = {"mm-sviluppo": ("mancanti", "mancante", lambda r: r[1:]),
                "supplemento-32090": ("duplicati", "duplicato", lambda r: r + r[:1]),
                "lettere-sviluppo": ("inattesi", "inatteso", lambda r: r + [{**r[0], "id": "inatteso"}])}
@@ -390,7 +317,6 @@ def main() -> int:
         test_struttura(keys)
         test_punteggi(keys)
         test_bootstrap(keys)
-    test_regola()
     test_latenza()
     with tempfile.TemporaryDirectory() as td:
         test_valutazione(Path(td))

@@ -16,10 +16,8 @@ tests/test_f1_architetture.py (SigLIP2 di 27 blocchi e 32 canali, Violetto di 48
   passi del trainer sul C piccolo: γ e β di block_norm fermi al passo 0 (seconde matrici dei rami a zero), raggiunti
   dal gradiente al passo 1 e aggiornati;
 - pesi iniziali: stato_nuovo (norm per patch tolta solo se vale 1 e 0, block_norm 1 e 0 aggiunta), digest per tensore;
-- confronti registrati: bootstrap_componenti uguale a f1_selezione.bootstrap, tassi per stile, differenze per
-  componente, regola fra le finaliste coi nomi della serie;
-- punteggio finto da capo a fondo su run e latenza finti: valido con la scelta attesa, conteggi senza EOS, non valido
-  con un ordine diverso nel run nuovo.
+- metriche comuni del bootstrap per componente, tassi per stile e differenze appaiate.
+La simulazione del punteggio dei quattro run della serie 3 si legge alla revisione 5947968.
 Il collaudo finto da capo a fondo della serie 3 (run storici finti di C e F, inizializza, configura e collaudo su CPU,
 con manomissioni) è alla revisione 5410c38.
 Importa torch e transformers: in un job CPU o sul portatile."""
@@ -30,7 +28,6 @@ import json
 import os
 import sys
 import tempfile
-from argparse import Namespace
 from fractions import Fraction
 from pathlib import Path
 
@@ -47,7 +44,6 @@ import f1_livello as FL  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import test_f1_architetture as TA  # noqa: E402
 import test_f1_architetture_selezione as TSEL  # noqa: E402
-import test_f1_continuazione_punteggio as tcp  # noqa: E402
 import test_f1_reiniezione_rms as TR  # noqa: E402
 from limite_vl import f1_selezione as S  # noqa: E402
 from limite_vl import f1_selezione_3 as S3  # noqa: E402
@@ -220,6 +216,10 @@ def test_modello_e_ricarica(tmp: Path):
 # ---------------------------------------------------------------- trainer e pesi iniziali
 
 def test_trainer_e_pesi(tmp: Path):
+    check("pesi iniziali: hash delle config e degli adapter dichiarati nelle config di C3 e F3",
+          S3.registrate() and all(provenance.sha256_file(ROOT / S3.CONFIG[v]) == S3.CONFIG_SHA256[v]
+                                 and trainer.carica_config(ROOT / S3.CONFIG[v])["inizializzazione"]["adapter_sha256"]
+                                 == S3.INIZIALE_SHA256[v] for v in S3.NUOVE))
     c5 = TR.config_c("rms")
     c6 = FA3.config_nuova(c5, "b" * 64, "prova")
     check("trainer: config F1/6 dalla F1/5 rms, diversa solo in formato, norma_rami e inizializzazione",
@@ -295,200 +295,38 @@ def test_trainer_e_pesi(tmp: Path):
         "hidden": int(vecchio["projector.fc1.weight"].shape[0]), "aux_hidden": 40})
 
 
-# ---------------------------------------------------------------- confronti registrati
+# ---------------------------------------------------------------- metriche condivise
 
-def test_selezione(tmp: Path):
+def test_metriche(tmp: Path):
     ck, pk = TSEL.chiavi_complete(tmp)
     keys = V.carica_chiavi(ck, pk)
     strutt = S.struttura(keys)
     rng = np.random.default_rng(3)
-    corr = {v: {p: {k["id"]: int(rng.random() < q) for k in keys[p]} for p in ("pilota-sviluppo", "lettere-sviluppo",
-                                                                                 "mm-sviluppo", "mm-sviluppo-stile-nuovo",
-                                                                                 "supplemento-32090")}
-            for v, q in (("C2", 0.7), ("F2", 0.6), ("C3", 0.8), ("F3", 0.5))}
+    corr = {v: {p: {k["id"]: int(rng.random() < q) for k in keys[p]} for p in V.COMPONENTI}
+            for v, q in (("x", 0.7), ("y", 0.6))}
     cont = {v: S.conteggi(strutt, corr[v]) for v in corr}
     rep = S.bootstrap(cont, repliche=500)
     rep3, comp = S3.bootstrap_componenti(cont, repliche=500)
-    sub = S.bootstrap({v: cont[v] for v in ("C2", "F2")}, repliche=500)
-    check("selezione: bootstrap_componenti uguale a f1_selezione.bootstrap (e indipendente dall'insieme di varianti)",
+    sub = S.bootstrap({"x": cont["x"]}, repliche=500)
+    check("metriche: bootstrap_componenti uguale a f1_selezione.bootstrap (e indipendente dall'insieme di varianti)",
           all(np.array_equal(rep[v][k], rep3[v][k]) for v in cont for k in S.PUNTEGGI)
-          and all(np.array_equal(sub[v][k], rep[v][k]) for v in ("C2", "F2") for k in S.PUNTEGGI))
-    tassi = S3.tassi_esatti(cont["C3"])
-    ps = S3.per_stile(tassi)
-    stime = S.punteggi(S.totali(cont["C3"]))
-    check("selezione: famiglie = metà stili noti + metà stile nuovo (frazioni esatte)",
-          all(stime[f] == (ps[f"{f}|stili noti"] + ps[f"{f}|stile nuovo"]) / 2 for f in S.COMPITI_MM))
-    pr = S3.per_stile(comp["C3"])
-    check("selezione: tassi per stile con le repliche", all(len(x) == 500 for x in pr.values()))
-    dc = S3.differenze_componenti(cont, comp, (("C3", "C2"),), nomi=[S3.COORDINATE])
-    d = dc["C3-C2"][S3.COORDINATE]
-    check("selezione: differenza per componente coi conteggi, IC95 appaiato e del solo componente",
-          d["differenza"] == float(Fraction(cont["C3"][S3.COORDINATE]["totale_c"] - cont["C2"][S3.COORDINATE]["totale_c"], 150))
+          and all(np.array_equal(sub["x"][k], rep["x"][k]) for k in S.PUNTEGGI))
+    stili = {v: S3.per_stile(S3.tassi_esatti(cont[v])) for v in cont}
+    stime = S.punteggi(S.totali(cont["x"]))
+    check("metriche: famiglie = metà stili noti + metà stile nuovo (frazioni esatte)",
+          all(stime[f] == (stili["x"][f"{f}|stili noti"] + stili["x"][f"{f}|stile nuovo"]) / 2 for f in S.COMPITI_MM))
+    pr = {v: S3.per_stile(comp[v]) for v in cont}
+    diff = S3.differenze_stile(stili, pr, [("x", "y")])["x-y"]
+    check("metriche: tassi per stile e IC95 delle differenze appaiate",
+          all(len(pr["x"][k]) == 500 and diff[k]["differenza"] == float(t - stili["y"][k])
+              and np.array_equal(diff[k]["ic95"], np.percentile(pr["x"][k] - pr["y"][k], [2.5, 97.5]))
+              for k, t in stili["x"].items()))
+    n = S3.COORDINATE
+    d = S3.differenze_componenti(cont, comp, [("x", "y")], nomi=[n])["x-y"][n]
+    check("metriche: differenza per componente coi conteggi, IC95 appaiato e del solo componente",
+          n == "geometria|pilota-sviluppo|coords"
+          and d["differenza"] == float(Fraction(cont["x"][n]["totale_c"] - cont["y"][n]["totale_c"], 150))
           and d["ic95"][0] <= d["differenza"] <= d["ic95"][1] and len(d["ic95_solo_componente"]) == 2)
-    check("selezione: sei componenti delle pagine registrati", len(S3.PAGINE) == 6 and S3.COORDINATE == "geometria|pilota-sviluppo|coords")
-    st = {"C3": TSEL.stime(Fraction(59, 100), pag=Fraction(15, 100)), "F3": TSEL.stime(Fraction(60, 100), pag=Fraction(22, 100))}
-    sc = S3.scelta_finaliste(st, {"C3": {"ttft": 0.071, "ampiezza": 0.0003}, "F3": {"ttft": 0.074, "ampiezza": 0.0009}},
-                             {"C3": 10, "F3": 12})
-    check("selezione: regola fra le finaliste coi nomi della serie (F3 riferimento, C3 esclusa per le pagine)",
-          sc["riferimento"] == "F3" and sc["scelta"] == "F3" and list(sc["escluse"]) == ["C3"]
-          and sc["motivo"].startswith("F3:") and set(sc["stime"]) == {"C3", "F3"})
-    check("selezione: registrate() falsa finché mancano config e pesi nuovi", not S3.registrate()
-          or all(S3.CONFIG_SHA256[v] for v in S3.NUOVE))
-
-
-# ---------------------------------------------------------------- punteggio finto
-
-def run_nuovo_finto(base: Path, x: str, keys: dict, errori: dict, cfg: dict, arch: tuple, job: int,
-                    commit: str = "c" * 40, ordine=None, senza_eos: set[str] = frozenset()) -> Path:
-    """Run finto da 3.605 passi con config e architettura date: esito, tentativi, consumati (TSEL.ORDINE salvo
-    `ordine`), checkpoint finale e predizioni ai passi 500, 2.000 e 3.605."""
-    d = base / x
-    e = tcp.esito(job, True, True, S.PASSO_FINALE, S.PASSO_FINALE)
-    e["durata_s"] = 3600.0
-    e["addestramento"].update({"inizializzazione_verificata": True,
-                               "congelati_identici": {"vision": True, "language_model": True},
-                               "impronta_congelati": {"vision": {"prima": "v", "dopo": "v"},
-                                                      "language_model": {"prima": "l", "dopo": "l"}}})
-    tcp.run_finto(d, S.PASSO_FINALE, [(job, e)], [(0, S.PASSO_FINALE)])
-    (d / "config.json").write_text(json.dumps(cfg))
-    (d / f"manifest-{job}.json").write_text(json.dumps({"codice": {"commit": commit}, "nodo": "nodo1",
-                                                        "gpu": {"nome": "GPU finta", "uuid": "GPU-1"}}))
-    with open(d / "consumati.tsv", "w", encoding="utf-8") as fh:
-        fh.write("passo\tscena\n")
-        for p, s in (ordine or TSEL.ORDINE):
-            fh.write(f"{p}\t{s}\n")
-    ck = d / "checkpoint" / f"passo-{S.PASSO_FINALE:06d}"
-    ck.mkdir(parents=True)
-    b, rami, modo, norma = arch
-    vl = {"vision_feature_block": b, "aux_reinjection": modo, "vision_aux": [{"blocco_vit": k, "inserimento": i} for k, i in rami]}
-    if norma == POST:
-        vl["aux_norm_order"] = POST
-    (ck / "vl_config.json").write_text(json.dumps(vl))
-    (ck / "vl_adapter.safetensors").write_bytes(f"pesi {x} {job}".encode())
-    for step, names in ((500, cfg["valutazioni_intermedie"]), (2000, cfg["valutazioni_intermedie"]),
-                        (S.PASSO_FINALE, cfg["valutazioni_finali"])):
-        for n in names:
-            rows = TSEL.predizioni_con_errori(keys[n], errori.get(n, set()) if step == S.PASSO_FINALE else set())
-            if step == S.PASSO_FINALE:
-                for r in rows:
-                    if r["id"] in senza_eos:
-                        r.update(eos=False, token_generati=32, testo="nessuna")
-            tcp.scrivi(d / f"predizioni/{n}-passo-{step:06d}.jsonl", rows)
-    return d
-
-
-def test_punteggio_finto(tmp: Path):
-    ck, pk = TSEL.chiavi_complete(tmp)
-    keys = V.carica_chiavi(ck, pk)
-    strutt = S.struttura(keys)
-    dati_d = TSEL.dati_finti(tmp)
-    tsv = TSEL.tsv_finto(tmp / "campione.tsv", keys)
-    pag = {k["id"] for k in keys["mm-sviluppo"] if k["compito"] == "pagine/cella"}
-    coords = sorted({k["coppia"] for k in keys["pilota-sviluppo"] if k["compito"] == "coords"})
-    cid = lambda cs: {k["id"] for k in keys["pilota-sviluppo"] if k["coppia"] in cs}  # noqa: E731
-    unimer = sorted(k["id"] for k in keys["supplemento-32090"] if k["sorgente"] == "unimer")
-    errori = {"C2": {"mm-sviluppo": pag}, "F2": {"pilota-sviluppo": cid(coords[:2])},
-              "C3": {"mm-sviluppo": pag, "pilota-sviluppo": cid(coords[:1])}, "F3": {"supplemento-32090": set(unimer[:1])}}
-    s3_salvati = {k: copy.deepcopy(getattr(S3, k)) for k in (
-        "CONFIG", "CONFIG_SHA256", "INIZIALE_SHA256", "PREDIZIONI_STORICHE_SHA256", "CHECKPOINT_STORICO_SHA256",
-        "CONSUMATI_STORICI_SHA256", "SEQUENZA_SHA256", "IMPRONTE_CONGELATI", "PUNTEGGIO_32171_SHA256")}
-    fa3_salvati = {k: copy.deepcopy(getattr(FA3, k)) for k in ("F_C_22_10", "COORDINATE_22_10")}
-    try:
-        storici = tmp / "storici"
-        for i, x in enumerate(FA3.VARIANTI):
-            run_nuovo_finto(storici, x, keys, errori[f"{x}2"], json.loads((ROOT / S.CONFIG[x]).read_text()),
-                            S3.ARCHITETTURA[f"{x}2"], 34100 + i)
-        cfgs3 = {}
-        for x in FA3.VARIANTI:
-            c = FA3.config_nuova(trainer.carica_config(ROOT / S.CONFIG[x]), "e" * 64, "prova")
-            p = tmp / FA3.nome_config(x)
-            p.write_text(json.dumps(c, indent=1) + "\n")
-            S3.CONFIG[f"{x}3"] = str(p)
-            S3.CONFIG_SHA256[f"{x}3"] = provenance.sha256_file(p)
-            S3.INIZIALE_SHA256[f"{x}3"] = "e" * 64
-            cfgs3[x] = c
-        S3.PREDIZIONI_STORICHE_SHA256 = {f"{x}2": {f.name: provenance.sha256_file(f)
-                                                    for f in sorted((storici / x / "predizioni").glob("*.jsonl"))}
-                                          for x in FA3.VARIANTI}
-        S3.CHECKPOINT_STORICO_SHA256 = {f"{x}2": provenance.sha256_file(
-            storici / x / "checkpoint" / f"passo-{S.PASSO_FINALE:06d}" / "vl_adapter.safetensors") for x in FA3.VARIANTI}
-        S3.CONSUMATI_STORICI_SHA256 = provenance.sha256_file(storici / "C" / "consumati.tsv")
-        S3.SEQUENZA_SHA256 = "s" * 64
-        S3.IMPRONTE_CONGELATI = {"vision": "v", "language_model": "l"}
-        # «punteggio 32171» dalle storiche finte
-        val = FA3.valuta_varianti({v: storici / S3.LETTERA[v] for v in S3.STORICHE}, keys)
-        st, ct = {}, {}
-        for v in S3.STORICHE:
-            st[v], ct[v] = V.stime_passo(val[v][S.PASSO_FINALE], keys, strutt)
-        rep = S.bootstrap({S3.LETTERA[v]: ct[v] for v in S3.STORICHE})
-        rif = {"passi": {S3.LETTERA[v]: {str(S.PASSO_FINALE): {"punteggi": {k: float(x) for k, x in st[v].items()}}}
-                         for v in S3.STORICHE},
-               "ic95_varianti": {S3.LETTERA[v]: {k: [float(y) for y in np.percentile(rep[S3.LETTERA[v]][k], [2.5, 97.5])]
-                                                 for k in S.PUNTEGGI} for v in S3.STORICHE}}
-        rif_path = tmp / "punteggi-32171.json"
-        rif_path.write_text(json.dumps(rif))
-        S3.PUNTEGGIO_32171_SHA256 = provenance.sha256_file(rif_path)
-        diff = S.differenze(st, S.bootstrap(ct), confronti=S3.CONFRONTI_DESCRITTIVI)["F2-C2"]
-        FA3.F_C_22_10 = {k: (round(100 * diff[k]["differenza"], 1), round(100 * diff[k]["ic95"][0], 1),
-                             round(100 * diff[k]["ic95"][1], 1)) for k in FA3.F_C_22_10}
-        FA3.COORDINATE_22_10 = {v: (ct[v][S3.COORDINATE]["totale_c"], 150) for v in S3.STORICHE}
-
-        def fa(nome: str, ttft: dict, **mod) -> tuple[int, dict]:
-            runs = tmp / nome / "run"
-            for i, x in enumerate(FA3.VARIANTI):
-                run_nuovo_finto(runs, x, keys, errori[f"{x}3"], cfgs3[x], S3.ARCHITETTURA[f"{x}3"], 34200 + i,
-                                senza_eos=set(unimer[1:3]) if x == "F" else set(), **mod.get(x, {}))
-            paths = {**{f"{x}3": runs / x for x in FA3.VARIANTI}, **{f"{x}2": storici / x for x in FA3.VARIANTI}}
-            var = {v: {"checkpoint": str(paths[v] / "checkpoint" / f"passo-{S.PASSO_FINALE:06d}"),
-                       "adapter_sha256": provenance.sha256_file(paths[v] / "checkpoint" / f"passo-{S.PASSO_FINALE:06d}"
-                                                                / "vl_adapter.safetensors"),
-                       "parametri_visivi_attivi": {"C3": 412349520, "F3": 450376944, "C2": 412335696, "F2": 450356208}[v]}
-                   for v in S3.VARIANTI}
-            sint = {v: {"ttft_s": {"mediana": ttft[v], "ampiezza": 0.0005}, "prefill_s": {"mediana": ttft[v] - 0.003,
-                                                                                       "ampiezza": 0.0005}}
-                    for v in S3.VARIANTI}
-            lat = tmp / nome / "latenza.json"
-            lat.write_text(json.dumps({"formato": FA3.FORMATO_LATENZA, "esito": "conforme", "job_id": "34300",
-                                       "gpu": {"nome": "GPU finta", "uuid": "GPU-1"}, "varianti": var, "sintesi": sint}))
-            out = tmp / nome / "punteggio"
-            code = FA3.cmd_punteggio(Namespace(runs=runs, storici=storici, dati=dati_d, chiave=ck, chiave_pilota=pk,
-                                               latenza=lat, tsv_32109=tsv, punteggio_32171=rif_path, out=out))
-            return code, json.loads((out / "punteggi.json").read_text())
-
-        ttft = {"C3": 0.071, "F3": 0.074, "C2": 0.0712, "F2": 0.0742}
-        code, r = fa("valido", ttft)
-        falliti = sorted(k for k, v in r["controlli"].items() if not v)
-        check("punteggio finto: valido, 32171 riprodotto", code == 0 and r["validi"] and r["riproduzione_32171"]["ok"], falliti)
-        check("punteggio finto: confronti C3 − C2, F3 − F2, F3 − C3 e F2 − C2",
-              sorted(r.get("confronti", {})) == sorted(["C3-C2", "F3-F2", "F3-C3", "F2-C2"]))
-        d = r.get("decisione", {})
-        check("punteggio finto: F3 riferimento, C3 esclusa per le pagine, scelta F3",
-              d.get("riferimento") == "F3" and d.get("scelta") == "F3" and "C3" in d.get("escluse", {}), d)
-        pc = r["pagine_e_coordinate"]["C3-C2"][S3.COORDINATE]
-        check("punteggio finto: coordinate per componente (C3 una coppia sotto, C2 nessuna)",
-              pc["C3"][0] == pc["C2"][0] - 1 and abs(pc["differenza"] + 1 / pc["C3"][1]) < 1e-12, pc)
-        sup = r["supplemento"]["F3"]["unimer"]
-        check("punteggio finto: UniMER di F3 con due uscite senza EOS a 32 token",
-              sup["senza_eos_al_limite_di_32_token"] == 2 and sup["corrette"] == sup["n"] - 3, sup)
-        check("punteggio finto: per stile, passi intermedi, per_id e TABELLA",
-              "pagine|stili noti" in r["per_stile"]["C3"] and set(r["letture_intermedie"]) == {"500", "2000"}
-              and (tmp / "valido/punteggio/per_id.jsonl").is_file()
-              and "Pagine e coordinate" in (tmp / "valido/punteggio/TABELLA.md").read_text())
-        righe = dati.leggi_jsonl(tmp / "valido/punteggio/per_id.jsonl")
-        check("punteggio finto: per_id con le quattro varianti e le uscite del supplemento",
-              all(all(v in x for v in S3.VARIANTI) for x in righe)
-              and all("uscite" in x for x in righe if x["pacchetto"] == "supplemento-32090"))
-        ordine = TSEL.ORDINE[:16] + list(reversed(TSEL.ORDINE[16:32])) + TSEL.ORDINE[32:]
-        code2, r2 = fa("ordine", ttft, C={"ordine": ordine})
-        check("punteggio finto: non valido con un ordine diverso nel run nuovo",
-              code2 == 1 and not r2["validi"]
-              and r2["controlli"].get("ordine_effettivo_uguale_a_ordine_tsv_e_ai_consumati_storici_C3") is False
-              and r2["decisione"]["scelta"] is None)
-    finally:
-        for k, v in s3_salvati.items():
-            setattr(S3, k, v)
-        for k, v in fa3_salvati.items():
-            setattr(FA3, k, v)
 
 
 if __name__ == "__main__":
@@ -499,8 +337,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as td:
         test_trainer_e_pesi(Path(td))
     with tempfile.TemporaryDirectory() as td:
-        test_selezione(Path(td))
-    with tempfile.TemporaryDirectory() as td:
-        test_punteggio_finto(Path(td))
+        test_metriche(Path(td))
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

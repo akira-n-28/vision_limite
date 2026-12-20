@@ -25,9 +25,10 @@ con la distanza dei logit al primo token diverso.
 
 **Qualità** (sullo sviluppo; il riservato resta chiuso): ID, correttori, pesi e componenti del 32224 (f1_selezione);
 primario, quattro famiglie, sensibilità e conteggi per componente nelle due condizioni; BF16 − FP32 con IC95 appaiati
-col bootstrap del §22.6 (S3.bootstrap_componenti: 10.000 repliche, default_rng(20261206)); coordinate del pilota con le
-coppie risolte solo in FP32, solo in BF16 e in entrambe; PlotQA (64) e UniMER (60) a parte, con le uscite senza EOS al
-limite di 32 token; sviluppo v4 ed elenco delle lettere descrittivi; uscite uguali fra le condizioni per pacchetto.
+col bootstrap del §22.6 (S.BOOTSTRAP, 10.000 repliche con default_rng(20261206) in S3.bootstrap_componenti).
+Per le coordinate del pilota si contano le coppie risolte solo in FP32, solo in BF16 e in entrambe le condizioni.
+PlotQA (64) e UniMER (60) restano a parte, con le uscite senza EOS al limite di 32 token. Si riportano anche
+sviluppo v4, elenco delle lettere e uscite uguali fra le condizioni per pacchetto.
 
 **Latenza** (LATENZA): metodo del 32223 (§22.5) sui 40 ingressi registrati, le due condizioni caricate insieme sulla
 stessa H100 e alternate (nel giro k l'ordine FP32, BF16 ruotato di k posizioni), cronometrate entrambe di nuovo.
@@ -168,7 +169,7 @@ CRITERIO = {
     "riferimento_qualita": "FP32 rigenerato per intero nel job di inferenza, confrontato ID per ID con l'archivio",
     "pacchetti": list(PACCHETTI),
     "punteggio": "primario e famiglie del §22.3 coi correttori e i pesi del 32224",
-    "bootstrap": S.CRITERIO["bootstrap"],
+    "bootstrap": S.BOOTSTRAP,
     "latenza": LATENZA, "memoria": MEMORIA, "lettura": LETTURA,
     "margine_complessivo": float(S.MARGINE_COMPLESSIVO), "margine_famiglia": float(S.MARGINE_FAMIGLIA),
     "solo_sviluppo": True,

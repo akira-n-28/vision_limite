@@ -6,12 +6,12 @@
 Uso:
   python scripts/f1_architetture_3_latenza.py --checkpoint C3=DIR --checkpoint F3=DIR --checkpoint C2=DIR
       --checkpoint F2=DIR --campione FILE --dati data/f1/mm-1 --out DIR [--prova]
-  (--prova: 1 riscaldamento, 1 giro, 2 ripetizioni; formato f1-architetture-3-latenza/prova, non accettato dal punteggio)
+  Con --prova si eseguono 1 riscaldamento, 1 giro e 2 ripetizioni (formato f1-architetture-3-latenza/prova).
 
-- **Modelli:** i due checkpoint finali nuovi (C3, F3, passo 3.605 della serie f1-architetture-3), che decidono, e i due
+- **Modelli:** i due checkpoint finali nuovi (C3, F3, passo 3.605 della serie f1-architetture-3) e i due
   finali storici (C2 del 32166, F2 del 32169, sha256 registrati), come riferimento descrittivo nella stessa rotazione;
   ciascuno con la config registrata della sua variante (sha256 controllato), caricati insieme nello stesso job e sulla
-  stessa GPU, come nel 32170.
+  stessa GPU, come nel 32170. I campi `decide`, `regola` e `parita` descrivono il confronto storico del §23.
 - **Ingressi e misura:** quelli del §22.5 (f1_architetture_latenza): i 40 esempi del campione registrato, batch 1;
   t0 → processore e copia sulla GPU → t1 → forward con la cache e logit dell'ultima posizione (sincronizzato) → t2 →
   argmax e .item() → t3; prefill = t2 − t1, TTFT = t3 − t0. Dopo t3, fuori dal tempo, la distanza fra i primi due logit

@@ -1,5 +1,7 @@
-"""Scelta fra le sei architetture F1 (docs/SCHEDA_PILOTA_1.md §22): punteggio primario per famiglia, differenze
-appaiate con bootstrap a grappoli, sintesi della latenza e regola di scelta, registrati prima dei sei run.
+"""Punteggi per famiglia, bootstrap appaiato a grappoli e sintesi della latenza (scheda del pilota, §22).
+
+Le metriche servono alla valutazione comune e ai confronti di precisione ed efficienza.
+Le configurazioni e le architetture A–F servono alle misure di latenza.
 
 **Varianti** (blocchi indicizzati da zero; config in config/runs/, impronte in CONFIG_SHA256):
 - A: principale 24 da solo; B: 24 con 8 e 16 fusi all'ingresso; C: 24 con 8 e 16 reiniettati dopo i blocchi 0 e 1
@@ -14,7 +16,7 @@ Nomi: `geometria|pilota-sviluppo|<compito>` e `geometria|lettere-sviluppo|<compi
 `<famiglia>|<pacchetto>|<compito>` per grafici, formule e pagine in mm-sviluppo (stili noti) e
 mm-sviluppo-stile-nuovo (stile nuovo) (esempi); `supplemento|<sorgente>|<compito>` per PlotQA e UniMER (esempi).
 
-**Punteggio** (`punteggi`, sulle risposte generate dal checkpoint finale, greedy a batch 1):
+**Punteggio** (`punteggi`, sulle risposte di un passo):
 - geometria: media dei sei tassi di coppie (quadrant, coords, intersections del pilota; i tre compiti delle lettere
   scambiate);
 - grafici, formule, pagine: per famiglia e stile la media delle accuratezze dei compiti presenti nello stile, poi
@@ -30,14 +32,6 @@ differenze sono appaiate). IC95 percentile (numpy.percentile, interpolazione lin
 **Latenza** (`riassumi_latenza`): per variante e giro, la media sugli ingressi della mediana delle ripetizioni; la
 latenza della variante è la mediana dei giri, la sua variabilità l'ampiezza (massimo − minimo) dei valori dei giri.
 Si riportano separati tempo di prefill e tempo fino al primo token (TTFT).
-
-**Regola** (`scelta`):
-1. riferimento: la variante col primario maggiore;
-2. ammesse: primario ≥ riferimento − MARGINE_COMPLESSIVO e, in ciascuna famiglia, punteggio ≥ quello del riferimento
-   − MARGINE_FAMIGLIA (estremi inclusi);
-3. fra le ammesse la più veloce al primo token; le ammesse la cui differenza dalla più veloce rientra nella
-   variabilità delle misure ripetute (|ΔTTFT| ≤ massimo fra le due ampiezze) sono alla pari;
-4. fra le pari, meno parametri visivi attivi; poi primario maggiore; poi la lettera.
 
 Solo libreria standard, più numpy nel bootstrap.
 """
@@ -58,21 +52,11 @@ CONFIG_SHA256 = {
     "D": "75b488c4ae790a88cc5b30940e7a43ea9ac24b217d17ed77e3809658544421ad",
     "E": "0e5c3157bc906ff7c65bf2559d27303e16edaec6266fa94b4d29e981519eef6c",
     "F": "ef4527a3847c4f8df884fc4acc762ad927524d939a6989d9f108a6cf9df96838"}
-# Pesi iniziali del job 32112 (outputs/f1-architetture-2/iniziale/<X>/vl_adapter.safetensors).
-_INI_AD = "6da1709621b2f39a8142ae96ca4378f3ff69dd862f9a0fb2ac92a2bcfcd4831b"
-_INI_BC = "5f35772539095f026e1162cd9892a736d258021cf0e58801a38791079987d947"
-_INI_EF = "84b3c1b15097b628eb1992eadd7a0db283d6a5dea312c071032ed60b59a6cf61"
-INIZIALE_SHA256 = {"A": _INI_AD, "B": _INI_BC, "C": _INI_BC, "D": _INI_AD, "E": _INI_EF, "F": _INI_EF}
 ARCHITETTURA = {  # blocco principale, rami ausiliari (blocco, inserimento), somma nei punti di reiniezione
     "A": (24, (), "diretta"), "B": (24, ((8, "ingresso"), (16, "ingresso")), "diretta"),
     "C": (24, ((8, 0), (16, 1)), "rms"), "D": (26, (), "diretta"),
     "E": (26, ((8, "ingresso"), (16, "ingresso"), (24, "ingresso")), "diretta"),
     "F": (26, ((8, 0), (16, 1), (24, 2)), "rms")}
-# Campi in cui le config possono differire: l'architettura e i pesi iniziali che ne dipendono.
-CAMPI_ARCHITETTURA = ("formato", "vision_feature_block", "rami_ausiliari", "reiniezione", "inizializzazione",
-                      "ottimizzatore")
-PASSO_FINALE, PASSI_DESCRITTIVI = 3605, (500, 2000)
-ESPOSIZIONI = 57676
 
 FAMIGLIE = ("geometria", "grafici", "formule", "pagine")
 PESI = {"primario": {"geometria": Fraction(1, 4), "grafici": Fraction(1, 4), "formule": Fraction(1, 4),
@@ -89,9 +73,13 @@ COMPITI_MM = {"grafici": ("grafici/valore", "grafici/serie", "grafici/confronto"
 STILI = {"mm-sviluppo": "stili noti", "mm-sviluppo-stile-nuovo": "stile nuovo"}
 PESO_STILE = Fraction(1, 2)
 SORGENTI = {"plotqa": 64, "unimer": 60}
+# Margini di qualità condivisi dai confronti dell'encoder BF16 e dei proiettori.
 MARGINE_COMPLESSIVO, MARGINE_FAMIGLIA = Fraction(3, 100), Fraction(5, 100)
-CONFRONTI = (("B", "A"), ("C", "A"), ("E", "D"), ("F", "D"), ("B", "C"), ("E", "F"), ("A", "D"))
 REPLICHE, SEME_BOOTSTRAP = 10000, 20261206
+BOOTSTRAP = {
+    "repliche": REPLICHE, "seme": SEME_BOOTSTRAP,
+    "unita": "coppia (pilota, lettere), istanza con tutte le sue domande (multimodali), esempio (supplemento)",
+    "strati": "compito e pacchetto (stile)", "intervallo": "percentile al 95%, appaiato"}
 PUNTEGGI = ("primario",) + FAMIGLIE + ("sensibilita_esposizioni", "plotqa", "unimer")
 
 # Latenza (scripts/f1_architetture_latenza.py), registrata prima dei run.
@@ -115,35 +103,6 @@ LATENZA = {
     "parametri_visivi_attivi": "parametri di SigLIP2 eseguiti (embedding, blocchi 0..principale, post_layernorm) più "
                                "tutti quelli dell'adapter (proiettori con γ e β, rami, delimitatori)",
     "controllo": "il primo token misurato è uguale a quello di generate() con un token nuovo su ogni ingresso"}
-
-CRITERIO = {
-    "varianti": {v: {"config": CONFIG[v], "config_sha256": CONFIG_SHA256[v], "blocco": ARCHITETTURA[v][0],
-                     "rami": [list(r) for r in ARCHITETTURA[v][1]], "reiniezione": ARCHITETTURA[v][2]}
-                 for v in VARIANTI},
-    "risposte": "generate dal checkpoint finale al passo 3.605, greedy a batch 1, al più 32 token; passi 500 e 2.000 "
-                "solo per l'andamento",
-    "primario": "0,25 per famiglia: geometria (media dei sei tassi di coppie corrette: quadrant, coords, "
-                "intersections del pilota, 150 coppie ciascuno; i tre compiti delle lettere scambiate, 30 coppie "
-                "ciascuno), grafici, formule, pagine (per famiglia e stile la media delle accuratezze per compito, poi "
-                "0,5 stili noti mm-sviluppo + 0,5 stile nuovo mm-sviluppo-stile-nuovo)",
-    "sensibilita": "graduatoria coi pesi delle esposizioni di training 0,60 / 0,15 / 0,15 / 0,10",
-    "a_parte": "PlotQA (64) e UniMER (60) coi correttori collaudati; 31 compiti dello sviluppo v4; elenco delle "
-               "lettere (insieme corretto e ordine esatto); coppie a domanda identica (quota di cambi e immagine "
-               "scambiata ricavata); 106 esempi del training con immagine e domanda viste (TSV del 32109)",
-    "regola": ["riferimento: primario maggiore",
-               "ammesse: primario ≥ riferimento − 3 punti e, in ogni famiglia, ≥ riferimento − 5 punti",
-               "fra le ammesse la latenza al primo token più bassa",
-               "differenza entro la variabilità delle misure ripetute: meno parametri visivi attivi, poi primario "
-               "maggiore"],
-    "margine_complessivo": float(MARGINE_COMPLESSIVO), "margine_famiglia": float(MARGINE_FAMIGLIA),
-    "confronti": [f"{a}−{b}" for a, b in CONFRONTI],
-    "bootstrap": {"repliche": REPLICHE, "seme": SEME_BOOTSTRAP,
-                  "unita": "coppia (pilota, lettere), istanza con tutte le sue domande (multimodali), esempio "
-                           "(supplemento)",
-                  "strati": "compito e pacchetto (stile)", "intervallo": "percentile al 95%, appaiato"},
-    "latenza": LATENZA,
-    "solo_sviluppo": True,
-}
 
 
 # ---------------------------------------------------------------- struttura dei componenti
@@ -292,7 +251,7 @@ def bootstrap(cont: dict[str, dict[str, dict]], repliche: int = REPLICHE, seme: 
     return {v: punteggi(tot[v]) for v in varianti}
 
 
-def differenze(stime: dict[str, dict], rep: dict[str, dict], confronti=CONFRONTI) -> dict:
+def differenze(stime: dict[str, dict], rep: dict[str, dict], confronti) -> dict:
     """Per confronto X−Y e punteggio: differenza delle stime puntuali, IC95 percentile delle differenze appaiate,
     quota di repliche con differenza > 0."""
     import numpy as np
@@ -339,43 +298,3 @@ def riassumi_latenza(righe: list[dict], famiglia_di: dict[str, str] | None = Non
                 res[misura]["per_famiglia"] = fam
         out[v] = res
     return out
-
-
-# ---------------------------------------------------------------- regola
-
-def scelta(stime: dict[str, dict], latenza: dict[str, dict], parametri_attivi: dict[str, int]) -> dict:
-    """Regola registrata: stime[v] coi punteggi (Fraction), latenza[v] = {"ttft": mediana, "ampiezza": ...},
-    parametri_attivi[v]. Restituisce riferimento, ammesse coi motivi, pari e scelta, con la motivazione."""
-    varianti = sorted(stime)
-    ref = max(varianti, key=lambda v: (stime[v]["primario"], -parametri_attivi[v], -ord(v)))
-    ammesse, escluse = [], {}
-    for v in varianti:
-        motivi = []
-        if stime[v]["primario"] < stime[ref]["primario"] - MARGINE_COMPLESSIVO:
-            motivi.append(f"primario {float(stime[v]['primario'] - stime[ref]['primario']) * 100:+.2f} punti dal "
-                          "riferimento, oltre −3")
-        for f in FAMIGLIE:
-            if stime[v][f] < stime[ref][f] - MARGINE_FAMIGLIA:
-                motivi.append(f"{f} {float(stime[v][f] - stime[ref][f]) * 100:+.2f} punti dal riferimento, oltre −5")
-        if motivi:
-            escluse[v] = motivi
-        else:
-            ammesse.append(v)
-    veloce = min(ammesse, key=lambda v: (latenza[v]["ttft"], v))
-    pari = [v for v in ammesse
-            if abs(latenza[v]["ttft"] - latenza[veloce]["ttft"]) <= max(latenza[v]["ampiezza"], latenza[veloce]["ampiezza"])]
-    scelta_v = min(pari, key=lambda v: (parametri_attivi[v], -stime[v]["primario"], v))
-    if len(pari) == 1:
-        motivo = f"{scelta_v}: la più veloce al primo token fra le ammesse, oltre la variabilità delle misure ripetute"
-    else:
-        motivo = (f"{scelta_v}: fra le ammesse alla pari sulla latenza ({', '.join(pari)}) ha meno parametri visivi "
-                  "attivi" + ("" if sum(parametri_attivi[v] == parametri_attivi[scelta_v] for v in pari) == 1
-                              else ", a parità il primario maggiore"))
-    return {"riferimento": ref, "ammesse": ammesse, "escluse": escluse, "piu_veloce": veloce, "pari_latenza": pari,
-            "scelta": scelta_v, "motivo": motivo,
-            "stime": {v: {k: float(stime[v][k]) for k in PUNTEGGI if k in stime[v]} for v in varianti},
-            "latenza": {v: latenza[v] for v in varianti}, "parametri_visivi_attivi": parametri_attivi}
-
-
-def graduatoria(stime: dict[str, dict], chiave: str = "primario") -> list[str]:
-    return sorted(stime, key=lambda v: (-stime[v][chiave], v))

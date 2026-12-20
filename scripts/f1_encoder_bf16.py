@@ -6,7 +6,8 @@ resta in sola lettura; ogni sottocomando scrive in una cartella o in un file nuo
 Sottocomandi (launcher slurm/f1_encoder_bf16_*.sbatch):
 - verifica (CPU, porta della catena): checkpoint e config registrati, config BF16 diversa solo per vision_precision,
   predizioni archiviate del 32194 registrate, ID degli ingressi uguali alle chiavi e all'archivio, punteggio 32224 di C3
-  riprodotto esattamente dalle predizioni archiviate, campione della latenza, lettura su scenari noti.
+  riprodotto esattamente dalle predizioni archiviate, sha256 e dimensione del campione di latenza,
+  lettura su scenari noti.
 - collaudo (GPU, porta dei job GPU successivi): le due condizioni caricate insieme; dtype effettivi dell'encoder, dei
   proiettori (principale e rami), delle norm, di fc1, dei residui e del decoder; confine esatto fra encoder e proiettori;
   ingresso di fc1 contro il calcolo indipendente in float64; somma della reiniezione in FP32; pesi uguali fra le
@@ -407,7 +408,6 @@ def riproduci_32224(pred_dir: Path, keys: dict, strutt: dict) -> dict:
 
 def cmd_verifica(args) -> int:
     nel_job("verifica")
-    import f1_architetture_3 as FA3
     from limite_vl import f1_dati
     from limite_vl import pilota1_dati as D
 
@@ -422,9 +422,6 @@ def cmd_verifica(args) -> int:
     res["config"] = {**info, "condizioni": {k: {"vision_precision": v["vision_precision"], "sha256": E.sha256_config(v)}
                                             for k, v in cfgs.items()}}
     c.update(controlli_config(base, info, cfgs))
-    c["costanti_coerenti"] = (E.CONFIG_SHA256 == S3.CONFIG_SHA256["C3"] and E.RIGHE_CAMPIONE == 8
-                              and E.QUASI_PAREGGIO == S3.QUASI_PAREGGIO
-                              and E.CAMPIONE_LATENZA_SHA256 == FA3.CAMPIONE_LATENZA_SHA256)
     res["archivio"] = archivio(args.archivio)
     c["predizioni_archiviate_registrate"] = res["archivio"]["ok"]
     keys = V.carica_chiavi(args.chiave, args.chiave_pilota)
@@ -439,7 +436,8 @@ def cmd_verifica(args) -> int:
         c[f"id_uguali_a_chiave_e_archivio_{p}"] = (sorted(got) == sorted(k["id"] for k in keys[p]) == sorted(arch)
                                                     and len(set(got)) == len(got) == E.RIGHE_PACCHETTO[p])
     res["campione_riproduzione"] = E.campione_riproduzione(righe)
-    c["campione_riproduzione_56_righe"] = sum(len(v) for v in res["campione_riproduzione"].values()) == 56
+    c["campione_riproduzione_56_righe"] = (E.RIGHE_CAMPIONE == 8
+                                            and sum(len(v) for v in res["campione_riproduzione"].values()) == 56)
     c["riservato_chiuso"] = not any("riservato" in p for p in E.PACCHETTI)
     c["punteggio_32224_registrato"] = provenance.sha256_file(args.punteggio_32224) == E.PUNTEGGIO_32224_SHA256
     rif = json.loads(args.punteggio_32224.read_text(encoding="utf-8"))["passi"][E.VARIANTE][str(E.PASSO)]

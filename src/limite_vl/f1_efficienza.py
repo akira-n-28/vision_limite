@@ -15,9 +15,9 @@ arrotondata a bf16 dall'hook degli embedding e residui dei rami in float32, come
 sul percorso reale con un registro degli operatori aten (TorchDispatchMode) attivo solo dentro i proiettori.
 Qualità sui sette pacchetti di sviluppo del §24 a batch 1 (greedy, 32 token); il riferimento rigenerato si confronta con
 le 5.166 uscite BF16 archiviate dal 32238 (disaccordi ammessi solo come quasi-pareggi ≤ 0,125 al primo token diverso).
-Punteggio, IC95 e famiglie come nel §24. Latenza col metodo del 32223 (TTFT e prefill) più il tempo per token successivo
-(TPOT) e i soli proiettori; memoria in un processo per condizione. Lettura (`lettura_proiettori`): la regola del §24 con
-PF32 come riferimento fisso; se il guadagno di TTFT non supera la variabilità resta PF32.
+Punteggi e IC95 appaiati come nel §24 (S.BOOTSTRAP). Latenza col metodo del 32223 (TTFT e prefill) più il tempo
+per token successivo (TPOT) e i soli proiettori. Memoria in un processo per condizione. `lettura_proiettori` applica la
+regola del §24 con PF32 come riferimento fisso. Se il guadagno di TTFT non supera la variabilità resta PF32.
 
 **2. Training F1, logit sulle sole posizioni supervisionate** (`train_utils.supervised_chunked_ce` contro
 `chunked_ce`). Collaudo breve con la config di training registrata di C3 (encoder FP32, Violetto BF16, proiettori FP32),
@@ -394,7 +394,7 @@ CRITERIO = {
                         f"≤ {QUASI_PAREGGIO}",
         "archivio": {"cartella": ARCHIVIO_P, "sha256": ARCHIVIO_P_SHA256},
         "pacchetti": list(PACCHETTI), "punteggio": "primario e famiglie del §22.3 coi correttori e i pesi del 32224",
-        "bootstrap": S.CRITERIO["bootstrap"], "latenza": LATENZA_P, "memoria": MEMORIA_P, "lettura": LETTURA_P,
+        "bootstrap": S.BOOTSTRAP, "latenza": LATENZA_P, "memoria": MEMORIA_P, "lettura": LETTURA_P,
         "margine_complessivo": float(S.MARGINE_COMPLESSIVO), "margine_famiglia": float(S.MARGINE_FAMIGLIA)},
     "loss": {"percorsi": list(PERCORSI_LOSS), "config": {"file": CONFIG, "sha256": CONFIG_SHA256},
              "stato": CHECKPOINT_LOSS, "passi": list(PASSI_LOSS), "passi_equivalenza": list(PASSI_EQUIVALENZA),
