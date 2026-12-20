@@ -13,7 +13,7 @@ stesso percorso.
   byte originali, righe JSONL (decodificate come `leggi`), completezza, punteggi e predizioni conservate vengono dagli
   stessi byte.
 - **Completezza**: un pacchetto si punteggia solo con gli ID esatti della sua chiave, senza duplicati, mancanti o
-  inattesi (`completezza`; per i multimodali anche i soli campi ammessi, mm_punteggio.completezza). Un pacchetto senza
+  inattesi e con i soli campi ammessi (mm_punteggio.completezza). Un pacchetto senza
   chiave si registra senza punteggio; uno incompleto va in `incompleti`, nell'ordine di valutazione.
 - **Punteggi per pacchetto**: sviluppo del pilota coi correttori del pilota (immagine originale), immagini neutre,
   immagini scambiate generate, sviluppo F1 v4 per compito, capacità e famiglia, lettere a coppie, elenco delle
@@ -25,8 +25,8 @@ stesso percorso.
   propria chiave (`punteggio_scambiate`); nel passo si ricava invece dalle predizioni dello sviluppo del pilota
   (`scambiate_da_coppie`: le due varianti di una coppia hanno la stessa domanda, quindi con la generazione greedy a
   batch 1 l'ingresso scambiato è quello dell'altra variante) ed è completo solo se ogni ID ha la predizione dell'altra
-  variante. Chi sa che quelle condizioni mancano (o che la chiave delle scambiate non è verificata) lo dice con
-  `non_ricavabili`: le scambiate non si ricavano e il motivo resta nella completezza.
+  variante. Se mancano le condizioni scientifiche, il chiamante lo indica con `non_ricavabili`. Se invece manca
+  la chiave il controllo è incompleto, anche quando il primario è disponibile.
 - **Primario** (`ha_primario`, `corretti`, `stime_passo`): esiti 0/1 per ID dei componenti e punteggi esatti
   (Fraction) di limite_vl.f1_selezione; PlotQA e UniMER restano risultati supplementari, fuori dal primario
   (`supplemento`: anche le uscite senza EOS e quelle al limite dei token).
@@ -44,7 +44,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 
 from . import elenco, f1_correttore, f1_dati, f1_mix, mm_punteggio
@@ -110,13 +110,11 @@ def ids(chiave: list[dict]) -> set[str]:
 
 
 def completezza(preds: list[dict], attesi: set[str]) -> dict:
-    """ID delle predizioni contro quelli attesi della chiave: completa se coincidono, senza duplicati."""
-    ids = [p["id"] for p in preds]
-    dup = sorted(i for i, n in Counter(ids).items() if n > 1)
-    missing, extra = sorted(attesi - set(ids)), sorted(set(ids) - attesi)
-    return {"righe": len(ids), "id_attesi": len(attesi), "duplicati": len(dup), "mancanti": len(missing),
-            "inattesi": len(extra), "esempi": {"duplicati": dup[:5], "mancanti": missing[:5], "inattesi": extra[:5]},
-            "completa": not dup and not missing and not extra and len(ids) == len(attesi)}
+    """Stesso controllo dei multimodali, mantenendo lo schema storico quando i campi sono validi."""
+    c = mm_punteggio.completezza(preds, attesi)
+    if not c["campi_non_ammessi"]:
+        del c["campi_non_ammessi"], c["esempi"]["campi"]
+    return c
 
 
 # ---------------------------------------------------------------- sviluppo F1 v4 e pilota
@@ -327,6 +325,10 @@ def valuta_passo(packs: dict[str, Path], keys: dict[str, list[dict]], non_ricava
             if non_ricavabili:
                 s["completezza"][RICAVATE] = {"non_ricavabili": non_ricavabili}
                 continue
+            if "pilota-sviluppo-scambiate" not in keys:
+                s["completezza"][RICAVATE] = {"senza_chiave": True, "completa": False}
+                s["incompleti"].append(RICAVATE)
+                continue
             derived, info = scambiate_da_coppie(keys[n], preds)
             dc = completezza(derived, ids(keys["pilota-sviluppo-scambiate"]))
             s["completezza"][RICAVATE] = {**dc, "ricavate": info}
@@ -368,8 +370,28 @@ def valuta_passo(packs: dict[str, Path], keys: dict[str, list[dict]], non_ricava
 
 
 def uscite(preds: list[dict]) -> list[tuple]:
-    """(ID, EOS, token generati) di ogni riga di predizioni, nell'ordine del file."""
-    return [(p["id"], p.get("eos"), p.get("token_generati")) for p in preds]
+    """Metadati disponibili, nell'ordine del file. La completezza resta compito del correttore."""
+    return [(p.get("id"), p.get("eos"), p.get("token_generati")) if isinstance(p, dict) else (None, None, None)
+            for p in preds]
+
+
+def diagnostica_uscite(rows: list[tuple], limite: int | None, con_id: bool = False) -> dict:
+    """Conteggi documentati. Se la copertura è parziale, esplicita quali osservazioni mancano."""
+    senza = [(i, t) for i, eos, t in rows if eos is False]
+    ignoti = sum(type(eos) is not bool for _, eos, _ in rows)
+    mancanti = sum(type(t) is not int for _, _, t in rows)
+    out = {"senza_eos": len(senza)}
+    if ignoti or mancanti:
+        out.update(eos_non_disponibile=ignoti, token_non_disponibili=mancanti,
+                   senza_eos_token_non_disponibili=sum(type(t) is not int for _, t in senza))
+    al_limite = [i for i, t in senza if type(t) is int and t == limite]
+    campo = "senza_eos_al_limite"
+    if con_id:
+        out["id_al_limite"] = sorted(al_limite) if limite is not None else None
+        if limite is not None:
+            campo += f"_di_{limite}_token"
+    out[campo] = len(al_limite) if limite is not None else None
+    return out
 
 
 def valuta_run(run: Path, keys: dict[str, list[dict]]) -> dict[int, dict]:
@@ -399,10 +421,8 @@ def corretti(s: dict, keys: dict[str, list[dict]],
 
 
 def ha_primario(s: dict) -> bool:
-    """Pacchetti del primario e del supplemento tutti completi nel passo (le immagini scambiate ricavate comprese, se
-    ricavabili: il primario non le usa)."""
-    ricavate = RICAVATE in s or "non_ricavabili" in s["completezza"].get(RICAVATE, {})
-    return ("_pilota" in s and ricavate and "lettere-sviluppo" in s.get("_preds", {})
+    """Disponibilità dei componenti originali e del supplemento, indipendente dal controllo delle scambiate."""
+    return ("_pilota" in s and "lettere-sviluppo" in s.get("_preds", {})
             and all(p in s for p in f1_dati.PACCHETTI_MM))
 
 
@@ -411,19 +431,17 @@ def stime_passo(s: dict, keys: dict, strutt: dict) -> tuple[dict, dict]:
     return S.punteggi(S.totali(cont)), cont
 
 
-def supplemento(s: dict, keys: dict, limite: int) -> dict:
+def supplemento(s: dict, keys: dict, limite: int | None) -> dict:
     """PlotQA e UniMER di un passo: corrette, n, attesi, uscite senza EOS e uscite senza EOS con `limite` token generati
     (max_nuovi_token della generazione: limite raggiunto), con gli ID al limite."""
     sorgente = {k["id"]: k["sorgente"] for k in keys["supplemento-32090"]}
-    preds = s["_preds"]["supplemento-32090"]
+    rows = s["_uscite"]["supplemento-32090"]
     esiti = {x["id"]: x["esito"] for x in s["supplemento-32090"]["per_id"]}
     out = {}
     for src, n in S.SORGENTI.items():
-        sel = [p for p in preds if sorgente[p["id"]] == src]
-        lim = sorted(p["id"] for p in sel if not p["eos"] and p["token_generati"] == limite)
-        out[src] = {"corrette": sum(esiti[p["id"]] == "corretto" for p in sel), "n": len(sel), "attesi": n,
-                    "senza_eos": sum(not p["eos"] for p in sel), f"senza_eos_al_limite_di_{limite}_token": len(lim),
-                    "id_al_limite": lim}
+        sel = [r for r in rows if sorgente[r[0]] == src]
+        out[src] = {"corrette": sum(esiti[i] == "corretto" for i, _, _ in sel), "n": len(sel), "attesi": n,
+                    **diagnostica_uscite(sel, limite, con_id=True)}
     return out
 
 

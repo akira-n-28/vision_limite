@@ -155,4 +155,9 @@ def verifica_file(cartella: Path, nomi, manifest: tuple[dict, str] | None = None
 
 
 def file_pacchetto(nome: str) -> tuple[str, str]:
+    """Percorsi relativi al corpus F1 o, per i due pacchetti del pilota, agli insiemi."""
+    if nome == "pilota-sviluppo-neutre":
+        return "valutazione/sviluppo/ingressi_neutri.jsonl", "valutazione/sviluppo/neutre.tar"
+    if nome == "pilota-sviluppo":
+        nome = "sviluppo"
     return f"valutazione/{nome}/ingressi.jsonl", f"valutazione/{nome}/immagini.tar"

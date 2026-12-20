@@ -19,7 +19,8 @@ Uscite: `valutazione.json` (identità del run e dei dati, completamento e tentat
 passo completezza, uscite senza EOS, punteggi dei pacchetti, primario se applicabile, supplemento e informazione
 visiva, costi) e `per_id.jsonl` (una riga per passo, pacchetto e ID: esito 0/1 e campi della chiave, per i confronti
 appaiati). Uscita 0 se la valutazione è completa, 3 se i risultati scritti sono parziali (run incompleto, passi o
-pacchetti mancanti, chiavi o dati non verificati, file non previsti), 1 per gli errori.
+pacchetti mancanti, nessuna valutazione prevista, discordanze nei registri, chiavi o dati non verificati, file non
+previsti), 1 per gli errori.
 """
 from __future__ import annotations
 
@@ -65,6 +66,8 @@ def tabella(res: dict) -> str:
         else:
             cells = ["non applicabile" if not pr["applicabile"] else "non disponibile"] + ["–"] * 6
         lines.append(f"| {step} | {', '.join(p['incompleti']) or '–'} | " + " | ".join(cells) + " |")
+    if not res["valutazioni_previste"]:
+        lines += ["", "Nessun pacchetto di valutazione previsto."]
     if res["mancanze"]:
         voci = (f"passo {m['passo']} {m.get('pacchetto', '')} {m['motivo']}".replace("  ", " ")
                 for m in res["mancanze"][:10])

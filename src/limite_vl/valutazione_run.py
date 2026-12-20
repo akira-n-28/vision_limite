@@ -12,14 +12,15 @@ limite_vl.f1_valutazione; i file del run non si modificano.
 - **Passi e pacchetti previsti** (`passi_totali`, `pacchetti_attesi`): il totale dei passi viene da piano.json, poi dai
   manifest dei job (piano o ordine), poi dagli esiti; le fonti presenti devono coincidere. I pacchetti seguono la regola
   del valutatore del trainer: gli intermedi ai passi di valuta_ai_passi prima della fine, i finali al passo finale.
+  Le liste vuote non richiedono predizioni. `protocollo` confronta la config con ricetta, manifest e generazioni.
 - **Identità dei dati** (`sorgenti`): sha256 dei manifest del corpus e degli insiemi del pilota dalla ricetta (o, per i
   run precedenti alla ricetta, dai manifest dei job), uguali a quelli registrati da ogni tentativo; cartelle dalle
   opzioni, altrimenti dai percorsi registrati nei manifest dei job, altrimenti dalla ricetta risolta con l'ambiente.
   Ogni manifest si legge una volta e si interpreta dagli stessi byte di cui si verifica lo sha256
   (f1_dati.leggi_manifest). Gli ingressi registrati in valutazioni.jsonl (`file_pacchetto`) devono avere gli sha256 del
-  campo `file` dei manifest.
+  campo `file` dei manifest per il JSONL e il TAR della condizione prevista. Il riuso non documenta la generazione.
 - **Chiavi** (`chiavi_verificate`): solo quelle dei pacchetti previsti, più la chiave delle immagini scambiate se si
-  valuta lo sviluppo del pilota (scambiate ricavate) e quella dello sviluppo del pilota per le neutre. Ognuna si legge
+  possono ricavare dallo sviluppo del pilota e quella dello sviluppo del pilota per le neutre. Ognuna si legge
   una volta: sha256 dei byte uguale a quello del campo `file_chiave` del manifest originale (corpus o insiemi), righe
   dagli stessi byte. Del pilota si apre solo `sviluppo/chiave.jsonl`: il riservato resta chiuso.
 - **Passi** (`valuta`): i passi previsti si valutano uno alla volta (f1_valutazione.valuta_passo con i soli file
@@ -34,7 +35,8 @@ limite_vl.f1_valutazione; i file del run non si modificano.
   `non_disponibili`, mai zero.
 - **Esito** (`valuta`): la valutazione è completa solo se il run è completato, i dati e le chiavi sono quelli
   registrati, i passi e i pacchetti previsti ci sono tutti e completi, ogni file è registrato in valutazioni.jsonl e non
-  ci sono file non previsti; altrimenti è parziale e i risultati disponibili restano consultabili per passo.
+  ci sono file non previsti o discordanze. Senza valutazioni previste o a controlli falliti è parziale.
+  `generazione` riporta la config, `uscite` e supplemento usano il limite registrato per ciascun pacchetto.
 
 Solo libreria standard.
 """
@@ -148,7 +150,68 @@ def pacchetti_attesi(cfg: dict, passi_totali: int | None) -> dict[int, list[str]
            if not passi_totali or int(q) < int(passi_totali)}
     if passi_totali:
         out[int(passi_totali)] = list(cfg.get("valutazioni_finali", []))
-    return out
+    return {step: nomi for step, nomi in out.items() if nomi}
+
+
+def protocollo(reg: dict, attesi: dict) -> tuple[dict, list[dict]]:
+    """Generazioni per passo e pacchetto e discordanze con config.json. Un riuso non sostituisce la generazione
+    precedente. I manifest storici hanno la config piatta, quelli nuovi anche la ricetta e la precisione effettiva."""
+    cfg = reg["config"]
+    generazioni = defaultdict(dict)
+    problemi = []
+    parametri = ("generazione_batch", "max_nuovi_token")
+    campi = (*parametri, "valuta_ai_passi", "valutazioni_intermedie", "valutazioni_finali",
+             "contratto", "risoluzione", "vision_precision")
+
+    def confronta(fonte, dati, nomi, riferimento=cfg, **posizione):
+        for k in nomi:
+            if ricette.differenze(riferimento.get(k), dati.get(k)):
+                problemi.append({"fonte": fonte, **posizione, "campo": k,
+                                 "atteso": riferimento.get(k), "registrato": dati.get(k)})
+
+    def ricetta(fonte, ric):
+        if ric is not None:
+            v = ric["valutazione"]
+            confronta(fonte, {**ric.get("addestramento", {}), **ric.get("modello", {}), **v,
+                               "valutazioni_intermedie": v.get("intermedie"), "valutazioni_finali": v.get("finali")}, campi)
+
+    ricetta("ricetta.json", reg["ricetta"])
+    # La precisione dei prodotti in valutazione può differire da quella del training.
+    precisione = {"generazione_batch": cfg.get("generazione_batch")}
+    for job, m in reg["manifest"].items():
+        fonte = f"manifest-{job}.json"
+        if m.get("config") is not None:
+            confronta(fonte + ".config", m["config"], campi)
+        ricetta(fonte + ".ricetta", (m.get("ricetta") or {}).get("contenuto"))
+        p = (m.get("precisione") or {}).get("valutazione") or {}
+        confronta(fonte + ".precisione.valutazione", p, sorted(precisione.keys() & p.keys()), precisione)
+        for k in ("encoder_pesi", "prodotti_proiettori"):
+            if k in p:
+                precisione.setdefault(k, p[k])
+
+    for r in reg["valutazioni"] or []:
+        step, nome = r["passo"], r["pacchetto"]
+        pos = {"passo": step, "pacchetto": nome}
+        if nome not in attesi.get(step, []):
+            problemi.append({"fonte": "valutazioni.jsonl", **pos, "motivo": "valutazione non prevista"})
+        if "file" in r and Path(r["file"]).name != f"{nome}-passo-{step:06d}.jsonl":
+            problemi.append({"fonte": "valutazioni.jsonl", **pos, "motivo": "nome del file di predizioni diverso"})
+        if r.get("gia_presenti"):
+            continue
+        confronta("valutazioni.jsonl", r, parametri, **pos)
+        if "prodotti_proiettori" in r:  # la sonda registra i contatori dei forward per modo
+            modi = list(r["prodotti_proiettori"])
+            effettiva = {"encoder_pesi": r.get("encoder_pesi"), "prodotti_proiettori": modi[0] if len(modi) == 1 else modi}
+            confronta("valutazioni.jsonl", effettiva, sorted(effettiva.keys() & precisione.keys()), precisione, **pos)
+        generazioni[step][nome] = r
+    # L'esito del singolo tentativo può mancare dopo un'interruzione. Quando c'è, riscontrare le sue generazioni.
+    for fonte, _, e in reg["esiti"]:
+        for r in e.get("valutazioni", []):
+            if not r.get("gia_presenti"):
+                step, nome = r["passo"], r["pacchetto"]
+                confronta(fonte, r, (*parametri, "file_pacchetto"), generazioni[step].get(nome, {}),
+                          passo=step, pacchetto=nome)
+    return generazioni, problemi
 
 
 def mancanze(attesi: dict[int, list[str]], valutati: dict[int, dict]) -> list[dict]:
@@ -166,13 +229,17 @@ def mancanze(attesi: dict[int, list[str]], valutati: dict[int, dict]) -> list[di
                 out.append({"passo": step, "pacchetto": n, "motivo": "file di predizioni assente"})
             elif c.get("senza_chiave"):
                 out.append({"passo": step, "pacchetto": n, "motivo": "chiave non disponibile"})
+            elif c.get("campi_non_ammessi"):
+                out.append({"passo": step, "pacchetto": n, "motivo": "predizioni non valide",
+                            "campi_non_ammessi": c["campi_non_ammessi"]})
             elif not c.get("completa"):
                 out.append({"passo": step, "pacchetto": n, "motivo": "ID incompleti", **{k: c.get(k) for k in (
                     "righe", "id_attesi", "duplicati", "mancanti", "inattesi")}})
         ric = comp.get(V.RICAVATE, {})
         if ("pilota-sviluppo" in names and comp.get("pilota-sviluppo", {}).get("completa")
                 and not ric.get("completa") and "non_ricavabili" not in ric):
-            out.append({"passo": step, "pacchetto": V.RICAVATE, "motivo": "non complete"})
+            out.append({"passo": step, "pacchetto": V.RICAVATE,
+                        "motivo": "chiave non disponibile" if ric.get("senza_chiave") else "non complete"})
     return out
 
 
@@ -309,22 +376,37 @@ def sorgenti(reg: dict, cartelle: dict[str, Path | None], servono_insiemi: bool,
     return out
 
 
-def ingressi_registrati(reg: dict, fonti: dict) -> dict:
-    """Ingressi delle generazioni registrati in valutazioni.jsonl (`file_pacchetto`) contro il campo `file` del manifest
-    del corpus (pacchetti F1) o degli insiemi (pacchetti del pilota)."""
+def ingressi_registrati(reg: dict, fonti: dict, non_registrati: list[dict]) -> dict:
+    """Esattamente i due percorsi del pacchetto, coi digest del manifest. Nessuna lettura degli archivi."""
     file_man = {f: {x["file"]: x["sha256"] for x in d["_manifest"][0].get("file", [])}
                 for f, d in fonti.items() if d.get("_manifest")}
-    righe = [r for r in reg["valutazioni"] or [] if r.get("file_pacchetto")]
-    diversi = []
+    file_job = {fonte: [(m.get(campo) or {}).get("file", {}) for m in reg["manifest"].values()]
+                for fonte, campo in (("insiemi", "insiemi"), ("corpus", "dati_f1"))}
+    righe = [r for r in reg["valutazioni"] or [] if not r.get("gia_presenti")]
+    diversi = [{**p, "motivo": "generazione originale non registrata"} for p in non_registrati]
     for r in righe:
         fonte = "insiemi" if r["pacchetto"] in f1_dati.PACCHETTI_PILOTA else "corpus"
         rec = file_man.get(fonte)
-        for f, sha in r["file_pacchetto"].items():
-            if rec is None or rec.get(f) != sha:
-                diversi.append({"passo": r["passo"], "pacchetto": r["pacchetto"], "file": f,
-                                "motivo": "manifest non disponibile" if rec is None else
-                                "non registrato" if f not in rec else "sha256 diverso"})
-    return {"righe_con_ingressi": len(righe), "diversi": diversi[:20], "n_diversi": len(diversi), "ok": not diversi}
+        attesi = set(f1_dati.file_pacchetto(r["pacchetto"]))
+        file = r.get("file_pacchetto")
+        if not isinstance(file, dict):
+            file = {}
+        for f in sorted(attesi | file.keys()):
+            if f not in attesi:
+                motivo = "file estraneo al pacchetto"
+            elif f not in file:
+                motivo = "file assente nella registrazione"
+            elif rec is None or f not in rec:
+                motivo = "manifest non disponibile" if rec is None else "file assente nel manifest"
+            elif file[f] != rec[f]:
+                motivo = "sha256 diverso"
+            elif any(f in v and v[f] != rec[f] for v in file_job[fonte]):
+                motivo = "sha256 diverso nel manifest del job"
+            else:
+                continue
+            diversi.append({"passo": r["passo"], "pacchetto": r["pacchetto"], "file": f, "motivo": motivo})
+    return {"righe_con_ingressi": sum(bool(r.get("file_pacchetto")) for r in righe),
+            "diversi": diversi[:20], "n_diversi": len(diversi), "ok": not diversi}
 
 
 def chiavi_verificate(pacchetti, chiave: Path | None, chiave_pilota: Path | None, fonti: dict
@@ -340,8 +422,6 @@ def chiavi_verificate(pacchetti, chiave: Path | None, chiave_pilota: Path | None
             voci[p] = ("corpus", chiave, f"{p}/chiave.jsonl")
         elif p in f1_dati.PACCHETTI_PILOTA:
             voci["pilota-sviluppo"] = ("insiemi", chiave_pilota, "sviluppo/chiave.jsonl")
-    if "pilota-sviluppo" in pacchetti:
-        voci.setdefault(SCAMBIATE, ("corpus", chiave, f"{SCAMBIATE}/chiave.jsonl"))
     keys: dict[str, list[dict]] = {}
     stato = {}
     for nome, (fonte, cartella, rel) in sorted(voci.items()):
@@ -384,7 +464,7 @@ def primario(s: dict, keys: dict, previsti: list[str], strutt: dict | None) -> d
         return {"applicabile": True, "disponibile": False, "motivo": "chiavi del primario non verificate"}
     if not V.ha_primario(s):
         return {"applicabile": True, "disponibile": False, "motivo": "pacchetti del primario incompleti",
-                "incompleti": [p for p in s["incompleti"] if p in PRIMARIO or p == V.RICAVATE]}
+                "incompleti": [p for p in PRIMARIO if p not in s]}
     st, cont = V.stime_passo(s, keys, strutt)
     return {"applicabile": True, "disponibile": True, "punteggi": {k: float(x) for k, x in st.items()},
             "punteggi_esatti": {k: f"{x.numerator}/{x.denominator}" for k, x in st.items()},
@@ -392,28 +472,30 @@ def primario(s: dict, keys: dict, previsti: list[str], strutt: dict | None) -> d
                            for n, c in cont.items()}}
 
 
-def condizioni_ricavate(cfg: dict, righe_val: list[dict]) -> dict:
+def condizioni_ricavate(cfg: dict, generazioni: dict) -> dict:
     """Scambiate ricavate dalle predizioni dell'altra variante: valide con generazione greedy (il trainer non campiona)
     a batch 1, nella config e in ogni generazione registrata del passo."""
-    batch = sorted({r["generazione_batch"] for r in righe_val if "generazione_batch" in r})
-    ok = cfg.get("generazione_batch") == 1 and batch in ([], [1])
+    batch = sorted({r.get("generazione_batch") for r in generazioni.values()}, key=str)
+    ok = cfg.get("generazione_batch") == 1 and batch == [1]
     return {"generazione_batch_config": cfg.get("generazione_batch"), "generazione_batch_registrati": batch,
             "greedy": True, "ricavabili": ok}
 
 
-def sintesi_passo(s: dict, keys: dict, previsti: list[str], strutt: dict | None, cfg: dict, cond: dict) -> dict:
-    limite = cfg.get("max_nuovi_token")
-    usc = {}
-    for n, rows in s["_uscite"].items():
-        senza = [t for _, eos, t in rows if not eos]
-        usc[n] = {"righe": len(rows), "senza_eos": len(senza), "senza_eos_al_limite": sum(t == limite for t in senza)}
+def sintesi_passo(s: dict, keys: dict, previsti: list[str], strutt: dict | None, generazioni: dict, cond: dict) -> dict:
+    # Il limite è quello della generazione, anche se la config è cambiata. Se varia, riportarlo per pacchetto.
+    limiti = {n: generazioni.get(n, {}).get("max_nuovi_token") for n in s["file"]}
+    valori = set(limiti.values())
+    limite = next(iter(valori)) if len(valori) == 1 else None
+    usc = {n: {"righe": len(rows), **V.diagnostica_uscite(rows, limiti[n]),
+               **({"max_nuovi_token": limiti[n]} if limite is None else {})} for n, rows in s["_uscite"].items()}
     pacchetti = {n: V.pubblico({k: v for k, v in s[n].items() if k != "per_id"})
                  for n in sorted(previsti) + [V.RICAVATE] if n in s}
+    mancanti = [n for n in previsti if s["completezza"].get(n, {}).get("senza_chiave")]
     out = {"pacchetti_previsti": previsti, "file": s["file"], "completezza": s["completezza"],
-           "incompleti": s["incompleti"], "uscite": {"max_nuovi_token": limite, "per_pacchetto": usc},
+           "incompleti": s["incompleti"] + mancanti, "uscite": {"max_nuovi_token": limite, "per_pacchetto": usc},
            "primario": primario(s, keys, previsti, strutt), "pacchetti": pacchetti}
     if "supplemento-32090" in s:
-        out["supplemento"] = V.supplemento(s, keys, limite)
+        out["supplemento"] = V.supplemento(s, keys, limiti["supplemento-32090"])
     out["informazione_visiva"] = {"condizioni_scambiate_ricavate": cond,
                                   **V.coppie_domanda_identica(s, keys, ricavate=cond["ricavabili"])}
     return out
@@ -456,7 +538,12 @@ def valuta(run: Path, chiave: Path | None, chiave_pilota: Path | None, scrivi_ri
     tent = esito_completato(run, reg)
     tot, info_tot = passi_totali(reg)
     attesi = pacchetti_attesi(cfg, tot)
-    pacchetti = sorted({p for ps in attesi.values() for p in ps})
+    generazioni, discordanze = protocollo(reg, attesi)
+    condizioni = {q: condizioni_ricavate(cfg, generazioni[q]) for q in attesi}
+    pacchetti = {p for ps in attesi.values() for p in ps}
+    if any("pilota-sviluppo" in ps and "pilota-sviluppo" in generazioni[q] and condizioni[q]["ricavabili"]
+           for q, ps in attesi.items()):
+        pacchetti.add(SCAMBIATE)
     fonti = sorgenti(reg, cartelle or {}, any(p in f1_dati.PACCHETTI_PILOTA for p in pacchetti), env or {})
     keys, stato_chiavi = chiavi_verificate(pacchetti, chiave, chiave_pilota, fonti)
     serve_primario = any(all(p in ps for p in PRIMARIO) for ps in attesi.values())
@@ -464,37 +551,40 @@ def valuta(run: Path, chiave: Path | None, chiave_pilota: Path | None, scrivi_ri
     trovati = V.predizioni_per_passo(run)
     non_previsti = [{"passo": st, "pacchetto": n, "file": str(f)} for st, ps in sorted(trovati.items())
                     for n, f in sorted(ps.items()) if n not in attesi.get(st, [])]
-    val_per_passo: dict[int, list[dict]] = defaultdict(list)
-    for r in reg["valutazioni"] or []:
-        val_per_passo[r.get("passo")].append(r)
     passi, non_registrati, righe = {}, [], 0
     for step in sorted(set(attesi) & set(trovati)):
         packs = {n: trovati[step][n] for n in attesi[step] if n in trovati[step]}
-        registrati = {r.get("pacchetto") for r in val_per_passo[step]}
+        registrati = generazioni[step]
         non_registrati += [{"passo": step, "pacchetto": n} for n in packs if n not in registrati]
-        cond = condizioni_ricavate(cfg, val_per_passo[step])
+        cond = condizioni[step]
         motivo = None
         if not cond["ricavabili"]:
             motivo = "generazione senza le condizioni del protocollo (greedy a batch 1)"
-        elif "pilota-sviluppo" in packs and SCAMBIATE not in keys:
-            motivo = f"chiave {SCAMBIATE} non verificata"
+        elif "pilota-sviluppo" not in registrati:
+            motivo = "generazione originale del pilota non registrata"
         s = V.valuta_passo(packs, keys, non_ricavabili=motivo)
-        passi[step] = sintesi_passo(s, keys, attesi[step], strutt, cfg, cond)
+        for n, uscite in s["_uscite"].items():
+            r = registrati.get(n, {})
+            if "righe" in r and r["righe"] != len(uscite):
+                discordanze.append({"fonte": "valutazioni.jsonl", "passo": step, "pacchetto": n,
+                                    "campo": "righe", "atteso": len(uscite), "registrato": r["righe"]})
+        passi[step] = sintesi_passo(s, keys, attesi[step], strutt, registrati, cond)
         rows = righe_per_id(step, s, keys)
         scrivi_righe(rows)
         righe += len(rows)
         del s, rows
     manca = mancanze(attesi, passi)
-    ingressi = ingressi_registrati(reg, fonti)
+    ingressi = ingressi_registrati(reg, fonti, non_registrati)
     servono = [f for f, d in fonti.items() if d.get("necessari")]
     controlli = {
         "addestramento_completato": tent["valido"],
         "passi_totali_coerenti": tot is not None and info_tot["coerenti"],
         "dati_registrati": all(not fonti[f]["problemi"] and fonti[f].get("_manifest") for f in servono),
         "chiavi_verificate": all(v["ok"] for v in stato_chiavi.values()),
-        "valutazioni_complete": not manca,
+        "protocollo_coerente": not discordanze,
+        "valutazioni_complete": bool(attesi) and not manca,
         "nessun_file_non_previsto": not non_previsti,
-        "predizioni_registrate_in_valutazioni": reg["valutazioni"] is not None and not non_registrati,
+        "predizioni_registrate_in_valutazioni": not non_registrati,
         "ingressi_registrati_nei_manifest": ingressi["ok"],
     }
     completa = all(controlli.values())
@@ -503,7 +593,7 @@ def valuta(run: Path, chiave: Path | None, chiave_pilota: Path | None, scrivi_ri
                 for j, m in reg["manifest"].items()}
     return {
         "formato": FORMATO, "run": str(run), "completa": completa, "stato": "completa" if completa else "parziale",
-        "controlli": controlli,
+        "controlli": controlli, "discordanze": discordanze,
         "identita": {"nome": (reg["ricetta"] or {}).get("nome", run.name), "ricetta": reg["ricetta"] is not None,
                      "formato_config": cfg.get("formato"), "registri": reg["file"], "job": job_info,
                      "dati": {f: {k: v for k, v in d.items() if not k.startswith("_")} for f, d in fonti.items()},

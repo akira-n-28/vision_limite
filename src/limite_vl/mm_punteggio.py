@@ -31,8 +31,8 @@ from collections import Counter, defaultdict
 
 from . import mm_correttore
 from .pilota1_correttore import _interval
+from .pilota1_dati import campi_predizione_validi
 
-CAMPI_PREDIZIONE = {"id", "testo", "eos", "token_generati"}
 CAMPI_CHIAVE = ("id", "compito", "tipo_risposta", "risposta", "opzioni", "contesto", "tolleranza_relativa")
 GRUPPI = {"mm-sviluppo": ("famiglia", "compito"), "mm-sviluppo-stile-nuovo": ("famiglia", "compito"),
           "supplemento-32090": ("sorgente", "compito")}
@@ -81,10 +81,13 @@ def verifica_chiave(chiave: list[dict]) -> dict:
 
 def completezza(preds: list[dict], attesi: set[str]) -> dict:
     """ID e campi delle predizioni contro gli ID attesi della chiave."""
-    ids = [p.get("id") for p in preds]
-    campi = [p.get("id") for p in preds if not {"id", "testo"} <= set(p) or set(p) - CAMPI_PREDIZIONE
-             or not isinstance(p.get("id"), str) or not isinstance(p.get("testo"), str)]
-    dup = sorted(i for i, n in Counter(ids).items() if n > 1)
+    ids, campi = [], []
+    for p in preds:
+        i = p.get("id") if isinstance(p, dict) else None
+        ids.append(i if isinstance(i, str) else None)
+        if not campi_predizione_validi(p) or not isinstance(i, str) or not isinstance(p["testo"], str):
+            campi.append(i)
+    dup = sorted((i for i, n in Counter(ids).items() if n > 1), key=str)
     missing, extra = sorted(attesi - set(ids)), sorted(set(ids) - attesi, key=str)
     return {"righe": len(ids), "id_attesi": len(attesi), "duplicati": len(dup), "mancanti": len(missing),
             "inattesi": len(extra), "campi_non_ammessi": len(campi),

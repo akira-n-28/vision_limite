@@ -10,7 +10,7 @@ manifest, chiavi e predizioni finte. Ogni run ha nomi qualsiasi, 5 o 6 passi e n
 - sottoinsieme dei pacchetti: metriche pertinenti, primario non applicabile, aperte solo le chiavi previste;
 - risultati parziali, con i passi disponibili consultabili e uscita 3: file previsto assente, passo assente, ID
   duplicato, mancante e inatteso, pacchetto non previsto, chiave con sha256 diverso o assente, run interrotto;
-- scambiate ricavate escluse quando la generazione non è a batch 1, primario calcolato lo stesso.
+- protocollo, ingressi e ripresa, scambiate generate o ricavate, metadati facoltativi e passi senza pacchetti.
 Solo libreria standard e il codice del progetto (nessun torch)."""
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ from limite_vl import f1_valutazione as V  # noqa: E402
 
 FAILS: list[str] = []
 scrivi = tcp.scrivi
+PILOTA = ("pilota-sviluppo", "pilota-sviluppo-neutre")
 INTERMEDIE = ["f1-sviluppo-campione", "pilota-sviluppo", "lettere-sviluppo", "elenco-sviluppo", "mm-sviluppo",
               "mm-sviluppo-stile-nuovo", "supplemento-32090"]
 FINALI = INTERMEDIE + ["f1-addestramento-campione", "f1-sviluppo", "pilota-sviluppo-neutre",
@@ -56,9 +57,9 @@ def sha(path: Path) -> str:
 
 
 def ingressi(n: str) -> dict:
-    if n.startswith("pilota-sviluppo") and n != "pilota-sviluppo-scambiate":
-        return {"valutazione/sviluppo/ingressi.jsonl": "b" * 64}
-    return {f"valutazione/{n}/ingressi.jsonl": "a" * 64}
+    cartella = "sviluppo" if n in PILOTA else n
+    nomi = ("ingressi_neutri.jsonl", "neutre.tar") if n.endswith("-neutre") else ("ingressi.jsonl", "immagini.tar")
+    return {f"valutazione/{cartella}/{f}": hashlib.sha256(f"{cartella}/{f}".encode()).hexdigest() for f in nomi}
 
 
 def ambiente(tmp: Path) -> dict:
@@ -71,13 +72,12 @@ def ambiente(tmp: Path) -> dict:
     insiemi.mkdir(parents=True)
     (corpus / "manifest.json").write_text(json.dumps({
         "job_id": "90001", "esito": "conforme",
-        "file": [{"file": f, "sha256": s} for n in FINALI
-                 if not n.startswith("pilota-sviluppo") or n == "pilota-sviluppo-scambiate"
+        "file": [{"file": f, "sha256": s} for n in FINALI if n not in PILOTA
                  for f, s in ingressi(n).items()],
         "file_chiave": [{"file": str(p.relative_to(ck)), "sha256": sha(p)} for p in sorted(ck.rglob("chiave.jsonl"))]}))
     (insiemi / "manifest.json").write_text(json.dumps({
         "job_id": "90002", "esito": "conforme",
-        "file": [{"file": "valutazione/sviluppo/ingressi.jsonl", "sha256": "b" * 64}],
+        "file": [{"file": f, "sha256": s} for n in PILOTA for f, s in ingressi(n).items()],
         "file_chiave": [{"file": f"{x}/chiave.jsonl", "sha256": sha(pk / f"{x}/chiave.jsonl")}
                         for x in ("riservato", "sviluppo")]}))
     keys = V.carica_chiavi(ck, pk)
@@ -119,29 +119,38 @@ def run_finto(env: dict, nome: str, *, ricetta: bool = True, totale: int = 6, va
     for _, e in esiti:
         e["durata_s"] = 360.0
     tcp.run_finto(d, totale, esiti, list(tentativi))
-    cfg = {"formato": "limite-vl-f1/7", "seme": 0, "max_nuovi_token": 32, "generazione_batch": 1, "contratto": "f",
+    cfg = {"formato": "limite-vl-f1/7" if ricetta else "limite-vl-f1/6", "seme": 0, "max_nuovi_token": 32,
+           "generazione_batch": 1, "contratto": "f1-prefill-vuoto", "risoluzione": "nativa", "vision_precision": "fp32",
            "valuta_ai_passi": list(valuta), "valutazioni_intermedie": list(intermedie),
            "valutazioni_finali": list(finali), **(cfg_extra or {})}
     (d / "config.json").write_text(json.dumps(cfg))
+    if ricetta:
+        ric = {"nome": nome, "corpus": {"percorso": "${DATA_ROOT}/corpus", "manifest_sha256": env["sha_corpus"]},
+               "addestramento": {k: cfg[k] for k in ("contratto", "risoluzione")},
+               "modello": {"vision_precision": cfg["vision_precision"]},
+               "valutazione": {"insiemi": {"percorso": "${DATA_ROOT}/insiemi", "manifest_sha256": env["sha_insiemi"]}
+                               if insiemi else None, "intermedie": list(intermedie), "finali": list(finali),
+                               **{k: cfg[k] for k in ("valuta_ai_passi", "generazione_batch", "max_nuovi_token")}}}
+        (d / "ricetta.json").write_text(json.dumps(ric))
+        (d / "piano.json").write_text(json.dumps({"passi": totale}))
     for job, _ in esiti:
         m = {"job_id": str(job), "nodo": "nodo-finto", "gpu": {"nome": "qualsiasi"}, "codice": {"commit": "0" * 40},
-             "dati_f1": {"manifest_sha256": env["sha_corpus"]}}
+             "config": cfg, "dati_f1": {"manifest_sha256": env["sha_corpus"],
+                                       "file": {f: s for n in sorted(set(intermedie) | set(finali)) if n not in PILOTA
+                                                for f, s in ingressi(n).items()}}}
         if insiemi:
-            m["insiemi"] = {"manifest_sha256": env["sha_insiemi"]}
+            m["insiemi"] = {"manifest_sha256": env["sha_insiemi"],
+                            "file": {f: s for n in PILOTA for f, s in ingressi(n).items()}}
         if ricetta:
             m.update(percorsi={"corpus": str(env["corpus"]), "insiemi": str(env["insiemi"]) if insiemi else None},
-                     piano={"passi": totale})
+                     piano={"passi": totale}, ricetta={"contenuto": ric},
+                     precisione={"valutazione": {"generazione_batch": cfg["generazione_batch"],
+                                                 "encoder_pesi": ["torch.float32"], "prodotti_proiettori": "fp32"}})
         else:
             m.update(comando=["scripts/pilota1_addestramento.py", "addestra", "--dati", str(env["corpus"])]
                      + (["--insiemi", str(env["insiemi"])] if insiemi else []) + ["--out", str(d)],
                      ordine={"passi": totale})
         (d / f"manifest-{job}.json").write_text(json.dumps(m))
-    if ricetta:
-        (d / "ricetta.json").write_text(json.dumps({
-            "nome": nome, "corpus": {"percorso": "${DATA_ROOT}/corpus", "manifest_sha256": env["sha_corpus"]},
-            "valutazione": {"insiemi": {"percorso": "${DATA_ROOT}/insiemi", "manifest_sha256": env["sha_insiemi"]}
-                            if insiemi else None}}))
-        (d / "piano.json").write_text(json.dumps({"passi": totale}))
     val = []
     attesi = {**{q: intermedie for q in valuta if q < totale}, totale: finali}
     err = errori_finali(env["keys"])
@@ -150,9 +159,10 @@ def run_finto(env: dict, nome: str, *, ricetta: bool = True, totale: int = 6, va
             f = d / f"predizioni/{n}-passo-{step:06d}.jsonl"
             scrivi(f, predizioni(env, n, err.get(n, set()) if step == totale else set()))
             val.append({"passo": step, "pacchetto": n, "file": str(f), "righe": len(env["keys"][n]), "secondi": 2.0,
-                        "generazione_batch": 1, "max_nuovi_token": 32, "memoria_picco_byte": 2**29,
+                        **{k: cfg[k] for k in ("generazione_batch", "max_nuovi_token")}, "memoria_picco_byte": 2**29,
                         "file_pacchetto": ingressi(n)})
-    scrivi(d / "valutazioni.jsonl", val)
+    if val:
+        scrivi(d / "valutazioni.jsonl", val)
     return d
 
 
@@ -343,9 +353,7 @@ def test_parziali(env: dict):
 
 
 def test_batch(env: dict):
-    d = copia(env, "batch-2")
-    cfg = json.loads((d / "config.json").read_text())
-    (d / "config.json").write_text(json.dumps({**cfg, "generazione_batch": 2}))
+    d = run_finto(env, "batch-2", cfg_extra={"generazione_batch": 2})
     code, res, rows = valuta(env, d, "batch-2")
     fin = res["passi"]["6"]
     vis = fin["informazione_visiva"]
@@ -353,8 +361,134 @@ def test_batch(env: dict):
           code == 0 and not vis["condizioni_scambiate_ricavate"]["ricavabili"]
           and all(v["immagine_scambiata"] is None for v in vis["pilota-sviluppo"].values())
           and vis["lettere-sviluppo"]["coord/pair_lr"]["corretta_meno_scambiata"] is None
+          and "immagine_scambiata_generata" in vis["pilota-sviluppo"]["quadrant"]
           and V.RICAVATE not in fin["pacchetti"] and fin["primario"]["disponibile"]
           and not any(r["pacchetto"] == V.RICAVATE for r in rows), vis["condizioni_scambiate_ricavate"])
+    ck = env["tmp"] / "senza-chiave-scambiate"
+    shutil.copytree(env["ck"], ck)
+    (ck / "pilota-sviluppo-scambiate/chiave.jsonl").unlink()
+    code, res, _ = valuta(env, d, "chiave-generate", chiave=ck)
+    check("batch 2 con scambiate generate: chiave necessaria solo per il pacchetto generato",
+          code == 3 and [m["pacchetto"] for m in res["mancanze"]] == ["pilota-sviluppo-scambiate"]
+          and res["passi"]["6"]["primario"]["disponibile"])
+    d = run_finto(env, "senza-scambiate", intermedie=[], finali=INTERMEDIE, cfg_extra={"generazione_batch": 2})
+    code, res, _ = valuta(env, d, "senza-scambiate", chiave=ck)
+    check("batch 2 senza scambiate generate: chiave superflua mai aperta, intermedi vuoti ignorati",
+          code == 0 and not res["mancanze"] and "pilota-sviluppo-scambiate" not in res["chiavi"]
+          and "pilota-sviluppo-scambiate/chiave.jsonl" not in chiavi_aperte() and res["passi"]["6"]["primario"]["disponibile"])
+    d = run_finto(env, "solo-ricavate", intermedie=[], finali=INTERMEDIE)
+    code, res, _ = valuta(env, d, "solo-ricavate")
+    p = res["passi"]["6"]
+    check("batch 1 senza scambiate generate: ricavate complete", code == 0 and V.RICAVATE in p["pacchetti"])
+    code, res, _ = valuta(env, d, "chiave-richiesta", chiave=ck)
+    q = res["passi"]["6"]
+    check("batch 1: mancano solo le ricavate del pilota, primario e controllo delle lettere invariati",
+          code == 3 and not res["controlli"]["chiavi_verificate"] and V.RICAVATE in q["incompleti"]
+          and q["completezza"][V.RICAVATE]["senza_chiave"]
+          and res["mancanze"] == [{"passo": 6, "pacchetto": V.RICAVATE, "motivo": "chiave non disponibile"}]
+          and p["primario"] == q["primario"] and p["primario"]["disponibile"]
+          and p["informazione_visiva"]["lettere-sviluppo"] == q["informazione_visiva"]["lettere-sviluppo"])
+
+
+def test_protocollo(env: dict):
+    for file, percorso, campo, valore in (
+            ("config", (), "generazione_batch", 2), ("config", (), "max_nuovi_token", 64),
+            ("manifest-91000", ("config",), "valuta_ai_passi", [2]),
+            ("manifest-91000", ("ricetta", "contenuto", "valutazione"), "intermedie", []),
+            ("manifest-91000", ("precisione", "valutazione"), "generazione_batch", 2),
+            ("ricetta", ("valutazione",), "finali", INTERMEDIE), ("ricetta", ("addestramento",), "contratto", "altro")):
+        nome = f"{file}-{campo}"
+        d = copia(env, nome)
+        f = d / f"{file}.json"
+        dati = parte = json.loads(f.read_text())
+        for k in percorso:
+            parte = parte[k]
+        parte[campo] = valore
+        f.write_text(json.dumps(dati))
+        code, res, _ = valuta(env, d, nome)
+        p = res["passi"]["6"]
+        check(f"discordanza {nome}: parziale, primario conservato, limite registrato di 32 token",
+              code == 3 and res["discordanze"] and p["primario"]["disponibile"]
+              and p["supplemento"]["unimer"]["senza_eos_al_limite_di_32_token"] == 2)
+
+
+def test_ingressi(env: dict):
+    d = copia(env, "ripresa")
+    f = d / "valutazioni.jsonl"
+    val = V.leggi(f)
+    neutre, sw = val[-2:]
+    riuso = {k: neutre[k] for k in ("passo", "pacchetto", "file", "righe")} | {"gia_presenti": True}
+    for caso, registri in (
+            ("riuso", val + [riuso]), ("solo-riuso", val[:-2] + [sw, riuso]),
+            ("originali-per-neutre", val[:-2] + [{**neutre, "file_pacchetto": ingressi("pilota-sviluppo")}, sw]),
+            ("senza-tar", val[:-1] + [{**sw, "file_pacchetto": dict(list(sw["file_pacchetto"].items())[:1])}]),
+            ("senza-ingressi", val[:-1] + [{**sw, "file_pacchetto": {}}]),
+            ("file-in-piu", val[:-1] + [{**sw, "file_pacchetto": sw["file_pacchetto"] | ingressi("mm-sviluppo")}]),
+            ("digest", [{**val[0], "file_pacchetto": dict.fromkeys(val[0]["file_pacchetto"], "0" * 64)}] + val[1:])):
+        scrivi(f, registri)
+        code, res, _ = valuta(env, d, caso)
+        valido = caso == "riuso"
+        check(f"ingressi ({caso}): completezza e primario",
+              code == (0 if valido else 3) and res["identita"]["ingressi"]["ok"] == valido
+              and res["passi"]["6"]["primario"]["disponibile"] and neutre["pacchetto"] in res["passi"]["6"]["pacchetti"])
+    for campo, valore in (("file", val[1]["file"]), ("righe", 0), ("generazione_batch", 2),
+                          ("max_nuovi_token", 64), ("prodotti_proiettori", {"bf16": 2})):
+        scrivi(f, [{**val[0], campo: valore}] + val[1:])
+        code, res, _ = valuta(env, d, f"registro-{campo}")
+        check(f"registro di generazione: discordanza di {campo} al passo 2",
+              code == 3 and res["discordanze"][0]["passo"] == 2 and res["passi"]["6"]["primario"]["disponibile"])
+    scrivi(f, val)
+    esito = d / "esito-91000.json"
+    esito.write_text(json.dumps({**json.loads(esito.read_text()), "valutazioni": [{**sw, "generazione_batch": 2}]}))
+    code, res, _ = valuta(env, d, "esito-diverso")
+    check("generazione dell'esito in conflitto con il registro", code == 3 and res["discordanze"][0]["fonte"] == esito.name)
+
+
+def test_metadati(env: dict):
+    d = copia(env, "facoltativi")
+    f = d / "predizioni/supplemento-32090-passo-000006.jsonl"
+    rs = V.leggi(f)
+    for r in rs:
+        if r["id"] in ("plotqa000", "unimer002"):
+            del r["eos"], r["token_generati"]
+        if r["id"] == "unimer001":
+            del r["token_generati"]
+    scrivi(f, rs)
+    code, res, righe = valuta(env, d, "facoltativi")
+    p = res["passi"]["6"]
+    u = p["supplemento"]["unimer"]
+    diag = p["uscite"]["per_pacchetto"]["supplemento-32090"]
+    check("metadati facoltativi: punteggi, copertura e soli troncamenti documentati",
+          code == 0 and u["corrette"] == 58 and u["senza_eos"] == 2 and u["id_al_limite"] == ["unimer000"]
+          and u["eos_non_disponibile"] == 1 and u["senza_eos_token_non_disponibili"] == 1
+          and diag["senza_eos"] == 2 and diag["senza_eos_al_limite"] == 1 and diag["eos_non_disponibile"] == 2
+          and next(r for r in righe if r["passo"] == 6 and r["id"] == "unimer002")["eos"] is None)
+
+
+def test_senza_id(env: dict):
+    d = copia(env, "senza-id")
+    f = d / "predizioni/mm-sviluppo-passo-000002.jsonl"
+    rs = V.leggi(f)
+    del rs[0]["id"]
+    scrivi(f, rs)
+    f = d / "predizioni/lettere-sviluppo-passo-000002.jsonl"
+    scrivi(f, [None, {"id": [], "testo": "x"}] + V.leggi(f)[2:])
+    code, res, _ = valuta(env, d, "senza-id")
+    p = res["passi"]["2"]
+    check("multimodale senza ID: incompleto, altri pacchetti e passi conservati",
+          code == 3 and p["completezza"]["mm-sviluppo"]["campi_non_ammessi"] == 1
+          and p["completezza"]["lettere-sviluppo"]["campi_non_ammessi"] == 2
+          and "mm-sviluppo" not in p["pacchetti"] and "supplemento" in p and res["passi"]["6"]["primario"]["disponibile"])
+
+
+def test_vuoti(env: dict):
+    for intermedie in (["mm-sviluppo"], []):
+        nome = f"vuoti-{len(intermedie)}"
+        d = run_finto(env, nome, intermedie=intermedie, finali=[], insiemi=False)
+        code, res, rows = valuta(env, d, nome, pilota=False)
+        check(f"finali vuote, intermedi {intermedie}: nessuna falsa mancanza o valutazione completa senza risultati",
+              not res["mancanze"] and (code == 0 and sorted(res["passi"]) == ["2", "4"] if intermedie else
+                                      code == 3 and not res["passi"] and not res["valutazioni_previste"] and not rows))
 
 
 def main() -> int:
@@ -367,6 +501,11 @@ def main() -> int:
         test_sottoinsieme(env)
         test_parziali(env)
         test_batch(env)
+        test_protocollo(env)
+        test_ingressi(env)
+        test_metadati(env)
+        test_senza_id(env)
+        test_vuoti(env)
     print(f"\n{len(FAILS)} falliti" if FAILS else "\ntutti i controlli superati")
     return 1 if FAILS else 0
 
