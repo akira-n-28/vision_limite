@@ -6,9 +6,8 @@ cartella o in un file nuovi.
 
 Sottocomandi (launcher slurm/f1_efficienza_*.sbatch):
 - verifica (CPU, porta della catena): checkpoint e config; uscite BF16 archiviate dal 32238 e punteggio 32240
-  riprodotto da quelle; campione della latenza; campione del batching costruito con F.campione_batch (scritto qui, prima
-  dei job GPU); stato del passo 3.500 (sha256 registrati qui) e minibatch reali dei passi 3.500-3.507 uguali a
-  consumati.tsv del run; letture su scenari noti.
+  riprodotto da quelle; campione della latenza; stato del passo 3.500 (sha256 registrati qui) e minibatch reali dei
+  passi 3.500-3.507 uguali a consumati.tsv del run; letture su scenari noti.
 - collaudo (GPU): proiettori PF32 e PBF16 caricati insieme; dtype dei pesi, pesi uguali (matrici PBF16 = PF32
   arrotondate), registro degli operatori aten dentro i proiettori, fc1 e fc2 contro float64 sugli stessi fattori, GELU,
   norm, confine, reiniezione e residui; riproduzione PF32 delle 56 righe contro l'archivio; prova PBF16; scarto.
@@ -19,8 +18,11 @@ Sottocomandi (launcher slurm/f1_efficienza_*.sbatch):
 - diagnosi-loss (GPU, scheda §25.5): causa della non conformità del 32245; gradiente degli stati nei due percorsi con la
   testa del modello e con la testa in float32, gradienti degli addestrabili con la testa in float32.
 - punteggio (CPU): punteggi PF32 e PBF16, IC95, lettura del punto 1 (scelta della configurazione d'inferenza).
-- batch (GPU): throughput, memoria e uscite a batch 1, 2, 4, 8 sul campione, con la configurazione scelta.
-- sintesi (CPU): concordanza ed effetto sul punteggio del batching; tabella dei tre interventi.
+
+Il confronto dei batch di inferenza 1, 2, 4 e 8 (job 32247 e 32248) è ritirato: i sottocomandi batch e sintesi, il
+campione di 448 esempi che la verifica scriveva in campione-batch.json e i launcher slurm/f1_efficienza_batch.sbatch e
+slurm/f1_efficienza_sintesi_cpu.sbatch si leggono alla revisione d082c5e, per esempio con
+`git show d082c5e:scripts/f1_efficienza.py`.
 """
 from __future__ import annotations
 
@@ -31,7 +33,6 @@ import os
 import platform
 import statistics
 import sys
-import tempfile
 import time
 from fractions import Fraction
 from pathlib import Path
@@ -49,7 +50,7 @@ from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 
 FORMATO = {k: f"{F.SERIE}-{k}/1" for k in ("verifica", "collaudo", "inferenza", "memoria", "latenza", "loss",
-                                           "diagnosi-loss", "punteggio", "batch", "sintesi")}
+                                           "diagnosi-loss", "punteggio")}
 GIB = F.GIB
 FILE_STATO = ("vl_adapter.safetensors", "stato.pt", "vl_config.json")
 CHIAVI_LOTTO = EB.CHIAVI_LOTTO
@@ -112,11 +113,11 @@ def prepara(model, condizione: str, device) -> dict:
     return {"precisione": model.projector_precision, "secondi": time.perf_counter() - t0}
 
 
-def carica_p(cfg: dict, ck: Path, device, condizioni=F.CONDIZIONI_P) -> dict:
+def carica_p(cfg: dict, ck: Path, device) -> dict:
     import pilota1_addestramento as trainer
 
     out = {}
-    for c in condizioni:
+    for c in F.CONDIZIONI_P:
         model, processor, info = trainer.modello_reale(cfg, device, adapter=ck)
         model.eval()
         prep = prepara(model, c, device)
@@ -311,23 +312,6 @@ def coppie_coordinate_p(corr: dict[str, dict[str, int]], grappoli: list[list[str
 
 # ---------------------------------------------------------------- verifica (CPU)
 
-def patch_e_lunghezze(pac: dict, archivio: Path) -> dict[str, list[dict]]:
-    """Per pacchetto, nell'ordine degli ingressi: ID, patch native dell'immagine (processing.exact_patches) e uscita
-    archiviata a batch 1 (token generati, EOS)."""
-    from limite_vl import pilota1_dati as D
-    from limite_vl.processing import exact_patches
-
-    out = {}
-    for p, (rows, images, _) in pac.items():
-        arch = {q["id"]: q for q in EB.leggi_archivio(archivio, p)}
-        out[p] = []
-        for r in rows:
-            img = D.immagine(images[r["immagine"]])
-            out[p].append({"id": r["id"], "patch": int(exact_patches(img.height, img.width)),
-                           "token_generati": int(arch[r["id"]]["token_generati"]), "eos": bool(arch[r["id"]]["eos"])})
-    return out
-
-
 def minibatch_run(dati_dir: Path, run: Path, cfg: dict) -> dict:
     """Minibatch dei passi F.PASSI_LOSS ricostruiti dall'ordine registrato (come il trainer) e confronto con
     consumati.tsv e passi.jsonl del run (sola lettura)."""
@@ -370,9 +354,6 @@ def scenari_letture() -> dict:
     out["loss_non_equivalente"] = {"scelta": lo["raccomandazione"].split(":")[0], "attesa": "tutte"}
     lo = F.lettura_loss({"x": True}, t(1.40, 0.02, 1.39, 0.02), {"tutte": 10, "supervisionate": 10})
     out["loss_nessun_risparmio"] = {"scelta": lo["raccomandazione"].split(":")[0], "attesa": "indifferente"}
-    lb = F.lettura_batch({2: {"uguali": 448, "esempi": 448}, 4: {"uguali": 448, "esempi": 448}, 8: {"uguali": 447, "esempi": 448}},
-                         {1: 10.0, 2: 18.0, 4: 30.0, 8: 45.0})
-    out["batch_8_non_equivalente"] = {"scelta": lb["batch_maggiore_equivalente"], "attesa": 4}
     for v in out.values():
         v["ok"] = v["scelta"] == v["attesa"]
     return out
@@ -384,6 +365,7 @@ def cmd_verifica(args) -> int:
     from limite_vl import pilota1_dati as D
 
     t0 = time.time()
+    provenance.refuse_existing(args.out)  # prima di ogni lettura; la cartella si crea solo per verifica.json
     c: dict[str, bool] = {}
     res: dict = {"formato": FORMATO["verifica"], "job_id": os.environ.get("SLURM_JOB_ID"), "nodo": platform.node(),
                  "codice": provenance.code_identity(ROOT), "criterio": F.CRITERIO}
@@ -395,6 +377,8 @@ def cmd_verifica(args) -> int:
     res["archivio"] = archivio_p(args.archivio)
     c["uscite_bf16_archiviate_dal_32238_registrate"] = res["archivio"]["ok"]
     keys = V.carica_chiavi(args.chiave, args.chiave_pilota)
+    # solo gli ID degli ingressi, come nella verifica del §24; manifest, ingressi e immagini dei sette pacchetti si
+    # verificano dove si usano, nel collaudo e nell'inferenza (EB.pacchetti_sviluppo)
     righe = {}
     for p in F.PACCHETTI:
         ingressi = (args.insiemi / "valutazione/sviluppo/ingressi.jsonl" if p in f1_dati.PACCHETTI_PILOTA
@@ -417,27 +401,6 @@ def cmd_verifica(args) -> int:
     _, info_lat = LAT.ingressi_campione(args.campione_latenza, args.dati)
     res["campione_latenza"] = info_lat
     c["campione_latenza_registrato_40_ingressi"] = info_lat["sha256"] == E.CAMPIONE_LATENZA_SHA256 and info_lat["esempi"] == 40
-    # campione del batching (punto 3), scritto qui prima dei job GPU
-    pac = EB.pacchetti_sviluppo(args.dati, args.insiemi)
-    meta = patch_e_lunghezze(pac, args.archivio)
-    camp = F.campione_batch(meta)
-    provenance.refuse_existing(args.out)
-    args.out.mkdir(parents=True)
-    fcamp = args.out / "campione-batch.json"
-    provenance.write_new_json(fcamp, {"formato": f"{F.SERIE}-campione-batch/1", "seme": F.SEME_CAMPIONE,
-                                      "quote": F.QUOTE_CAMPIONE, "archivio_lunghezze": F.ARCHIVIO_P, "elenco": camp})
-    per_cella: dict[str, int] = {}
-    for x in camp:
-        k = f"{x['pacchetto']}|{x['terzile_patch']}|{x['lunghezza']}"
-        per_cella[k] = per_cella.get(k, 0) + 1
-    res["campione_batch"] = {"file": str(fcamp), "sha256": provenance.sha256_file(fcamp), "esempi": len(camp),
-                             "per_pacchetto": {p: sum(x["pacchetto"] == p for x in camp) for p in F.PACCHETTI},
-                             "per_lunghezza": {q: sum(x["lunghezza"] == q for x in camp) for q in ("breve", "media", "lunga")},
-                             "patch": {"minimo": min(x["patch"] for x in camp), "massimo": max(x["patch"] for x in camp)},
-                             "per_cella": per_cella,
-                             "ripetibile": F.campione_batch(meta) == camp}
-    c["campione_batch_448_esempi_ripetibile"] = (len(camp) == F.ESEMPI_CAMPIONE and res["campione_batch"]["ripetibile"]
-                                                and len({(x["pacchetto"], x["id"]) for x in camp}) == len(camp))
     # stato del passo 3.500 e minibatch reali (punto 2)
     ck = args.checkpoint_loss
     vl = json.loads((ck / "vl_config.json").read_text(encoding="utf-8"))
@@ -457,6 +420,7 @@ def cmd_verifica(args) -> int:
     res["controlli"] = c
     res["esito"] = esito(c)
     res["durata_s"] = round(time.time() - t0, 1)
+    args.out.mkdir(parents=True)
     provenance.write_new_json(args.out / "verifica.json", res)
     return stampa_esito(c, res["esito"], args.out / "verifica.json")
 
@@ -1632,229 +1596,6 @@ def tabella_p(res: dict) -> str:
     return "\n".join(r) + "\n"
 
 
-# ---------------------------------------------------------------- batching (GPU)
-
-def cmd_batch(args) -> int:
-    import torch
-
-    import f1_architetture_3 as FA3
-    from limite_vl import pilota1_dati as D
-    from limite_vl.generation import generate_all
-
-    t0 = time.time()
-    res, c, device = inizio_gpu(args, "batch")
-    provenance.refuse_existing(args.out)
-    args.out.mkdir(parents=True)
-    ver = json.loads((args.verifica / "verifica.json").read_text(encoding="utf-8"))
-    pun = json.loads((args.punteggio / "punteggi.json").read_text(encoding="utf-8"))
-    fcamp = args.verifica / "campione-batch.json"
-    c["verifica_conforme_e_campione_registrato"] = (ver.get("esito") == "conforme"
-                                                   and provenance.sha256_file(fcamp) == ver["campione_batch"]["sha256"])
-    scelta = (pun.get("lettura") or {}).get("scelta")
-    c["configurazione_scelta_dal_punto_1"] = bool(pun.get("validi")) and scelta in F.CONDIZIONI_P
-    res["checkpoint"] = EB.controlla_checkpoint(args.checkpoint)
-    c["checkpoint_registrato"] = res["checkpoint"]["ok"]
-    if not all(c.values()):
-        res.update(controlli=c, esito="non conforme")
-        provenance.write_new_json(args.out / "batch.json", res)
-        return stampa_esito(c, res["esito"], args.out / "batch.json")
-    res["configurazione"] = {"condizione": scelta, "proiettori": F.PRECISIONE_PROIETTORI[scelta], "encoder": "bf16",
-                             "punteggio_job": pun.get("job_id")}
-    base, info, cfg = config_p()
-    c.update(controlli_config_p(base, info, cfg))
-    m = carica_p(cfg, args.checkpoint, device, condizioni=(scelta,))[scelta]
-    model, processor = m["model"], m["processor"]
-    res["dtype_pesi"] = dtype_pesi_p(model, scelta)
-    c["dtype_dei_pesi"] = res["dtype_pesi"]["ok"]
-    camp = json.loads(fcamp.read_text(encoding="utf-8"))["elenco"]
-    pac = EB.pacchetti_sviluppo(args.dati, args.insiemi)
-    righe, esempi = [], []
-    for x in camp:
-        rows, images, _ = pac[x["pacchetto"]]
-        r = next(rr for rr in rows if rr["id"] == x["id"])
-        righe.append({**x, "riga": r, "png": images[r["immagine"]]})
-        esempi.append(D.esempio(processor, images[r["immagine"]], r["domanda"], None, cfg["contratto"]))
-    res["campione"] = {"esempi": len(esempi), "sha256": ver["campione_batch"]["sha256"],
-                       "lunghezze_prompt": {"minimo": min(len(e) for e in esempi), "massimo": max(len(e) for e in esempi)}}
-    tok = processor.tokenizer
-
-    def genera(b: int, ex: list) -> list[dict]:
-        out = generate_all(model, tok, ex, F.MAX_NUOVI_TOKEN, batch_size=b, device=device)
-        return [{"testo": o["text"], "eos": bool(o["eos"]), "token_generati": int(o["new_tokens"])} for o in out]
-
-    for b in F.BATCH:  # riscaldamento
-        genera(b, esempi[: F.RISCALDAMENTO_BATCH])
-    torch.cuda.synchronize(device)
-    misure, uscite = [], {}
-    for g in range(F.PASSAGGI_BATCH):
-        for b in ruota(F.BATCH, g):
-            torch.cuda.synchronize(device)
-            torch.cuda.reset_peak_memory_stats(device)
-            ta = time.perf_counter()
-            out = genera(b, esempi)
-            torch.cuda.synchronize(device)
-            tb = time.perf_counter()
-            misure.append({"passaggio": g, "batch": b, "secondi": tb - ta, "esempi_al_secondo": len(esempi) / (tb - ta),
-                           "picco_allocata": torch.cuda.max_memory_allocated(device),
-                           "picco_riservata": torch.cuda.max_memory_reserved(device),
-                           "token_generati": sum(o["token_generati"] for o in out)})
-            uscite.setdefault(b, []).append(out)
-            print(f"passaggio {g}, batch {b}: {misure[-1]['esempi_al_secondo']:.2f} esempi/s, picco "
-                  f"{misure[-1]['picco_allocata'] / GIB:.3f} GiB", flush=True)
-    with open(args.out / "misure.jsonl", "x", encoding="utf-8") as fh:
-        fh.writelines(json.dumps(r) + "\n" for r in misure)
-    (args.out / "predizioni").mkdir()
-    for b in F.BATCH:  # uscite del primo passaggio, una riga per (pacchetto, ID) nell'ordine del campione
-        with open(args.out / "predizioni" / f"batch-{b}.jsonl", "x", encoding="utf-8") as fh:
-            fh.writelines(json.dumps({"pacchetto": x["pacchetto"], "id": x["id"], **o}, ensure_ascii=False) + "\n"
-                          for x, o in zip(righe, uscite[b][0]))
-    res["throughput"] = {b: {"esempi_al_secondo_mediana": statistics.median(r["esempi_al_secondo"] for r in misure
-                                                                            if r["batch"] == b),
-                             "esempi_al_secondo_per_passaggio": [r["esempi_al_secondo"] for r in misure if r["batch"] == b],
-                             "picco_allocata_gib": max(r["picco_allocata"] for r in misure if r["batch"] == b) / GIB,
-                             "picco_riservata_gib": max(r["picco_riservata"] for r in misure if r["batch"] == b) / GIB}
-                         for b in F.BATCH}
-    res["ripetibilita_fra_passaggi"] = {b: all(all(E.stesse_uscite(x, y) for x, y in zip(uscite[b][0], o))
-                                               for o in uscite[b][1:]) for b in F.BATCH}
-    rif = uscite[1][0]
-    conc, divergenze = {}, []
-    for b in F.BATCH:
-        if b == 1:
-            continue
-        per_pac: dict = {}
-        for x, a, o in zip(righe, rif, uscite[b][0]):
-            q = per_pac.setdefault(x["pacchetto"], {"uguali": 0, "esempi": 0, "testo": 0, "eos": 0, "lunghezza": 0})
-            q["esempi"] += 1
-            q["uguali"] += E.stesse_uscite(a, o)
-            q["testo"] += a["testo"] == o["testo"]
-            q["eos"] += a["eos"] == o["eos"]
-            q["lunghezza"] += a["token_generati"] == o["token_generati"]
-            if not E.stesse_uscite(a, o):
-                d = FA3.distanza_al_disaccordo(model, processor, x["riga"], x["png"], cfg,
-                                               {"testo": o["testo"], "eos": o["eos"], "token_generati": o["token_generati"]},
-                                               device)
-                divergenze.append({"batch": b, "pacchetto": x["pacchetto"], "id": x["id"], "batch_1": a, "batch_b": o,
-                                   "primo_token_diverso": d["passo_diverso"],
-                                   "distanza_primi_due_a_batch_1": d.get("distanza_primi_due"),
-                                   "candidati": d.get("candidati", [])[:5],
-                                   "quasi_pareggio": d["quasi_pareggio"]})
-        tot = {q: sum(v[q] for v in per_pac.values()) for q in ("uguali", "esempi", "testo", "eos", "lunghezza")}
-        conc[b] = {**tot, "per_pacchetto": per_pac}
-    res["concordanza_con_batch_1"] = conc
-    res["divergenze"] = divergenze
-    res["lettura"] = F.lettura_batch(conc, {b: res["throughput"][b]["esempi_al_secondo_mediana"] for b in F.BATCH})
-    c["misure_complete"] = len(misure) == F.PASSAGGI_BATCH * len(F.BATCH)
-    c["checkpoint_invariato_alla_fine"] = EB.controlla_checkpoint(args.checkpoint)["adapter_sha256"] == F.ADAPTER_SHA256
-    res["controlli"] = c
-    res["esito"] = esito(c)
-    res["durata_s"] = round(time.time() - t0, 1)
-    provenance.write_new_json(args.out / "batch.json", res)
-    print(res["lettura"]["raccomandazione"], flush=True)
-    return stampa_esito(c, res["esito"], args.out / "batch.json")
-
-
-# ---------------------------------------------------------------- sintesi (CPU)
-
-def cmd_sintesi(args) -> int:
-    from limite_vl import pilota1_dati as D
-
-    t0 = time.time()
-    keys = V.carica_chiavi(args.chiave, args.chiave_pilota)
-    strutt = S.struttura(keys)
-    pun = json.loads((args.punteggio / "punteggi.json").read_text(encoding="utf-8"))
-    bat = json.loads((args.batch / "batch.json").read_text(encoding="utf-8"))
-    fl = args.loss / "loss.json"  # il job della loss è in afterany: può mancare
-    los = json.loads(fl.read_text(encoding="utf-8")) if fl.exists() else {"esito": "assente", "file": str(fl)}
-    inf = json.loads((args.inferenza / "inferenza.json").read_text(encoding="utf-8"))
-    res: dict = {"formato": FORMATO["sintesi"], "job_id": os.environ.get("SLURM_JOB_ID"),
-                 "codice": provenance.code_identity(ROOT),
-                 "file": {"punteggio": pun.get("job_id"), "batch": bat.get("job_id"), "loss": los.get("job_id"),
-                          "inferenza": inf.get("job_id")}}
-    c = {"punteggio_valido": bool(pun.get("validi")), "batch_conforme": bat.get("esito") == "conforme",
-         "inferenza_conforme": inf.get("esito") == "conforme"}
-    scelta = bat.get("configurazione", {}).get("condizione")
-    c["batch_con_la_configurazione_scelta"] = scelta == pun.get("lettura", {}).get("scelta")
-    dir_rif = args.inferenza / str(scelta) / "predizioni"
-    for p in F.PACCHETTI:
-        f = dir_rif / f"{p}-passo-{F.PASSO:06d}.jsonl"
-        c[f"riferimento_{p}_registrato"] = f.exists() and provenance.sha256_file(f) == \
-            inf["pacchetti"][p]["condizioni"][scelta]["sha256"]
-    if not all(c.values()):
-        res.update(controlli=c, validi=False)
-        return scrivi_sintesi(args.out, res)
-    rif = {p: D.leggi_jsonl(dir_rif / f"{p}-passo-{F.PASSO:06d}.jsonl") for p in F.PACCHETTI}
-    per_b = {b: D.leggi_jsonl(args.batch / "predizioni" / f"batch-{b}.jsonl") for b in F.BATCH}
-    # batch 1 del job di batching contro il riferimento a batch 1 del job d'inferenza (stessa configurazione)
-    idx = {(p, q["id"]): q for p in F.PACCHETTI for q in rif[p]}
-    res["batch_1_contro_inferenza"] = {"uguali": sum(E.stesse_uscite(q, idx[(q["pacchetto"], q["id"])]) for q in per_b[1]),
-                                       "esempi": len(per_b[1])}
-    # effetto sul punteggio: uscite del campione sostituite in quelle complete del riferimento
-    stime, cor = {}, {}
-    with tempfile.TemporaryDirectory() as tmp:
-        for b in F.BATCH:
-            sost = {(q["pacchetto"], q["id"]): q for q in per_b[b]}
-            cart = Path(tmp) / f"batch-{b}"
-            cart.mkdir()
-            for p in F.PACCHETTI:
-                righe = [{k: v for k, v in sost.get((p, q["id"]), q).items() if k != "pacchetto"} for q in rif[p]]
-                D.scrivi_predizioni(cart / f"{p}-passo-{F.PASSO:06d}.jsonl", righe)
-            s = V.valuta_passo(EB.pacchetti_predizioni(cart), keys)
-            c[f"primario_completo_batch_{b}"] = V.ha_primario(s)
-            if V.ha_primario(s):
-                stime[b], _ = V.stime_passo(s, keys, strutt)
-                cor[b] = V.corretti(s, keys, EB.ESITI_PER_ID)
-    res["punteggi_con_il_campione_sostituito"] = {b: {q: float(x) for q, x in st.items()} for b, st in stime.items()}
-    res["differenze_dal_batch_1_punti"] = {b: {q: 100 * float(stime[b][q] - stime[1][q]) for q in stime[1]}
-                                           for b in stime if b != 1}
-    camp_ids = {(q["pacchetto"], q["id"]) for q in per_b[1]}
-    res["esiti_cambiati_sul_campione"] = {
-        b: sum(cor[b][p][i] != cor[1][p][i] for p in cor[1] for i in cor[1][p] if (p, i) in camp_ids)
-        for b in cor if b != 1}
-    res["batch"] = {"configurazione": bat["configurazione"], "throughput": bat["throughput"],
-                    "concordanza": {b: {k: v for k, v in x.items() if k != "per_pacchetto"}
-                                    for b, x in bat["concordanza_con_batch_1"].items()},
-                    "divergenze": len(bat["divergenze"]),
-                    "divergenze_quasi_pareggi": sum(bool(d["quasi_pareggio"]) for d in bat["divergenze"]),
-                    "ripetibilita_fra_passaggi": bat["ripetibilita_fra_passaggi"], "lettura": bat["lettura"]}
-    res["proiettori"] = {"lettura": pun["lettura"], "latenza": pun["latenza"]["PF32_meno_PBF16_ms"],
-                         "memoria": pun["memoria"]["PF32_meno_PBF16_gib"], "differenze": pun["differenze"],
-                         "coordinate": {k: pun["coordinate"][k] for k in ("PF32", "PBF16", "solo_PF32", "solo_PBF16")}}
-    res["loss"] = {"esito": los.get("esito"), "lettura": los.get("lettura"),
-                   "tempi_ms": {p: los["tempi"][p]["mediana_s"] * 1000 for p in F.PERCORSI_LOSS} if "tempi" in los else None,
-                   "picco_gib": {p: los["memoria"][p]["picco_allocata_massimo"] / GIB for p in F.PERCORSI_LOSS}
-                   if "memoria" in los else None}
-    res["controlli"], res["validi"] = c, all(c.values())
-    res["durata_s"] = round(time.time() - t0, 1)
-    return scrivi_sintesi(args.out, res)
-
-
-def scrivi_sintesi(out: Path, res: dict) -> int:
-    provenance.refuse_existing(out)
-    out.mkdir(parents=True)
-    provenance.write_new_json(out / "sintesi.json", res)
-    if not res.get("validi"):
-        print("sintesi non valida: " + ", ".join(k for k, v in res["controlli"].items() if not v), flush=True)
-        return 1
-    b = res["batch"]
-    r = ["| Batch | Esempi/s (mediana) | Picco allocato (GiB) | Uguali a batch 1 | Δ primario (punti) |",
-         "| --- | --- | --- | --- | --- |"]
-    for k in F.BATCH:
-        t = b["throughput"][str(k)] if str(k) in b["throughput"] else b["throughput"][k]
-        cc = b["concordanza"].get(str(k)) or b["concordanza"].get(k)
-        dd = res["differenze_dal_batch_1_punti"].get(k) or res["differenze_dal_batch_1_punti"].get(str(k))
-        r.append(f"| {k} | {t['esempi_al_secondo_mediana']:.2f} | {t['picco_allocata_gib']:.3f} | "
-                 f"{'—' if k == 1 else str(cc['uguali']) + '/' + str(cc['esempi'])} | "
-                 f"{'—' if k == 1 else format(dd['primario'], '+.2f')} |")
-    r.append(f"\nBatching: {b['lettura']['raccomandazione']}.")
-    r.append(f"Proiettori: {res['proiettori']['lettura']['motivo']}.")
-    if res["loss"]["lettura"]:
-        r.append(f"Loss: {res['loss']['lettura']['raccomandazione']}.")
-    t = "\n".join(r) + "\n"
-    (out / "SINTESI.md").write_text(t, encoding="utf-8")
-    print(t, flush=True)
-    return 0
-
-
 # ---------------------------------------------------------------- main
 
 def main(argv=None) -> int:
@@ -1868,9 +1609,7 @@ def main(argv=None) -> int:
             "latenza": ("--checkpoint", "--dati", "--campione", "--out"),
             "loss": ("--verifica", "--checkpoint-loss", "--dati", "--run", "--out"),
             "diagnosi-loss": ("--verifica", "--loss", "--checkpoint-loss", "--dati", "--run", "--out"),
-            "punteggio": ("--collaudo", "--inferenza", "--costi", "--chiave", "--chiave-pilota", "--out"),
-            "batch": ("--verifica", "--punteggio", "--checkpoint", "--dati", "--insiemi", "--out"),
-            "sintesi": ("--punteggio", "--batch", "--loss", "--inferenza", "--chiave", "--chiave-pilota", "--out")}
+            "punteggio": ("--collaudo", "--inferenza", "--costi", "--chiave", "--chiave-pilota", "--out")}
     for nome, opzioni in spec.items():
         p = sub.add_parser(nome)
         for o in opzioni:
@@ -1879,9 +1618,8 @@ def main(argv=None) -> int:
             p.add_argument("--condizione", choices=F.CONDIZIONI_P, required=True)
     args = ap.parse_args(argv)
     return {"verifica": cmd_verifica, "collaudo": cmd_collaudo, "inferenza": cmd_inferenza, "memoria": cmd_memoria,
-            "latenza": cmd_latenza, "loss": cmd_loss, "diagnosi-loss": cmd_diagnosi_loss, "punteggio": cmd_punteggio,
-            "batch": cmd_batch,
-            "sintesi": cmd_sintesi}[args.cmd](args)
+            "latenza": cmd_latenza, "loss": cmd_loss, "diagnosi-loss": cmd_diagnosi_loss,
+            "punteggio": cmd_punteggio}[args.cmd](args)
 
 
 if __name__ == "__main__":

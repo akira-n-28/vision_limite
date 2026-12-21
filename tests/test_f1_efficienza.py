@@ -2,7 +2,7 @@
 """Test dell'efficienza di C3 (docs/SCHEDA_PILOTA_1.md §25): protocollo registrato (limite_vl.f1_efficienza); matrici
 dei proiettori in bf16 (modeling.ProjectorLinearBF16, set_projector_precision) su un C3 piccolo con l'encoder BF16;
 registro degli operatori; loss sulle sole posizioni supervisionate (train_utils.supervised_chunked_ce) contro
-chunked_ce; campione del batching; letture; punteggio e sintesi su chiavi e predizioni finte.
+chunked_ce; letture; punteggio su chiavi e predizioni finte.
 
 Importa torch e transformers: in un job CPU o sul portatile. Su CPU mm con out_dtype non esiste: il prodotto bf16 usa
 il ripiego float32 sugli stessi fattori, quindi il controllo delle moltiplicazioni bf16 → float32 si fa solo sulla GPU
@@ -75,15 +75,23 @@ def test_protocollo():
     check("stato della loss: passo 3.500 del run C3, minibatch 3.500-3.507",
           F.CHECKPOINT_LOSS == f"{E.RUN}/checkpoint/passo-003500" and F.PASSI_LOSS == tuple(range(3500, 3508))
           and F.PASSO_AGGIORNAMENTO in F.PASSI_EQUIVALENZA)
-    check("quote del campione: 448 esempi, entro le righe di ogni pacchetto",
-          F.ESEMPI_CAMPIONE == 448 and all(F.QUOTE_CAMPIONE[p] <= F.RIGHE_PACCHETTO[p] for p in F.PACCHETTI)
-          and sorted(F.QUOTE_CAMPIONE) == sorted(F.PACCHETTI))
     check("punteggi attesi del riferimento = condizione BF16 del 32240",
           F.PUNTEGGI_32240_BF16["primario"] == 0.6033193989235002 and F.PUNTEGGI_32240_BF16["plotqa"] == 0.0)
     sc = FE.scenari_letture()
     check("letture su scenari noti", all(v["ok"] for v in sc.values()), {k: v for k, v in sc.items() if not v["ok"]})
     check("entro_tolleranza: minimo e fattore", F.entro_tolleranza(1e-6, 0.0, 1e-5) and not F.entro_tolleranza(2e-5, 0.0, 1e-5)
           and F.entro_tolleranza(1.9e-2, 1e-2, 1e-3) and not F.entro_tolleranza(2.1e-2, 1e-2, 1e-3))
+    check("sintesi_giri = S.riassumi_latenza (stessa aggregazione, anche per famiglia)", sintesi_come_riassumi())
+
+
+def sintesi_come_riassumi() -> bool:
+    rng = random.Random(4)
+    fam = {f"x{i}": ("geometria" if i % 2 else "grafici") for i in range(6)}
+    righe = [{"variante": k, "condizione": k, "giro": g, "id": i, "ripetizione": r, "ttft_s": rng.random(),
+              "prefill_s": rng.random()} for k in ("PF32", "PBF16") for g in range(3) for i in fam for r in range(2)]
+    a = S.riassumi_latenza(righe, fam)
+    b = FE.sintesi_giri(righe, "ttft_s", fam)
+    return all(a[k]["ttft_s"][q] == b[k][q] for k in a for q in ("per_giro", "mediana", "ampiezza", "per_famiglia"))
 
 
 # ---------------------------------------------------------------- matrici bf16
@@ -305,6 +313,10 @@ def test_loss_supervisionate():
     check("loss: modello senza _softcapped_logits rifiutato",
           raises(lambda: train_utils.supervised_chunked_ce(torch.nn.Linear(2, 2), hidden, casi[
               "padding e risposte di lunghezza diversa"]), RuntimeError))
+    uno = torch.ones(3, dtype=torch.float64)
+    d = FE.distanze_relative({"tutte": [uno, uno.clone()], "supervisionate": [uno * 1.001]}, 3 ** 0.5)
+    check("distanze relative: entro 0, fra 0,001", d["entro"] == 0.0 and abs(d["fra"] - 0.001) < 1e-9
+          and not d["uguali_bit_per_bit"])
     # Limite piccolo: testa vera (soft-capping di modeling_limite), stati dal decoder, bf16
     lm_vero, _ = TA.componenti()
     lm_vero.train()
@@ -395,62 +407,7 @@ def test_diagnosi_loss():
     check("sottocomando diagnosi-loss registrato", "diagnosi-loss" in FE.FORMATO and aiuto())
 
 
-# ---------------------------------------------------------------- campione del batching e letture
-
-def per_pacchetto_finto(seme=0):
-    rng = random.Random(seme)
-    out = {}
-    for p in F.PACCHETTI:
-        n = F.RIGHE_PACCHETTO[p]
-        out[p] = [{"id": f"{p}-{i:04d}", "patch": rng.choice([256, 576, 1024, 2304]) + rng.randrange(8),
-                   "token_generati": rng.choice([1, 2, 5, 9, 14, 32]), "eos": rng.random() > 0.1} for i in range(n)]
-    return out
-
-
-def test_campione_batch():
-    meta = per_pacchetto_finto()
-    camp = F.campione_batch(meta)
-    check("campione: 448 esempi, quote per pacchetto, nessun ripetuto",
-          len(camp) == 448 and all(sum(x["pacchetto"] == p for x in camp) == q for p, q in F.QUOTE_CAMPIONE.items())
-          and len({(x["pacchetto"], x["id"]) for x in camp}) == 448)
-    check("campione: ripetibile e indipendente dall'ordine dei pacchetti nel dizionario",
-          F.campione_batch(meta) == camp and F.campione_batch(dict(reversed(list(meta.items())))) == camp)
-    check("campione: i tre terzili di patch e le tre classi di lunghezza in ogni pacchetto",
-          all({x["terzile_patch"] for x in camp if x["pacchetto"] == p} == {0, 1, 2}
-              and {x["lunghezza"] for x in camp if x["pacchetto"] == p} == {"breve", "media", "lunga"} for p in F.PACCHETTI))
-    check("campione: classi di lunghezza dalle uscite (≥ 12 o senza EOS lunga, ≥ 4 media)",
-          F.classe_lunghezza({"eos": True, "token_generati": 3}) == "breve"
-          and F.classe_lunghezza({"eos": True, "token_generati": 4}) == "media"
-          and F.classe_lunghezza({"eos": True, "token_generati": 12}) == "lunga"
-          and F.classe_lunghezza({"eos": False, "token_generati": 2}) == "lunga")
-    corto = dict(meta)
-    corto["elenco-sviluppo"] = meta["elenco-sviluppo"][:10]
-    check("campione: righe insufficienti o pacchetti diversi rifiutati",
-          raises(lambda: F.campione_batch(corto), ValueError)
-          and raises(lambda: F.campione_batch({p: v for p, v in meta.items() if p != "f1-sviluppo"}), ValueError))
-    lb = F.lettura_batch({2: {"uguali": 448, "esempi": 448}, 4: {"uguali": 440, "esempi": 448},
-                          8: {"uguali": 448, "esempi": 448}}, {1: 2.0, 2: 3.0, 4: 5.0, 8: 7.0})
-    check("lettura del batching: batch maggiore equivalente e accelerazione",
-          lb["batch_maggiore_equivalente"] == 8 and lb["equivalenti_sul_campione"] == {2: True, 4: False, 8: True}
-          and abs(lb["accelerazione_su_batch_1"][8] - 3.5) < 1e-12 and "batch 1 per le valutazioni" in lb["raccomandazione"])
-    check("sintesi_giri = S.riassumi_latenza (stessa aggregazione, anche per famiglia)", sintesi_come_riassumi())
-    uno = torch.ones(3, dtype=torch.float64)
-    d = FE.distanze_relative({"tutte": [uno, uno.clone()], "supervisionate": [uno * 1.001]}, 3 ** 0.5)
-    check("distanze relative: entro 0, fra 0,001", d["entro"] == 0.0 and abs(d["fra"] - 0.001) < 1e-9
-          and not d["uguali_bit_per_bit"])
-
-
-def sintesi_come_riassumi() -> bool:
-    rng = random.Random(4)
-    fam = {f"x{i}": ("geometria" if i % 2 else "grafici") for i in range(6)}
-    righe = [{"variante": k, "condizione": k, "giro": g, "id": i, "ripetizione": r, "ttft_s": rng.random(),
-              "prefill_s": rng.random()} for k in ("PF32", "PBF16") for g in range(3) for i in fam for r in range(2)]
-    a = S.riassumi_latenza(righe, fam)
-    b = FE.sintesi_giri(righe, "ttft_s", fam)
-    return all(a[k]["ttft_s"][q] == b[k][q] for k in a for q in ("per_giro", "mediana", "ampiezza", "per_famiglia"))
-
-
-# ---------------------------------------------------------------- punteggio e sintesi su predizioni finte
+# ---------------------------------------------------------------- punteggio su predizioni finte
 
 def scrivi_pacchetti(d: Path, keys: dict, errori: dict, senza_eos: set[str] = frozenset()) -> Path:
     for p in F.PACCHETTI:
@@ -462,7 +419,7 @@ def scrivi_pacchetti(d: Path, keys: dict, errori: dict, senza_eos: set[str] = fr
     return d
 
 
-def test_punteggio_e_sintesi(tmp: Path):
+def test_punteggio(tmp: Path):
     ck, pk = TSEL.chiavi_complete(tmp)
     keys = V.carica_chiavi(ck, pk)
     strutt = S.struttura(keys)
@@ -527,58 +484,6 @@ def test_punteggio_e_sintesi(tmp: Path):
     check("lettura coerente coi margini e con la variabilità",
           r["lettura"]["pbf16_ammessa"] == amm and r["lettura"]["scelta"] == ("PBF16" if amm else "PF32"), r["lettura"])
     check("tabella scritta", "PBF16 − PF32" in (tmp / "punteggio" / "TABELLA.md").read_text())
-    scelta = r["lettura"]["scelta"]
-    # batch finto: batch 2 e 4 uguali a batch 1, batch 8 sbaglia due coppie del pilota
-    meta = {p: [{"id": k["id"], "patch": 256 + 64 * (j % 5), "token_generati": 3, "eos": True}
-                for j, k in enumerate(keys[p])] for p in F.PACCHETTI}
-    salvati = {k: copy.deepcopy(getattr(F, k)) for k in ("QUOTE_CAMPIONE", "ESEMPI_CAMPIONE")}
-    try:
-        F.QUOTE_CAMPIONE = {p: min(4, len(keys[p])) for p in F.PACCHETTI}
-        F.ESEMPI_CAMPIONE = sum(F.QUOTE_CAMPIONE.values())
-        camp = F.campione_batch(meta)
-    finally:
-        for k, v in salvati.items():
-            setattr(F, k, v)
-    rif = {p: {q["id"]: q for q in json.loads("[" + ",".join(
-        (dirs[scelta] / f"{p}-passo-{F.PASSO:06d}.jsonl").read_text().splitlines()) + "]")} for p in F.PACCHETTI}
-    bat = tmp / "batch"
-    (bat / "predizioni").mkdir(parents=True)
-    pil = [x for x in camp if x["pacchetto"] == "pilota-sviluppo"][:2]
-    for b in F.BATCH:
-        with open(bat / "predizioni" / f"batch-{b}.jsonl", "x") as fh:
-            for x in camp:
-                o = dict(rif[x["pacchetto"]][x["id"]])
-                if b == 8 and x in pil:
-                    o.update(testo="sbagliata", token_generati=2)
-                fh.write(json.dumps({"pacchetto": x["pacchetto"], **o}) + "\n")
-    conc = {str(b): {"uguali": len(camp) - (2 if b == 8 else 0), "esempi": len(camp)} for b in (2, 4, 8)}
-    (bat / "batch.json").write_text(json.dumps({
-        "esito": "conforme", "job_id": "40013", "configurazione": {"condizione": scelta},
-        "throughput": {str(b): {"esempi_al_secondo_mediana": 2.0 * b ** 0.5, "picco_allocata_gib": 3.3 + 0.1 * b}
-                       for b in F.BATCH},
-        "concordanza_con_batch_1": conc, "divergenze": [{"quasi_pareggio": True}, {"quasi_pareggio": False}],
-        "ripetibilita_fra_passaggi": {str(b): True for b in F.BATCH},
-        "lettura": F.lettura_batch({int(b): v for b, v in conc.items()}, {b: 2.0 * b ** 0.5 for b in F.BATCH})}))
-    los = tmp / "loss"
-    los.mkdir()
-    (los / "loss.json").write_text(json.dumps({"esito": "conforme", "job_id": "40014",
-                                               "lettura": {"raccomandazione": "supervisionate per i training successivi: x"},
-                                               "tempi": {p: {"mediana_s": t} for p, t in (("tutte", 1.5), ("supervisionate", 1.3))},
-                                               "memoria": {p: {"picco_allocata_massimo": m * F.GIB}
-                                                           for p, m in (("tutte", 20), ("supervisionate", 15))}}))
-    sa = Namespace(punteggio=tmp / "punteggio", batch=bat, loss=los, inferenza=inf, chiave=ck, chiave_pilota=pk,
-                   out=tmp / "sintesi")
-    code = FE.cmd_sintesi(sa)
-    s = json.loads((tmp / "sintesi" / "sintesi.json").read_text())
-    check("sintesi finta: valida", code == 0 and s["validi"], sorted(k for k, v in s["controlli"].items() if not v))
-    check("sintesi: batch 1 uguale all'inferenza sul campione",
-          s["batch_1_contro_inferenza"] == {"uguali": len(camp), "esempi": len(camp)}, s["batch_1_contro_inferenza"])
-    d8, d2 = s["differenze_dal_batch_1_punti"]["8"], s["differenze_dal_batch_1_punti"]["2"]
-    check("sintesi: batch 2 non cambia il punteggio, batch 8 cambia 2 esiti del campione",
-          all(v == 0 for v in d2.values()) and s["esiti_cambiati_sul_campione"]["8"] == 2
-          and s["esiti_cambiati_sul_campione"]["2"] == 0, (d8, s["esiti_cambiati_sul_campione"]))
-    check("sintesi: tabella dei tre interventi", "Batching:" in (tmp / "sintesi" / "SINTESI.md").read_text()
-          and "Loss:" in (tmp / "sintesi" / "SINTESI.md").read_text())
 
 
 def main() -> int:
@@ -588,9 +493,8 @@ def main() -> int:
     test_precisione_proiettori()
     test_loss_supervisionate()
     test_diagnosi_loss()
-    test_campione_batch()
     with tempfile.TemporaryDirectory() as t:
-        test_punteggio_e_sintesi(Path(t))
+        test_punteggio(Path(t))
     print(f"\n{'FALLITI: ' + ', '.join(FAILS) if FAILS else 'tutti i controlli superati'}")
     return 1 if FAILS else 0
 

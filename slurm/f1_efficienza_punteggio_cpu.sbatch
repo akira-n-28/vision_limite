@@ -2,7 +2,7 @@
 # Efficienza di C3 (docs/SCHEDA_PILOTA_1.md §25), punteggio CPU della precisione dei proiettori: scripts/f1_efficienza.py
 # punteggio coi correttori, i pesi e il bootstrap del 32224: primario, famiglie e conteggi per compito di PF32 e PBF16,
 # PBF16 − PF32 con IC95 appaiati, coordinate solo PF32 o solo PBF16, PlotQA e UniMER, latenza (TTFT, TPOT, soli
-# proiettori), memoria e lettura registrata (§24), che sceglie la configurazione del batching. Solo sviluppo.
+# proiettori), memoria e lettura registrata (§24), che sceglie la configurazione d'inferenza. Solo sviluppo.
 # Uso: sbatch --dependency=afterok:<inferenza>:<costi> --kill-on-invalid-dep=yes \
 #        slurm/f1_efficienza_punteggio_cpu.sbatch <job collaudo> <job inferenza> <job costi>
 #SBATCH --job-name=lvl-effic-punteggio

@@ -27,17 +27,13 @@ i tensori addestrabili e un aggiornamento dell'adapter si confrontano fra i perc
 percorso come misura del rumore dei kernel (TOLLERANZE_LOSS); il passo completo si cronometra dopo il riscaldamento, a
 giri alternati, col picco di memoria.
 
-**3. Throughput delle valutazioni a batch 1, 2, 4 e 8** con la configurazione d'inferenza scelta al punto 1 e il
-raggruppamento per lunghezza di `generation.generate_all`, su un campione di sviluppo fissato da `campione_batch` (seme e
-quote registrati) nella verifica CPU, prima di ogni job GPU. Esempi al secondo, picco di memoria e concordanza per ID con
-batch 1 su testo, EOS e lunghezza; l'effetto delle divergenze sul punteggio si misura sostituendo le uscite del campione
-in quelle complete del riferimento. Il riferimento scientifico resta batch 1.
+**3. Throughput delle valutazioni a batch 1, 2, 4 e 8** (job 32247 e 32248): concluso e ritirato. Il campione di 448
+esempi, le quote, le classi di lunghezza delle risposte e la lettura del confronto si leggono alla revisione d082c5e,
+per esempio con `git show d082c5e:src/limite_vl/f1_efficienza.py`. Il riferimento scientifico resta batch 1.
 
 Solo libreria standard; il riservato resta chiuso.
 """
 from __future__ import annotations
-
-import random
 
 from . import f1_encoder_bf16 as E
 from . import f1_selezione as S
@@ -307,80 +303,6 @@ def lettura_diagnosi_loss(righe_nulle: bool, distanza_stati_float32: float, loss
             "lettura": LETTURA_DIAGNOSI_LOSS[1] if ok else LETTURA_DIAGNOSI_LOSS[2]}
 
 
-# ---------------------------------------------------------------- 3. throughput a batch 1, 2, 4, 8
-
-BATCH = (1, 2, 4, 8)
-PASSAGGI_BATCH = 3  # passaggi completi del campione per batch, ordine dei batch ruotato di passaggio in passaggio
-RISCALDAMENTO_BATCH = 16  # esempi del campione generati a ogni batch prima delle misure
-SEME_CAMPIONE = 20261206
-QUOTE_CAMPIONE = {"pilota-sviluppo": 64, "lettere-sviluppo": 32, "mm-sviluppo": 96, "mm-sviluppo-stile-nuovo": 64,
-                  "supplemento-32090": 64, "f1-sviluppo": 96, "elenco-sviluppo": 32}
-ESEMPI_CAMPIONE = sum(QUOTE_CAMPIONE.values())  # 448
-LUNGHEZZA_MEDIA, LUNGHEZZA_LUNGA = 4, 12  # token generati nell'archivio del 32238 (BF16, batch 1)
-LETTURA_BATCH = [
-    "riferimento: batch 1 nello stesso job, con la configurazione scelta al punto 1",
-    "batch b equivalente sul campione se tutte le uscite sono uguali a batch 1 per testo, EOS e token generati",
-    "divergenze: conteggi per pacchetto, posizione del primo token diverso, distanza dei primi due logit a batch 1 in "
-    "quel punto, ed effetto sul punteggio con le uscite del campione sostituite in quelle complete del riferimento",
-    "il riferimento scientifico resta batch 1: un batch equivalente sul campione è un'opzione per valutazioni "
-    "diagnostiche finché l'equivalenza non è verificata sull'intero sviluppo"]
-
-
-def classe_lunghezza(uscita: dict) -> str:
-    """breve (1-3 token), media (4-11), lunga (≥ 12 token o senza EOS), dall'uscita archiviata a batch 1."""
-    if not uscita["eos"] or int(uscita["token_generati"]) >= LUNGHEZZA_LUNGA:
-        return "lunga"
-    return "media" if int(uscita["token_generati"]) >= LUNGHEZZA_MEDIA else "breve"
-
-
-def campione_batch(per_pacchetto: dict[str, list[dict]]) -> list[dict]:
-    """Campione del punto 3. per_pacchetto[p] = [{"id", "patch", "token_generati", "eos"}] nell'ordine del file degli
-    ingressi. Per pacchetto: terzili del numero di patch (per rango, a parità l'ID), classe di lunghezza della risposta,
-    celle (terzile, classe) mescolate con random.Random(f"{SEME_CAMPIONE}/{p}") in ordine di chiave, poi un esempio per
-    cella a turno finché la quota è piena (le celle vuote si saltano). Ordine d'uscita: pacchetti di PACCHETTI, poi l'ordine
-    di estrazione."""
-    if sorted(per_pacchetto) != sorted(QUOTE_CAMPIONE):
-        raise ValueError(f"pacchetti {sorted(per_pacchetto)}, attesi {sorted(QUOTE_CAMPIONE)}")
-    out = []
-    for p in PACCHETTI:
-        righe = per_pacchetto[p]
-        quota = QUOTE_CAMPIONE[p]
-        if len(righe) < quota or len({r["id"] for r in righe}) != len(righe):
-            raise ValueError(f"{p}: {len(righe)} righe per una quota di {quota}, o ID ripetuti")
-        rango = {r["id"]: i for i, r in enumerate(sorted(righe, key=lambda r: (int(r["patch"]), r["id"])))}
-        celle: dict[tuple[int, str], list[dict]] = {}
-        for r in righe:
-            t = rango[r["id"]] * 3 // len(righe)
-            celle.setdefault((t, classe_lunghezza(r)), []).append(r)
-        rng = random.Random(f"{SEME_CAMPIONE}/{p}")
-        chiavi = sorted(celle, key=lambda k: (k[0], ("breve", "media", "lunga").index(k[1])))
-        for k in chiavi:
-            rng.shuffle(celle[k])
-        scelte = []
-        while len(scelte) < quota:
-            for k in chiavi:
-                if celle[k] and len(scelte) < quota:
-                    r = celle[k].pop()
-                    scelte.append({"pacchetto": p, "id": r["id"], "patch": int(r["patch"]),
-                                   "token_generati": int(r["token_generati"]), "eos": bool(r["eos"]),
-                                   "terzile_patch": k[0], "lunghezza": k[1]})
-        out.extend(scelte)
-    return out
-
-
-def lettura_batch(concordanza: dict[int, dict], throughput: dict[int, float]) -> dict:
-    """concordanza[b] = {"uguali", "esempi"} contro batch 1; throughput[b] = esempi al secondo."""
-    eq = {b: concordanza[b]["uguali"] == concordanza[b]["esempi"] for b in BATCH if b != 1}
-    migliori = [b for b in BATCH if b != 1 and eq[b]]
-    b_max = max(migliori) if migliori else None
-    return {"equivalenti_sul_campione": eq, "batch_maggiore_equivalente": b_max,
-            "accelerazione_su_batch_1": {b: throughput[b] / throughput[1] for b in BATCH},
-            "raccomandazione": ("batch 1 per le valutazioni scientifiche; " + (
-                f"batch {b_max} equivalente sul campione ({throughput[b_max] / throughput[1]:.2f}× gli esempi al secondo) "
-                f"per valutazioni diagnostiche, da verificare sull'intero sviluppo prima di usarlo nei punteggi"
-                if b_max else "nessun batch maggiore di 1 equivalente sul campione"))}
-
-
 CRITERIO = {
     "checkpoint": {"run": RUN, "job": JOB_RUN, "passo": PASSO, "cartella": CHECKPOINT, "adapter_sha256": ADAPTER_SHA256},
     "proiettori": {
@@ -400,10 +322,5 @@ CRITERIO = {
              "stato": CHECKPOINT_LOSS, "passi": list(PASSI_LOSS), "passi_equivalenza": list(PASSI_EQUIVALENZA),
              "passo_aggiornamento": PASSO_AGGIORNAMENTO, "ripetizioni": RIPETIZIONI_EQUIVALENZA, "seme": SEME_PASSO,
              "tolleranze": TOLLERANZE_LOSS, "tempi": TEMPI_LOSS, "lettura": LETTURA_LOSS},
-    "batch": {"batch": list(BATCH), "passaggi": PASSAGGI_BATCH, "riscaldamento": RISCALDAMENTO_BATCH,
-              "campione": {"seme": SEME_CAMPIONE, "quote": QUOTE_CAMPIONE, "esempi": ESEMPI_CAMPIONE,
-                           "lunghezza": {"media_da": LUNGHEZZA_MEDIA, "lunga_da": LUNGHEZZA_LUNGA},
-                           "fonte_lunghezze": ARCHIVIO_P},
-              "configurazione": "quella scelta dalla lettura del punto 1", "lettura": LETTURA_BATCH},
     "solo_sviluppo": True,
 }

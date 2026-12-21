@@ -2,8 +2,8 @@
 # Efficienza di C3 (docs/SCHEDA_PILOTA_1.md §25), CPU prima dei job GPU: test del protocollo, delle matrici bf16 dei
 # proiettori, della loss sulle posizioni supervisionate e dei moduli riusati, poi scripts/f1_efficienza.py verifica:
 # adapter del passo 3.605 del 32194, config della condizione BF16 del 32238, uscite BF16 archiviate dal 32238 e
-# punteggio 32240 riprodotto da quelle, campione della latenza, campione del batching (scritto qui, prima dei job
-# GPU), stato del passo 3.500 e minibatch 3.500-3.507 uguali a consumati.tsv del run, letture su scenari noti.
+# punteggio 32240 riprodotto da quelle, campione della latenza, stato del passo 3.500 e minibatch 3.500-3.507 uguali a
+# consumati.tsv del run, letture su scenari noti.
 # Esce con 0 solo se tutto è conforme. Il riservato resta chiuso.
 # Uso: sbatch slurm/f1_efficienza_verifica_cpu.sbatch. Uscite in outputs/f1-efficienza/verifica-<job>.
 #SBATCH --job-name=lvl-effic-verifica
@@ -46,7 +46,7 @@ if srun "$RUN_PYTHON" -u -B scripts/f1_efficienza.py verifica --checkpoint "$c3/
      --chiave "$DATA_ROOT/f1/mm-1-chiave" --chiave-pilota "$DATA_ROOT/pilota-1/insiemi-1-chiave" \
      --punteggio-32240 "$OUTPUT_ROOT/f1-encoder-bf16/punteggio-32240/punteggi.json" \
      --checkpoint-loss "$c3/checkpoint/passo-003500" --run "$c3" --out "$out"; then
-  ledger_note ok "F1 efficienza di C3, verifica CPU conforme (test, checkpoint, archivio 32238, 32240 riprodotto, campioni, minibatch) -> $out/verifica.json"
+  ledger_note ok "F1 efficienza di C3, verifica CPU conforme (test, checkpoint, archivio 32238, 32240 riprodotto, campione della latenza, minibatch) -> $out/verifica.json"
 else
   ledger_note failed "F1 efficienza di C3, verifica CPU non conforme -> $out"
   exit 1
