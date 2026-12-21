@@ -12,6 +12,7 @@ Sottocomandi (launcher slurm/f1_efficienza_*.sbatch):
 - loss (GPU): chunked_ce contro supervised_chunked_ce sui minibatch reali dal passo 3.500; tempi e memoria del passo.
 - diagnosi-loss (GPU, scheda §25.5): causa della non conformità del 32245; gradiente degli stati nei due percorsi con la
   testa del modello e con la testa in float32, gradienti degli addestrabili con la testa in float32.
+  Con --fp64 esegue solo la diagnosi sul minibatch 3.501 con riferimento indipendente e aggiornamenti in memoria.
 
 Sono ritirati il confronto dei batch di inferenza 1, 2, 4 e 8 (§25.3, job 32247 e 32248: sottocomandi batch e sintesi,
 ultima revisione d082c5e) e il confronto dei proiettori PF32 e PBF16 in inferenza (§25.1, job 32242, 32243, 32244 e
@@ -26,6 +27,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import os
 import platform
 import statistics
@@ -175,7 +177,7 @@ def inizio_gpu(args, nome: str) -> tuple[dict, dict, object]:
     return res, {}, torch.device("cuda")
 
 
-def distanze_relative(serie: dict[str, list], norma) -> dict:
+def distanze_relative(serie: dict[str, list], norma, *, dettaglio=False) -> dict:
     """serie[percorso] = elenco di valori (tensori o float) delle ripetizioni; distanze relative al riferimento (norma):
     massimo entro lo stesso percorso e massimo fra i due percorsi."""
     import itertools
@@ -185,10 +187,71 @@ def distanze_relative(serie: dict[str, list], norma) -> dict:
             return abs(a - b)
         return float((a.double() - b.double()).norm())
 
-    entro = [dist(a, b) for p in F.PERCORSI_LOSS for a, b in itertools.combinations(serie[p], 2)]
+    entro = {p: max((dist(a, b) for a, b in itertools.combinations(serie[p], 2)), default=0.) for p in serie}
     fra = [dist(a, b) for a in serie["tutte"] for b in serie["supervisionate"]]
     n = norma if norma > 0 else 1.0
-    return {"entro": max(entro) / n, "fra": max(fra) / n, "norma": norma, "uguali_bit_per_bit": max(fra) == 0.0}
+    d = {"entro": max(entro.values()) / n, "fra": max(fra) / n, "norma": norma, "uguali_bit_per_bit": max(fra) == 0.0}
+    if dettaglio:
+        d["entro_per_percorso"] = {p: v / n for p, v in entro.items()}
+    return d
+
+
+def stato_loss(base, trainable, ck, device, c):
+    """Stato del trainer comune al collaudo e alla diagnosi. Copie indipendenti anche per i momenti in place."""
+    import torch
+
+    import pilota1_addestramento as trainer
+
+    params = [p for _, p in trainable]
+    opt, sched, groups = trainer.costruisci_ottimizzatore(base, trainable, F.PASSI_TOTALI_RUN, device)
+    stato = torch.load(ck / "stato.pt", map_location=device, weights_only=True)
+    opt.load_state_dict(stato["ottimizzatore"])
+    sched.load_state_dict(stato["schedule"])
+    c["stato_al_passo_3500"] = int(stato["passo"]) == F.PASSO_STATO_LOSS
+    del stato
+    theta0 = [p.detach().clone() for p in params]
+    opt0 = copy.deepcopy(opt.state_dict())
+    sched0 = copy.deepcopy(sched.state_dict())
+
+    def ripristina(verifica=False):
+        with torch.no_grad():
+            for p, t in zip(params, theta0):
+                p.copy_(t)
+        opt.load_state_dict(copy.deepcopy(opt0))
+        sched.load_state_dict(copy.deepcopy(sched0))
+        opt.zero_grad(set_to_none=True)
+        if verifica:
+            torch.testing.assert_close([p.detach() for p in params], theta0, atol=0, rtol=0)
+            for nome, parte in opt.state_dict()["composto"].items():
+                originale = opt0["composto"][nome]
+                torch.testing.assert_close(parte["state"], originale["state"], atol=0, rtol=0)
+                if parte["param_groups"] != originale["param_groups"]:
+                    raise RuntimeError(f"gruppi di {nome} alterati")
+            if sched.state_dict() != sched0 or any(p.grad is not None for p in params):
+                raise RuntimeError("schedule o gradienti non ripristinati")
+
+    return opt, sched, groups, theta0, ripristina
+
+
+def lotti_loss(base, processor, mb, by_name, pngs, passi, device, res):
+    import torch
+
+    import pilota1_addestramento as trainer
+    from limite_vl import pilota1_dati as D
+
+    res["coda"] = trainer.coda_del_collator(base)
+    lotti = {}
+    for s in passi:
+        nomi = mb["lotti"][s]
+        ex = [D.esempio(processor, pngs[n], by_name[n]["domanda"], by_name[n]["risposta"], base["contratto"])
+              for n in nomi]
+        b = trainer.collate(ex, coda=res["coda"])
+        if passi == (F.PASSO_FP64,):
+            res["esempi"] = [{"scena": n, "membro": by_name[n]["membro"], "sha256_png": D.sha256_bytes(pngs[n]),
+                              "lunghezza": len(e), "label": [[j, int(y)] for j, y in enumerate(e.labels) if y != -100]}
+                             for n, e in zip(nomi, ex)]
+        lotti[s] = {k: v.to(device) for k, v in b.items() if torch.is_tensor(v)}
+    return lotti
 
 
 def cmd_loss(args) -> int:
@@ -229,30 +292,11 @@ def cmd_loss(args) -> int:
     c["addestrabili_come_il_trainer"] = {n for n, _ in trainable} == model.adapter_parameter_names()
     params = [p for _, p in trainable]
     nomi = [n for n, _ in trainable]
-    opt, sched, groups = trainer.costruisci_ottimizzatore(base, trainable, F.PASSI_TOTALI_RUN, device)
-    stato = torch.load(ck / "stato.pt", map_location=device, weights_only=True)
-    opt.load_state_dict(stato["ottimizzatore"])
-    sched.load_state_dict(stato["schedule"])
-    c["stato_al_passo_3500"] = int(stato["passo"]) == F.PASSO_STATO_LOSS
-    del stato
+    opt, _, _, theta0, ripristina = stato_loss(base, trainable, ck, device, c)
+    lr0 = trainer.lr_per_tensore(opt, trainable)
     model.train()
     model.vision.eval()
-    theta0 = [p.detach().clone() for p in params]
-    opt0 = copy.deepcopy(opt.state_dict())
-    lr0 = trainer.lr_per_tensore(opt, trainable)
-
-    def ripristina():
-        with torch.no_grad():
-            for p, t in zip(params, theta0):
-                p.copy_(t)
-        opt.load_state_dict(copy.deepcopy(opt0))
-        opt.zero_grad(set_to_none=True)
-
-    lotti = {}
-    for s in F.PASSI_LOSS:
-        ex = [D.esempio(processor, pngs[n], by_name[n]["domanda"], by_name[n]["risposta"], base["contratto"])
-              for n in mb["lotti"][s]]
-        lotti[s] = {k: v.to(device) for k, v in trainer.collate(ex).items() if torch.is_tensor(v)}
+    lotti = lotti_loss(base, processor, mb, by_name, pngs, F.PASSI_LOSS, device, res)
     del pngs
     res["posizioni"] = {s: {"testa_tutte": int(b["labels"][:, 1:].numel()),
                             "testa_supervisionate": int((b["labels"][:, 1:] != -100).sum()),
@@ -526,6 +570,183 @@ def confronto_stati(g: dict, righe) -> dict:
     return out
 
 
+# ---------------------------------------------------------------- diagnosi FP64 sul solo minibatch 3.501
+
+def riferimento_fp64(lm, h, labels):
+    """Etichetta alla colonna j > 0 prevista dallo stato j-1. Autograd solo dal confine del decoder in poi."""
+    import torch
+
+    i, j = (labels != -100).nonzero(as_tuple=True)
+    i, j = i[j > 0], j[j > 0]
+    y = labels[i, j]
+    x = h.detach().double().requires_grad_(True)
+    if not y.numel():
+        return 0., torch.zeros_like(x)
+    w = lm.lm_head.weight.detach().double()
+    z = x[i, j - 1] @ w.T
+    z = lm.softcap_a * torch.sigmoid((z + lm.softcap_b) / lm.softcap_c)
+    ce = torch.logsumexp(z, dim=1) - z.gather(1, y[:, None]).squeeze(1)
+    loss = ce.sum() / y.numel()
+    (g,) = torch.autograd.grad(loss, x)
+    if any(t.dtype != torch.float64 for t in (w, z, ce, loss, g)):
+        raise RuntimeError("precisione del riferimento diversa da FP64")
+    return float(loss.detach()), g
+
+
+def scarto(x, rif):
+    """Vettori non nulli nel confronto degli stati. Anche per i delta, con coseno indefinito se una norma è zero."""
+    import torch
+
+    a, b = x.flatten().double(), rif.flatten().double()
+    na, nb = float(a.norm()), float(b.norm())
+    diff = a - b
+    return {"norma": na, "norma_riferimento": nb, "relativa": float(diff.norm()) / nb if nb else None,
+            "massimo_assoluto": float(diff.abs().max()), "coseno": float(torch.dot(a, b)) / (na * nb) if na * nb else None}
+
+
+def confronto_adapter(misure, minimo):
+    """Per tensore e sul concatenato. La controprova non entra nella soglia del §25.2."""
+    import torch
+
+    def confronta(serie):
+        a, b = (serie[p][0] for p in F.PERCORSI_LOSS)
+        d = distanze_relative({p: serie[p] for p in F.PERCORSI_LOSS}, float(a.double().norm()), dettaglio=True)
+        d["norme"] = {p: [float(x.double().norm()) for x in xs] for p, xs in serie.items()}
+        d["coseno"] = scarto(b, a)["coseno"]
+        d["soglia"] = max(minimo, F.TOLLERANZE_LOSS["fattore_rumore"] * d["entro"]) if d["norma"] else 0.
+        d["ok"] = entro_tol(d, minimo) if d["norma"] else d["fra"] == 0.
+        ctrl = serie["controllo"]
+        n = d["norme"]["controllo"][0]
+        d["controprova"] = {}
+        for p in F.PERCORSI_LOSS:
+            confronto = distanze_relative({"tutte": ctrl, "supervisionate": serie[p]}, n, dettaglio=True)
+            d["controprova"][p] = confronto["fra"]
+            d["controprova"]["entro"] = confronto["entro_per_percorso"]["tutte"]
+        return d
+
+    tens = {nome: confronta({p: [r[nome] for r in prove] for p, prove in misure.items()})
+            for nome in misure["tutte"][0]}
+    totale = confronta({p: [torch.cat([r[n].flatten() for n in tens]) for r in prove] for p, prove in misure.items()})
+    return {"tensori": tens, "globale": totale, "fuori_tolleranza": [n for n, d in tens.items() if not d["ok"]],
+            "massima_distanza": max(tens, key=lambda n: tens[n]["fra"])}
+
+
+def confronti_fp64(model, b, trainable, base, ck, device, res, c):
+    """Sei backward reali con cattura del gradiente degli stati e tre con gradiente comune iniettato."""
+    import torch
+
+    import pilota1_addestramento as trainer
+    from limite_vl import train_utils
+
+    opt, sched, gruppi, theta0, ripristina = stato_loss(base, trainable, ck, device, c)
+    params = [p for _, p in trainable]
+    lr = trainer.lr_per_tensore(opt, trainable)
+    res["ottimizzatore"] = {"gruppi": gruppi, "lr": lr, "grad_clip": base["grad_clip"],
+                            "schedule": sched.state_dict(), "effettivi": trainer.gruppi_effettivi(opt, trainable, gruppi)}
+    fn = {"tutte": train_utils.chunked_ce, "supervisionate": train_utils.supervised_chunked_ce}
+    lm, labels = model.language_model, b["labels"]
+    righe = righe_supervisionate(labels)
+    ingressi = {k: v for k, v in b.items() if k != "labels"}
+    percorsi = (*F.PERCORSI_LOSS, "controllo")
+    gradienti, delta = ({p: [] for p in percorsi} for _ in range(2))
+    perdite, stati = ({p: [] for p in fn} for _ in range(2))
+    prove = res["prove"] = []
+    h0 = None
+    for r in range(F.RIPETIZIONI_EQUIVALENZA):
+        for p in [*ruota(F.PERCORSI_LOSS, r), "controllo"]:
+            ripristina(verifica=True)
+            torch.manual_seed(F.SEME_PASSO)
+            h = model(**ingressi).hidden_states
+            if h0 is None:
+                h0 = h.detach().clone()
+                c["stati_bf16"] = h.dtype == torch.bfloat16
+                c["replica_testa"] = torch.equal(TestaFormula(lm, "bfloat16")._softcapped_logits(h0[righe]),
+                                                lm._softcapped_logits(h0[righe]))
+                l64, g64 = riferimento_fp64(lm, h0, labels)
+                comune = g64.to(h.dtype)
+                c["riferimento_finito_e_zeri_fuori"] = (math.isfinite(l64) and bool(g64.isfinite().all())
+                                                       and not int(g64[~righe].count_nonzero()))
+            if not torch.equal(h.detach(), h0):
+                raise RuntimeError(f"stati diversi a parità di seme e checkpoint, {p} ripetizione {r}")
+            if p == "controllo":
+                h.backward(comune.clone())
+            else:
+                h.retain_grad()
+                loss = fn[p](lm, h, labels)
+                loss.backward()
+                perdite[p].append(float(loss.detach()))
+                stati[p].append(h.grad.detach())
+                del loss
+            del h
+            assenti = [n for n, q in trainable if q.grad is None]
+            non_finiti = [n for n, q in trainable if q.grad is not None and not q.grad.isfinite().all()]
+            if assenti or non_finiti:
+                raise RuntimeError(f"{p} ripetizione {r}, gradienti assenti {assenti}, non finiti {non_finiti}")
+            gradienti[p].append({n: q.grad.detach().clone() for n, q in trainable})
+            norma = torch.nn.utils.clip_grad_norm_(params, base["grad_clip"], error_if_nonfinite=True)
+            if trainer.lr_per_tensore(opt, trainable) != lr:
+                raise RuntimeError("learning rate cambiati prima del passo")
+            opt.step()
+            sched.step()
+            variazioni = {n: q.detach() - t for (n, q), t in zip(trainable, theta0)}
+            if not all(v.isfinite().all() for v in variazioni.values()):
+                raise RuntimeError(f"{p} ripetizione {r}, aggiornamento non finito")
+            delta[p].append(variazioni)
+            prove.append({"percorso": p, "ripetizione": r + 1, "norma_pre_clip": float(norma)})
+            print(prove[-1], flush=True)
+    ripristina(verifica=True)
+    c["ripristini_e_stati_identici"] = len(prove) == 3 * F.RIPETIZIONI_EQUIVALENZA
+    c["gradienti_presenti_finiti_e_delta_finiti"] = True  # altrimenti interruzione con i nomi
+    tol = F.TOLLERANZE_LOSS
+    dl = distanze_relative(perdite, abs(perdite["tutte"][0]), dettaglio=True)
+    dl["massimo_assoluto"] = max(abs(a - b) for a in perdite["tutte"] for b in perdite["supervisionate"])
+    res["loss"] = {"fp64": l64, "misure": perdite, "distanze": dl, "ok": entro_tol(dl, tol["loss_relativa_minima"]),
+                   "errori": {p: [{"assoluto": abs(l - l64), "relativo": abs(l - l64) / abs(l64)} for l in ls]
+                              for p, ls in perdite.items()}}
+    res["stati"] = confronto_stati(stati, righe)
+    res["stati"]["solo_arrotondamento"] = scarto(comune, g64)
+    res["stati"]["fra_percorsi"] = scarto(stati["supervisionate"][0], stati["tutte"][0])
+    res["stati"]["errori"] = {p: [{"fp64": scarto(g, g64), "arrotondato": scarto(g, comune),
+                                  "massimo_fuori": float(g[~righe].abs().max())} for g in gs] for p, gs in stati.items()}
+    c["misure_finite"] = all(math.isfinite(l) for ls in perdite.values() for l in ls) and all(
+        bool(g.isfinite().all()) for gs in stati.values() for g in gs)
+    res["gradienti"] = confronto_adapter(gradienti, tol["gradiente_relativo_minimo"])
+    res["aggiornamenti"] = confronto_adapter(delta, tol["aggiornamento_relativo_minimo"])
+
+
+def controlli_fp64(res, c, base, model, trainable, b, rif, ver):
+    import torch
+    import transformers
+
+    import pilota1_addestramento as trainer
+    from limite_vl import train_utils
+
+    s = str(F.PASSO_FP64)
+    res["versioni"].update(python=sys.version, transformers=transformers.__version__, cudnn=torch.backends.cudnn.version())
+    res["numerica"] = {"deterministica": torch.are_deterministic_algorithms_enabled(), "seme": base["seme"],
+                       "prodotti": model.projector_matmul, "train": model.training, "encoder_eval": not model.vision.training,
+                       "attention_dropout": float(getattr(model.language_model.config, "attention_dropout", 0.))}
+    c["condizioni_32245"] = (model.training and not model.vision.training and model.projector_matmul == trainer.PRODOTTI_STORICI
+                             and all(q.dtype == torch.float32 for _, q in trainable)
+                             and res["numerica"]["attention_dropout"] == rif["attention_dropout"]
+                             and all(res[k] == rif[k] for k in ("tf32_globale", "riduzioni_cublas"))
+                             and res["modello"]["precisione"] == rif["modello"]["precisione"])
+    ex = res["esempi"]
+    lab = b["labels"]
+    attese = [(i, j - 1, y) for i, e in enumerate(ex) for j, y in e["label"] if j > 0]
+    pos = righe_supervisionate(lab).nonzero().tolist()
+    res["posizioni"] = {"testa_tutte": lab[:, 1:].numel(), "testa_supervisionate": train_utils.token_supervisionati(lab),
+                        "token_totali": lab.numel(), "lunghezza": lab.size(1)}
+    c["id_e_png"] = len(ex) == 16 and [e["scena"] for e in ex] == ver["loss"]["minibatch"][s]
+    c["coda_storica"] = res["coda"] == trainer.CODA_STORICA and all(
+        b["position_ids"][i, e["lunghezza"]:].tolist() == list(range(lab.size(1) - e["lunghezza"])) for i, e in enumerate(ex))
+    c["shift_label_e_denominatore"] = (
+        res["posizioni"] == rif["posizioni"][s] and lab.shape == (16, 429)
+        and len(attese) == ver["loss"]["passi_registrati"][s]["token_con_label"] == 59
+        and attese == [(i, j, int(lab[i, j + 1])) for i, j in pos]
+        and attese == [(i, j, int(b["input_ids"][i, j + 1])) for i, j in pos])
+
+
 def cmd_diagnosi_loss(args) -> int:
     import torch
 
@@ -539,8 +760,18 @@ def cmd_diagnosi_loss(args) -> int:
     args.out.mkdir(parents=True)
     res["protocollo_diagnosi"] = {"job_loss": F.JOB_LOSS, "loss_32245_sha256": F.LOSS_32245_SHA256,
                                   "diagnosi": F.DIAGNOSI_LOSS, "lettura": F.LETTURA_DIAGNOSI_LOSS}
+    passi = (F.PASSO_FP64,) if args.fp64 else F.PASSI_EQUIVALENZA
+    if args.fp64:
+        res["formato"] = "f1-efficienza-diagnosi-fp64/1"
+        res["criterio"] = F.DIAGNOSI_FP64
+        res["protocollo_diagnosi"] = "FP64, esito tecnico separato dalle tolleranze scientifiche"
+        res["verifica"] = provenance.file_entry(args.verifica / "verifica.json")
+        c["verifica_33250"] = res["verifica"]["sha256"] == F.VERIFICA_33250_SHA256
+        res["selezione"] = provenance.file_entry(args.dati / "selezione.jsonl")
+        c["selezione_32194"] = res["selezione"]["sha256"] == F.SELEZIONE_32194_SHA256
     tol = F.TOLLERANZE_LOSS
     base, info = config_storica()
+    res["config"] = info
     c["config_di_training_di_C3_registrata"] = info["registrata"]
     c["loss_32245_registrata"] = provenance.sha256_file(args.loss / "loss.json") == F.LOSS_32245_SHA256
     rif = json.loads((args.loss / "loss.json").read_text(encoding="utf-8"))
@@ -552,13 +783,13 @@ def cmd_diagnosi_loss(args) -> int:
                                                      and sha == ver["loss"]["checkpoint"]["sha256"])
     mb = minibatch_run(args.dati, args.run, base)
     c["minibatch_uguali_a_consumati_e_passi"] = mb["ok"] and all(
-        mb["lotti"][s] == ver["loss"]["minibatch"][str(s)] for s in F.PASSI_EQUIVALENZA)
+        mb["lotti"][s] == ver["loss"]["minibatch"][str(s)] for s in passi)
     if not all(c.values()):
         res.update(controlli=c, esito="non conforme")
         provenance.write_new_json(args.out / "diagnosi.json", res)
         return stampa_esito(c, res["esito"], args.out / "diagnosi.json")
     by_name = {s["scena"]: s for s in mb["scene"]}
-    servono = [by_name[n] for s in F.PASSI_EQUIVALENZA for n in mb["lotti"][s]]
+    servono = [by_name[n] for s in passi for n in mb["lotti"][s]]
     pngs = D.carica_png(args.dati / "png/addestramento.tar", servono)
     model, processor, minfo = trainer.modello_reale(base, device, adapter=ck)
     res["modello"] = minfo
@@ -575,12 +806,23 @@ def cmd_diagnosi_loss(args) -> int:
     nomi = [n for n, _ in trainable]
     model.train()
     model.vision.eval()
-    lotti = {}
-    for s in F.PASSI_EQUIVALENZA:
-        ex = [D.esempio(processor, pngs[n], by_name[n]["domanda"], by_name[n]["risposta"], base["contratto"])
-              for n in mb["lotti"][s]]
-        lotti[s] = {k: v.to(device) for k, v in trainer.collate(ex).items() if torch.is_tensor(v)}
+    lotti = lotti_loss(base, processor, mb, by_name, pngs, passi, device, res)
     del pngs
+    if args.fp64:
+        b = lotti[F.PASSO_FP64]
+        controlli_fp64(res, c, base, model, trainable, b, rif, ver)
+        if all(c.values()):
+            confronti_fp64(model, b, trainable, base, ck, device, res, c)
+            valore = rif["equivalenza"][str(F.PASSO_FP64)]["loss"]["tutte"][0]
+            res["confronto_32245"] = {"loss_stato_fisso": valore,
+                                      "scarto": res["loss"]["misure"]["tutte"][0] - valore}
+            res["tolleranze_rispettate"] = {"loss": res["loss"]["ok"],
+                                            **{k: not res[k]["fuori_tolleranza"] for k in ("gradienti", "aggiornamenti")}}
+            print("Tolleranze scientifiche", res["tolleranze_rispettate"], flush=True)
+        c["stato_invariato_alla_fine"] = {f: provenance.sha256_file(ck / f) for f in FILE_STATO} == sha
+        res.update(controlli=c, esito=esito(c), durata_s=round(time.time() - t0, 1))
+        provenance.write_new_json(args.out / "diagnosi.json", res)
+        return stampa_esito(c, res["esito"], args.out / "diagnosi.json")
     FN = {"tutte": train_utils.chunked_ce, "supervisionate": train_utils.supervised_chunked_ce}
     testa32 = TestaFormula(lm, "float32")
     rip = F.DIAGNOSI_LOSS["ripetizioni"]
@@ -693,6 +935,8 @@ def main(argv=None) -> int:
         p = sub.add_parser(nome)
         for o in opzioni:
             p.add_argument(o, type=Path, required=True)
+        if nome == "diagnosi-loss":
+            p.add_argument("--fp64", action="store_true", help="solo minibatch 3.501, verifica 33250, aggiornamenti in memoria")
     args = ap.parse_args(argv)
     return {"verifica": cmd_verifica, "loss": cmd_loss, "diagnosi-loss": cmd_diagnosi_loss}[args.cmd](args)
 

@@ -141,3 +141,23 @@ CRITERIO = {
              "passo_aggiornamento": PASSO_AGGIORNAMENTO, "ripetizioni": RIPETIZIONI_EQUIVALENZA, "seme": SEME_PASSO,
              "tolleranze": TOLLERANZE_LOSS, "tempi": TEMPI_LOSS, "lettura": LETTURA_LOSS},
 }
+
+# Diagnosi distinta dal collaudo e dalla lettura del §25.5. Nessun passo preliminare sul minibatch 3.500.
+PASSO_FP64 = 3501
+VERIFICA_33250_SHA256 = "a1cd1a8200eb84d968162050a8ed72b9803a172c5a356b3f3434c6423bbf685d"
+# manifest-32194.json, dati_f1.file. La selezione vincola anche i digest dei singoli PNG letti da carica_png.
+SELEZIONE_32194_SHA256 = "f356b216cd94a957be56c98587b73f68fbbe35fb46de6cc44ea9124b7cfaac94"
+DIAGNOSI_FP64 = {
+    "stato": CHECKPOINT_LOSS, "minibatch": PASSO_FP64, "verifica_33250_sha256": VERIFICA_33250_SHA256,
+    "loss_32245_sha256": LOSS_32245_SHA256, "seme_forward": SEME_PASSO, "ripetizioni": RIPETIZIONI_EQUIVALENZA,
+    "tolleranze_fra_percorsi": TOLLERANZE_LOSS,
+    "lettura": [
+        "Stessi stati e pesi effettivi. Confrontare errori assoluti e relativi della media e distanze L2 relative "
+        "dal gradiente FP64. Minore errore indica maggiore accuratezza su questo lotto, senza soglia di equivalenza.",
+        "L'arrotondamento singolo del gradiente FP64 a BF16 misura il solo limite di rappresentazione. Confrontare "
+        "anche la distanza da questo vettore, senza sottrarre le norme degli errori.",
+        "Propagare tre volte questo stesso vettore BF16 per misurare la variabilità a valle e confrontare le distanze "
+        "dei gradienti e dei delta da questa controprova. Il decoder e gli aggiornamenti restano in precisione storica.",
+        "Per i soli due percorsi operativi, massimi fra le nove coppie e dentro ogni terna normalizzati alla prima "
+        "misura storica (tutte). Applicare le tolleranze del §25.2 per tensore. Il totale è descrittivo.",
+        "La validità tecnica è separata dai superamenti delle tolleranze. Un passo non misura il training prolungato."]}

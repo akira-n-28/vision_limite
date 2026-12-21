@@ -496,6 +496,79 @@ def test_diagnosi_loss():
     check("sottocomando diagnosi-loss registrato", "diagnosi-loss" in FE.FORMATO and aiuto())
 
 
+def test_fp64():
+    from types import SimpleNamespace
+
+    import pilota1_addestramento as trainer
+
+    # Due classi di peso +1 e -1. Formula scalare e derivata esplicita senza autograd.
+    lm = SimpleNamespace(softcap_a=23., softcap_b=5., softcap_c=7.5,
+                         lm_head=SimpleNamespace(weight=torch.tensor([[1.], [-1.]], dtype=torch.bfloat16)))
+    h = torch.tensor([[[.25], [.5], [-1.75], [-.5]]], dtype=torch.bfloat16)
+    lab = torch.tensor([[1, 0, -100, 1]])
+    l, g = FE.riferimento_fp64(lm, h, lab)
+    attesa, grad = 0., torch.zeros_like(h, dtype=torch.float64)
+    for j, segno in ((0, 1), (2, -1)):
+        x = float(h[0, j, 0])
+        a, b = [1 / (1 + math.exp(-(v + 5) / 7.5)) for v in (x, -x)]
+        odds = math.exp(segno * 23 * (b - a))
+        attesa += math.log1p(odds) / 2
+        grad[0, j, 0] = -segno * 23 / 7.5 * (a * (1 - a) + b * (1 - b)) * odds / (1 + odds) / 2
+    check("FP64, formula scalare e derivata su due stati, label iniziale ignorata, ultima predetta, media su due",
+          g.dtype == torch.float64 and abs(l - attesa) < 1e-14 and (g - grad).abs().max() < 1e-14, (l, attesa, g, grad))
+    vuoto, nullo = FE.riferimento_fp64(lm, h, lab.new_full(lab.shape, -100))
+    check("FP64, nessuna label valida", vuoto == 0 and not int(nullo.count_nonzero()))
+    errata = lab.clone()
+    errata[0, 3] = 0
+    le, ge = FE.riferimento_fp64(lm, h, errata)
+    check("controprova, cambiare l'ultima label altera loss e solo il gradiente dello stato penultimo",
+          le != l and (ge != g).flatten().tolist() == [False, False, True, False])
+    misure = {p: [{"v": torch.tensor([x], dtype=torch.float64)} for x in xs]
+              for p, xs in (("tutte", [1., 1., 1.]), ("supervisionate", [1.004, 1.001, 1.005]),
+                            ("controllo", [1., 2., 3.]))}
+    d = FE.confronto_adapter(misure, 1e-3)["globale"]
+    check("controprova, il rumore del controllo non alza la soglia e il massimo usa tutte le coppie",
+          abs(d["fra"] - .005) < 1e-14 and abs(d["entro"] - .004) < 1e-14 and d["ok"]
+          and d["controprova"]["entro"] == 2.)
+    misure["supervisionate"][1]["v"].fill_(1.004)
+    check("controprova, stessa distanza con rumore interno minore, gradiente respinto e delta ammesso",
+          FE.confronto_adapter(misure, 1e-3)["fuori_tolleranza"] == ["v"]
+          and not FE.confronto_adapter(misure, 1e-2)["fuori_tolleranza"])
+
+    base, _ = FE.config_storica()
+    s = F.PASSO_FP64
+    esempi = {"a": dict(domanda="?", risposta="ok", membro="a"), "b": dict(domanda="?", risposta="yes", membro="b")}
+    png = {"a": TA.png(32, 32, 1), "b": TA.png(64, 96, 2)}
+    res, c = {}, {}
+    lotto = FE.lotti_loss(base, TA.ProcessoreFinto(), {"lotti": {s: list(esempi)}}, esempi, png, (s,), "cpu", res)[s]
+    fine = res["esempi"][0]["lunghezza"]
+    check("3.501 distinto da 3.500, coda storica esplicita, padding riparte da zero",
+          s == 3501 and F.PASSO_AGGIORNAMENTO == 3500 and res["coda"] == "storica"
+          and fine < lotto["position_ids"].shape[1] and int(lotto["position_ids"][0, fine]) == 0)
+    m = TPM.c3_piccolo()
+    m.set_trainable("f1")
+    m.train()
+    m.vision.eval()
+    tr = [(n, p) for n, p in m.named_parameters() if p.requires_grad]
+    opt, sched, _ = trainer.costruisci_ottimizzatore(base, tr, F.PASSI_TOTALI_RUN, "cpu")
+    # Fixture locale con momenti non nulli per entrambi gli ottimizzatori.
+    for _, q in tr:
+        q.grad = torch.ones_like(q)
+    opt.step()
+    sched.step()
+    opt.zero_grad(set_to_none=True)
+    prima = [q.detach().clone() for _, q in tr]
+    with tempfile.TemporaryDirectory() as tmp:
+        torch.save({"passo": 3500, "ottimizzatore": opt.state_dict(), "schedule": sched.state_dict()}, Path(tmp) / "stato.pt")
+        FE.confronti_fp64(m, lotto, tr, base, Path(tmp), "cpu", res, c)
+    check("C3 piccolo, sei backward e tre controlli, NorMuon e AdamW con momenti, schedule e pesi ripristinati",
+          all(c.values()) and all(torch.equal(q, t) for (_, q), t in zip(tr, prima)) and len(res["prove"]) == 9
+          and res["ottimizzatore"]["lr"] == trainer.lr_per_tensore(opt, tr)
+          and res["stati"]["righe_non_supervisionate_nulle"] and res["aggiornamenti"]["globale"]["norma"] > 0
+          and set(res["aggiornamenti"]["tensori"]) == set(res["gradienti"]["tensori"]) == set(dict(tr)), c)
+    json.dumps(res, allow_nan=False)
+
+
 def main() -> int:
     test_protocollo()
     test_linear_bf16()
@@ -506,6 +579,7 @@ def main() -> int:
     test_percorso(mf, mb, mp, lotto)
     test_loss_supervisionate()
     test_diagnosi_loss()
+    test_fp64()
     print(f"\n{'FALLITI: ' + ', '.join(FAILS) if FAILS else 'tutti i controlli superati'}")
     return 1 if FAILS else 0
 

@@ -5,6 +5,7 @@
 # con la testa in float32, gradienti degli addestrabili con la testa in float32; lettura registrata in
 # limite_vl.f1_efficienza (DIAGNOSI_LOSS). Nessun checkpoint scritto.
 # Uso: sbatch --kill-on-invalid-dep=yes slurm/f1_efficienza_diagnosi_loss.sbatch <job verifica> <job loss>
+# Diagnosi FP64 con aggiornamenti in memoria sul solo minibatch 3.501: stessi argomenti 33250 32245 --fp64
 #SBATCH --job-name=lvl-effic-diagnosi-loss
 #SBATCH --partition=mat
 #SBATCH --nodes=1
@@ -21,6 +22,12 @@ set -euo pipefail
 : "${SLURM_JOB_ID:?Submit through SLURM}"
 ver_job="${1:?uso: sbatch slurm/f1_efficienza_diagnosi_loss.sbatch <job verifica> <job loss>}"
 loss_job="${2:?uso: sbatch slurm/f1_efficienza_diagnosi_loss.sbatch <job verifica> <job loss>}"
+shift 2
+nota="diagnosi del collaudo $loss_job"
+if (( $# )); then
+  [[ $# == 1 && $1 == --fp64 && $ver_job == 33250 && $loss_job == 32245 ]] || exit 2
+  nota="diagnosi FP64 del $loss_job, verifica $ver_job, minibatch 3501, esito tecnico"
+fi
 source /home/lebone/vision_limite/config/paths.env
 export SEED=0 CONFIG_PATH=config/runs/f1-architetture-3-C.json
 cd "$PROJECT_ROOT"
@@ -37,11 +44,12 @@ c3="$OUTPUT_ROOT/f1-architetture-3/run/C"
 out="$base/diagnosi-loss-${SLURM_JOB_ID}"
 test -f "$base/verifica-$ver_job/verifica.json"
 test -f "$base/loss-$loss_job/loss.json"
-if srun "$RUN_PYTHON" -u -B scripts/f1_efficienza.py diagnosi-loss --verifica "$base/verifica-$ver_job" \
+echo "$nota"
+if srun "$RUN_PYTHON" -u -B scripts/f1_efficienza.py diagnosi-loss "$@" --verifica "$base/verifica-$ver_job" \
      --loss "$base/loss-$loss_job" --checkpoint-loss "$c3/checkpoint/passo-003500" --dati "$DATA_ROOT/f1/mm-1" \
      --run "$c3" --out "$out"; then
-  ledger_note ok "F1 efficienza di C3, diagnosi del collaudo $loss_job conforme -> $out/diagnosi.json"
+  ledger_note ok "F1 efficienza di C3, $nota conforme -> $out/diagnosi.json"
 else
-  ledger_note failed "F1 efficienza di C3, diagnosi del collaudo $loss_job non conforme o interrotta -> $out"
+  ledger_note failed "F1 efficienza di C3, $nota non conforme o interrotta -> $out"
   exit 1
 fi
