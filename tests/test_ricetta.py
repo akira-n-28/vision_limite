@@ -52,17 +52,18 @@ scripts/pilota1_addestramento.py). Controlla:
 - precisione mista (modello.vision_precision e modello.prodotti_proiettori "bf16"): nella config solo prodotti_proiettori
   "bf16" dopo la coda, la ricetta del 32194 risolve la config di prima e la destinazione registrata dal codice
   precedente si riprende solo con quella; valida_config rifiuta fp32 esplicito, fp16, non stringhe, encoder non BF16,
-  generazione_batch diverso da 1 e il campo fuori da f1/7. Sul collaudo ridotto (batch 16, 4 passi, valutazione al
+  generazione_batch diverso da 1 e il campo fuori da f1/7. Sul collaudo ridotto (batch 16, 4 passi, due pacchetti al
   passo 2): torre BF16, prodotti bf16 in tutte le fc1 e fc2 e adapter float32 dalla costruzione, con richiesta, effettiva
   e attesa nel manifest; pesi iniziali registrati con l'encoder fp32 accettati con la differenza registrata, mentre
   l'encoder BF16 senza prodotti misti li rifiuta come prima e sha256 e norm restano controllati; loss del passo 0 uguale
   a quella calcolata a parte coi prodotti bf16 sugli stessi pesi e lotto e diversa da quella coi prodotti fp32; prodotti
   bf16 contati da modeling.linear_bf16_float32 in ogni passo (anche il primo dopo la valutazione e dopo la ripresa) e
   mai nella generazione, che usa i prodotti fp32 con la torre BF16 e batch 1; interruzione durante la valutazione del
-  passo 2 (checkpoint salvato, predizioni non scritte) e ripresa che la completa e prosegue, uguale al run continuo in
-  loss, coppie (passo, ID), checkpoint (adapter, ottimizzatori, schedule) e predizioni; adapter e stati degli
-  ottimizzatori float32; una valutazione che non ripristina i prodotti ferma il run; il percorso storico resta senza
-  sonda, senza prodotti bf16 e senza chiavi nuove;
+  passo 2, dopo il primo pacchetto (checkpoint salvato, il secondo generato ma non scritto), e ripresa che riusa il
+  primo identico senza rigenerarlo, genera il secondo e prosegue, uguale al run continuo in loss, coppie (passo, ID),
+  checkpoint (adapter, ottimizzatori, schedule) e predizioni; adapter e stati degli ottimizzatori float32; una
+  valutazione che non ripristina i prodotti ferma il run; il percorso storico resta senza sonda, senza prodotti bf16 e
+  senza chiavi nuove;
 - predizioni (pilota1_dati.scrivi_predizioni e stato_predizioni, esito noto): formato invariato, file definitivo solo
   completo (nessun file parziale dopo un errore di campi, serializzazione, I/O o pubblicazione, nessun temporaneo
   rimasto), file esistente non sovrascritto, temporaneo di un processo ucciso che non blocca; stati assente, completo,
@@ -1288,34 +1289,42 @@ def dtype_checkpoint(run: Path) -> dict[str, list[str]]:
 
 def test_precisione_mista(amb: dict):
     """Precisione mista dalla ricetta (modello.vision_precision e modello.prodotti_proiettori "bf16") sul collaudo
-    ridotto (batch 16, 4 passi, checkpoint ai passi 2 e 4, valutazione intermedia al passo 2): torre BF16 e prodotti bf16
-    del training applicati alla costruzione, prodotti fp32 nelle valutazioni, di nuovo bf16 nel passo dopo. Run continuo
-    contro run interrotto durante la valutazione del passo 2 (checkpoint salvato, predizioni non scritte) e ripreso:
-    uguali esattamente. I prodotti bf16 si contano da modeling.linear_bf16_float32, separati fra passi e generazione."""
+    ridotto (batch 16, 4 passi, checkpoint ai passi 2 e 4, due pacchetti intermedi al passo 2): torre BF16 e prodotti
+    bf16 del training applicati alla costruzione, prodotti fp32 nelle valutazioni, di nuovo bf16 nel passo dopo. Run
+    continuo contro run interrotto durante la valutazione del passo 2, dopo il primo pacchetto (checkpoint salvato,
+    pilota-sviluppo scritto, mm-sviluppo generato ma non scritto), e ripreso: il primo pacchetto si riusa senza
+    rigenerarlo, il secondo si genera; uguali esattamente. I prodotti bf16 si contano da modeling.linear_bf16_float32,
+    separati fra passi e generazione."""
     tmp, env, out_root = amb["tmp"], amb["env"], amb["out_root"]
-    mista = con(amb["ric"], modello__vision_precision="bf16", modello__prodotti_proiettori="bf16")
+    mista = con(amb["ric"], modello__vision_precision="bf16", modello__prodotti_proiettori="bf16",
+                valutazione__intermedie=["pilota-sviluppo", "mm-sviluppo"])
     cfgm = trainer.valida_config(ricette.config_trainer(mista))
     conta = {"passi": 0, "valutazione": 0}
     fase = ["passi"]
+    generazioni: list[list[str]] = []  # ID delle righe di ogni chiamata a trainer.predici, nell'ordine
     originali = {"lin": modeling.linear_bf16_float32, "predici": trainer.predici, "pm": trainer.predici_misurato}
 
     def lin(x, w, b):  # prodotti bf16 dei proiettori (ProjectorLinear con matmul "bf16")
         conta[fase[0]] += 1
         return originali["lin"](x, w, b)
 
-    def predici_osservato(*a, **kw):
+    def predici_osservato(model, processor, righe, *a, **kw):
         fase[0] = "valutazione"
+        generazioni.append([r["id"] for r in righe])
         try:
-            return originali["predici"](*a, **kw)
+            return originali["predici"](model, processor, righe, *a, **kw)
         finally:
             fase[0] = "passi"
 
-    interrotta = {}
+    interrotta = {"generazioni": 0}
 
-    def predici_e_interrompi(model, processor, righe, immagini, cfg, device):  # generazione fatta, file non scritto
+    def predici_e_interrompi(model, processor, righe, immagini, cfg, device):  # secondo pacchetto generato, non scritto
         out = originali["pm"](model, processor, righe, immagini, cfg, device)
+        interrotta["generazioni"] += 1
+        if interrotta["generazioni"] == 1:
+            return out
         interrotta["modo_dopo_la_generazione"] = model.projector_matmul
-        raise trainer.InterruzioneSimulata("durante la valutazione del passo 2")
+        raise trainer.InterruzioneSimulata("durante la valutazione del passo 2, dopo il primo pacchetto")
 
     def predici_senza_ripristino(model, processor, righe, immagini, cfg, device):  # difetto simulato
         out = originali["pm"](model, processor, righe, immagini, cfg, device)
@@ -1328,18 +1337,21 @@ def test_precisione_mista(amb: dict):
         r = con(ric, destinazione=f"${{OUTPUT_ROOT}}/runs/mista-{nome}")
         path = scrivi(tmp / f"ricette/mista-{nome}.json", r)
         dest = out_root / f"runs/mista-{nome}"
-        codici, conteggi = [], []
+        codici, conteggi, generati, scritte = [], [], [], []
         tentativi = [predici_e_interrompi] if interrompi_valutazione else []
         tentativi += [difetto or originali["pm"]]
         for i, pm in enumerate(tentativi):
             conta.update(passi=0, valutazione=0)
+            del generazioni[:]
             trainer.predici_misurato = pm
             try:
                 codici.append(trainer.esegui_ricetta(path, f"m-{nome}-{i}", env=env, device="cpu", log=SILENZIO))
             finally:
                 trainer.predici_misurato = originali["pm"]
             conteggi.append(dict(conta))
-        x = {"ric": r, "dest": dest, "codici": codici, "conteggi": conteggi,
+            generati.append(list(generazioni))
+            scritte.append(predizioni(dest))  # file di predizioni alla fine del tentativo
+        x = {"ric": r, "dest": dest, "codici": codici, "conteggi": conteggi, "generati": generati, "scritte": scritte,
              "passi": dati.leggi_jsonl(dest / "passi.jsonl"),
              "valutazioni": dati.leggi_jsonl(dest / "valutazioni.jsonl") if (dest / "valutazioni.jsonl").is_file() else [],
              "esiti": [json.loads((dest / f"esito-m-{nome}-{i}.json").read_text()) for i in range(len(codici))],
@@ -1418,15 +1430,31 @@ def test_precisione_mista(amb: dict):
           and all(c["valutazione"] == 0 for x in (co, ri) for c in x["conteggi"])
           and interrotta.get("modo_dopo_la_generazione") == "bf16",
           (k(co), co["conteggi"], ri["conteggi"], interrotta))
+    fatte = lambda x: [v for v in x["valutazioni"] if not v.get("gia_presenti")]  # noqa: E731
     check("precisione mista: valutazioni coi prodotti fp32 (forward di fc1 e fc2 tutti fp32), torre BF16, batch 1; "
           "la ripresa completa la valutazione del passo 2 prima di ripartire",
           [(v["passo"], v["pacchetto"]) for v in co["valutazioni"]]
-          == [(2, "pilota-sviluppo"), (4, "pilota-sviluppo"), (4, "mm-sviluppo")]
-          == [(v["passo"], v["pacchetto"]) for v in ri["valutazioni"]]
+          == [(2, "pilota-sviluppo"), (2, "mm-sviluppo"), (4, "pilota-sviluppo"), (4, "mm-sviluppo")]
+          == [(v["passo"], v["pacchetto"]) for v in fatte(ri)] and fatte(co) == co["valutazioni"]
           and all(set(v["prodotti_proiettori"]) == {"fp32"} and v["prodotti_proiettori"]["fp32"] >= len(strati)
                   and v["encoder_pesi"] == ["torch.bfloat16"] and v["generazione_batch"] == 1
-                  and not v.get("gia_presenti") for x in (co, ri) for v in x["valutazioni"]),
+                  for x in (co, ri) for v in fatte(x)),
           [v.get("prodotti_proiettori") for v in co["valutazioni"]])
+    pil, mm = "pilota-sviluppo-passo-000002.jsonl", "mm-sviluppo-passo-000002.jsonl"
+    ids = {f: [json.loads(x)["id"] for x in co["scritte"][0][f].decode().splitlines()] for f in (pil, mm)}
+    check("precisione mista: ripresa dopo il primo pacchetto del passo 2 (pilota-sviluppo scritto, mm-sviluppo generato "
+          "ma non scritto): pilota-sviluppo riusato identico byte per byte, senza generazione e registrato già presente; "
+          "mm-sviluppo generato coi prodotti fp32 prima di ripartire coi prodotti bf16",
+          co["generati"] == [[ids[pil], ids[mm], ids[pil], ids[mm]]]
+          and ri["generati"] == [[ids[pil], ids[mm]], [ids[mm], ids[pil], ids[mm]]] and sorted(ri["scritte"][0]) == [pil]
+          and ri["scritte"][1][pil] == ri["scritte"][0][pil] == co["scritte"][0][pil]
+          and [(v["passo"], v["pacchetto"], bool(v.get("gia_presenti"))) for v in ri["valutazioni"]]
+          == [(2, "pilota-sviluppo", False), (2, "pilota-sviluppo", True), (2, "mm-sviluppo", False),
+              (4, "pilota-sviluppo", False), (4, "mm-sviluppo", False)]
+          and [r["tentativo"] for r in ri["passi"]] == [0, 0, 1, 1]
+          and set(ri["passi"][2]["prodotti_proiettori"]) == {"bf16"},
+          ([[len(x) for x in g] for g in ri["generati"]], sorted(ri["scritte"][0]),
+           [(v["passo"], v["pacchetto"], v.get("gia_presenti")) for v in ri["valutazioni"]]))
     ok, nomi = checkpoint_uguali(ri["dest"], co["dest"])
     check("precisione mista: run ripreso uguale al continuo (loss per passo, coppie (passo, ID), passi.jsonl salvo tempi "
           "e tentativo, checkpoint con adapter, ottimizzatori e schedule, predizioni)",
@@ -1435,7 +1463,7 @@ def test_precisione_mista(amb: dict):
           == (co["dest"] / "piano.tsv").read_bytes()
           and senza_tempi(ri["passi"]) == senza_tempi(co["passi"])
           and ok and nomi == ["passo-000002", "passo-000004"] and predizioni(ri["dest"]) == predizioni(co["dest"])
-          and len(predizioni(co["dest"])) == 3, nomi)
+          and len(predizioni(co["dest"])) == 4, nomi)
     check("precisione mista: adapter e stati degli ottimizzatori float32 in ogni checkpoint; vl_config del checkpoint con "
           "vision_precision bf16",
           all(v == ["adapter torch.float32", "ottimizzatore torch.float32"] for v in dtype_checkpoint(co["dest"]).values())
@@ -1499,169 +1527,6 @@ def sostituiti(oggetto, **valori):
     finally:
         for k, v in prima.items():
             setattr(oggetto, k, v)
-
-
-def numeri_finti(r: dict, rif: dict, rumore: float, scala: float = 1.0) -> dict:
-    """numeri_precisione di un passo nel formato del collaudo 32264 dalla riga r di passi.jsonl (MISTA, norme per gruppo
-    moltiplicate per `scala`) e dalla riga rif (RIF), con lo stesso rumore fra ripetizioni per ogni gruppo."""
-    from limite_vl import f1_precisione_mista as M
-
-    out = {"loss": {"MISTA": [r["loss"]] * 3, "RIF": [rif["loss"]] * 3},
-           "norma_prima_del_clip": {"MISTA": [r["norma_gradiente"]] * 3, "RIF": [rif["norma_gradiente"]] * 3}}
-    for chiave, nome in (("norme_gradiente_tensori", "gradienti"), ("norma_aggiornamento_tensori", "aggiornamento")):
-        out[nome] = {g: {"norma_MISTA": v * scala, "entro_MISTA_max": rumore}
-                     for g, v in M.norme_gruppi(r[chiave]).items()}
-    return out
-
-
-def test_integrazione(amb: dict):
-    """Collaudo simulato di scripts/f1_precisione_mista.py integrazione-prepara e integrazione-confronto sul collaudo
-    ridotto: un run storico finto (la ricetta di prova, 4 passi) al posto del 32194, costanti del protocollo sostituite
-    (stato del passo 2), due destinazioni miste preparate dallo stato del passo 2 (due pacchetti intermedi), una continua
-    e una interrotta durante la valutazione del passo 3, dopo il primo pacchetto, e ripresa; collaudo finto del 32264
-    dal passo 2 della continua. Confronto della ripresa col run continuo (--continuo) e, come caso negativo, del run
-    continuo con l'interrotto. Criteri di f1_precisione_mista.confronto_integrazione su numeri noti, uguali e spostati
-    del 5%."""
-    import f1_precisione_mista as PM
-    from limite_vl import f1_precisione_mista as M
-
-    tmp, env, out_root = amb["tmp"], amb["env"], amb["out_root"]
-    rif = con(amb["ric"], nome="sim-32194", destinazione="${OUTPUT_ROOT}/runs/sim-32194")
-    rif_path = scrivi(tmp / "ricette/sim-32194.json", rif)
-    run = out_root / "runs/sim-32194"
-    ck = run / "checkpoint/passo-000002"
-    with finti():
-        codice_rif = trainer.esegui_ricetta(rif_path, "9000", env=env, device="cpu", log=SILENZIO)
-    prima = istantanea(run)
-
-    def collaudo(nome: str) -> Path:
-        return scrivi(tmp / f"ricette/{nome}.json", con(
-            rif, nome=nome, modello__vision_precision="bf16", modello__prodotti_proiettori="bf16",
-            valutazione__valuta_ai_passi=[3], valutazione__intermedie=["pilota-sviluppo", "mm-sviluppo"],
-            destinazione=f"${{OUTPUT_ROOT}}/runs/{nome}"))
-
-    costanti = {"PASSO_STATO": 2, "PASSO_INTEGRAZIONE": 2, "PASSI_TOTALI_RUN": 4,
-                "CHECKPOINT_STATO": "runs/sim-32194/checkpoint/passo-000002",
-                "STATO_SHA256": {f: provenance.sha256_file(ck / f) for f in PM.FILE_STATO},
-                "PASSI_RUN_SHA256": provenance.sha256_file(run / "passi.jsonl"),
-                "CONSUMATI_RUN_SHA256": provenance.sha256_file(run / "consumati.tsv"),
-                "RICETTA_RIFERIMENTO": str(rif_path)}
-    ambiente_job = {"SLURM_JOB_ID": "9001", **env}
-    vecchio = {k: os.environ.get(k) for k in ambiente_job}
-    os.environ.update(ambiente_job)
-    originale_pm = trainer.predici_misurato
-
-    chiamate_pm = []
-
-    def interrompi_valutazione(*a, **kw):  # come lo scancel del 32419: primo pacchetto scritto, secondo in corso
-        chiamate_pm.append(1)
-        if len(chiamate_pm) == 2:
-            raise trainer.InterruzioneSimulata("durante la valutazione del passo 3, dopo il primo pacchetto")
-        return originale_pm(*a, **kw)
-
-    try:
-        with finti(), sostituiti(M, **costanti):
-            prep = {n: PM.main(["integrazione-prepara", "--ricetta", str(collaudo(n)), "--checkpoint", str(ck),
-                                "--run", str(run), "--out", str(tmp / f"integrazione/prepara-{n}")])
-                    for n in ("sim-continua", "sim-collaudo")}
-            rifiutata = PM.main(["integrazione-prepara", "--ricetta", str(collaudo("sim-collaudo")), "--checkpoint",
-                                 str(ck), "--run", str(run), "--out", str(tmp / "integrazione/prepara-di-nuovo")])
-            codici = [trainer.esegui_ricetta(collaudo("sim-continua"), "9002", env=env, device="cpu", log=SILENZIO)]
-            trainer.predici_misurato = interrompi_valutazione
-            try:
-                codici.append(trainer.esegui_ricetta(collaudo("sim-collaudo"), "9003", env=env, device="cpu",
-                                                     log=SILENZIO))
-            finally:
-                trainer.predici_misurato = originale_pm
-            codici.append(trainer.esegui_ricetta(collaudo("sim-collaudo"), "9004", env=env, device="cpu", log=SILENZIO))
-            co, kd = out_root / "runs/sim-continua", out_root / "runs/sim-collaudo"
-            pc, pr = dati.leggi_jsonl(co / "passi.jsonl"), dati.leggi_jsonl(run / "passi.jsonl")
-            numeri = numeri_finti(pc[2], pr[2], 0.01)
-            col = scrivi(tmp / "integrazione/collaudo.json", {"esito": "conforme", "numeri_precisione": {"2": numeri}})
-            with sostituiti(M, COLLAUDO_32264_SHA256=provenance.sha256_file(col)):
-                conf = PM.main(["integrazione-confronto", "--dest", str(kd), "--collaudo", str(col), "--run", str(run),
-                                "--out", str(tmp / "integrazione/confronto")])
-                conf_ripresa = PM.main(["integrazione-confronto", "--dest", str(kd), "--collaudo", str(col), "--run",
-                                        str(run), "--continuo", str(co), "--out", str(tmp / "integrazione/ripresa")])
-                conf_senza = PM.main(["integrazione-confronto", "--dest", str(co), "--collaudo", str(col), "--run",
-                                      str(run), "--continuo", str(kd), "--out", str(tmp / "integrazione/senza-ripresa")])
-    finally:
-        for k, v in vecchio.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-    rp = {n: json.loads((tmp / f"integrazione/prepara-{n}/integrazione-prepara.json").read_text()) for n in prep}
-    rc = json.loads((tmp / "integrazione/confronto/integrazione.json").read_text())
-    check("integrazione simulata: run storico finto, due destinazioni preparate dallo stato del passo 2, seconda "
-          "preparazione sulla stessa destinazione rifiutata; run storico intatto",
-          codice_rif == 0 and prep == {"sim-continua": 0, "sim-collaudo": 0} and rifiutata == 1
-          and all(r["esito"] == "conforme" for r in rp.values()) and istantanea(run) == prima,
-          {n: [k for k, v in r["controlli"].items() if not v] for n, r in rp.items()})
-    kd = out_root / "runs/sim-collaudo"
-    check("integrazione simulata: destinazione con ricetta, config e piano registrati, stato del passo 2 come ultimo "
-          "checkpoint, consumati e passi del run fino al passo 2 e provenienza",
-          (kd / "origine-passo-000002.json").is_file()
-          and all((kd / f).is_file() for f in ricette.FILE_DESTINAZIONE)
-          and rp["sim-collaudo"]["preparazione"]["inizializzazione"]["precisione_encoder"]["differenza_ammessa"]
-          and rp["sim-collaudo"]["ricetta"]["differenze_dal_32194"] == [
-              "destinazione", "modello.prodotti_proiettori", "modello.vision_precision", "nome",
-              "valutazione.intermedie", "valutazione.valuta_ai_passi[0]"]
-          and json.loads((kd / "origine-passo-000002.json").read_text())["checkpoint"]["sha256"]
-          == costanti["STATO_SHA256"], rp["sim-collaudo"]["ricetta"]["differenze_dal_32194"])
-    ok, nomi = checkpoint_uguali(kd, co)
-    check("integrazione simulata: il trainer riprende dal passo 2 copiato; continua conforme, collaudo interrotto durante "
-          "la valutazione del passo 3 e ripreso (uscite 0, 1, 0), uguale alla continua",
-          codici == [0, 1, 0] and ok and nomi == ["passo-000002", "passo-000003", "passo-000004"]
-          and [r["loss"] for r in dati.leggi_jsonl(kd / "passi.jsonl")] == [r["loss"] for r in pc]
-          and [r["loss"] for r in pc[:2]] == [r["loss"] for r in pr[:2]]
-          and predizioni(kd) == predizioni(co), nomi)
-    check("integrazione simulata: confronto conforme (scarti nulli contro il collaudo finto dallo stesso stato), sonda bf16 "
-          "nei passi, valutazioni fp32 complete, dtype float32, aggiornamento dai checkpoint, ripresa con la valutazione "
-          "completata",
-          conf == 0 and rc["esito"] == "conforme" and rc["passo_3500"]["loss"]["scarto_relativo_MISTA"] == 0
-          and rc["passo_3500"]["norma_prima_del_clip"]["scarto_relativo"] <= 1e-12  # media delle tre copie
-          and rc["ripresa"] == {"passi_iniziali": [2, 3], "valutazione_completata_alla_ripresa": True},
-          {k: v for k, v in rc["controlli"].items() if not v})
-    rr = json.loads((tmp / "integrazione/ripresa/integrazione.json").read_text())
-    rs = json.loads((tmp / "integrazione/senza-ripresa/integrazione.json").read_text())
-    ri, pcc = rr["ripresa_nella_valutazione"], rr["ripresa_nella_valutazione"]["passi_contro_il_run_continuo"]
-    controlli_ripresa = {"ripresa_dal_passo_3501_dopo_un_tentativo_interrotto",
-                         "valutazione_del_passo_3501_interrotta_e_completata_alla_ripresa",
-                         "primo_passo_dopo_la_ripresa_coi_prodotti_bf16"}
-    check("integrazione simulata, --continuo: ripresa conforme (due tentativi dal passo 2 e dal 3, il primo senza fine; "
-          "al passo 3 il primo pacchetto prima dell'interruzione, già presente alla ripresa, poi il secondo; primo passo "
-          "dopo la ripresa coi prodotti bf16); contro il run continuo coppie, valutazioni, loss, adapter finale e "
-          "predizioni uguali",
-          conf_ripresa == 0 and rr["esito"] == "conforme" and controlli_ripresa <= set(rr["controlli"])
-          and ri["valutazione_del_passo_3501"]["righe"] == [["pilota-sviluppo", False], ["pilota-sviluppo", True],
-                                                             ["mm-sviluppo", False]]
-          and [(x["passo_iniziale"], x["finito"]) for x in ri["tentativi"]] == [(2, False), (3, True)]
-          and pcc["loss_scarto_relativo_max"] == 0 and pcc["norma_scarto_relativo_max"] == 0
-          and pcc["passi_con_loss_identica"] == pcc["passi"] == 2 and ri["adapter_finale_identico"] is True
-          and all(x["relativa"] == 0 for x in ri["adapter_finale_contro_il_run_continuo"].values())
-          and ri["predizioni_contro_il_run_continuo"]
-          and all(x["uguali"] == x["righe"] > 0 for x in ri["predizioni_contro_il_run_continuo"].values()),
-          ({k: v for k, v in rr["controlli"].items() if not v}, ri))
-    check("integrazione simulata, --continuo sul run continuo (senza interruzione): non conforme, uscita 1, falliti solo "
-          "i controlli della ripresa",
-          conf_senza == 1 and rs["esito"] != "conforme"
-          and {k for k, v in rs["controlli"].items() if not v} == controlli_ripresa,
-          {k for k, v in rs["controlli"].items() if not v})
-    t = M.TOLLERANZE_INTEGRAZIONE
-    spostati = M.confronto_integrazione(pc[2], numeri_finti(pc[2], pr[2], 0.01, scala=1.05))
-    rumorosi = M.confronto_integrazione(pc[2], numeri_finti(pc[2], pr[2], 0.06, scala=1.05))
-    piu_loss = M.confronto_integrazione({**pc[2], "loss": pc[2]["loss"] * (1 + 2 * t["loss_relativa"])}, numeri)
-    check("integrazione: criteri su numeri noti (norme per gruppo +5% fuori dal rumore 1%, dentro il rumore 6%; loss "
-          "spostata di 2e-3 fuori dalla tolleranza 1e-3)",
-          not spostati["controlli"]["aggiornamento_per_gruppo_entro_il_rumore_32264"]
-          and not spostati["controlli"]["gradienti_per_gruppo"]
-          and rumorosi["controlli"]["aggiornamento_per_gruppo_entro_il_rumore_32264"]
-          and rumorosi["controlli"]["gradienti_per_gruppo"]
-          and not piu_loss["controlli"]["loss_entro_1e-3_dalla_MISTA_32264"]
-          and all(M.confronto_integrazione(pc[2], numeri)["controlli"].values())
-          and M.ammessa("valutazione.valuta_ai_passi[0]") and not M.ammessa("piano.seme")
-          and not M.ammessa("valutazione.max_nuovi_token"))
 
 
 # ---------------------------------------------------------------- predizioni: scrittura atomica e ripresa
@@ -2289,7 +2154,6 @@ if __name__ == "__main__":
         test_ingresso(amb)
         test_diagnostica(amb)
         test_precisione_mista(amb)
-        test_integrazione(amb)
         test_scrittura_predizioni(tmp / "predizioni")
         test_ripresa_predizioni(amb)
         test_identita_valutazione(amb)

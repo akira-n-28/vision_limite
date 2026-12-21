@@ -40,6 +40,8 @@ forward unico del lotto, e le ricette e le destinazioni registrate non cambiano.
   collaudo misto con 32 esempi per passo e `esempi_per_microbatch` 16; riparte dallo stato del passo 3.500 del 32194
   come passo 1.750 del piano a 32 (`prepara` con questa ricetta, poi `slurm/train.sbatch` e `confronto`). Non è una
   ricetta di training.
+  I due launcher citati qui sopra, coi sottocomandi `integrazione-prepara` e `integrazione-confronto` di
+  `scripts/f1_precisione_mista.py`, sono ritirati: si leggono alla revisione `8033ff2`.
 
 **Config registrate** (formati del trainer, lanciate dai launcher storici col sottocomando `addestra --config`, ritirati dopo la revisione `e295126`: `git show e295126:slurm/<launcher>`). La [configurazione C3](f1-architetture-3-C.json)
 identifica la ricetta del run 32194. La cartella conserva anche le configurazioni dei confronti precedenti. Gli esiti sono nella [scheda del pilota](../../docs/SCHEDA_PILOTA_1.md). Per le ricette precedenti alla migrazione del 28 ottobre, l’elenco con gli hash si consulta con `git show 081d761:archive/pipeline-precedente/MOVES.tsv`.
