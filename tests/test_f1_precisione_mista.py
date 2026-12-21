@@ -2,7 +2,8 @@
 """Test della precisione mista e del batch di C3 (docs/SCHEDA_PILOTA_1.md §26): protocollo registrato
 (limite_vl.f1_precisione_mista); prodotti bf16 dei proiettori con pesi master float32 (modeling.ProjectorLinear,
 MatmulBF16Float32, set_projector_matmul) su moduli e su un C3 piccolo; esami degli operatori (proiettore, reiniezione,
-backward) su registri reali e finti; gruppi lunghi, microbatch, pesi, padding e accumulo del gradiente; letture.
+backward) su registri reali e finti; gruppi lunghi, microbatch, pesi, padding e accumulo del gradiente; letture; le due
+code del collator (§27) con la stessa gestione della GQA: stessa loss e stessi gradienti su un C3 piccolo.
 
 Importa torch e transformers: in un job CPU o sul portatile. Su CPU mm con out_dtype non esiste: il prodotto bf16 usa il
 ripiego float32 sugli stessi fattori bf16, quindi le moltiplicazioni bf16 → float32 si controllano solo sulla GPU
@@ -34,6 +35,7 @@ from limite_vl import f1_efficienza as FE  # noqa: E402
 from limite_vl import f1_precisione_mista as M  # noqa: E402
 from limite_vl import modeling, provenance, train_utils  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
+from limite_vl.collator import CODA_NUOVA, CODA_STORICA  # noqa: E402
 
 FAILS: list[str] = []
 POST = modeling.AUX_NORM_ORDER_DEFAULT
@@ -422,6 +424,66 @@ def test_lotti_e_accumulo():
               abs(la - float(lf)) <= 1e-3 * abs(float(lf)) and dg < 2e-2, (la, float(lf), dg))
 
 
+def passo_stessa_gqa(model, batch):
+    """passo in RIF con K e V ripetuti su tutte le teste in ogni attenzione del decoder, come con la coda storica
+    (use_gqa_in_sdpa di transformers → False: repeat_kv anche senza maschera). Restituisce anche, per ogni chiamata, se
+    l'attenzione riceve una maschera esplicita. use_gqa_in_sdpa torna l'originale anche dopo un'eccezione."""
+    import transformers.integrations.sdpa_attention as TS
+
+    maschere, originale = [], TS.use_gqa_in_sdpa
+
+    def kv_ripetuti(attention_mask, key):
+        maschere.append(attention_mask is not None)
+        return False
+
+    TS.use_gqa_in_sdpa = kv_ripetuti
+    try:
+        return (*passo(model, batch, M.RIF), maschere)
+    finally:
+        TS.use_gqa_in_sdpa = originale
+
+
+def test_coda_stessa_gqa():
+    """Code storica e nuova di trainer.collate (PackedCollator, scheda §27) sul C3 piccolo con la stessa gestione della
+    GQA: stessa loss e stessi gradienti dei parametri addestrabili, bit per bit su CPU. Con la gestione di default la
+    coda nuova, senza maschera, passa la GQA al kernel (enable_gqa) e la storica ripete K e V: i gradienti differiscono
+    per la somma del gruppo in bf16 fuori dal kernel (1,46e-2 relativo qui, torch 2.11) e sulla GPU cambia il kernel
+    (§27.1-27.3), quindi lì l'identità non si chiede."""
+    import transformers.integrations.sdpa_attention as TS
+
+    _, ex = esempi_finti(n=4)
+    code = (CODA_STORICA, CODA_NUOVA)
+    lotti = {c: {k: v for k, v in trainer.collate(ex, coda=c).items() if torch.is_tensor(v)} for c in code}
+    st, nu = lotti[CODA_STORICA], lotti[CODA_NUOVA]
+    lung, L = [len(e) for e in ex], st["input_ids"].shape[1]
+    ps, pn = st["position_ids"], nu["position_ids"]
+    check("coda: esempi di lunghezza diversa, righe con la coda di padding", len(set(lung)) > 1 and min(lung) < L, lung)
+    check("coda: le due code cambiano solo le position_ids, in ogni coda di padding",
+          st.keys() == nu.keys() and all(torch.equal(st[k], nu[k]) for k in st if k != "position_ids")
+          and all(torch.equal(ps[r, :n], pn[r, :n]) and (n == L or not torch.equal(ps[r, n:], pn[r, n:]))
+                  for r, n in enumerate(lung)))
+    m = c3_piccolo()
+    m.set_trainable("f1")
+    m.train()
+    m.vision.eval()
+    originale = TS.use_gqa_in_sdpa
+    (l_s, g_s, m_s), (l_n, g_n, m_n) = (passo_stessa_gqa(m, lotti[c]) for c in code)
+    n_layer = m.language_model.config.num_hidden_layers
+    check("coda: attenzione del decoder con maschera esplicita in ogni layer con la storica, mai con la nuova; "
+          "use_gqa_in_sdpa ripristinata", m_s == [True] * n_layer and m_n == [False] * n_layer
+          and TS.use_gqa_in_sdpa is originale, (sum(m_s), len(m_s), sum(m_n), len(m_n)))
+    addestrabili = {n for n, p in m.named_parameters() if p.requires_grad}
+    check("coda: un gradiente non nullo per ogni parametro addestrabile",
+          addestrabili and g_s.keys() == g_n.keys() == addestrabili and all(bool(g.any()) for g in g_s.values()),
+          sorted(addestrabili ^ g_s.keys()))
+    diversi = sorted(k for k in g_s if not torch.equal(g_s[k], g_n[k]))
+    norma = sum(float(g.double().norm()) ** 2 for g in g_s.values()) ** 0.5
+    print(f"     stessa GQA: loss {l_s!r} con la storica, {l_n!r} con la nuova; {len(g_s)} gradienti, "
+          f"norma {norma:.6e}, diversi fra le code {len(diversi)}")
+    check("coda, stessa GQA: loss e gradienti dei parametri addestrabili identici fra storica e nuova",
+          l_s == l_n and not diversi, (l_s, l_n, diversi))
+
+
 def test_letture():
     s = PM.scenari_letture()
     for k, v in s.items():
@@ -625,6 +687,7 @@ def main() -> int:
     test_operatori_reiniezione()
     test_backward()
     test_lotti_e_accumulo()
+    test_coda_stessa_gqa()
     test_letture()
     if os.environ.get("LIMITE_SALTA_COLLAUDI_SIMULATI") == "1":  # verifiche mirate su dtype e accumulo (scheda §26)
         print("collaudo finto saltato (LIMITE_SALTA_COLLAUDI_SIMULATI=1)")
