@@ -1715,3 +1715,4 @@ time	job_id	job_name	status	note
 2026-12-21T17:51:04+01:00	33246	lvl-effic-verifica	failed	F1 efficienza di C3, verifica: tests/test_f1_efficienza.py fallito
 2026-12-21T20:57:02+01:00	33250	lvl-effic-verifica	ok	F1 efficienza di C3, verifica CPU conforme (test, config di training, stato del passo 3.500, minibatch 3.500-3.507) -> /home/lebone/vision_limite/outputs/f1-efficienza/verifica-33250/verifica.json
 2026-12-21T20:57:57+01:00	33251	lvl-tests	ok	tests_cpu (tests/test_f1_precisione_mista.py)
+2026-12-21T21:38:02+01:00	33252	lvl-effic-diagnosi-loss	ok	F1 efficienza di C3, diagnosi FP64 del 32245, verifica 33250, minibatch 3501, esito tecnico conforme -> /home/lebone/vision_limite/outputs/f1-efficienza/diagnosi-loss-33252/diagnosi.json
