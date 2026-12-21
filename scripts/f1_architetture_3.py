@@ -6,10 +6,11 @@ standard sui 4.608 canali del vettore (block_norm, 4.608 γ e 4.608 β propri de
 Il principale resta con LayerNorm(1.152) per patch prima del 2×2. Reiniezione h + rms(h).detach() · r, RMS e somma in
 FP32. C: principale 24, rami 8 e 16 dopo i blocchi 0 e 1 del decoder; F: principale 26, rami 8, 16, 24 dopo 0, 1, 2.
 
-Modulo senza riga di comando. Le funzioni servono a scripts/f1_efficienza.py e ai test di efficienza e precisione
-mista: ordine delle patch e calcolo indipendente dell'ingresso della prima matrice (norm per
-patch o dopo il 2×2), struttura delle norm, dtype dei residui, ricarica delle predizioni e diagnosi del primo token
-diverso nella generazione. Si provano su CPU coi modelli piccoli in tests/test_f1_architetture_3.py.
+Modulo senza riga di comando. Le funzioni servono ai test della serie 3, dell'efficienza e della precisione mista:
+ordine delle patch e calcolo indipendente dell'ingresso della prima matrice (norm per patch o dopo il 2×2), γ e β
+casuali, struttura delle norm, dtype dei residui. Si provano su CPU coi modelli piccoli in
+tests/test_f1_architetture_3.py. La ricarica delle predizioni dei checkpoint storici e la diagnosi del primo token
+diverso nella generazione, usate dal confronto dei proiettori (§25.1), si leggono alla revisione 876af14.
 
 I sottocomandi storici `inizializza` (pesi iniziali di C3 e F3 convertiti da quelli del passo zero del job 32112) e
 `configura` (config di C3 e F3 dalle f1-architetture-2-rms) si leggono alla revisione e70b5d6, per esempio con
@@ -26,16 +27,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "scripts"))
-from limite_vl import f1_selezione_3 as S3  # noqa: E402
 
 VISION_DIM = 1152  # canali di SigLIP2 SO400M: γ e β per patch del principale, 4·VISION_DIM per block_norm dei rami
 SEME_PATCH = 20261205  # quattro patch distinguibili
 SEME_GAMMA_BETA = 20261206  # γ e β casuali della prova indipendente
 TOLLERANZA_PATCH = 1e-4  # |Δ| massima / max(1, max |atteso|) fra l'ingresso di fc1 e il calcolo float64
 SCARTO_DISCRIMINANTE = 0.1  # le alternative sbagliate devono scostarsi almeno di tanto (stessa misura relativa)
-RIGHE_RICARICA = 8  # ingressi per pacchetto nella ricarica dei checkpoint storici
-CANDIDATI_DISACCORDO = 20  # token candidati esaminati al primo token diverso
 
 
 # ---------------------------------------------------------------- ingresso della prima matrice: calcolo indipendente
@@ -304,83 +301,3 @@ def struttura_attesa(s: dict, ordine: str, vision_dim: int | None = None) -> boo
             ok = ok and r["ordine"] == ordine and r["input_norm"] == "layernorm-affine" \
                 and r["elementi_norm_per_patch"] == vision_dim and r["elementi_block_norm"] is None
     return bool(ok)
-
-
-# ---------------------------------------------------------------- ricarica dei checkpoint storici
-
-def primo_token_diverso(tokenizer, token: list[int], testo: str) -> int | None:
-    """Passo della generazione in cui l'uscita rigenerata si stacca da quella registrata:
-    - il primo k in cui il testo decodificato dei token fino a k non è più un prefisso del testo registrato;
-    - se tutto il testo rigenerato è un prefisso del registrato (anche uguale), il passo dell'EOS rigenerato, dove il
-      registrato ha continuato o si è fermato diversamente;
-    - None se la generazione rigenerata ha raggiunto il limite senza staccarsi: nessun passo in cui un quasi-pareggio
-      spieghi il disaccordo."""
-    from limite_vl.processing import EOS_ID
-
-    corpo = token[: token.index(EOS_ID)] if EOS_ID in token else token
-    for k in range(len(corpo)):
-        if not testo.startswith(tokenizer.decode(corpo[: k + 1], skip_special_tokens=False)):
-            return k
-    return len(corpo) if EOS_ID in token else None
-
-
-def distanza_al_disaccordo(model, processor, riga: dict, immagine: bytes, cfg: dict, registrata: dict, device) -> dict:
-    """Generazione greedy con i logit a batch 1 (come le predizioni dei run); al primo token il cui testo si stacca da
-    quello registrato, distanza fra i primi due logit e candidati: quasi-pareggio se ≤ QUASI_PAREGGIO."""
-    import torch
-
-    from limite_vl import pilota1_dati as dati
-    from limite_vl.generation import left_pad
-    from limite_vl.processing import EOS_ID
-
-    ex = dati.esempio(processor, immagine, riga["domanda"], None, cfg["contratto"])
-    batch = {k: v.to(device) for k, v in left_pad([ex]).items()}
-    model.eval()
-    with torch.no_grad():
-        gen = model.generate(batch["input_ids"], attention_mask=batch["attention_mask"],
-                             pixel_values=batch.get("pixel_values"), pixel_attention_mask=batch.get("pixel_attention_mask"),
-                             spatial_shapes=batch.get("spatial_shapes"), max_new_tokens=cfg["max_nuovi_token"],
-                             do_sample=False, use_cache=True, pad_token_id=EOS_ID, output_logits=True,
-                             return_dict_in_generate=True)
-    token = gen.sequences[0, batch["input_ids"].shape[1]:].tolist()
-    k = primo_token_diverso(processor.tokenizer, token, registrata["testo"])
-    out = {"token": token, "passo_diverso": k}
-    if k is not None and k < len(gen.logits):
-        lg = gen.logits[k][0].float()
-        top = lg.topk(CANDIDATI_DISACCORDO)
-        out.update({"distanza_primi_due": float(top.values[0] - top.values[1]),
-                    "candidati": [[int(i), float(v)] for v, i in zip(top.values.tolist(), top.indices.tolist())]})
-        out["quasi_pareggio"] = out["distanza_primi_due"] <= S3.QUASI_PAREGGIO
-    else:
-        out["quasi_pareggio"] = False
-    return out
-
-
-def ricarica_predizioni(model, processor, cfg: dict, pacchetti: dict, predizioni_dir: Path, passo: int, device) -> dict:
-    """Le prime RIGHE_RICARICA righe di ogni pacchetto rigenerate come nel run (trainer.predici, batch e token della
-    config) contro predizioni/<pacchetto>-passo-<passo>.jsonl: testo, EOS e token generati uguali, oppure un
-    quasi-pareggio al primo token diverso."""
-    import pilota1_addestramento as trainer
-    from limite_vl import pilota1_dati as dati
-
-    out = {"pacchetti": {}, "righe": 0, "uguali": 0, "diverse": [], "batch": cfg["generazione_batch"],
-           "max_nuovi_token": cfg["max_nuovi_token"]}
-    for nome, (rows, images) in pacchetti.items():
-        scelte = rows[:RIGHE_RICARICA]
-        reg = {r["id"]: r for r in dati.leggi_jsonl(predizioni_dir / f"{nome}-passo-{passo:06d}.jsonl")}
-        preds = trainer.predici(model, processor, scelte, images, cfg, device)
-        uguali = 0
-        for r, p in zip(scelte, preds):
-            q = reg.get(r["id"])
-            same = q is not None and (p["testo"], p["eos"], p["token_generati"]) == (q["testo"], q["eos"], q["token_generati"])
-            uguali += same
-            if not same:
-                d = distanza_al_disaccordo(model, processor, r, images[r["immagine"]], cfg, q or {"testo": ""}, device)
-                out["diverse"].append({"pacchetto": nome, "id": r["id"], "rigenerata": p, "registrata": q,
-                                       "passo_diverso": d["passo_diverso"], "distanza_primi_due": d.get("distanza_primi_due"),
-                                       "candidati": d.get("candidati", [])[:5], "quasi_pareggio": d["quasi_pareggio"]})
-        out["pacchetti"][nome] = {"righe": len(scelte), "uguali": uguali, "id": [r["id"] for r in scelte]}
-        out["righe"] += len(scelte)
-        out["uguali"] += uguali
-    out["ok"] = out["righe"] == RIGHE_RICARICA * len(pacchetti) and all(d["quasi_pareggio"] for d in out["diverse"])
-    return out

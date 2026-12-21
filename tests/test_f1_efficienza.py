@@ -1,20 +1,30 @@
 #!/usr/bin/env python3
-"""Test dell'efficienza di C3 (docs/SCHEDA_PILOTA_1.md §25): protocollo registrato (limite_vl.f1_efficienza); matrici
-dei proiettori in bf16 (modeling.ProjectorLinearBF16, set_projector_precision) su un C3 piccolo con l'encoder BF16;
-registro degli operatori; loss sulle sole posizioni supervisionate (train_utils.supervised_chunked_ce) contro
-chunked_ce; letture; punteggio su chiavi e predizioni finte.
+"""Test della precisione d'inferenza di C3 e della loss sulle sole posizioni supervisionate (docs/SCHEDA_PILOTA_1.md §§24
+e 25), sul C3 piccolo di tests/test_f1_precisione_mista.py:
+- protocollo registrato della loss (limite_vl.f1_efficienza): config di training di C3 (encoder FP32), stato e passi,
+  letture su scenari noti, tolleranze;
+- matrici bf16 dei proiettori in inferenza (modeling.ProjectorLinearBF16, set_projector_precision): prodotto dei
+  fattori bf16, bias float32, percorso fp32 invariato, sostituzione una sola volta, rifiuti dell'adapter; matrici PBF16
+  = PF32 arrotondate e resto uguale;
+- percorso reale con l'encoder FP32 o BF16 e i proiettori PF32, e con l'encoder BF16 e i proiettori PBF16: dtype dei
+  pesi, uscite dell'encoder e TF32, feature float32 al confine uguali all'uscita dell'encoder convertita, norm, ingresso
+  di fc1 e uscite in float32, uscita dei proiettori contro il riferimento float64 dalle formule
+  (test_f1_precisione_mista.riferimento_float64, coi fattori dei prodotti in bf16 per PBF16), encode_visual;
+  reiniezione rms e residui in float32 con l'encoder BF16 e i proiettori PF32 e PBF16;
+- train_utils.supervised_chunked_ce contro chunked_ce; diagnosi del collaudo 32245 (testa in float32, confronto dei
+  gradienti degli stati, lettura).
+La formula della reiniezione si prova in tests/test_f1_reiniezione_rms.py, i prodotti bf16 del training (precisione
+mista) in tests/test_f1_precisione_mista.py. I controlli del confronto PF32/PBF16 (§25.1: config della condizione,
+registro degli operatori aten, scarto fra le condizioni, punteggio su predizioni finte, sintesi delle latenze) e quelli
+delle definizioni del §24 (tests/test_f1_encoder_bf16.py) si leggono alla revisione 876af14.
 
 Importa torch e transformers: in un job CPU o sul portatile. Su CPU mm con out_dtype non esiste: il prodotto bf16 usa
-il ripiego float32 sugli stessi fattori, quindi il controllo delle moltiplicazioni bf16 → float32 si fa solo sulla GPU
-(collaudo)."""
+il ripiego float32 sugli stessi fattori bf16, quindi le moltiplicazioni bf16 → float32 della GPU non sono provate."""
 from __future__ import annotations
 
-import copy
 import json
-import random
 import sys
 import tempfile
-from argparse import Namespace
 from pathlib import Path
 
 import torch
@@ -26,21 +36,15 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import f1_architetture_3 as FA3  # noqa: E402
 import f1_efficienza as FE  # noqa: E402
-import f1_encoder_bf16 as FEB  # noqa: E402
 import f1_reiniezione_rms as RR  # noqa: E402
-import pilota1_addestramento as trainer  # noqa: E402
 import test_f1_architetture as TA  # noqa: E402
-import test_f1_architetture_selezione as TSEL  # noqa: E402
-import test_f1_continuazione_punteggio as tcp  # noqa: E402
+import test_f1_precisione_mista as TPM  # noqa: E402
 from limite_vl import f1_efficienza as F  # noqa: E402
-from limite_vl import f1_encoder_bf16 as E  # noqa: E402
-from limite_vl import f1_selezione as S  # noqa: E402
-from limite_vl import f1_selezione_3 as S3  # noqa: E402
-from limite_vl import f1_valutazione as V  # noqa: E402
-from limite_vl import modeling, provenance, train_utils  # noqa: E402
+from limite_vl import modeling, train_utils  # noqa: E402
+from limite_vl import riferimento_c3 as R  # noqa: E402
+from limite_vl.generation import left_pad  # noqa: E402
 
 FAILS: list[str] = []
-POST = modeling.AUX_NORM_ORDER_DEFAULT
 
 
 def check(name: str, ok: bool, detail=None) -> None:
@@ -57,41 +61,23 @@ def raises(fn, exc) -> bool:
     return False
 
 
-# ---------------------------------------------------------------- protocollo
+# ---------------------------------------------------------------- protocollo della loss
 
 def test_protocollo():
     json.dumps(F.CRITERIO)
-    check("criterio serializzabile in JSON", True)
-    base = trainer.carica_config(ROOT / F.CONFIG)
-    cfg = trainer.valida_config(E.config_condizione(base, F.CONDIZIONE_ENCODER))
-    check("config della condizione = quella BF16 del 32238 (sha registrato)", E.sha256_config(cfg) == F.CONFIG_P_SHA256)
-    c = FE.controlli_config_p(base, {"sha256": provenance.sha256_file(ROOT / F.CONFIG)}, cfg)
-    check("controlli della config tutti veri", all(c.values()), c)
-    check("pacchetti: i sette del §24, nessun riservato", F.PACCHETTI == E.PACCHETTI and len(F.PACCHETTI) == 7
-          and not any("riservato" in p for p in F.PACCHETTI))
-    check("archivio del 32238: un file registrato per pacchetto", sorted(F.ARCHIVIO_P_SHA256) == sorted(F.PACCHETTI))
-    check("stesso checkpoint del §24", F.CHECKPOINT == E.CHECKPOINT and F.ADAPTER_SHA256 == E.ADAPTER_SHA256
-          and F.PASSO == 3605)
+    check("criterio serializzabile in JSON, solo la loss", sorted(F.CRITERIO) == ["loss"])
+    base, info = FE.config_storica()
+    check("config di training di C3 registrata (run 32194, encoder FP32), la stessa di riferimento_c3",
+          info == {"file": R.CONFIG, "sha256": R.CONFIG_SHA256, "registrata": True} and base["vision_precision"] == "fp32"
+          and F.CRITERIO["loss"]["config"] == {"file": R.CONFIG, "sha256": R.CONFIG_SHA256}, info)
     check("stato della loss: passo 3.500 del run C3, minibatch 3.500-3.507",
-          F.CHECKPOINT_LOSS == f"{E.RUN}/checkpoint/passo-003500" and F.PASSI_LOSS == tuple(range(3500, 3508))
+          F.CHECKPOINT_LOSS == f"{R.RUN}/checkpoint/passo-003500" and F.PASSI_LOSS == tuple(range(3500, 3508))
           and F.PASSO_AGGIORNAMENTO in F.PASSI_EQUIVALENZA)
-    check("punteggi attesi del riferimento = condizione BF16 del 32240",
-          F.PUNTEGGI_32240_BF16["primario"] == 0.6033193989235002 and F.PUNTEGGI_32240_BF16["plotqa"] == 0.0)
     sc = FE.scenari_letture()
-    check("letture su scenari noti", all(v["ok"] for v in sc.values()), {k: v for k, v in sc.items() if not v["ok"]})
+    check("letture della loss su scenari noti", len(sc) == 3 and all(v["ok"] for v in sc.values()),
+          {k: v for k, v in sc.items() if not v["ok"]})
     check("entro_tolleranza: minimo e fattore", F.entro_tolleranza(1e-6, 0.0, 1e-5) and not F.entro_tolleranza(2e-5, 0.0, 1e-5)
           and F.entro_tolleranza(1.9e-2, 1e-2, 1e-3) and not F.entro_tolleranza(2.1e-2, 1e-2, 1e-3))
-    check("sintesi_giri = S.riassumi_latenza (stessa aggregazione, anche per famiglia)", sintesi_come_riassumi())
-
-
-def sintesi_come_riassumi() -> bool:
-    rng = random.Random(4)
-    fam = {f"x{i}": ("geometria" if i % 2 else "grafici") for i in range(6)}
-    righe = [{"variante": k, "condizione": k, "giro": g, "id": i, "ripetizione": r, "ttft_s": rng.random(),
-              "prefill_s": rng.random()} for k in ("PF32", "PBF16") for g in range(3) for i in fam for r in range(2)]
-    a = S.riassumi_latenza(righe, fam)
-    b = FE.sintesi_giri(righe, "ttft_s", fam)
-    return all(a[k]["ttft_s"][q] == b[k][q] for k in a for q in ("per_giro", "mediana", "ampiezza", "per_famiglia"))
 
 
 # ---------------------------------------------------------------- matrici bf16
@@ -125,127 +111,173 @@ def test_linear_bf16():
                                                 ValueError))
 
 
-def c3_piccolo_bf16():
-    """C3 piccolo con l'encoder BF16, γ e β casuali, fc2 dei rami non nulle (come in test_f1_encoder_bf16), col suo
-    decoder (TA.decoder_nuovo), come ogni modello caricato nei job."""
-    lm, vis = TA.decoder_nuovo(), TA.componenti()[1]
-    vis16 = copy.deepcopy(vis).to(torch.bfloat16)
-    kw = dict(projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
-    m = TA.variante("C", lm, vis16, vision_precision="bf16", **kw)
-    m.projector = FA3.gamma_beta_casuali(m.projector)
-    g = torch.Generator().manual_seed(7)
-    for i, (b, _) in enumerate(m.aux):
-        pr = FA3.gamma_beta_casuali(m.aux_projectors[str(b)], seme=100 + i)
+# ---------------------------------------------------------------- encoder BF16 e matrici bf16 dei proiettori
+
+CHIAVI = ("input_ids", "attention_mask", "pixel_values", "pixel_attention_mask", "spatial_shapes")
+F32 = "torch.float32"
+
+
+def modelli():
+    """C3 piccolo di tests/test_f1_precisione_mista.py nelle tre condizioni d'inferenza, con lo stesso adapter e lo
+    stesso decoder: encoder FP32 e BF16 coi proiettori PF32, encoder BF16 coi proiettori PBF16 (li prepara
+    test_precisione_proiettori)."""
+    mf, mb, mp = TPM.c3_piccolo("fp32"), TPM.c3_piccolo("bf16"), TPM.c3_piccolo("bf16")
+    for m in (mb, mp):
+        m.load_state_dict(mf.adapter_state_dict(), strict=False)
+    return mf.eval(), mb.eval(), mp.eval()
+
+
+def percorso(model, batch: dict) -> dict:
+    """Un forward senza gradiente con hook: flag TF32 all'ingresso dell'encoder; uscite dell'encoder (dopo la
+    post_layernorm per il principale, blocchi dei rami) e dtype della post_layernorm; per proiettore ingresso (feature e
+    griglie), ingresso di fc1, dtype della norm per patch (uscita di F.layer_norm e di γβ) o di block_norm, uscita."""
+    v = model.vision
+    cat: dict = {"tf32": [], "enc": {}, "pln": {}, "pin": {}, "pout": {}, "fc1": {}, "norm": {}, "bn": {}}
+
+    def uscita(o):
+        return (o[0] if isinstance(o, tuple) else o).detach().clone()
+
+    hooks = [v.register_forward_pre_hook(lambda m, a, k: cat["tf32"].append(
+                 (bool(torch.backends.cuda.matmul.allow_tf32), bool(torch.backends.cudnn.allow_tf32))), with_kwargs=True),
+             v.register_forward_hook(lambda m, a, o: cat["enc"].__setitem__("principale", o.last_hidden_state.detach().clone())),
+             v.post_layernorm.register_forward_hook(lambda m, a, o: cat["pln"].update(
+                 ingresso=str(a[0].dtype), uscita=str(o.dtype), pesi=str(m.weight.dtype)))]
+    for b, _ in model.aux:
+        hooks.append(v.encoder.layers[b].register_forward_hook(lambda m, a, o, b=b: cat["enc"].__setitem__(str(b), uscita(o))))
+    for k, p in model.projector_modules().items():
+        hooks.append(p.register_forward_pre_hook(lambda m, a, k=k: cat["pin"].__setitem__(
+            k, (a[0].detach().clone(), a[1].detach().clone()))))
+        hooks.append(p.register_forward_hook(lambda m, a, o, k=k: cat["pout"].__setitem__(k, o.detach().clone())))
+        hooks.append(p.fc1.register_forward_pre_hook(lambda m, a, k=k: cat["fc1"].__setitem__(k, a[0].detach().clone())))
+        if p.norm is not None:
+            hooks.append(p.norm.register_forward_hook(lambda m, a, o, k=k: cat["norm"].__setitem__(
+                k, {"uscita_layer_norm": str(a[0].dtype), "uscita_affine": str(o.dtype)})))
+        if p.block_norm is not None:
+            hooks.append(p.block_norm.register_forward_hook(lambda m, a, o, k=k: cat["bn"].__setitem__(
+                k, {"ingresso": str(a[0].dtype), "uscita": str(o.dtype), "pesi": str(m.weight.dtype)})))
+    try:
         with torch.no_grad():
-            pr.fc2.weight.copy_(0.05 * torch.randn(pr.fc2.weight.shape, generator=g))
-        m.aux_projectors[str(b)] = pr
-    return m.eval()
+            model(**{k: batch[k] for k in CHIAVI}, use_cache=True)
+    finally:
+        for h in hooks:
+            h.remove()
+    return cat
 
 
-def test_precisione_proiettori():
-    from limite_vl.generation import left_pad
-
-    m32 = c3_piccolo_bf16()
-    m16 = c3_piccolo_bf16()  # un modello per condizione, ciascuno col suo decoder, come nel job
-    m16.load_state_dict(m32.adapter_state_dict(), strict=False)
-    check("projector_modules: principale e rami 8, 16", sorted(m32.projector_modules()) == sorted(["principale", "8", "16"]))
-    _, ex1, ex2 = TA.lotto_diagnostico()
-    lotto = left_pad([ex1, ex2])
+def test_precisione_proiettori(mb, mp, lotto: dict):
+    """API della modalità PBF16 d'inferenza (set_projector_precision) e pesi delle due condizioni, encoder BF16."""
+    check("projector_modules: principale e rami 8, 16", sorted(mb.projector_modules()) == ["16", "8", "principale"])
     with torch.no_grad():
-        f_prima, r_prima = m32.encode_visual(lotto["pixel_values"], lotto["pixel_attention_mask"], lotto["spatial_shapes"])
-    m32.set_projector_precision("fp32")  # nessun effetto
+        f_prima, r_prima = mb.encode_visual(lotto["pixel_values"], lotto["pixel_attention_mask"], lotto["spatial_shapes"])
+    mb.set_projector_precision("fp32")  # nessun effetto
     with torch.no_grad():
-        f_dopo, r_dopo = m32.encode_visual(lotto["pixel_values"], lotto["pixel_attention_mask"], lotto["spatial_shapes"])
+        f_dopo, r_dopo = mb.encode_visual(lotto["pixel_values"], lotto["pixel_attention_mask"], lotto["spatial_shapes"])
     check("fp32: percorso storico invariato (set_projector_precision('fp32') non cambia nulla)",
           torch.equal(f_prima, f_dopo) and all(torch.equal(r_prima[d], r_dopo[d]) for d in r_prima)
-          and all(isinstance(p.fc1, torch.nn.Linear) for p in m32.projector_modules().values()))
-    p = m32.projector
+          and all(isinstance(p.fc1, torch.nn.Linear) for p in mb.projector_modules().values()))
+    p = mb.projector
     feat = torch.randn(1, 16, p.fc1.in_features // 4, generator=torch.Generator().manual_seed(1))
     shapes = torch.tensor([[4, 4]])
     with torch.no_grad():
         storico = p.fc2(tF.gelu(p.fc1(p.shuffle(feat, shapes).to(p.fc1.weight.dtype))))
         check("fp32: forward del proiettore = formula storica (cast al dtype delle matrici) bit per bit",
               torch.equal(p(feat, shapes), storico))
-    m16.set_projector_precision("bf16")
-    m16.set_projector_precision("bf16")  # idempotente
+    mp.set_projector_precision("bf16")
+    mp.set_projector_precision("bf16")  # idempotente
     check("bf16: fc1 e fc2 sostituite in principale e rami, precisione registrata",
-          m16.projector_precision == "bf16" and all(isinstance(q.fc1, modeling.ProjectorLinearBF16)
-                                                    and isinstance(q.fc2, modeling.ProjectorLinearBF16)
-                                                    for q in m16.projector_modules().values()))
+          mp.projector_precision == "bf16" and all(isinstance(q.fc1, modeling.ProjectorLinearBF16)
+                                                   and isinstance(q.fc2, modeling.ProjectorLinearBF16)
+                                                   for q in mp.projector_modules().values()))
     check("bf16: niente ritorno a fp32, precisione sconosciuta rifiutata",
-          raises(lambda: m16.set_projector_precision("fp32"), ValueError)
-          and raises(lambda: m32.set_projector_precision("fp16"), ValueError))
+          raises(lambda: mp.set_projector_precision("fp32"), ValueError)
+          and raises(lambda: mb.set_projector_precision("fp16"), ValueError))
     with tempfile.TemporaryDirectory() as t:
         check("bf16: save_adapter, set_trainable e caricamento dell'adapter rifiutati",
-              raises(lambda: m16.save_adapter(str(Path(t) / "x")), RuntimeError) and not (Path(t) / "x").exists()
-              and raises(lambda: m16.set_trainable("f1"), RuntimeError)
-              and raises(lambda: m16.load_adapter_state(m32.adapter_state_dict()), RuntimeError))
-    for k, m in (("PF32", m32), ("PBF16", m16)):
-        d = FE.dtype_pesi_p(m, k)
-        check(f"{k}: dtype dei pesi (encoder bf16, matrici dei proiettori {F.PRECISIONE_PROIETTORI[k]}, resto float32)",
-              d["ok"], d)
-    pu = FE.pesi_uguali_p(m32, m16)
-    check("pesi: stesso encoder e decoder, matrici PBF16 = PF32 arrotondate, resto uguale", pu["ok"], pu)
-    cat = {"PF32": FEB.percorso(m32, lotto), "PBF16": FEB.percorso(m16, lotto)}
-    cp = FE.controlli_percorso_p(m32, cat["PF32"], "PF32")
-    check("PF32: percorso, confine, norm, fc1, operatori e matrici contro float64", cp["ok"],
-          {q: {z: v[z] for z in ("confine_esatto", "dtype_fc1", "scarto_fc1_float64")} | {"esame": {
-              z: v["esame"][z] for z in ("matrici", "operatori", "gelu_float32_esatta")}} for q, v in cp["proiettori"].items()})
-    ops = cp["proiettori"]["principale"]["esame"]["registro"]
-    check("PF32: due moltiplicazioni float32 (addmm) e nessuna uscita bf16 nel registro",
-          [o["op"] for o in ops if o["op"] in ("mm", "addmm")] == ["addmm", "addmm"]
-          and not any("torch.bfloat16" in o["uscite"] for o in ops), [o["op"] for o in ops])
-    cb = FE.controlli_percorso_p(m16, cat["PBF16"], "PBF16")
-    tutti = [v["esame"] for v in cb["proiettori"].values()]
-    check("PBF16 su CPU: confine, norm, ingresso di fc1, GELU e conversioni come attesi",
-          all(v["confine_esatto"] and v["dtype_fc1"] == "torch.float32" and v["scarto_fc1_float64"] <= F.TOLLERANZA_NORM
-              for v in cb["proiettori"].values())
-          and all(e["gelu_float32_esatta"] and e["operatori"]["conversioni_ok"] and e["operatori"]["norm_ok"]
-                  and e["operatori"]["gelu_ok"] and e["uscita_uguale_senza_registro"] for e in tutti),
-          [e["operatori"] for e in tutti])
-    check("PBF16 su CPU: fc1 e fc2 = prodotto dei fattori bf16 in float64 entro la tolleranza, matrici bf16",
-          all(v["scarto_float64"] <= F.TOLLERANZA_MATMUL and v["dtype_matrice"] == "torch.bfloat16"
-              and v["dtype_bias"] == "torch.float32" for e in tutti for v in e["matrici"].values()))
-    check("PBF16 su CPU: le moltiplicazioni non sono bf16 × bf16 → float32 (ripiego senza mm.dtype; controllo GPU)",
-          not any(e["operatori"]["moltiplicazioni_ok"] for e in tutti) and not cb["ok"])
-    for k, m in (("PF32", m32), ("PBF16", m16)):
+              raises(lambda: mp.save_adapter(str(Path(t) / "x")), RuntimeError) and not (Path(t) / "x").exists()
+              and raises(lambda: mp.set_trainable("f1"), RuntimeError)
+              and raises(lambda: mp.load_adapter_state(mb.adapter_state_dict()), RuntimeError))
+    sb, sp = mb.state_dict(), mp.state_dict()
+    matrici = {f"{pre}{n}.weight" for pre in ("projector.", *(f"aux_projectors.{b}." for b, _ in mb.aux))
+               for n in ("fc1", "fc2")}
+    altri = [k for k in sb if k not in matrici]
+    check("pesi: matrici PBF16 = matrici PF32 arrotondate a bf16; bias, norm, encoder e decoder uguali bit per bit",
+          sorted(sb) == sorted(sp) and len(matrici) == 6 and matrici <= set(sb)
+          and all(sb[k].dtype == torch.float32 and sp[k].dtype == torch.bfloat16
+                  and torch.equal(sp[k], sb[k].to(torch.bfloat16)) for k in matrici)
+          and all(sp[k].dtype == sb[k].dtype and torch.equal(sp[k], sb[k]) for k in altri))
+
+
+def test_percorso(mf, mb, mp, lotto: dict):
+    """Encoder FP32 e BF16 coi proiettori PF32 e BF16 coi PBF16: dtype sul percorso reale, confine, uscite dei
+    proiettori contro il riferimento float64 dalle formule, reiniezione e residui."""
+    a, b = mf.adapter_state_dict(), mb.adapter_state_dict()
+    d32, d16 = dict(mf.language_model.named_parameters()), dict(mb.language_model.named_parameters())
+    v32, v16 = dict(mf.vision.named_parameters()), dict(mb.vision.named_parameters())
+    check("pesi: stesso adapter e stesso decoder bit per bit, encoder BF16 = encoder FP32 arrotondato a bf16",
+          sorted(a) == sorted(b) and all(torch.equal(a[k], b[k]) for k in a)
+          and sorted(d32) == sorted(d16) and all(torch.equal(d32[k], d16[k]) for k in d32)
+          and sorted(v32) == sorted(v16) and all(torch.equal(v32[k].to(torch.bfloat16), v16[k]) for k in v32))
+    cat = {}
+    for k, m, dt, pbf16 in (("FP32", mf, torch.float32, False), ("BF16", mb, torch.bfloat16, False),
+                            ("BF16-PBF16", mp, torch.bfloat16, True)):
+        cat[k] = c = percorso(m, lotto)
+        dec = {}
+        for q in m.language_model.parameters():
+            dec[q.dtype] = dec.get(q.dtype, 0) + q.numel()
+        att = (m.vision.config._attn_implementation, m.language_model.config._attn_implementation)
+        proj = [(n, q.dtype) for pr in m.projector_modules().values() for n, q in pr.named_parameters()]
+        check(f"{k}: pesi dell'encoder in {dt}, dei proiettori in float32 (matrici fc1 e fc2 in bf16 con PBF16), del "
+              "decoder in bf16 (≥ 99% degli elementi); attenzione sdpa; vision_precision della condizione",
+              {q.dtype for q in m.vision.parameters()} == {dt}
+              and all(d == (torch.bfloat16 if pbf16 and n in ("fc1.weight", "fc2.weight") else torch.float32)
+                      for n, d in proj) and {"fc1.weight", "norm.weight", "block_norm.weight"} <= {n for n, _ in proj}
+              and dec.get(torch.bfloat16, 0) >= 0.99 * sum(dec.values()) and att == ("sdpa", "sdpa")
+              and m.config.vision_precision == ("fp32" if dt == torch.float32 else "bf16"), (dec, att))
+        check(f"{k}: uscite dell'encoder in {dt}, post_layernorm compresa; TF32 spento durante l'encoder",
+              sorted(c["enc"]) == sorted(m.projector_modules()) and all(e.dtype == dt for e in c["enc"].values())
+              and c["pln"]["pesi"] == c["pln"]["uscita"] == str(dt)
+              and bool(c["tf32"]) and all(t == (False, False) for t in c["tf32"]), (c["pln"], c["tf32"]))
+        confine, dtype, scarti, esatti = True, True, {}, {}
+        for nome, p in m.projector_modules().items():
+            feat, shapes = c["pin"][nome]
+            confine = confine and feat.dtype == torch.float32 and torch.equal(feat, c["enc"][nome].float())
+            norm = (c["norm"].get(nome) == {"uscita_layer_norm": F32, "uscita_affine": F32} if p.norm is not None
+                    else c["bn"].get(nome) == {"ingresso": F32, "uscita": F32, "pesi": F32})
+            dtype = dtype and norm and c["fc1"][nome].dtype == c["pout"][nome].dtype == torch.float32
+            with torch.no_grad():
+                scarti[nome] = TPM.rel(c["pout"][nome], TPM.riferimento_float64(p, feat, shapes, pbf16))
+                esatti[nome] = TPM.rel(c["pout"][nome], TPM.riferimento_float64(p, feat, shapes, False))
+        check(f"{k}: feature dei proiettori in float32 al confine, uguali bit per bit all'uscita dell'encoder convertita",
+              confine)
+        check(f"{k}: norm per patch del principale e block_norm dei rami, ingresso di fc1 e uscite in float32", dtype,
+              {q: (c["norm"].get(q), c["bn"].get(q)) for q in m.projector_modules()})
+        if pbf16:
+            check(f"{k}: uscita del principale e dei rami 8 e 16 = riferimento float64 coi soli fattori dei prodotti in "
+                  "bf16 entro 1e-6 (norm, 2x2, GELU e bias in float32); dal calcolo esatto oltre 1e-4",
+                  sorted(scarti) == ["16", "8", "principale"] and all(v < 1e-6 for v in scarti.values())
+                  and all(v > 1e-4 for v in esatti.values()), (scarti, esatti))
+        else:
+            check(f"{k}: uscita del principale e dei rami 8 e 16 = riferimento float64 dalle formule entro 1e-6",
+                  sorted(scarti) == ["16", "8", "principale"] and all(v < 1e-6 for v in scarti.values()), scarti)
+    check("encoder BF16 diverso da FP32 (non bit per bit)",
+          not torch.equal(cat["FP32"]["enc"]["principale"], cat["BF16"]["enc"]["principale"].float()))
+    # una sola immagine: l'uscita di encode_visual con l'encoder BF16 è quella dei proiettori sulle feature bf16
+    # convertite in float32 (con più immagini encode_visual le raggruppa per lunghezza)
+    _, ex1, _ = TA.lotto_diagnostico()
+    uno = left_pad([ex1])
+    c1 = percorso(mb, uno)
+    with torch.no_grad():
+        f16, r16 = mb.encode_visual(uno["pixel_values"], uno["pixel_attention_mask"], uno["spatial_shapes"])
+        shapes = c1["pin"]["principale"][1]
+        atteso = mb.projector(c1["enc"]["principale"].float(), shapes)
+        atteso_r = {d: mb.aux_projectors[str(b)](c1["enc"][str(b)].float(), shapes) for b, d in mb.aux}
+    check("BF16: encode_visual = proiettori(feature bf16 → float32), uscite float32",
+          torch.equal(f16, atteso) and f16.dtype == torch.float32 and sorted(r16) == sorted(atteso_r)
+          and all(torch.equal(r16[d], atteso_r[d]) and r16[d].dtype == torch.float32 for d in r16))
+    for k, m in (("PF32", mb), ("PBF16", mp)):
         rr = RR.verifica_formula(m, lotto)
         check(f"{k}: reiniezione rms in float32, residui float32", rr["ok"] and rr["modalita"] == "rms"
               and FA3.dtype_residui(m, lotto) == {0: "torch.float32", 1: "torch.float32"})
-    sp = FE.scarto_p(cat["PF32"], cat["PBF16"])
-    check("scarto PBF16/PF32: proiettori e logit diversi ma vicini, primo token riportato",
-          all(0 < v < 0.05 for v in sp["proiettori"].values()) and 0 <= sp["logit"] < 0.05
-          and "uguale" in sp["primo_token"], sp)
-
-
-def op(nome, ingressi, uscite, forme=None):
-    return {"op": nome, "ingressi": ingressi, "uscite": uscite, "forme": forme or [[1]] * len(ingressi)}
-
-
-def test_operatori_attesi():
-    f, b = "torch.float32", "torch.bfloat16"
-    norm = [op("native_layer_norm", [f], [f, f, f]), op("mul", [f, f], [f]), op("add", [f, f], [f])]
-    rif = norm + [op("t", [f], [f]), op("addmm", [f, f, f], [f]), op("gelu", [f], [f]), op("t", [f], [f]),
-                  op("addmm", [f, f, f], [f])]
-    forme = [[6, 32], [6, 16]]
-    var = norm + [op("_to_copy", [f], [b], [[6, 32]]), op("t", [b], [b]), op("mm", [b, b], [f]), op("add", [f, f], [f]),
-                  op("gelu", [f], [f]), op("_to_copy", [f], [b], [[6, 16]]), op("t", [b], [b]), op("mm", [b, b], [f]),
-                  op("add", [f, f], [f])]
-    check("operatori: riferimento float32 conforme", F.operatori_attesi(rif, "PF32", forme)["ok"])
-    check("operatori: variante bf16 conforme", F.operatori_attesi(var, "PBF16", forme)["ok"])
-    check("operatori: la variante non passa come riferimento e viceversa",
-          not F.operatori_attesi(var, "PF32", forme)["ok"] and not F.operatori_attesi(rif, "PBF16", forme)["ok"])
-    conv_w = var[:4] + [op("_to_copy", [f], [b], [[16, 32]])] + var[4:]
-    check("operatori: una matrice convertita nel forward è rifiutata", not F.operatori_attesi(conv_w, "PBF16", forme)["ok"])
-    out_b = [dict(o, uscite=[b]) if o["op"] == "mm" else o for o in var]
-    check("operatori: mm con uscita bf16 rifiutata", not F.operatori_attesi(out_b, "PBF16", forme)["ok"])
-    gelu_b = [dict(o, ingressi=[b], uscite=[b]) if o["op"] == "gelu" else o for o in var]
-    check("operatori: GELU in bf16 rifiutata", not F.operatori_attesi(gelu_b, "PBF16", forme)["ok"])
-    check("operatori: forme delle conversioni diverse rifiutate",
-          not F.operatori_attesi(var, "PBF16", [[6, 32], [7, 16]])["ok"])
-    rif_b = rif + [op("_to_copy", [f], [b])]
-    check("operatori: un'uscita bf16 nel riferimento rifiutata", not F.operatori_attesi(rif_b, "PF32", forme)["ok"])
-    check("operatori: condizione sconosciuta", raises(lambda: F.operatori_attesi(rif, "X", forme), ValueError))
 
 
 # ---------------------------------------------------------------- loss sulle posizioni supervisionate
@@ -407,94 +439,16 @@ def test_diagnosi_loss():
     check("sottocomando diagnosi-loss registrato", "diagnosi-loss" in FE.FORMATO and aiuto())
 
 
-# ---------------------------------------------------------------- punteggio su predizioni finte
-
-def scrivi_pacchetti(d: Path, keys: dict, errori: dict, senza_eos: set[str] = frozenset()) -> Path:
-    for p in F.PACCHETTI:
-        rows = TSEL.predizioni_con_errori(keys[p], errori.get(p, set()))
-        for r in rows:
-            if r["id"] in senza_eos:
-                r.update(eos=False, token_generati=F.MAX_NUOVI_TOKEN, testo="nessuna")
-        tcp.scrivi(d / f"{p}-passo-{F.PASSO:06d}.jsonl", rows)
-    return d
-
-
-def test_punteggio(tmp: Path):
-    ck, pk = TSEL.chiavi_complete(tmp)
-    keys = V.carica_chiavi(ck, pk)
-    strutt = S.struttura(keys)
-    coords = strutt[S3.COORDINATE]["grappoli"]
-    pag = {k["id"] for k in keys["mm-sviluppo"] if k["compito"] == "pagine/cella"}
-    unimer = sorted(k["id"] for k in keys["supplemento-32090"] if k["sorgente"] == "unimer")
-    e32 = {"pilota-sviluppo": {g[0] for g in coords[:3]}}
-    e16 = {"pilota-sviluppo": {g[1] for g in coords[1:5]}, "mm-sviluppo": pag}
-    inf = tmp / "inferenza"
-    dirs = {"PF32": scrivi_pacchetti(inf / "PF32" / "predizioni", keys, e32, set(unimer[:2])),
-            "PBF16": scrivi_pacchetti(inf / "PBF16" / "predizioni", keys, e16, set(unimer[:3]))}
-    ck_ok = {"adapter_sha256": F.ADAPTER_SHA256}
-    reg = {p: {k: {"sha256": provenance.sha256_file(dd / f"{p}-passo-{F.PASSO:06d}.jsonl"), "secondi": 1.0}
-               for k, dd in dirs.items()} for p in F.PACCHETTI}
-    (inf / "inferenza.json").write_text(json.dumps({
-        "esito": "conforme", "job_id": "40011", "checkpoint": ck_ok, "pacchetti": {p: {"condizioni": reg[p]} for p in F.PACCHETTI},
-        "pf32_contro_archivio": {"identiche": True, "uguali": 10, "righe": 10, "disaccordi": []},
-        "pbf16_contro_pf32": {p: {"uguali": 1} for p in F.PACCHETTI}}))
-    col = tmp / "collaudo"
-    col.mkdir()
-    (col / "collaudo.json").write_text(json.dumps({"esito": "conforme", "job_id": "40010", "checkpoint": ck_ok}))
-    costi = tmp / "costi"
-    (costi / "latenza").mkdir(parents=True)
-    fam = {f: 0.044 for f in ("formule", "geometria", "grafici", "pagine", "plotqa", "unimer")}
-
-    def misura(m, a):
-        return {"mediana": m, "ampiezza": a, "per_giro": [m] * 3, "per_famiglia": fam}
-
-    gpu = {"nome": "GPU finta", "uuid": "GPU-1"}
-    (costi / "latenza" / "latenza.json").write_text(json.dumps({
-        "esito": "conforme", "job_id": "40012", "gpu": gpu, "checkpoint": ck_ok,
-        "sintesi": {k: {"ttft_s": misura(t, 0.0003), "prefill_s": misura(t - 0.003, 0.0003)}
-                    for k, t in (("PF32", 0.0440), ("PBF16", 0.0430))},
-        "tpot": {k: misura(t, 0.0001) for k, t in (("PF32", 0.0150), ("PBF16", 0.0150))},
-        "proiettori": {k: misura(t, 0.00001) for k, t in (("PF32", 0.0012), ("PBF16", 0.0004))},
-        "encoder_e_proiettori": {"PF32": 0.0090, "PBF16": 0.0082}, "pareggi_esatti": {k: [] for k in F.CONDIZIONI_P}}))
-    for i, (k, gib) in enumerate((("PF32", 3.3), ("PBF16", 3.25))):
-        g = {"dopo_il_caricamento_allocata": gib, "dopo_il_caricamento_riservata": gib + 0.1,
-             "dopo_il_caricamento_occupata_dispositivo": gib + 0.6, "picco_inferenza_allocata": gib + 0.2,
-             "picco_inferenza_riservata": gib + 0.4}
-        (costi / f"memoria-{k}.json").write_text(json.dumps({
-            "esito": "conforme", "condizione": k, "job_id": "40012", "passo_slurm": str(i), "pid": 100 + i, "gpu": gpu,
-            "checkpoint": ck_ok, "memoria_gib": g, "parametri_byte": {}}))
-    args = Namespace(collaudo=col, inferenza=inf, costi=costi, chiave=ck, chiave_pilota=pk, out=tmp / "punteggio")
-    code = FE.cmd_punteggio(args)
-    r = json.loads((tmp / "punteggio" / "punteggi.json").read_text())
-    check("punteggio finto: valido", code == 0 and r["validi"], sorted(k for k, v in r["controlli"].items() if not v))
-    co = r["coordinate"]
-    check("coordinate: solo PF32 2, solo PBF16 1", (co["solo_PF32"], co["solo_PBF16"], co["PF32"], co["PBF16"])
-          == (2, 1, 147, 146), {q: co[q] for q in ("solo_PF32", "solo_PBF16", "PF32", "PBF16")})
-    check("supplemento: UniMER senza EOS al limite 2 (PF32) e 3 (PBF16)",
-          r["supplemento"]["PF32"]["unimer"]["senza_eos_al_limite_di_32_token"] == 2
-          and r["supplemento"]["PBF16"]["unimer"]["senza_eos_al_limite_di_32_token"] == 3)
-    la = r["latenza"]["PF32_meno_PBF16_ms"]
-    check("latenza: TTFT −1 ms, proiettori −0,8 ms, quota 1,25", abs(la["ttft_s"] - 1.0) < 1e-9
-          and abs(la["proiettori_s"] - 0.8) < 1e-9 and abs(r["latenza"]["quota_del_risparmio_dei_proiettori_nella_ttft"] - 1.25)
-          < 1e-9, la)
-    check("memoria: PF32 − PBF16 = 0,05 GiB dopo il caricamento",
-          abs(r["memoria"]["PF32_meno_PBF16_gib"]["dopo_il_caricamento_allocata"] - 0.05) < 1e-9)
-    amm = (r["punteggi"]["PBF16"]["primario"] >= r["punteggi"]["PF32"]["primario"] - 0.03
-           and all(r["punteggi"]["PBF16"][f] >= r["punteggi"]["PF32"][f] - 0.05 for f in S.FAMIGLIE))
-    check("lettura coerente coi margini e con la variabilità",
-          r["lettura"]["pbf16_ammessa"] == amm and r["lettura"]["scelta"] == ("PBF16" if amm else "PF32"), r["lettura"])
-    check("tabella scritta", "PBF16 − PF32" in (tmp / "punteggio" / "TABELLA.md").read_text())
-
-
 def main() -> int:
     test_protocollo()
     test_linear_bf16()
-    test_operatori_attesi()
-    test_precisione_proiettori()
+    mf, mb, mp = modelli()
+    _, ex1, ex2 = TA.lotto_diagnostico()
+    lotto = left_pad([ex1, ex2])  # prompt allineati a destra come in generazione, tre immagini
+    test_precisione_proiettori(mb, mp, lotto)
+    test_percorso(mf, mb, mp, lotto)
     test_loss_supervisionate()
     test_diagnosi_loss()
-    with tempfile.TemporaryDirectory() as t:
-        test_punteggio(Path(t))
     print(f"\n{'FALLITI: ' + ', '.join(FAILS) if FAILS else 'tutti i controlli superati'}")
     return 1 if FAILS else 0
 

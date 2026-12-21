@@ -175,16 +175,21 @@ def test_punteggi(keys: dict):
 def test_latenza():
     righe = []
     for v, base in (("A", 0.100), ("B", 0.120)):
-        for g in range(5):
+        for g, o in enumerate((0.0, 0.001, 0.002, 0.003, 0.009)):
             for i, x in enumerate(("i1", "i2")):
                 for r, d in enumerate((0.0, 0.004, -0.002)):
                     righe.append({"variante": v, "giro": g, "id": x, "ripetizione": r,
-                                  "ttft_s": base + 0.01 * i + d + 0.001 * g, "prefill_s": base / 2})
+                                  "ttft_s": base + 0.01 * i + d + o, "prefill_s": base / 2})
     s = S.riassumi_latenza(righe, {"i1": "grafici", "i2": "formule"})
-    # mediana delle ripetizioni = base + 0,01 i + 0,001 g; media sugli ingressi = base + 0,005 + 0,001 g
+    # ripetizioni e giri asimmetrici (medie diverse dalle mediane): mediana delle ripetizioni = base + 0,01 i + o_g;
+    # media sugli ingressi = base + 0,005 + o_g; mediana dei giri con o_g = 0,002 (media 0,003)
     check("latenza: mediana dei giri", abs(s["A"]["ttft_s"]["mediana"] - 0.107) < 1e-12, s["A"]["ttft_s"])
-    check("latenza: ampiezza = massimo − minimo dei giri", abs(s["A"]["ttft_s"]["ampiezza"] - 0.004) < 1e-12)
+    check("latenza: ampiezza = massimo − minimo dei giri", abs(s["A"]["ttft_s"]["ampiezza"] - 0.009) < 1e-12)
     check("latenza: per famiglia", abs(s["B"]["ttft_s"]["per_famiglia"]["formule"] - 0.132) < 1e-12)
+    t = S.riassumi_latenza([{**r, "tpot_s": r["ttft_s"]} for r in righe], {"i1": "grafici", "i2": "formule"},
+                           misure=("tpot_s",))
+    check("latenza: un'altra misura con la stessa aggregazione (misure)",
+          all(t[v]["tpot_s"] == s[v]["ttft_s"] and "ttft_s" not in t[v] for v in s))
     rotte = [r for r in righe if not (r["variante"] == "A" and r["giro"] == 3 and r["id"] == "i2")]
     check("latenza: ingressi mancanti in un giro rifiutati", raises(lambda: S.riassumi_latenza(rotte), ValueError))
 

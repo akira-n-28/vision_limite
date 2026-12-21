@@ -1,6 +1,8 @@
 """Punteggi per famiglia, bootstrap appaiato a grappoli e sintesi della latenza (scheda del pilota, §22).
 
-Le metriche servono alla valutazione comune e ai confronti di precisione ed efficienza.
+Le metriche servono alla valutazione comune e ai confronti fra architetture. I margini di qualità e la descrizione del
+bootstrap registrati dai confronti dell'encoder BF16 e dei proiettori (MARGINE_COMPLESSIVO, MARGINE_FAMIGLIA,
+BOOTSTRAP) si leggono alla revisione 876af14.
 
 **Componenti.** Un componente è un tasso su grappoli di uno strato:
 - `coppie`: un grappolo è una coppia (le due varianti con la stessa domanda), corretto se entrambe le risposte lo sono;
@@ -24,7 +26,8 @@ differenze sono appaiate). IC95 percentile (numpy.percentile, interpolazione lin
 
 **Latenza** (`riassumi_latenza`): per variante e giro, la media sugli ingressi della mediana delle ripetizioni; la
 latenza della variante è la mediana dei giri, la sua variabilità l'ampiezza (massimo − minimo) dei valori dei giri.
-Si riportano separati tempo di prefill e tempo fino al primo token (TTFT).
+Si riportano separati tempo di prefill e tempo fino al primo token (TTFT); con `misure` la stessa aggregazione vale per
+altre misure per ingresso e ripetizione.
 
 Solo libreria standard, più numpy nel bootstrap.
 """
@@ -49,13 +52,7 @@ COMPITI_MM = {"grafici": ("grafici/valore", "grafici/serie", "grafici/confronto"
 STILI = {"mm-sviluppo": "stili noti", "mm-sviluppo-stile-nuovo": "stile nuovo"}
 PESO_STILE = Fraction(1, 2)
 SORGENTI = {"plotqa": 64, "unimer": 60}
-# Margini di qualità condivisi dai confronti dell'encoder BF16 e dei proiettori.
-MARGINE_COMPLESSIVO, MARGINE_FAMIGLIA = Fraction(3, 100), Fraction(5, 100)
 REPLICHE, SEME_BOOTSTRAP = 10000, 20261206
-BOOTSTRAP = {
-    "repliche": REPLICHE, "seme": SEME_BOOTSTRAP,
-    "unita": "coppia (pilota, lettere), istanza con tutte le sue domande (multimodali), esempio (supplemento)",
-    "strati": "compito e pacchetto (stile)", "intervallo": "percentile al 95%, appaiato"}
 PUNTEGGI = ("primario",) + FAMIGLIE + ("sensibilita_esposizioni", "plotqa", "unimer")
 
 # ---------------------------------------------------------------- struttura dei componenti
@@ -223,9 +220,11 @@ def differenze(stime: dict[str, dict], rep: dict[str, dict], confronti) -> dict:
 
 # ---------------------------------------------------------------- latenza
 
-def riassumi_latenza(righe: list[dict], famiglia_di: dict[str, str] | None = None) -> dict:
-    """righe: {variante, giro, id, ripetizione, ttft_s, prefill_s}. Per variante: valori per giro (media sugli
-    ingressi della mediana delle ripetizioni), mediana dei giri e ampiezza; anche per famiglia degli ingressi."""
+def riassumi_latenza(righe: list[dict], famiglia_di: dict[str, str] | None = None,
+                     misure: tuple[str, ...] = ("ttft_s", "prefill_s")) -> dict:
+    """righe: {variante, giro, id, ripetizione} e le misure (di default ttft_s e prefill_s; per esempio anche il tempo
+    per token o dei proiettori). Per variante e misura: valori per giro (media sugli ingressi della mediana delle
+    ripetizioni), mediana dei giri e ampiezza; anche per famiglia degli ingressi."""
     by: dict[tuple, list[dict]] = defaultdict(list)
     for r in righe:
         by[(r["variante"], r["giro"], r["id"])].append(r)
@@ -234,7 +233,7 @@ def riassumi_latenza(righe: list[dict], famiglia_di: dict[str, str] | None = Non
         giri = sorted({g for (vv, g, _) in by if vv == v})
         ids = sorted({i for (vv, _, i) in by if vv == v})
         res = {"giri": len(giri), "ingressi": len(ids)}
-        for misura in ("ttft_s", "prefill_s"):
+        for misura in misure:
             per_giro = []
             for g in giri:
                 if sorted(i for (vv, gg, i) in by if vv == v and gg == g) != ids:

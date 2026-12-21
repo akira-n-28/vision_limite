@@ -1,206 +1,38 @@
 """Efficienza di C3 a parità di architettura, pesi e dati (docs/SCHEDA_PILOTA_1.md §25; incarico di Davide del
-2026-12-06): tre interventi con condizioni, campioni, misure, tolleranze e letture registrati prima dei confronti.
+2026-12-06): condizioni, misure, tolleranze e letture registrati prima dei confronti. Resta aperto il punto 2.
 
-**1. Precisione dei proiettori in inferenza.** Checkpoint C3 del run 32194 al passo 3.605 in sola lettura (adapter
-`8b5e5c19…`, lo stesso del §24), config registrata di C3 con `vision_precision` "bf16" (la condizione BF16 del §24, sha256
-CONFIG_P_SHA256) in entrambe le condizioni:
-- PF32 (riferimento): fc1 e fc2 del principale e dei rami in float32, cioè la condizione BF16 del job 32238;
-- PBF16: le stesse sei matrici in bfloat16, preparate una volta dopo il caricamento dell'adapter e fuori da ogni tratto
-  cronometrato (`set_projector_precision("bf16")`, `modeling.ProjectorLinearBF16`).
-Gestione registrata della variante (GESTIONE_PBF16): ingresso di ogni matrice float32 convertito una volta in bf16;
-prodotto bf16 × bf16 con accumulo e uscita float32 (torch.mm con out_dtype, nessun arrotondamento dell'uscita); bias
-float32 sommato in float32 dopo il prodotto; GELU in float32 sull'uscita float32 di fc1; LayerNorm per patch del
-principale, block_norm dei rami, RMS e somma della reiniezione in float32 come nel riferimento; uscita del principale
-arrotondata a bf16 dall'hook degli embedding e residui dei rami in float32, come nel riferimento. I dtype si verificano
-sul percorso reale con un registro degli operatori aten (TorchDispatchMode) attivo solo dentro i proiettori.
-Qualità sui sette pacchetti di sviluppo del §24 a batch 1 (greedy, 32 token); il riferimento rigenerato si confronta con
-le 5.166 uscite BF16 archiviate dal 32238 (disaccordi ammessi solo come quasi-pareggi ≤ 0,125 al primo token diverso).
-Punteggi e IC95 appaiati come nel §24 (S.BOOTSTRAP). Latenza col metodo del 32223 (TTFT e prefill) più il tempo
-per token successivo (TPOT) e i soli proiettori. Memoria in un processo per condizione. `lettura_proiettori` applica la
-regola del §24 con PF32 come riferimento fisso. Se il guadagno di TTFT non supera la variabilità resta PF32.
+**1. Precisione dei proiettori in inferenza** (job 32242, 32243, 32244 e 32246): concluso e ritirato. Condizioni PF32 e
+PBF16, gestione registrata della variante, archivio e punteggio di riferimento del §24, registro degli operatori aten,
+latenza, memoria e lettura si leggono alla revisione 876af14, per esempio con
+`git show 876af14:src/limite_vl/f1_efficienza.py`. Le matrici bf16 dei proiettori restano in modeling
+(`set_projector_precision`, `ProjectorLinearBF16`).
 
 **2. Training F1, logit sulle sole posizioni supervisionate** (`train_utils.supervised_chunked_ce` contro
-`chunked_ce`). Collaudo breve con la config di training registrata di C3 (encoder FP32, Violetto BF16, proiettori FP32),
-dallo stato del checkpoint del passo 3.500 del run 32194 (adapter, NorMuon/AdamW e schedule, in sola lettura) sui
-minibatch reali dei passi 3.500-3.507 (stesso ordine del run, controllato contro consumati.tsv). Loss, gradienti di tutti
-i tensori addestrabili e un aggiornamento dell'adapter si confrontano fra i percorsi con ripetizioni interne a ciascun
-percorso come misura del rumore dei kernel (TOLLERANZE_LOSS); il passo completo si cronometra dopo il riscaldamento, a
-giri alternati, col picco di memoria.
+`chunked_ce`). Collaudo breve con la config di training registrata di C3 (encoder FP32, Violetto BF16, proiettori FP32;
+riferimento_c3.CONFIG), dallo stato del checkpoint del passo 3.500 del run 32194 (adapter, NorMuon/AdamW e schedule, in
+sola lettura) sui minibatch reali dei passi 3.500-3.507 (stesso ordine del run, controllato contro consumati.tsv). Loss,
+gradienti di tutti i tensori addestrabili e un aggiornamento dell'adapter si confrontano fra i percorsi con ripetizioni
+interne a ciascun percorso come misura del rumore dei kernel (TOLLERANZE_LOSS); il passo completo si cronometra dopo il
+riscaldamento, a giri alternati, col picco di memoria.
 
 **3. Throughput delle valutazioni a batch 1, 2, 4 e 8** (job 32247 e 32248): concluso e ritirato. Il campione di 448
 esempi, le quote, le classi di lunghezza delle risposte e la lettura del confronto si leggono alla revisione d082c5e,
 per esempio con `git show d082c5e:src/limite_vl/f1_efficienza.py`. Il riferimento scientifico resta batch 1.
 
-Solo libreria standard; il riservato resta chiuso.
+Solo libreria standard.
 """
 from __future__ import annotations
 
-from . import f1_encoder_bf16 as E
-from . import f1_selezione as S
+from . import riferimento_c3 as R
 
 SERIE = "f1-efficienza"
-VARIANTE = E.VARIANTE  # C3
-RUN = E.RUN
-JOB_RUN = E.JOB_RUN  # 32194
-PASSO = E.PASSO  # 3.605
-CHECKPOINT = E.CHECKPOINT
-ADAPTER_SHA256 = E.ADAPTER_SHA256
-CONFIG = E.CONFIG
-CONFIG_SHA256 = E.CONFIG_SHA256
-ARCHITETTURA = E.ARCHITETTURA
-QUASI_PAREGGIO = E.QUASI_PAREGGIO  # 0,125
-MAX_NUOVI_TOKEN = E.MAX_NUOVI_TOKEN  # 32
-PACCHETTI = E.PACCHETTI
-RIGHE_PACCHETTO = E.RIGHE_PACCHETTO
-RIGHE_CAMPIONE = E.RIGHE_CAMPIONE  # 8 righe per pacchetto, 56 in tutto
-GIB = 2 ** 30
-
-# ---------------------------------------------------------------- 1. precisione dei proiettori
-
-CONDIZIONI_P = ("PF32", "PBF16")
-RIF_P, PROVA_P = "PF32", "PBF16"
-PRECISIONE_PROIETTORI = {"PF32": "fp32", "PBF16": "bf16"}  # set_projector_precision
-CONDIZIONE_ENCODER = "BF16"  # E.config_condizione(base, "BF16"): vision_precision "bf16" in entrambe
-CONFIG_P_SHA256 = "203f1602683f8d5ae947a75073597cc1d2e38617afb15c635126272ffb5a051a"  # E.sha256_config, 32238
-JOB_ARCHIVIO_P = 32238
-ARCHIVIO_P = "outputs/f1-encoder-bf16/inferenza-32238/BF16/predizioni"
-ARCHIVIO_P_SHA256 = {
-    "elenco-sviluppo": "e832f6fd04b8494b837c60638133c2b207ca393cdcb6c4fc1705b6a1e03a8648",
-    "f1-sviluppo": "0e78300ef6fb5f61560a946d475518244f931188215595f5acda25826a7f3f46",
-    "lettere-sviluppo": "a132a75c489b6637cdd5b91d4b49144a9fd37336ec42b2793a5a82d8359080d9",
-    "mm-sviluppo": "b53a7acb25ccb487d7ffef802ce6b9cc20123d02c5d3073de5af9a017d4c0239",
-    "mm-sviluppo-stile-nuovo": "e25c31ce6a4e5754a6a651e533b36a979c532dc39a905ac66788eb31fa5b62c5",
-    "pilota-sviluppo": "00293ecd24b225abaf3c223a0864782b3f5430ebd71381fe4580824969ec4a40",
-    "supplemento-32090": "55fcaa77d4e96a3ecafc4ece57d62ec89efb923a8cd5d4a05f69c59d4397ad86"}
-# punteggio della condizione BF16 nel 32240 (punteggi.json, sha256 PUNTEGGIO_32240_SHA256): riferimento atteso se PF32
-# riproduce l'archivio
-PUNTEGGIO_32240 = "outputs/f1-encoder-bf16/punteggio-32240/punteggi.json"
-PUNTEGGIO_32240_SHA256 = "87b8d9614c66bff925e55c742b68780c64462078ef00ec05c6079d9834524f65"
-PUNTEGGI_32240_BF16 = {"geometria": 0.9522222222222222, "grafici": 0.3017971264101929, "formule": 0.9673240339907007,
-                       "pagine": 0.1919342130708851, "primario": 0.6033193989235002,
-                       "sensibilita_esposizioni": 0.7808949287005559, "plotqa": 0.0, "unimer": 0.0}
-TTFT_32239_BF16_S = 0.0438988471403718  # descrittivo (altro job)
-
-PROIETTORI = ("principale", "8", "16")
-MATRICI = ("fc1", "fc2")
-TOLLERANZA_MATMUL = 1e-4  # uscita di fc1 e fc2 contro il calcolo in float64 sugli stessi fattori (scarto relativo L2)
-TOLLERANZA_NORM = E.TOLLERANZA_NORM  # ingresso di fc1 contro il calcolo indipendente in float64
-GESTIONE_PBF16 = {
-    "pesi": "fc1.weight e fc2.weight del principale e dei rami 8 e 16 arrotondati una volta a bfloat16 da "
-            "set_projector_precision dopo il caricamento dell'adapter, fuori dai tratti cronometrati; le matrici float32 "
-            "non restano in memoria",
-    "bias": "float32, sommati in float32 all'uscita float32 del prodotto",
-    "ingresso": "float32 dopo la norm del proiettore, convertito una volta in bfloat16 dentro ProjectorLinearBF16",
-    "accumulo": "torch.mm(bf16, bf16, out_dtype=float32): accumulo float32 di cuBLAS e uscita float32 non arrotondata",
-    "gelu": "float32, sull'uscita float32 di fc1 (più il bias)",
-    "norm": "LayerNorm per patch del principale e block_norm dei rami in float32, come nel riferimento",
-    "reiniezione": "RMS e somma in float32 (reinjection_sum), residui dei rami in float32",
-    "uscita_principale": "float32, arrotondata a bf16 dall'hook degli embedding come nel riferimento"}
-
-LATENZA_P = {
-    **{k: E.LATENZA[k] for k in ("ingressi", "batch", "riscaldamento", "giri", "ripetizioni", "ttft", "prefill",
-                                 "sintesi")},
-    "modelli": "C3 al passo 3.605 con l'encoder BF16, proiettori PF32 e PBF16, caricati insieme nello stesso job sulla "
-               "stessa H100",
-    "ordine": "nel giro k le condizioni nell'ordine PF32, PBF16 ruotato di k posizioni; dentro la condizione gli ingressi "
-              "nell'ordine del campione, ciascuno ripetuto `ripetizioni` volte di fila",
-    "controllo": "token cronometrato uguale a generate() salvo quasi-pareggi ≤ 0,125, argmax fra i massimi, pareggi "
-                 "esatti riportati, come nel §24",
-    "tpot": {"metodo": "dopo i giri della TTFT, per ingresso e ripetizione generate() greedy con max_new_tokens=1 e con "
-                       "max_new_tokens=min_new_tokens=32 (EOS soppresso, sempre 31 passi di decodifica), sincronizzati; "
-                       "TPOT = (t32 − t1)/31",
-             "giri": 3, "ripetizioni": 2, "sintesi": "come la TTFT: mediana dei giri della media sugli ingressi della "
-                                                     "mediana delle ripetizioni; variabilità = massimo − minimo dei giri"},
-    "proiettori": {"metodo": "feature dell'encoder di ciascun ingresso catturate una volta (stessi tensori float32 per le "
-                             "due condizioni); un passaggio = principale + rami 8 e 16, come in _encode_groups; eventi "
-                             "CUDA per iterazione",
-                   "giri": 3, "riscaldamento": 10, "iterazioni": 30,
-                   "ordine": "condizioni alternate per ingresso e ruotate di giro in giro",
-                   "sintesi": "per giro media sugli ingressi della mediana delle iterazioni; mediana dei giri e "
-                              "variabilità"},
-    "descrittivo": "encoder e proiettori (encode_visual sincronizzato), 5 ripetizioni per ingresso"}
-
-MEMORIA_P = {**E.MEMORIA,
-             "processi": "un processo nuovo per condizione (PF32, poi PBF16), una sola configurazione residente",
-             "dopo_il_caricamento": E.MEMORIA["dopo_il_caricamento"] + "; per PBF16 dopo la preparazione delle matrici "
-                                                                       "bf16 (le float32 liberate)"}
-
-LETTURA_P = [
-    "riferimento fisso: PF32 (proiettori FP32, encoder BF16)",
-    "PBF16 ammessa per la qualità con primario ≥ PF32 − 3 punti e ogni famiglia ≥ PF32 − 5 punti (stime esatte, estremi "
-    "inclusi)",
-    "PBF16 più veloce se TTFT_PF32 − TTFT_PBF16 > massimo fra le due variabilità dei giri",
-    "scelta: PBF16 se ammessa e più veloce; altrimenti resta PF32, anche quando il guadagno è indistinguibile dal rumore",
-    "memoria, TPOT, soli proiettori e IC95 si riportano senza cambiare la lettura; decide Davide"]
-
-
-def lettura_proiettori(stime: dict[str, dict], latenza: dict[str, dict]) -> dict:
-    """stime[c] coi punteggi (Fraction) di PF32 e PBF16; latenza[c] = {"ttft": s, "ampiezza": s}."""
-    ref, x = stime[RIF_P], stime[PROVA_P]
-    motivi = []
-    if x["primario"] < ref["primario"] - S.MARGINE_COMPLESSIVO:
-        motivi.append(f"primario {float(x['primario'] - ref['primario']) * 100:+.2f} punti da PF32, oltre −3")
-    for f in S.FAMIGLIE:
-        if x[f] < ref[f] - S.MARGINE_FAMIGLIA:
-            motivi.append(f"{f} {float(x[f] - ref[f]) * 100:+.2f} punti da PF32, oltre −5")
-    ammessa = not motivi
-    guadagno = latenza[RIF_P]["ttft"] - latenza[PROVA_P]["ttft"]
-    soglia = max(latenza[RIF_P]["ampiezza"], latenza[PROVA_P]["ampiezza"])
-    piu_veloce = guadagno > soglia
-    if ammessa and piu_veloce:
-        scelta, motivo = PROVA_P, "PBF16: ammessa per la qualità e più veloce al primo token oltre la variabilità"
-    elif not ammessa:
-        scelta, motivo = RIF_P, "PF32: PBF16 esclusa per la qualità (" + "; ".join(motivi) + ")"
-    else:
-        scelta, motivo = RIF_P, ("PF32: PBF16 ammessa ma il guadagno al primo token non supera la variabilità delle "
-                                 "misure ripetute")
-    return {"riferimento": RIF_P, "pbf16_ammessa": ammessa, "motivi_esclusione": motivi, "guadagno_ttft_s": guadagno,
-            "soglia_variabilita_s": soglia, "pbf16_piu_veloce": piu_veloce, "scelta": scelta, "motivo": motivo,
-            "differenze": {k: float(x[k] - ref[k]) for k in S.PUNTEGGI if k in x and k in ref}}
-
-
-VISTE_ATEN = ("t", "transpose", "view", "_unsafe_view", "reshape", "_reshape_alias", "expand", "as_strided", "alias",
-              "detach", "permute", "slice", "select", "unsqueeze", "squeeze", "split", "split_with_sizes")
-
-
-def operatori_attesi(ops: list[dict], condizione: str, forme_conversioni: list[list[int]]) -> dict:
-    """Controllo del registro degli operatori di un passaggio di un proiettore (TorchDispatchMode): ops = [{"op": nome
-    del pacchetto aten, "ingressi": [dtype dei tensori], "forme": [forme], "uscite": [dtype]}] nell'ordine;
-    forme_conversioni = [[token, ingressi di fc1], [token, ingressi di fc2]].
-    PF32: due moltiplicazioni fra matrici (mm, addmm, matmul, bmm, linear) con soli tensori float32; nessuna uscita bf16.
-    PBF16: esattamente due moltiplicazioni (fc1, fc2), mm con due ingressi bf16 e uscita float32; fuori dalle viste
-    (VISTE_ATEN), le sole uscite bf16 sono due conversioni (_to_copy) da float32 delle attivazioni, con le forme attese:
-    le matrici non si convertono nel forward. In entrambe: norm (native_layer_norm) e una GELU con ingressi e uscite
-    float32."""
-    mat = [o for o in ops if o["op"] in ("mm", "addmm", "matmul", "bmm", "linear")]
-    norm = [o for o in ops if o["op"] in ("native_layer_norm", "layer_norm")]
-    gelu = [o for o in ops if o["op"] == "gelu"]
-    f32, b16 = "torch.float32", "torch.bfloat16"
-    bf16_out = [o for o in ops if b16 in o["uscite"] and o["op"] not in VISTE_ATEN]
-    out = {"moltiplicazioni": len(mat), "norm": len(norm), "gelu": len(gelu), "uscite_bf16": len(bf16_out)}
-    norm_ok = bool(norm) and all(set(o["ingressi"]) == {f32} and set(o["uscite"]) == {f32} for o in norm)
-    gelu_ok = len(gelu) == 1 and gelu[0]["ingressi"] == [f32] and gelu[0]["uscite"] == [f32]
-    if condizione == RIF_P:
-        mat_ok = len(mat) == 2 and all(set(o["ingressi"]) == {f32} and o["uscite"] == [f32] for o in mat)
-        conv_ok = not bf16_out
-    elif condizione == PROVA_P:
-        mat_ok = len(mat) == 2 and all(o["op"] == "mm" and o["ingressi"] == [b16, b16] and o["uscite"] == [f32]
-                                       for o in mat)
-        conv_ok = ([o["op"] for o in bf16_out] == ["_to_copy", "_to_copy"]
-                   and all(o["ingressi"] == [f32] for o in bf16_out)
-                   and [list(o["forme"][0]) for o in bf16_out] == [list(f) for f in forme_conversioni])
-    else:
-        raise ValueError(f"condizione {condizione!r}")
-    out.update(moltiplicazioni_ok=mat_ok, conversioni_ok=conv_ok, norm_ok=norm_ok, gelu_ok=gelu_ok,
-               ok=bool(mat_ok and conv_ok and norm_ok and gelu_ok))
-    return out
-
+GPU_RUN = "23fa2f27-82fd-0d5c-540f-29ab2bef077a"  # H100 dei run 32162-32224, riportata nei risultati GPU
 
 # ---------------------------------------------------------------- 2. loss sulle posizioni supervisionate
 
 PERCORSI_LOSS = ("tutte", "supervisionate")  # chunked_ce, supervised_chunked_ce
 PASSO_STATO_LOSS = 3500
-CHECKPOINT_LOSS = f"{RUN}/checkpoint/passo-{PASSO_STATO_LOSS:06d}"
+CHECKPOINT_LOSS = f"{R.RUN}/checkpoint/passo-{PASSO_STATO_LOSS:06d}"
 PASSI_LOSS = tuple(range(3500, 3508))  # minibatch reali del run 32194
 PASSI_EQUIVALENZA = PASSI_LOSS[:4]
 PASSO_AGGIORNAMENTO = 3500
@@ -304,23 +136,8 @@ def lettura_diagnosi_loss(righe_nulle: bool, distanza_stati_float32: float, loss
 
 
 CRITERIO = {
-    "checkpoint": {"run": RUN, "job": JOB_RUN, "passo": PASSO, "cartella": CHECKPOINT, "adapter_sha256": ADAPTER_SHA256},
-    "proiettori": {
-        "condizioni": {c: {"vision_precision": "bf16", "proiettori": PRECISIONE_PROIETTORI[c]} for c in CONDIZIONI_P},
-        "config": {"file": CONFIG, "sha256": CONFIG_SHA256, "condizione_encoder": CONDIZIONE_ENCODER,
-                   "sha256_config_condizione": CONFIG_P_SHA256},
-        "gestione_pbf16": GESTIONE_PBF16, "proiettori": list(PROIETTORI), "matrici": list(MATRICI),
-        "tolleranza_matmul": TOLLERANZA_MATMUL, "tolleranza_norm": TOLLERANZA_NORM,
-        "riproduzione": f"PF32 sulle prime {RIGHE_CAMPIONE} righe dei sette pacchetti (collaudo) e su tutte le 5.166 "
-                        f"(inferenza) contro le uscite BF16 del {JOB_ARCHIVIO_P}; disaccordi solo come quasi-pareggi "
-                        f"≤ {QUASI_PAREGGIO}",
-        "archivio": {"cartella": ARCHIVIO_P, "sha256": ARCHIVIO_P_SHA256},
-        "pacchetti": list(PACCHETTI), "punteggio": "primario e famiglie del §22.3 coi correttori e i pesi del 32224",
-        "bootstrap": S.BOOTSTRAP, "latenza": LATENZA_P, "memoria": MEMORIA_P, "lettura": LETTURA_P,
-        "margine_complessivo": float(S.MARGINE_COMPLESSIVO), "margine_famiglia": float(S.MARGINE_FAMIGLIA)},
-    "loss": {"percorsi": list(PERCORSI_LOSS), "config": {"file": CONFIG, "sha256": CONFIG_SHA256},
+    "loss": {"percorsi": list(PERCORSI_LOSS), "config": {"file": R.CONFIG, "sha256": R.CONFIG_SHA256},
              "stato": CHECKPOINT_LOSS, "passi": list(PASSI_LOSS), "passi_equivalenza": list(PASSI_EQUIVALENZA),
              "passo_aggiornamento": PASSO_AGGIORNAMENTO, "ripetizioni": RIPETIZIONI_EQUIVALENZA, "seme": SEME_PASSO,
              "tolleranze": TOLLERANZE_LOSS, "tempi": TEMPI_LOSS, "lettura": LETTURA_LOSS},
-    "solo_sviluppo": True,
 }

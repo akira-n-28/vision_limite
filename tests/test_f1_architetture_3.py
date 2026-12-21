@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Test CPU della norm dei rami DeepStack dopo il 2×2 (VLConfig.aux_norm_order "post-shuffle", trainer limite-vl-f1/6,
-scripts/f1_architetture_3.py, limite_vl.f1_selezione_3; docs/SCHEDA_PILOTA_1.md §23), coi modelli piccoli veri di
+scripts/f1_architetture_3.py; docs/SCHEDA_PILOTA_1.md §23), coi modelli piccoli veri di
 tests/test_f1_architetture.py (SigLIP2 di 27 blocchi e 32 canali, Violetto di 48 blocchi). Controlla:
 - quattro patch: indici del blocco 2×2 con l'aritmetica esplicita, calcolo indipendente in float64 contro un calcolo a
   mano, prova_quattro_patch conforme per il ramo nuovo (congiunta), il ramo storico e il principale (per patch), con γ e
@@ -14,11 +14,12 @@ tests/test_f1_architetture.py (SigLIP2 di 27 blocchi e 32 canali, Violetto di 48
 - trainer, con le config registrate di C3 (limite-vl-f1/6) e della C riscalata (limite-vl-f1/5): norma_rami
   obbligatoria e fra quelle ammesse, vl_config dei formati precedenti "pre-shuffle", γ e β di block_norm in AdamW senza
   weight decay, verifica_inizializzazione con l'ordine dei pesi; tre passi del trainer sul C piccolo: γ e β di
-  block_norm fermi al passo 0 (seconde matrici dei rami a zero), raggiunti dal gradiente al passo 1 e aggiornati;
-- metriche comuni del bootstrap per componente, tassi per stile e differenze appaiate.
+  block_norm fermi al passo 0 (seconde matrici dei rami a zero), raggiunti dal gradiente al passo 1 e aggiornati.
 La conversione dei pesi iniziali e delle config della serie 2 (stato_nuovo, config_nuova, digest per tensore) e i suoi
 controlli si leggono alla revisione e70b5d6.
 La simulazione del punteggio dei quattro run della serie 3 si legge alla revisione 5947968.
+Il bootstrap per componente, i tassi per stile e le differenze appaiate di limite_vl.f1_selezione_3, usati dal
+punteggio dei proiettori (§25.1), e i loro controlli si leggono alla revisione 876af14.
 Il collaudo finto da capo a fondo della serie 3 (run storici finti di C e F, inizializza, configura e collaudo su CPU,
 con manomissioni) è alla revisione 5410c38.
 Importa torch e transformers: in un job CPU o sul portatile."""
@@ -29,7 +30,6 @@ import json
 import os
 import sys
 import tempfile
-from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -44,12 +44,9 @@ import f1_architetture_3 as FA3  # noqa: E402
 import f1_livello as FL  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import test_f1_architetture as TA  # noqa: E402
-import test_f1_architetture_selezione as TSEL  # noqa: E402
-from limite_vl import f1_selezione as S  # noqa: E402
-from limite_vl import f1_selezione_3 as S3  # noqa: E402
-from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import modeling, provenance  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
+from limite_vl import riferimento_c3 as R  # noqa: E402
 
 FAILS: list[str] = []
 POST, PRE = modeling.AUX_NORM_ORDER_DEFAULT, modeling.AUX_NORM_ORDER_LEGACY
@@ -226,7 +223,7 @@ MATRICI_C = ["projector.fc1.weight", "projector.fc2.weight", "aux_projectors.8.f
 
 def test_trainer(tmp: Path):
     c5 = trainer.carica_config(ROOT / "config/runs/f1-architetture-2-rms-C.json")  # F1/5 registrata, senza norma_rami
-    c6 = trainer.carica_config(ROOT / S3.CONFIG["C3"])  # config registrata di C3 (F1/6), run 32194
+    c6 = trainer.carica_config(ROOT / R.CONFIG)  # config registrata di C3 (F1/6), run 32194
     senza = {k: v for k, v in c6.items() if k != "norma_rami"}
     check("trainer: config registrata di C3 in F1/6 con 'post-shuffle'; senza norma_rami o con un ordine sconosciuto "
           "rifiutata", c6["formato"] == trainer.FORMATO_F1_6 and c6["norma_rami"] == POST
@@ -274,40 +271,6 @@ def test_trainer(tmp: Path):
     m.remove_hooks()
 
 
-# ---------------------------------------------------------------- metriche condivise
-
-def test_metriche(tmp: Path):
-    ck, pk = TSEL.chiavi_complete(tmp)
-    keys = V.carica_chiavi(ck, pk)
-    strutt = S.struttura(keys)
-    rng = np.random.default_rng(3)
-    corr = {v: {p: {k["id"]: int(rng.random() < q) for k in keys[p]} for p in V.COMPONENTI}
-            for v, q in (("x", 0.7), ("y", 0.6))}
-    cont = {v: S.conteggi(strutt, corr[v]) for v in corr}
-    rep = S.bootstrap(cont, repliche=500)
-    rep3, comp = S3.bootstrap_componenti(cont, repliche=500)
-    sub = S.bootstrap({"x": cont["x"]}, repliche=500)
-    check("metriche: bootstrap_componenti uguale a f1_selezione.bootstrap (e indipendente dall'insieme di varianti)",
-          all(np.array_equal(rep[v][k], rep3[v][k]) for v in cont for k in S.PUNTEGGI)
-          and all(np.array_equal(sub["x"][k], rep["x"][k]) for k in S.PUNTEGGI))
-    stili = {v: S3.per_stile(S3.tassi_esatti(cont[v])) for v in cont}
-    stime = S.punteggi(S.totali(cont["x"]))
-    check("metriche: famiglie = metà stili noti + metà stile nuovo (frazioni esatte)",
-          all(stime[f] == (stili["x"][f"{f}|stili noti"] + stili["x"][f"{f}|stile nuovo"]) / 2 for f in S.COMPITI_MM))
-    pr = {v: S3.per_stile(comp[v]) for v in cont}
-    diff = S3.differenze_stile(stili, pr, [("x", "y")])["x-y"]
-    check("metriche: tassi per stile e IC95 delle differenze appaiate",
-          all(len(pr["x"][k]) == 500 and diff[k]["differenza"] == float(t - stili["y"][k])
-              and np.array_equal(diff[k]["ic95"], np.percentile(pr["x"][k] - pr["y"][k], [2.5, 97.5]))
-              for k, t in stili["x"].items()))
-    n = S3.COORDINATE
-    d = S3.differenze_componenti(cont, comp, [("x", "y")], nomi=[n])["x-y"][n]
-    check("metriche: differenza per componente coi conteggi, IC95 appaiato e del solo componente",
-          n == "geometria|pilota-sviluppo|coords"
-          and d["differenza"] == float(Fraction(cont["x"][n]["totale_c"] - cont["y"][n]["totale_c"], 150))
-          and d["ic95"][0] <= d["differenza"] <= d["ic95"][1] and len(d["ic95_solo_componente"]) == 2)
-
-
 if __name__ == "__main__":
     os.environ.setdefault("OMP_NUM_THREADS", "4")
     test_quattro_patch()
@@ -315,7 +278,5 @@ if __name__ == "__main__":
         test_modello_e_ricarica(Path(td))
     with tempfile.TemporaryDirectory() as td:
         test_trainer(Path(td))
-    with tempfile.TemporaryDirectory() as td:
-        test_metriche(Path(td))
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

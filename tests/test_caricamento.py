@@ -54,8 +54,8 @@ from limite_vl import ricetta as ricette  # noqa: E402
 FAILS: list[str] = []
 SILENZIO = (lambda s: None)
 # Moduli dei collaudi e delle serie sperimentali che il caricamento operativo non deve più importare.
-SPERIMENTALI = {"pilota1_minibatch", "f1_encoder_bf16", "f1_efficienza", "f1_selezione_3",
-                "f1_livello", "f1_architetture", "f1_architetture_3", "f1_reiniezione_rms"}
+SPERIMENTALI = {"pilota1_minibatch", "f1_efficienza", "f1_livello", "f1_architetture", "f1_architetture_3",
+                "f1_reiniezione_rms"}
 OPERATIVI = {"src/limite_vl/caricamento.py": SPERIMENTALI | {"pilota1_addestramento", "algebra_grafico"},
              "src/limite_vl/inizializzazione.py": SPERIMENTALI | {"pilota1_addestramento"},
              "src/limite_vl/riferimento_c3.py": SPERIMENTALI | {"pilota1_addestramento", "algebra_grafico"},

@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Efficienza di C3 (docs/SCHEDA_PILOTA_1.md §25), collaudo GPU della loss sulle sole posizioni supervisionate:
+# Efficienza di C3 (docs/SCHEDA_PILOTA_1.md §25.2), collaudo GPU della loss sulle sole posizioni supervisionate:
 # scripts/f1_efficienza.py loss dallo stato del passo 3.500 del run 32194 (adapter, ottimizzatore e schedule, in sola
 # lettura), sui minibatch reali 3.500-3.507 con la precisione storica (encoder FP32): loss, gradienti di tutti i tensori
 # addestrabili e un aggiornamento con chunked_ce e con supervised_chunked_ce, lotto senza supervisione, riproduzione
 # del passo 3.500 del run; tempo del passo completo dopo il riscaldamento e picco di memoria. Nessun checkpoint scritto.
-# Uso: sbatch --dependency=afterok:<verifica>,afterany:<costi> --kill-on-invalid-dep=yes \
-#        slurm/f1_efficienza_loss.sbatch <job verifica>
+# Uso: sbatch --dependency=afterok:<verifica> --kill-on-invalid-dep=yes slurm/f1_efficienza_loss.sbatch <job verifica>
 #SBATCH --job-name=lvl-effic-loss
 #SBATCH --partition=mat
 #SBATCH --nodes=1
@@ -34,8 +33,6 @@ echo "venvs/current -> $(readlink "$VENVS_DIR/current")"
 nvidia-smi --query-gpu=pci.bus_id,name,uuid,clocks.max.sm,power.limit --format=csv,noheader || true
 base="$OUTPUT_ROOT/f1-efficienza"
 c3="$OUTPUT_ROOT/f1-architetture-3/run/C"
-arch="$OUTPUT_ROOT/f1-encoder-bf16/inferenza-32238/BF16/predizioni"
-camp=config/diagnosi/f1-architetture-2-rami-campione.json
 out="$base/loss-${SLURM_JOB_ID}"
 test -f "$base/verifica-$ver_job/verifica.json"
 if srun "$RUN_PYTHON" -u -B scripts/f1_efficienza.py loss --verifica "$base/verifica-$ver_job" \
