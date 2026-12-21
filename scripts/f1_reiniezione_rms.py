@@ -5,8 +5,8 @@ immagine diventa h + rms(h).detach() · r, con RMS e somma in FP32 e un solo arr
 somma diretta storica è h + r. `verifica_formula` confronta lo stato scritto dal modello con le due formule calcolate
 qui in modo indipendente.
 
-Modulo senza riga di comando: serve agli script dell'encoder BF16 e dell'efficienza e ai loro test, e si prova su CPU
-coi modelli piccoli in tests/test_f1_reiniezione_rms.py.
+Modulo senza riga di comando: serve a scripts/f1_efficienza.py e al suo test, e si prova su CPU coi modelli piccoli
+in tests/test_f1_reiniezione_rms.py.
 
 L'esperimento storico fra somma diretta e riscalata in C e F è concluso: esito nella scheda, §21.6 (job 32144-32146),
 con le rettifiche del §22.9. I sottocomandi `configura` (config f1-architetture-2-rms-{C,F}.json dalle config della

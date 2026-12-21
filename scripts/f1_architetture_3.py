@@ -6,8 +6,8 @@ standard sui 4.608 canali del vettore (block_norm, 4.608 γ e 4.608 β propri de
 Il principale resta con LayerNorm(1.152) per patch prima del 2×2. Reiniezione h + rms(h).detach() · r, RMS e somma in
 FP32. C: principale 24, rami 8 e 16 dopo i blocchi 0 e 1 del decoder; F: principale 26, rami 8, 16, 24 dopo 0, 1, 2.
 
-Modulo senza riga di comando. Le funzioni servono agli script dell'encoder BF16 e dell'efficienza e ai test di BF16,
-efficienza e precisione mista: ordine delle patch e calcolo indipendente dell'ingresso della prima matrice (norm per
+Modulo senza riga di comando. Le funzioni servono a scripts/f1_efficienza.py e ai test di efficienza e precisione
+mista: ordine delle patch e calcolo indipendente dell'ingresso della prima matrice (norm per
 patch o dopo il 2×2), struttura delle norm, dtype dei residui, ricarica delle predizioni e diagnosi del primo token
 diverso nella generazione. Si provano su CPU coi modelli piccoli in tests/test_f1_architetture_3.py.
 

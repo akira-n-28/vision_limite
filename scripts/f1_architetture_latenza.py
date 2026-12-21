@@ -1,11 +1,9 @@
-"""Misure di latenza condivise dall'encoder BF16 e dai proiettori (scheda del pilota, §§22.5 e 23.8)."""
+"""Misure di latenza (scheda del pilota, §§22.5 e 23.8) usate da scripts/f1_efficienza.py."""
 from __future__ import annotations
 
 import json
 import time
 from pathlib import Path
-
-PROVA = {"riscaldamento": 1, "giri": 1, "ripetizioni": 2}
 
 
 def ingressi_campione(campione_path: Path, dati: Path) -> tuple[list[dict], dict]:

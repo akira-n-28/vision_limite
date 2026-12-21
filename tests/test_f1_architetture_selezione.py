@@ -11,7 +11,7 @@ su chiavi e predizioni finte.
   fuori dal primario, coppie a domanda identica con l'immagine scambiata ricavata. Se un ID manca, è duplicato o
   inatteso, il pacchetto resta senza punteggio e il primario non si calcola.
 Le fixture chiavi_complete e predizioni_con_errori sono condivise con i test della valutazione di un run,
-dei componenti della serie 3, dell'encoder BF16 e dell'efficienza.
+dei componenti della serie 3 e dell'efficienza.
 Solo libreria standard, numpy e il codice del progetto (nessun torch)."""
 from __future__ import annotations
 

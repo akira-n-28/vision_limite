@@ -4,7 +4,7 @@ C3: principale 24, rami 8 e 16 reiniettati dopo i blocchi 0 e 1 del decoder con 
 affine per patch prima del 2×2 nel principale, norm dei rami dopo il 2×2 (norma_rami "post-shuffle": LayerNorm affine
 sui 4.608 canali del blocco, γ e β di 4.608 elementi per ramo).
 
-L'encoder BF16 legge la config registrata di C3 (CONFIG, CONFIG_SHA256). L'encoder BF16 e i proiettori usano
+L'encoder BF16 legge la config registrata di C3 (CONFIG, CONFIG_SHA256). I proiettori (§25) usano
 `bootstrap_componenti` per ricampionare gli stessi grappoli di `f1_selezione.bootstrap` e ottenere anche i tassi per
 componente e per stile. Le costanti della preparazione dei pesi iniziali e delle config di C3 e F3 (config e pesi di
 partenza C2 e F2, impronte dei pesi del 32191, campi diversi dalle config storiche) si leggono alla revisione e70b5d6.
