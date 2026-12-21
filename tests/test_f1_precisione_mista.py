@@ -5,9 +5,13 @@ stessa gestione della GQA (§27), su moduli reali e su un C3 piccolo:
   con "bf16" uscita float32 e gradienti dell'ingresso e della matrice uguali al calcolo float64 sugli stessi fattori
   bf16, gradiente del bias dal gradiente non arrotondato, pesi master e gradienti float32, accumulo su più chiamate,
   anche senza gradiente;
-- proiettori del C3 piccolo (principale, rami 8 e 16): uscita uguale a un riferimento float64 scritto dalle formule
-  (norm per patch o del blocco con i loro γ e β, 2x2 riga per riga, GELU con erf, bias), coi soli fattori dei prodotti
-  arrotondati a bf16 per i prodotti "bf16" e senza arrotondamenti per "fp32";
+- proiettori del C3 piccolo (principale, rami 8 e 16): coi prodotti "fp32" uscita uguale a un riferimento float64
+  scritto dalle formule (norm per patch o del blocco con i loro γ e β, 2x2 riga per riga, GELU con erf, bias); coi
+  prodotti "bf16" ogni stadio contro il float64 dal proprio ingresso effettivo dello stesso forward (ingresso di fc1
+  dalle formule, uscite di fc1 e fc2 sui fattori bf16 dei loro ingressi, GELU dall'uscita di fc1), così le decisioni di
+  arrotondamento sono quelle del modello: arrotondati da valori float64, i fattori possono cadere sull'altro bf16 vicino
+  a un punto medio quando il float32 di un'altra piattaforma differisce di pochi ulp (ipotesi per lo scarto del ramo 8
+  nel job 33246);
 - set_projector_matmul sul C3 piccolo: tutte le matrici dei proiettori, nessun tensore cambiato, loss e gradienti finiti
   e float32 vicini a quelli fp32 ma non uguali, ritorno a fp32 bit per bit, modalità non valide rifiutate;
 - code storica e nuova di trainer.collate: con la stessa gestione della GQA stessa loss e stessi gradienti di tutti i
@@ -137,13 +141,11 @@ def c3_piccolo(vision_precision="fp32"):
     return m
 
 
-def riferimento_float64(p, feat, shapes, fattori_bf16: bool):
-    """Uscita di un proiettore "rows" 2x2 calcolata in float64 dalle formule, senza il suo forward: LayerNorm per
-    patch (con γ e β se affine) o del blocco dopo il 2x2, token riga per riga sulla griglia dei blocchi con le patch del
-    blocco riga per riga, GELU esatta con erf, prodotti e bias. Con fattori_bf16 ingresso e matrice di ogni prodotto si
-    arrotondano a bf16 e il prodotto resta in float64: il riferimento dei prodotti "bf16"."""
+def ingresso_fc1_float64(p, feat, shapes):
+    """Ingresso di fc1 di un proiettore "rows" 2x2 calcolato in float64 dalle formule, senza il suo forward: LayerNorm
+    per patch (con γ e β se affine) o del blocco dopo il 2x2, patch di padding escluse, token riga per riga sulla griglia
+    dei blocchi con le patch del blocco riga per riga."""
     assert p.order == "rows" and p.merge == 2, (p.order, p.merge)
-    f = (lambda x: x.to(torch.bfloat16).double()) if fattori_bf16 else (lambda x: x)
 
     def ln(x, mod=None):
         var = x.var(-1, unbiased=False, keepdim=True)
@@ -156,10 +158,46 @@ def riferimento_float64(p, feat, shapes, fattori_bf16: bool):
         x = x if p.input_norm == "none" else ln(x, p.norm)
         token.append(x.view(h // 2, 2, w // 2, 2, -1).permute(0, 2, 1, 3, 4).reshape(h // 2 * w // 2, -1))
     x = torch.cat(token)
-    x = x if p.block_norm is None else ln(x, p.block_norm)
-    x = f(x) @ f(p.fc1.weight.double()).T + p.fc1.bias.double()
-    x = 0.5 * x * (1 + torch.erf(x / math.sqrt(2)))
-    return f(x) @ f(p.fc2.weight.double()).T + p.fc2.bias.double()
+    return x if p.block_norm is None else ln(x, p.block_norm)
+
+
+def prodotto_float64(x, lin, fattori_bf16: bool):
+    """x @ weightᵀ + bias di fc1 o fc2 in float64; con fattori_bf16 ingresso e matrice si arrotondano prima a bf16, come
+    nei prodotti "bf16" del modello, e prodotto e bias float32 restano in float64."""
+    f = (lambda t: t.to(torch.bfloat16).double()) if fattori_bf16 else (lambda t: t)
+    return f(x.double()) @ f(lin.weight.detach().double()).T + lin.bias.detach().double()
+
+
+def gelu_float64(x):
+    """GELU esatta (erf) in float64."""
+    x = x.double()
+    return 0.5 * x * (1 + torch.erf(x / math.sqrt(2)))
+
+
+def riferimento_float64(p, feat, shapes, fattori_bf16: bool):
+    """Uscita di un proiettore calcolata in float64 dalle formule (ingresso_fc1_float64, prodotti e bias, GELU con erf).
+    Con fattori_bf16 i fattori di ogni prodotto si arrotondano a bf16 partendo dai valori float64: le decisioni di
+    arrotondamento possono differire da quelle del modello sui suoi valori float32 (scarti_stadi le prende dal modello)."""
+    return prodotto_float64(gelu_float64(prodotto_float64(ingresso_fc1_float64(p, feat, shapes), p.fc1, fattori_bf16)),
+                            p.fc2, fattori_bf16)
+
+
+def aggancia_stadi(p, cat: dict) -> list:
+    """Hook su fc1 e fc2 di un proiettore: cat["fc1"] e cat["fc2"] = (ingresso, uscita) dello stesso forward."""
+    return [m.register_forward_hook(lambda mod, a, o, n=n: cat.__setitem__(n, (a[0].detach().clone(), o.detach().clone())))
+            for n, m in (("fc1", p.fc1), ("fc2", p.fc2))]
+
+
+def scarti_stadi(p, feat, shapes, cat: dict, fattori_bf16: bool) -> dict:
+    """Scarti relativi di ogni stadio del proiettore contro il float64, ciascuno dal proprio ingresso effettivo dello
+    stesso forward (aggancia_stadi): ingresso di fc1 contro ingresso_fc1_float64 dalle feature; uscita di fc1 e di fc2
+    contro prodotto_float64 dei loro ingressi effettivi (arrotondati a bf16 dal valore float32 del modello con
+    fattori_bf16); ingresso di fc2 contro gelu_float64 dell'uscita effettiva di fc1."""
+    (x1, y1), (x2, y2) = cat["fc1"], cat["fc2"]
+    return {"ingresso_fc1": rel(x1, ingresso_fc1_float64(p, feat, shapes)),
+            "uscita_fc1": rel(y1, prodotto_float64(x1, p.fc1, fattori_bf16)),
+            "gelu": rel(x2, gelu_float64(y1)),
+            "uscita_fc2": rel(y2, prodotto_float64(x2, p.fc2, fattori_bf16))}
 
 
 def test_proiettori():
@@ -169,19 +207,28 @@ def test_proiettori():
     for k, p in m.projector_modules().items():
         feat = torch.randn(2, 24, p.fc1.in_features // 4, generator=g)
         norm = "norm per patch" if p.norm is not None else "norm del blocco"
+        cat: dict = {}
         with torch.no_grad():
             esatto = riferimento_float64(p, feat, shapes, False)
-            arrotondato = riferimento_float64(p, feat, shapes, True)
             p.fc1.matmul = p.fc2.matmul = "fp32"
             y32 = p(feat, shapes)
             p.fc1.matmul = p.fc2.matmul = "bf16"
-            y16 = p(feat, shapes)
-        e32, e16, d = rel(y32, esatto), rel(y16, arrotondato), rel(y16, esatto)
+            hooks = aggancia_stadi(p, cat)
+            try:
+                y16 = p(feat, shapes)
+            finally:
+                for h in hooks:
+                    h.remove()
+        e32, d, s = rel(y32, esatto), rel(y16, esatto), scarti_stadi(p, feat, shapes, cat, True)
+        print(f"     stadi {k}, prodotti bf16: " + ", ".join(f"{n} {v:.3g}" for n, v in s.items())
+              + f"; dal calcolo esatto {d:.6g}; prodotti fp32 dal float64 {e32:.3g}")
         check(f"proiettore {k} ({norm}), prodotti fp32: uscita float32 = riferimento float64 entro 1e-6",
               y32.dtype == torch.float32 and e32 < 1e-6, e32)
-        check(f"proiettore {k} ({norm}), prodotti bf16: uscita float32 = riferimento float64 coi soli fattori dei "
-              "prodotti in bf16 entro 1e-6 (norm, 2x2, GELU e bias in precisione piena); dal calcolo esatto oltre 1e-4",
-              y16.dtype == torch.float32 and e16 < 1e-6 and d > 1e-4, (e16, d))
+        check(f"proiettore {k} ({norm}), prodotti bf16: ingresso di fc1, uscite di fc1 e fc2 (fattori bf16 dei loro "
+              "ingressi effettivi, prodotto e bias in float64) e GELU entro 1e-6, tutti float32; uscita del proiettore = "
+              "uscita di fc2; dal calcolo esatto oltre 1e-4",
+              y16.dtype == torch.float32 and all(t.dtype == torch.float32 for v in cat.values() for t in v)
+              and torch.equal(y16, cat["fc2"][1]) and max(s.values()) < 1e-6 and d > 1e-4, (s, d))
 
 
 def passo(model, batch, modo: str):

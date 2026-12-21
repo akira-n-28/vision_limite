@@ -9,7 +9,9 @@ e 25), sul C3 piccolo di tests/test_f1_precisione_mista.py:
 - percorso reale con l'encoder FP32 o BF16 e i proiettori PF32, e con l'encoder BF16 e i proiettori PBF16: dtype dei
   pesi, uscite dell'encoder e TF32, feature float32 al confine uguali all'uscita dell'encoder convertita, norm, ingresso
   di fc1 e uscite in float32, uscita dei proiettori contro il riferimento float64 dalle formule
-  (test_f1_precisione_mista.riferimento_float64, coi fattori dei prodotti in bf16 per PBF16), encode_visual;
+  (test_f1_precisione_mista.riferimento_float64) coi proiettori PF32; coi PBF16 ogni stadio dal proprio ingresso
+  effettivo (test_f1_precisione_mista.scarti_stadi: ingresso di fc1, uscite di fc1 e fc2 sui fattori bf16, GELU), con
+  una nota informativa sulle decisioni di arrotondamento rispetto al riferimento completo (job 33246); encode_visual;
   reiniezione rms e residui in float32 con l'encoder BF16 e i proiettori PF32 e PBF16;
 - train_utils.supervised_chunked_ce contro chunked_ce; diagnosi del collaudo 32245 (testa in float32, confronto dei
   gradienti degli stati, lettura).
@@ -23,6 +25,8 @@ il ripiego float32 sugli stessi fattori bf16, quindi le moltiplicazioni bf16 →
 from __future__ import annotations
 
 import json
+import math
+import platform
 import sys
 import tempfile
 from pathlib import Path
@@ -130,9 +134,10 @@ def modelli():
 def percorso(model, batch: dict) -> dict:
     """Un forward senza gradiente con hook: flag TF32 all'ingresso dell'encoder; uscite dell'encoder (dopo la
     post_layernorm per il principale, blocchi dei rami) e dtype della post_layernorm; per proiettore ingresso (feature e
-    griglie), ingresso di fc1, dtype della norm per patch (uscita di F.layer_norm e di γβ) o di block_norm, uscita."""
+    griglie), ingressi e uscite di fc1 e fc2 (TPM.aggancia_stadi), dtype della norm per patch (uscita di F.layer_norm e
+    di γβ) o di block_norm, uscita."""
     v = model.vision
-    cat: dict = {"tf32": [], "enc": {}, "pln": {}, "pin": {}, "pout": {}, "fc1": {}, "norm": {}, "bn": {}}
+    cat: dict = {"tf32": [], "enc": {}, "pln": {}, "pin": {}, "pout": {}, "stadi": {}, "norm": {}, "bn": {}}
 
     def uscita(o):
         return (o[0] if isinstance(o, tuple) else o).detach().clone()
@@ -148,7 +153,7 @@ def percorso(model, batch: dict) -> dict:
         hooks.append(p.register_forward_pre_hook(lambda m, a, k=k: cat["pin"].__setitem__(
             k, (a[0].detach().clone(), a[1].detach().clone()))))
         hooks.append(p.register_forward_hook(lambda m, a, o, k=k: cat["pout"].__setitem__(k, o.detach().clone())))
-        hooks.append(p.fc1.register_forward_pre_hook(lambda m, a, k=k: cat["fc1"].__setitem__(k, a[0].detach().clone())))
+        hooks += TPM.aggancia_stadi(p, cat["stadi"].setdefault(k, {}))
         if p.norm is not None:
             hooks.append(p.norm.register_forward_hook(lambda m, a, o, k=k: cat["norm"].__setitem__(
                 k, {"uscita_layer_norm": str(a[0].dtype), "uscita_affine": str(o.dtype)})))
@@ -162,6 +167,48 @@ def percorso(model, batch: dict) -> dict:
         for h in hooks:
             h.remove()
     return cat
+
+
+def ambiente_numerico() -> str:
+    """Macchina, CPU (/proc/cpuinfo se c'è), torch, capacità vettoriale, thread e oneDNN: i valori float32 e bf16 dei
+    controlli sul percorso dipendono dalla piattaforma."""
+    info = Path("/proc/cpuinfo")
+    cpu = next((r.split(":", 1)[1].strip() for r in info.read_text().splitlines() if r.startswith("model name")),
+               "") if info.exists() else platform.processor()
+    return (f"     ambiente numerico: {platform.machine()}, {cpu or platform.processor()}, torch {torch.__version__}, "
+            f"capacità CPU {torch.backends.cpu.get_cpu_capability()}, {torch.get_num_threads()} thread, "
+            f"oneDNN {torch.backends.mkldnn.is_available()}")
+
+
+def nota_arrotondamenti(p, feat, shapes, st: dict, uscita, nome: str) -> str:
+    """Informazione, non un controllo (diagnosi del job 33246): decisioni di arrotondamento a bf16 del modello, sui suoi
+    ingressi float32 di fc1 e fc2, contro quelle del riferimento float64 completo (TPM.riferimento_float64 coi fattori
+    bf16, arrotondati da valori float64); per fc2 anche contro la catena float64 che parte dalle decisioni di fc1 del
+    modello. Per gli elementi diversi: distanza del valore float64 dal punto medio fra i due bf16 e differenza
+    float32 - float64, in ulp float32. Infine lo scarto dell'uscita dal riferimento completo e quello del riferimento
+    completo dal riferimento con le decisioni del modello (prodotto float64 sui fattori bf16 dell'ingresso di fc2)."""
+    bf = torch.bfloat16
+    (x1, _), (x2, _) = st["fc1"], st["fc2"]
+    x64 = TPM.ingresso_fc1_float64(p, feat, shapes)
+    h64 = TPM.gelu_float64(TPM.prodotto_float64(x64, p.fc1, True))
+    completo, decisioni = TPM.prodotto_float64(h64, p.fc2, True), TPM.prodotto_float64(x2, p.fc2, True)
+    parti, primo = [], None
+    for stadio, mod, rif in (("fc1", x1, x64), ("fc2", x2, h64),
+                             ("fc2 dalle decisioni di fc1 del modello", x2,
+                              TPM.gelu_float64(TPM.prodotto_float64(x1, p.fc1, True)))):
+        diversi = mod.to(bf) != rif.to(bf)
+        testo = f"{stadio} {int(diversi.sum())} su {diversi.numel()}"
+        if diversi.any():
+            primo = primo or (stadio if stadio in ("fc1", "fc2") else None)
+            r, a, b = rif[diversi], mod[diversi].to(bf).double(), rif[diversi].to(bf).double()
+            ulp = (torch.nextafter(r.float().abs(), torch.tensor(math.inf)) - r.float().abs()).double()
+            dist, diff = (r - (a + b) / 2).abs() / ulp, (mod[diversi].double() - r).abs() / ulp
+            testo += (f" (dal punto medio {float(dist.min()):.3g}-{float(dist.max()):.3g} ulp, float32 - float64 "
+                      f"{float(diff.min()):.3g}-{float(diff.max()):.3g} ulp)")
+        parti.append(testo)
+    return (f"     nota {nome}: decisioni bf16 diverse dal riferimento float64 completo: {'; '.join(parti)}; primo stadio "
+            f"{primo or 'nessuno'}; uscita dal riferimento completo {TPM.rel(uscita, completo):.6g}; riferimento completo "
+            f"dal riferimento con le decisioni del modello {TPM.rel(decisioni, completo):.6g}")
 
 
 def test_precisione_proiettori(mb, mp, lotto: dict):
@@ -217,6 +264,7 @@ def test_percorso(mf, mb, mp, lotto: dict):
           sorted(a) == sorted(b) and all(torch.equal(a[k], b[k]) for k in a)
           and sorted(d32) == sorted(d16) and all(torch.equal(d32[k], d16[k]) for k in d32)
           and sorted(v32) == sorted(v16) and all(torch.equal(v32[k].to(torch.bfloat16), v16[k]) for k in v32))
+    print(ambiente_numerico())
     cat = {}
     for k, m, dt, pbf16 in (("FP32", mf, torch.float32, False), ("BF16", mb, torch.bfloat16, False),
                             ("BF16-PBF16", mp, torch.bfloat16, True)):
@@ -237,28 +285,37 @@ def test_percorso(mf, mb, mp, lotto: dict):
               sorted(c["enc"]) == sorted(m.projector_modules()) and all(e.dtype == dt for e in c["enc"].values())
               and c["pln"]["pesi"] == c["pln"]["uscita"] == str(dt)
               and bool(c["tf32"]) and all(t == (False, False) for t in c["tf32"]), (c["pln"], c["tf32"]))
-        confine, dtype, scarti, esatti = True, True, {}, {}
+        confine, dtype, stadi, esatti = True, True, {}, {}
         for nome, p in m.projector_modules().items():
             feat, shapes = c["pin"][nome]
+            st, out = c["stadi"][nome], c["pout"][nome]
             confine = confine and feat.dtype == torch.float32 and torch.equal(feat, c["enc"][nome].float())
             norm = (c["norm"].get(nome) == {"uscita_layer_norm": F32, "uscita_affine": F32} if p.norm is not None
                     else c["bn"].get(nome) == {"ingresso": F32, "uscita": F32, "pesi": F32})
-            dtype = dtype and norm and c["fc1"][nome].dtype == c["pout"][nome].dtype == torch.float32
+            dtype = dtype and norm and st["fc1"][0].dtype == out.dtype == torch.float32
             with torch.no_grad():
-                scarti[nome] = TPM.rel(c["pout"][nome], TPM.riferimento_float64(p, feat, shapes, pbf16))
-                esatti[nome] = TPM.rel(c["pout"][nome], TPM.riferimento_float64(p, feat, shapes, False))
+                esatti[nome] = TPM.rel(out, TPM.riferimento_float64(p, feat, shapes, False))
+                if pbf16:
+                    stadi[nome] = dict(TPM.scarti_stadi(p, feat, shapes, st, True), uscita_uguale_a_fc2=bool(
+                        torch.equal(out, st["fc2"][1]) and all(t.dtype == torch.float32 for v in st.values() for t in v)))
+                    print(nota_arrotondamenti(p, feat, shapes, st, out, nome))
+                    print(f"     stadi {nome}: " + ", ".join(f"{s} {v:.3g}" for s, v in stadi[nome].items()
+                                                         if not isinstance(v, bool)) + f"; dal calcolo esatto {esatti[nome]:.6g}")
         check(f"{k}: feature dei proiettori in float32 al confine, uguali bit per bit all'uscita dell'encoder convertita",
               confine)
         check(f"{k}: norm per patch del principale e block_norm dei rami, ingresso di fc1 e uscite in float32", dtype,
               {q: (c["norm"].get(q), c["bn"].get(q)) for q in m.projector_modules()})
         if pbf16:
-            check(f"{k}: uscita del principale e dei rami 8 e 16 = riferimento float64 coi soli fattori dei prodotti in "
-                  "bf16 entro 1e-6 (norm, 2x2, GELU e bias in float32); dal calcolo esatto oltre 1e-4",
-                  sorted(scarti) == ["16", "8", "principale"] and all(v < 1e-6 for v in scarti.values())
-                  and all(v > 1e-4 for v in esatti.values()), (scarti, esatti))
+            check(f"{k}: principale e rami 8 e 16, ogni stadio dal proprio ingresso effettivo entro 1e-6: ingresso di fc1 = "
+                  "formule float64 (norm, γβ, 2x2, padding escluso, block_norm), uscite di fc1 e fc2 = prodotto float64 dei "
+                  "fattori bf16 più il bias, ingresso di fc2 = GELU float64 dell'uscita di fc1; tutto float32, uscita del "
+                  "proiettore = uscita di fc2; dal calcolo esatto oltre 1e-4",
+                  sorted(stadi) == ["16", "8", "principale"]
+                  and all(v["uscita_uguale_a_fc2"] and max(x for x in v.values() if not isinstance(x, bool)) < 1e-6
+                          for v in stadi.values()) and all(v > 1e-4 for v in esatti.values()), (stadi, esatti))
         else:
             check(f"{k}: uscita del principale e dei rami 8 e 16 = riferimento float64 dalle formule entro 1e-6",
-                  sorted(scarti) == ["16", "8", "principale"] and all(v < 1e-6 for v in scarti.values()), scarti)
+                  sorted(esatti) == ["16", "8", "principale"] and all(v < 1e-6 for v in esatti.values()), esatti)
     check("encoder BF16 diverso da FP32 (non bit per bit)",
           not torch.equal(cat["FP32"]["enc"]["principale"], cat["BF16"]["enc"]["principale"].float()))
     # una sola immagine: l'uscita di encode_visual con l'encoder BF16 è quella dei proiettori sulle feature bf16
