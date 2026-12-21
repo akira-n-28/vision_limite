@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Ingresso unico del training: scripts/pilota1_addestramento.py ricetta <run>.json (formato limite-vl-ricetta/1,
 # limite_vl.ricetta). La ricetta identifica modello e adapter iniziale, corpus, piano di consumo (seme, epoche, esempi
-# per passo), addestramento, valutazioni e destinazione (sotto $OUTPUT_ROOT/runs/); questo launcher dà solo risorse,
-# ambiente (config/paths.env, venvs/current, offline) e provenienza (slurm/prologue.sh, ledger). Il trainer verifica
+# per passo), addestramento, valutazioni e destinazione (sotto $OUTPUT_ROOT/runs/). Il launcher passa al trainer
+# l'eventuale limite e gestisce risorse, ambiente e provenienza (slurm/prologue.sh, ledger). Il trainer verifica
 # corpus, piano, adapter iniziale e pesi, registra ricetta, config e piano nella destinazione e addestra consumando il
 # piano registrato. Se la destinazione esiste riprende dall'ultimo checkpoint valido, solo con ricetta, config e piano
 # uguali e con consumati.tsv uguale al piano coppia per coppia fino a quel checkpoint; altrimenti si ferma. Un solo job
@@ -10,7 +10,9 @@
 # prima di scrivere; dopo la fine o la cancellazione di quel job lo stesso comando riprende. Un cambio di batch o seme si
 # fa nella sola ricetta (con una destinazione nuova).
 # Prima del lancio: sbatch slurm/train_verifica_cpu.sbatch con la stessa ricetta.
-# Uso: sbatch slurm/train.sbatch config/runs/<run>.json   (tempo diverso: sbatch --time=HH:MM:SS ...)
+# Uso: sbatch slurm/train.sbatch config/runs/<run>.json [--fino-al-passo N]
+# Tempo diverso: sbatch --time=HH:MM:SS ...
+# N conta gli aggiornamenti dall'inizio del run, anche in ripresa. Senza limite si completa il piano.
 #SBATCH --job-name=lvl-train
 #SBATCH --partition=mat
 #SBATCH --nodes=1
@@ -25,8 +27,15 @@
 
 set -euo pipefail
 : "${SLURM_JOB_ID:?Submit through SLURM}"
-ricetta="${1:?uso: sbatch slurm/train.sbatch config/runs/<run>.json}"
-(( $# == 1 )) || { echo "uso: sbatch slurm/train.sbatch config/runs/<run>.json" >&2; exit 2; }
+if [[ $# == 1 && -n $1 ]]; then
+  limite=""
+elif [[ $# == 3 && -n $1 && $2 == --fino-al-passo && $3 =~ ^0*[1-9][0-9]*$ ]]; then
+  limite=" --fino-al-passo $3"
+else
+  echo "uso: sbatch slurm/train.sbatch config/runs/<run>.json [--fino-al-passo N]" >&2
+  exit 2
+fi
+ricetta="$1"
 source /home/lebone/vision_limite/config/paths.env
 cd "$PROJECT_ROOT"
 test -x "$RUN_PYTHON"
@@ -45,13 +54,14 @@ nvidia-smi --query-gpu=pci.bus_id,name,uuid --format=csv,noheader || true
 echo "destinazione: $dest"
 
 set +e
-srun "$RUN_PYTHON" -u -B scripts/pilota1_addestramento.py ricetta "$ricetta"
+srun "$RUN_PYTHON" -u -B scripts/pilota1_addestramento.py ricetta "$@"
 code=$?
 set -e
+descrizione="training dalla ricetta $ricetta$limite"
 case $code in
-  0) ledger_note ok "training dalla ricetta $ricetta (sha256 $(sha256sum "$ricetta" | cut -c1-16)): conforme -> $dest" ;;
-  4) ledger_note failed "training dalla ricetta $ricetta: destinazione occupata da un altro job, nessuna scrittura -> $dest"
+  0) ledger_note ok "$descrizione (sha256 $(sha256sum "$ricetta" | cut -c1-16)): conforme -> $dest" ;;
+  4) ledger_note failed "$descrizione: destinazione occupata da un altro job, nessuna scrittura -> $dest"
      exit 4 ;;
-  *) ledger_note failed "training dalla ricetta $ricetta: non conforme, rifiutato o interrotto (uscita $code) -> $dest (stesso comando per riprendere)"
+  *) ledger_note failed "$descrizione: non conforme, rifiutato o interrotto (uscita $code) -> $dest (stesso comando per riprendere)"
      exit 1 ;;
 esac

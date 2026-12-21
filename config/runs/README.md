@@ -27,6 +27,13 @@ supervisionati, e fa un solo aggiornamento per lotto: per 32/16 `"esempi_per_pas
 `"esempi_per_microbatch": 16` in `addestramento` (divisore di `esempi_per_passo`, minore di esso). Senza campo resta il
 forward unico del lotto, e le ricette e le destinazioni registrate non cambiano.
 
+Con `sbatch slurm/train.sbatch config/runs/<run>.json --fino-al-passo 500` il tentativo termina con un checkpoint
+dopo 500 aggiornamenti complessivi. Dal checkpoint 300 ne esegue altri 200. Al passo 500 può completare una
+valutazione prevista e interrotta senza aggiornare i pesi. Il limite deve essere un intero positivo compreso fra
+il passo già raggiunto e la fine del piano. Vale per il solo tentativo e lascia invariati ricetta, piano e scheduler.
+Un prefisso conforme termina con successo e `completo=false`. La valutazione finale resta alla fine del piano.
+Per proseguire usare la stessa ricetta con un limite maggiore o senza limite per completare il run.
+
 Il campo obbligatorio `addestramento.loss` della ricetta ammette `"chunked_ce"` (scelta storica) e
 `"supervised_chunked_ce"` (sperimentale). La seconda applica la testa di Violetto solo alle posizioni che predicono
 una label valida. Entrambe usano la media sui token supervisionati, anche con accumulo. In `config.json` la chiave

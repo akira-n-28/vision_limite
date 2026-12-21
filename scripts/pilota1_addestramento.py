@@ -24,9 +24,11 @@ apre: il punteggio si calcola dopo, con scripts/pilota1_punteggio.py. Il riserva
 
 Sottocomandi:
 - `inizializza RICETTA`: prepara su CPU adapter e ricetta definitiva in `${OUTPUT_ROOT}/iniziali/<nome>`;
-- `ricetta RICETTA [--verifica --out DIR [--riferimento-consumati TSV --criterio coppie|sequenza]]`: l'ingresso unico
-  del training (`sbatch slurm/train.sbatch config/runs/<run>.json`), con checkpoint ogni `checkpoint_ogni_passi` passi
-  e alla fine (adapter, ottimizzatore, schedule, passo) e ripresa dall'ultimo checkpoint;
+- `ricetta RICETTA [--fino-al-passo N]`: l'ingresso unico del training (`sbatch slurm/train.sbatch config/runs/<run>.json`),
+  con checkpoint ogni `checkpoint_ogni_passi` passi e alla fine (adapter, ottimizzatore, schedule, passo) e ripresa
+  dall'ultimo checkpoint. Con --fino-al-passo N si arriva a N aggiornamenti dall'inizio del run, con checkpoint a N
+  e piano e schedule completi.
+- `ricetta RICETTA --verifica --out DIR [--riferimento-consumati TSV --criterio coppie|sequenza]`: verifica CPU.
 - `predici --run RUN --insiemi D --insieme sviluppo|riservato [--neutre] --out FILE`;
 - `predici --run RUN --pacchetto DIR --out FILE`: stesse regole su un pacchetto diagnostico (ingressi.jsonl e
   immagini.tar in DIR), con gli sha256 registrati nel manifest.json della cartella madre, che deve essere conforme
@@ -790,7 +792,7 @@ def controlla_piano(pn: piani.Piano, cfg: dict, scenes: list[dict]) -> None:
 def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: dict, run: Path, device,
              log=print, riprendi: bool = False, max_passi: int | None = None, dopo_passo=None,
              tentativo_id: str | None = None, valuta=None, piano: piani.Piano | None = None) -> dict:
-    """Training sulle scene date (già filtrate all'addestramento). max_passi: si ferma prima (prove e collaudo).
+    """Training sulle scene date (già filtrate all'addestramento). max_passi limita i passi aggiuntivi del tentativo.
     piano: il piano di consumo verificato e registrato dall'ingresso della ricetta (limite_vl.piano), consumato così
     com'è; senza piano (comandi storici) si costruisce dalla config con lo stesso costruttore (ordine e lotti). Il
     risultato registra l'identità del piano consumato e, a fine run, che consumati.tsv sia il suo flusso.
@@ -1506,7 +1508,7 @@ def verifica_ricetta(path: Path, job: str, out: Path, riferimento: Path | None =
 
 def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | None = None,
                    riferimento: Path | None = None, criterio: str | None = None, env=None, device=None,
-                   log=stampa) -> int:
+                   log=stampa, fino_al_passo: int | None = None) -> int:
     """Ingresso unico del training (`ricetta RICETTA`) e sua verifica CPU (`--verifica`, verifica_ricetta).
 
     Avvio ordinario: ricetta validata; dispositivo CUDA (o `device`); esclusiva della destinazione (ricette.esclusiva),
@@ -1517,6 +1519,11 @@ def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | Non
     non conforme o interrotto da un errore registrato nell'esito, 4 se un altro processo tiene l'esclusiva: allora il
     job si ferma prima di ogni scrittura nella destinazione. Un controllo della preparazione fallito solleva ValueError
     prima del modello."""
+    if fino_al_passo is not None:
+        if verifica:
+            raise ValueError("--fino-al-passo non ammesso con --verifica")
+        if type(fino_al_passo) is not int or fino_al_passo <= 0:
+            raise ValueError("--fino-al-passo richiede un intero positivo")
     if verifica:
         if out is None:
             raise ValueError("--verifica richiede --out, una cartella nuova")
@@ -1536,15 +1543,33 @@ def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | Non
         except ricette.DestinazioneOccupata as exc:
             print(f"DESTINAZIONE OCCUPATA: {exc}", file=sys.stderr, flush=True)
             return USCITA_OCCUPATA
-        return _addestra_ricetta(path, job, caricata, lock, env, device, log, t0)
+        return _addestra_ricetta(path, job, caricata, lock, env, device, log, t0, fino_al_passo)
 
 
-def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, device, log, t0: float) -> int:
+def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, device, log, t0: float,
+                      fino_al_passo: int | None) -> int:
     """Corpo dell'avvio ordinario di esegui_ricetta, con l'esclusiva della destinazione già presa."""
     prep = prepara_ricetta(path, env, log, caricata=caricata)
     ric, cfg, paths, pn = prep["ricetta"], prep["cfg"], prep["percorsi"], prep["piano"]
     dest = paths["destinazione"]
     nuova = prep["rapporto"]["destinazione"]["stato"] == "nuova"
+    max_passi = None
+    if fino_al_passo is not None:
+        # Sotto esclusiva, prima del run o del manifest, bastano i metadati di stato.pt.
+        # addestra carica i tensori sul dispositivo e gestisce anche la ripresa con zero passi.
+        if fino_al_passo > len(pn.lotti):
+            raise ValueError(f"--fino-al-passo {fino_al_passo} supera i {len(pn.lotti)} passi del piano")
+        ultimo = ultimo_checkpoint(dest)
+        inizio = 0
+        if ultimo is not None:
+            inizio = torch.load(ultimo / "stato.pt", weights_only=True, map_location="meta", mmap=True)["passo"]
+            if type(inizio) is not int or inizio < 0 or ultimo.name != f"passo-{inizio:06d}":
+                raise ValueError(f"checkpoint {ultimo} incoerente con il passo {inizio} di stato.pt")
+        if fino_al_passo < inizio:
+            raise ValueError(f"--fino-al-passo {fino_al_passo} precede il checkpoint al passo {inizio}")
+        max_passi = fino_al_passo - inizio
+        log(f"--fino-al-passo {fino_al_passo} su {len(pn.lotti)} passi, ripartenza da {inizio}, "
+            f"{max_passi} aggiornamenti previsti")
     report = {**identita(None, cfg), **prep["rapporto"], "esclusiva": lock}
     if nuova:
         report["registrazione"] = ricette.registra_destinazione(dest, ric, cfg, pn)
@@ -1562,6 +1587,8 @@ def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, de
                                             "generazione_batch": cfg["generazione_batch"]}}
     provenance.write_new_json(dest / f"manifest-{job}.json", report)
     esito: dict = {"job_id": job, "ricetta": ric["nome"], "destinazione": str(dest)}
+    if fino_al_passo is not None:
+        esito["fino_al_passo"] = fino_al_passo
     try:
         if model.projector_matmul != ric["modello"]["prodotti_proiettori"]:
             raise RuntimeError(f"prodotti dei proiettori {model.projector_matmul!r}, ricetta "
@@ -1571,7 +1598,7 @@ def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, de
         valuta = valutatore(model, processor, cfg, dest, paths["corpus"], paths["insiemi"], len(pn.lotti), device,
                             esito, log=log, manifest=prep["manifest"])
         a = addestra(model, processor, prep["scene"], prep["png"], cfg, dest, device, log=log, riprendi=not nuova,
-                     valuta=valuta, piano=pn)
+                     valuta=valuta, piano=pn, max_passi=max_passi)
         esito["addestramento"] = a
         if a["passo_iniziale"] == 0:
             a["inizializzazione_verificata"] = a["impronta_addestrabili_iniziale"] == report["inizializzazione"]["impronta_tensori"]
@@ -1608,6 +1635,8 @@ def main() -> int:
     i.add_argument("ricetta", type=Path, help="ricetta con il solo seme in modello.adapter_iniziale")
     r = sub.add_parser("ricetta", help="ingresso unico: training (o verifica CPU) da una ricetta limite-vl-ricetta/1")
     r.add_argument("ricetta", type=Path, help="config/runs/<run>.json")
+    r.add_argument("--fino-al-passo", type=int, metavar="N",
+                   help="ferma il training dopo N aggiornamenti complessivi, con piano e schedule invariati")
     r.add_argument("--verifica", action="store_true",
                    help="solo CPU: stessi caricamento, controlli e piano dell'avvio ordinario, poi stop prima di CUDA")
     r.add_argument("--out", type=Path, help="con --verifica: cartella nuova per verifica-<job>.json e piano.tsv")
@@ -1631,7 +1660,8 @@ def main() -> int:
             sys.exit("--riferimento-consumati e --criterio vanno dati insieme: coppie per riprodurre un run, sequenza "
                      "per gli stessi ID con altri confini dei lotti")
         return esegui_ricetta(args.ricetta, job, verifica=args.verifica, out=args.out,
-                              riferimento=args.riferimento_consumati, criterio=args.criterio)
+                              riferimento=args.riferimento_consumati, criterio=args.criterio,
+                              fino_al_passo=args.fino_al_passo)
     if not torch.cuda.is_available():
         sys.exit("CUDA non disponibile")
     device = torch.device("cuda", 0)

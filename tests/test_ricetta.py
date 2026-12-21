@@ -21,6 +21,8 @@ scripts/pilota1_addestramento.py). Controlla:
   validi, lotti di lunghezza variabile; piani a batch 16 e 8 dell'accettazione 32365 letti e confrontati, e la loro
   versione traslata rifiutata;
 - launcher slurm/train_inizializza_cpu.sbatch con srun finto: seme dei pesi, comando, ricetta definitiva e uscita;
+- --fino-al-passo nel launcher e nel trainer. Prefissi e ripresa fino al termine confrontati col run continuo,
+  inclusa una valutazione interrotta al limite e completata senza aggiornamenti;
 - launcher slurm/train_verifica_cpu.sbatch (bash con un srun finto): invocazioni incomplete, fra cui RICETTA "" coppie e
   il criterio vuoto, rifiutate con 2 prima di srun e del ledger; la sola ricetta e le forme a tre argomenti accettate;
 - piano passato ad addestra: parametri della config e scene note, altrimenti rifiutato;
@@ -1166,13 +1168,13 @@ def senza_tempi(righe: list[dict], *altre) -> list[dict]:
     return [{k: v for k, v in r.items() if k not in TEMPI + altre} for r in righe]
 
 
-def checkpoint_uguali(a: Path, b: Path) -> tuple[bool, list[str]]:
-    """Stessi checkpoint nei due run: per ciascuno tensori dell'adapter (torch.equal), vl_config.json e stato.pt
-    (passo, ottimizzatore, schedule) uguali esattamente."""
+def checkpoint_uguali(a: Path, b: Path, extra_b=()) -> tuple[bool, list[str]]:
+    """Stessi checkpoint nei due run salvo quelli aggiuntivi attesi in b. Per ciascuno tensori dell'adapter
+    (torch.equal), vl_config.json e stato.pt (passo, ottimizzatore, schedule) uguali esattamente."""
     from safetensors.torch import load_file
 
     nomi = sorted(x.name for x in (a / trainer.CHECKPOINT_DIR).iterdir() if x.is_dir())
-    if nomi != sorted(x.name for x in (b / trainer.CHECKPOINT_DIR).iterdir() if x.is_dir()):
+    if sorted([*nomi, *extra_b]) != sorted(x.name for x in (b / trainer.CHECKPOINT_DIR).iterdir() if x.is_dir()):
         return False, nomi
     for n in nomi:
         ca, cb = a / trainer.CHECKPOINT_DIR / n, b / trainer.CHECKPOINT_DIR / n
@@ -1186,6 +1188,86 @@ def checkpoint_uguali(a: Path, b: Path) -> tuple[bool, list[str]]:
 
 def predizioni(run: Path) -> dict[str, bytes]:
     return {x.name: x.read_bytes() for x in sorted((run / "predizioni").glob("*.jsonl"))}
+
+
+def test_prefisso(amb: dict):
+    """Cinque aggiornamenti, checkpoint ogni tre, valutazione al quarto. Riprese da 2, 3 e 4."""
+    from limite_vl import valutazione_run as vr
+
+    ric = con(amb["ric"], modello__vision_precision="bf16", modello__prodotti_proiettori="bf16",
+              piano__esempi_per_passo=12, addestramento__esempi_per_microbatch=6, addestramento__coda="nuova",
+              addestramento__loss="supervised_chunked_ce", addestramento__diagnostica_tensori_ogni_passi=2,
+              addestramento__checkpoint_ogni_passi=3, valutazione__valuta_ai_passi=[4],
+              valutazione__finali=["mm-sviluppo"])
+    cont, dest = (amb["out_root"] / "runs" / n for n in ("intero", "prefisso"))
+    salva = trainer.salva_checkpoint
+    salvati = []
+
+    def osserva(run, model, opt, sched, step):
+        salvati.append(step)
+        return salva(run, model, opt, sched, step)
+
+    def esegui(job, limite=None, run=dest):
+        r = con(ric, destinazione="${OUTPUT_ROOT}/runs/" + run.name)
+        path = scrivi(amb["tmp"] / f"ricette/{run.name}.json", r)
+        with finti():
+            return trainer.esegui_ricetta(path, job, env=amb["env"], device="cpu", log=SILENZIO, fino_al_passo=limite)
+
+    def interrompi(*args):
+        raise trainer.InterruzioneSimulata("valutazione al passo 4")
+
+    check("prefisso: limite invalido o oltre il piano rifiutato prima di creare il run",
+          all(raises(lambda n=n: esegui("700", n), ValueError, "--fino-al-passo") for n in (0, -1, True, 1.5, "2", 6))
+          and raises(lambda: trainer.esegui_ricetta(amb["percorso"], "700", verifica=True, fino_al_passo=2),
+                     ValueError, "--fino-al-passo")
+          and not dest.exists())
+    check("prefisso: riferimento continuo senza limite", esegui("701", run=cont) == 0)
+    with sostituiti(trainer, salva_checkpoint=osserva):
+        code = esegui("702", 2)
+        e = json.loads((dest / "esito-702.json").read_text())
+        a = e["addestramento"]
+        check("prefisso conforme fuori cadenza, checkpoint 2/5, piano intero, nessuna valutazione",
+              code == 0 and e["fino_al_passo"] == a["passo_finale"] == 2 and a["passi_totali"] == 5
+              and not a["completo"] and not vr.esito_completato(dest)["valido"] and not predizioni(dest)
+              and trainer.ultimo_checkpoint(dest).name == "passo-000002" and salvati == [2])
+        prima = istantanea(dest)
+        check("prefisso: limite inferiore al checkpoint o oltre il piano, nessun file del run modificato",
+              all(raises(lambda n=n: esegui("703", n), ValueError, "--fino-al-passo") for n in (1, 6))
+              and istantanea(dest) == prima)
+        code = esegui("704", 3)
+        a = json.loads((dest / "esito-704.json").read_text())["addestramento"]
+        check("prefisso da 2 a 3, un solo aggiornamento e un solo checkpoint di cadenza",
+              code == 0 and a["passo_iniziale"] == 2 and a["passo_finale"] == 3 and not a["completo"]
+              and salvati == [2, 3] and not predizioni(dest))
+        with sostituiti(trainer, predici_misurato=interrompi):
+            code = esegui("705", 4)
+        check("prefisso: interruzione intenzionale nella valutazione al limite, dopo il checkpoint 4",
+              code == 1 and "InterruzioneSimulata" in json.loads((dest / "esito-705.json").read_text())["errore"]
+              and salvati == [2, 3, 4] and not predizioni(dest))
+        fissi = [dest / n for n in (trainer.CHECKPOINT_DIR, "passi.jsonl", "consumati.tsv")]
+        prima = istantanea(*fissi)
+        code = esegui("706", 4)
+        a = json.loads((dest / "esito-706.json").read_text())["addestramento"]
+        check("prefisso: limite raggiunto, completa la sola valutazione intermedia a pesi e passi invariati",
+              code == 0 and a["passo_iniziale"] == a["passo_finale"] == 4 and not a["completo"]
+              and not vr.esito_completato(dest)["valido"] and istantanea(*fissi) == prima
+              and list(predizioni(dest)) == ["pilota-sviluppo-passo-000004.jsonl"])
+        code = esegui("707")
+    reg = vr.registri(dest)
+    attesi = vr.pacchetti_attesi(reg["config"], 5)
+    generati, problemi = vr.protocollo(reg, attesi)
+    check("prefisso: prosecuzione senza limite, un checkpoint per passo previsto, tentativi e valutazioni coerenti",
+          code == 0 and salvati == [2, 3, 4, 5] and vr.esito_completato(dest, reg)["valido"]
+          and [r["passo_finale_previsto"] for r in reg["eventi"] if r["evento"] == "inizio"] == [2, 3, 4, 4, 5]
+          and not problemi and {p: list(g) for p, g in generati.items()} == attesi
+          and predizioni(cont) == predizioni(dest))
+    comuni, nomi = checkpoint_uguali(cont, dest, extra_b=["passo-000002"])
+    check("prefisso e continuo identici per config, piano, consumi, passi, checkpoint comuni, ottimizzatori e schedule",
+          comuni and senza_tempi(reg["passi"]) == senza_tempi(dati.leggi_jsonl(cont / "passi.jsonl"))
+          and all((cont / f).read_bytes() == (dest / f).read_bytes()
+                  for f in ("config.json", "piano.tsv", "piano.json", "consumati.tsv")), nomi)
+    check("prefisso: limite uguale al totale, run completo senza ulteriori aggiornamenti",
+          esegui("708", 5) == 0 and vr.esito_completato(dest)["scelto"]["passo_iniziale"] == 5)
 
 
 def test_diagnostica(amb: dict):
@@ -2084,6 +2166,44 @@ srun() { printf '%s\\n' "$@" > comando; echo /iniziali/prova/ricetta.json; retur
           and (tmp / "ledger").read_text().splitlines()[-1].startswith("failed ")
           and "uscita 37" in (tmp / "ledger").read_text(), r.stdout + r.stderr)
 
+
+def test_launcher_training(tmp: Path):
+    """Launcher ordinario isolato dal cluster. Registra gli argomenti di srun e la nota del ledger."""
+    (tmp / "slurm").mkdir(parents=True)
+    (tmp / "paths.env").write_text('export PROJECT_ROOT=$PWD OUTPUT_ROOT=$PWD CACHE_ROOT=$PWD VENVS_DIR=$PWD\n')
+    (tmp / "slurm/prologue.sh").write_text("""
+lagrange_prologue() { :; }
+ledger_note() { echo "$1 $2" >> ledger; }
+nvidia-smi() { :; }
+srun() { printf '%s\\n' "$@" > comando; return "$ESITO"; }
+""")
+    originale = (ROOT / "slurm/train.sbatch").read_text()
+    script = originale.replace("source /home/lebone/vision_limite/config/paths.env", "source ./paths.env")
+    if script == originale:
+        raise RuntimeError("paths.env del launcher non isolato")
+    ric, flag = "con spazi.json", "--fino-al-passo"
+    scrivi(tmp / ric, riferimento())
+
+    def lancia(*args, esito=0):
+        env = {**os.environ, "RUN_PYTHON": sys.executable, "SLURM_JOB_ID": "test", "ESITO": str(esito)}
+        return subprocess.run(["bash", "-c", script, "launcher", *args], env=env, cwd=tmp, capture_output=True,
+                              text=True, timeout=30)
+
+    errati = [(), ("",), (ric, flag), (ric, "--altro", "2"), (ric, flag, "2", "3")]
+    errati.extend((ric, flag, x) for x in ("", "0", "-1", "1.5", "null", "abc"))
+    check("launcher training: invocazioni non valide rifiutate prima di srun e ledger",
+          all(lancia(*args).returncode == 2 for args in errati)
+          and not (tmp / "comando").exists() and not (tmp / "ledger").exists())
+    base = [sys.executable, "-u", "-B", "scripts/pilota1_addestramento.py", "ricetta", ric]
+    for args, code in (([], 0), ([flag, "500"], 0), ([flag, "300"], 4)):
+        r = lancia(ric, *args, esito=code)
+        nota = (tmp / "ledger").read_text().splitlines()[-1]
+        check(f"launcher training: comando e ledger con {args}, uscita {code}",
+              r.returncode == code and (tmp / "comando").read_text().splitlines() == base + args
+              and nota.startswith("failed " if code else "ok ")
+              and (" ".join(args) in nota if args else flag not in nota), nota)
+
+
 def test_launcher_verifica(tmp: Path):
     """slurm/train_verifica_cpu.sbatch eseguito con bash, con un srun finto che lascia un segno: argomenti incompleti
     rifiutati con 2 prima di paths.env, srun e ledger; le due forme valide passano il controllo degli argomenti e qui si
@@ -2161,12 +2281,14 @@ if __name__ == "__main__":
         (tmp / "numerazione").mkdir()
         test_numerazione(tmp / "numerazione")
         test_launcher_inizializza(tmp / "inizializza")
+        test_launcher_training(tmp / "training")
         test_launcher_verifica(tmp / "launcher")
         test_piano_in_addestra()
         test_destinazione(tmp)
         (tmp / "ingresso").mkdir()
         amb = ambiente(tmp / "ingresso")
         test_ingresso(amb)
+        test_prefisso(amb)
         test_diagnostica(amb)
         test_precisione_mista(amb)
         test_scrittura_predizioni(tmp / "predizioni")
