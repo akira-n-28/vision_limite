@@ -28,9 +28,6 @@ for t in "${tests[@]}"; do
 done
 label=""
 if (( $# )); then label=" (${tests[*]})"; fi
-# LIMITE_SALTA_COLLAUDI_SIMULATI=1 (dall'ambiente di sbatch) salta il collaudo finto della precisione mista
-# (tests/test_f1_precisione_mista.py; indicazione di Davide, scheda §26)
-if [[ ${LIMITE_SALTA_COLLAUDI_SIMULATI:-} == 1 ]]; then label+=" con LIMITE_SALTA_COLLAUDI_SIMULATI=1"; fi
 source slurm/prologue.sh
 lagrange_prologue cpu
 echo "=== file modificati o nuovi rispetto a HEAD: id git del contenuto provato"
@@ -41,7 +38,6 @@ export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 # test_synth.py e test_latex_render.py disegnano con matplotlib: configurazione e cache dentro il progetto
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
 mkdir -p "$MPLCONFIGDIR"
-echo "LIMITE_SALTA_COLLAUDI_SIMULATI=${LIMITE_SALTA_COLLAUDI_SIMULATI:-}"
 # File temporanei dei test che lo leggono (test_ricetta: esclusiva e registrazione) sul filesystem condiviso del progetto
 # invece che nel /tmp del nodo: il lock della destinazione passa da quel filesystem.
 export LIMITE_TEST_DIR="${LIMITE_TEST_DIR:-$OUTPUT_ROOT/tmp-test}"

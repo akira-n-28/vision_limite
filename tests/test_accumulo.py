@@ -3,9 +3,10 @@
 `piano.esempi_per_passo` diviso in microbatch ordinati per lunghezza, gradienti pesati sui token supervisionati.
 Controlla:
 - logica a esito noto: train_utils.dividi_microbatch uguale alla divisione B32A del collaudo 32264 sul gruppo S1 (le 32
-  lunghezze e i due microbatch registrati in collaudo.json) e a limite_vl.f1_precisione_mista.dividi_microbatch su casi
-  casuali con pareggi; lotti finali (meno di 32, al più 16: un solo microbatch nell'ordine originale), nessun
-  microbatch vuoto, ogni posizione una volta. train_utils.pesi_accumulo uguale ai pesi registrati dal 32264 per S1
+  lunghezze e i due microbatch registrati in collaudo.json, confrontati con la copia sul Mac se presente) e, a lunghezze
+  uguali, spareggiata dalla posizione; su lotti casuali di 1-32 esempi, anche con molti pareggi, i 16 più corti per
+  (lunghezza, posizione) e il resto, ciascuno nell'ordine originale (al più 16: un solo microbatch), nessun microbatch
+  vuoto, ogni posizione una volta. train_utils.pesi_accumulo uguale ai pesi registrati dal 32264 per S1
   (71 e 46 token), pesi nulli con T = 0 (anche nell'ultimo lotto in un solo microbatch: peso 0, non 1), un microbatch
   senza token con peso 0; token_supervisionati uguale al denominatore di chunked_ce, chunked_ce 0 e gradiente nullo
   senza token;
@@ -58,7 +59,6 @@ import pilota1_addestramento as trainer  # noqa: E402
 import test_f1_architetture as TA  # noqa: E402
 import test_f1_ottimizzatore as TO  # noqa: E402
 import test_ricetta as TR  # noqa: E402
-from limite_vl import f1_precisione_mista as M  # noqa: E402
 from limite_vl import modeling, provenance, train_utils  # noqa: E402
 from limite_vl import piano as piani  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
@@ -128,34 +128,32 @@ def rel_lista(a: list[torch.Tensor], b: list[torch.Tensor]) -> float:
 def test_logica():
     parti = train_utils.dividi_microbatch(S1_LUNGHEZZE, 16)
     check("dividi_microbatch: gruppo S1 del 32264, gli stessi due microbatch registrati da B32A",
-          parti == S1_MICROBATCH and [list(x) for x in M.dividi_microbatch(S1_LUNGHEZZE, 16)] == S1_MICROBATCH, parti)
+          parti == S1_MICROBATCH, parti)
     if COLLAUDO_32264.is_file():  # copia sul Mac del collaudo 32264: le costanti qui sopra sono quelle registrate
         lg = json.loads(COLLAUDO_32264.read_text(encoding="utf-8"))["lotti_gruppi"]["S1"]
         check("dividi_microbatch: costanti di S1 uguali a collaudo-32264/collaudo.json",
               lg["lunghezze"] == S1_LUNGHEZZE and lg["microbatch_B32A"] == S1_MICROBATCH
               and lg["B32A"]["supervisionati"] == S1_SUPERVISIONATI and lg["pesi_B32A"] == S1_PESI)
-    rng = random.Random(7)
-    casi = [[rng.choice((50, 60, 60, 70, 80)) for _ in range(32)] for _ in range(200)]  # molti pareggi
-    check("dividi_microbatch: uguale a f1_precisione_mista.dividi_microbatch su 200 lotti da 32 con pareggi",
-          all(train_utils.dividi_microbatch(x, 16) == [list(y) for y in M.dividi_microbatch(x, 16)] for x in casi))
     pari = [5] * 32
     check("dividi_microbatch: a lunghezze uguali spareggia la posizione (le prime 16, poi le altre)",
           train_utils.dividi_microbatch(pari, 16) == [list(range(16)), list(range(16, 32))])
+    rng = random.Random(7)
     ok = True
-    for n in (1, 2, 12, 16, 17, 18, 20, 31, 32):
-        lung = [rng.randint(40, 400) for _ in range(n)]
-        p = train_utils.dividi_microbatch(lung, 16)
-        ordinati = [i for q in p for i in sorted(q, key=lambda i: (lung[i], i))]
-        ok = ok and (sorted(i for q in p for i in q) == list(range(n)) and all(p) and all(q == sorted(q) for q in p)
-                     and [len(q) for q in p] == ([n] if n <= 16 else [16, n - 16])
-                     and ordinati == sorted(range(n), key=lambda i: (lung[i], i)))
-    check("dividi_microbatch: lotti finali di 1-31 esempi senza duplicati, scarti o microbatch vuoti; fino a 16 un solo "
-          "microbatch nell'ordine originale, oltre 16 i 16 più corti e il resto", ok)
+    for n in (1, 2, 12, 16, 17, 18, 20, 31, 32):  # lunghezze varie e con molti pareggi
+        for lung in ([rng.randint(40, 400) for _ in range(n)], [rng.choice((50, 60, 60, 70, 80)) for _ in range(n)]):
+            p = train_utils.dividi_microbatch(lung, 16)
+            ordinati = [i for q in p for i in sorted(q, key=lambda i: (lung[i], i))]
+            ok = ok and (sorted(i for q in p for i in q) == list(range(n)) and all(p) and all(q == sorted(q) for q in p)
+                         and [len(q) for q in p] == ([n] if n <= 16 else [16, n - 16])
+                         and ordinati == sorted(range(n), key=lambda i: (lung[i], i)))
+    check("dividi_microbatch: lotti di 1-32 esempi, anche con molti pareggi, senza duplicati, scarti o microbatch vuoti; "
+          "fino a 16 un solo microbatch nell'ordine originale, oltre 16 i 16 più corti per (lunghezza, posizione) e il "
+          "resto, ciascuno nell'ordine originale", ok)
     check("dividi_microbatch: capacità e lotto non validi rifiutati",
           all(raises(lambda c=c: train_utils.dividi_microbatch([1, 2], c), ValueError) for c in (0, -1, True, 1.5))
           and raises(lambda: train_utils.dividi_microbatch([], 16), ValueError))
     check("pesi_accumulo: S1 del 32264 (71 e 46 token supervisionati), gli stessi pesi registrati",
-          train_utils.pesi_accumulo(S1_SUPERVISIONATI) == S1_PESI == M.pesi_microbatch(S1_SUPERVISIONATI))
+          train_utils.pesi_accumulo(S1_SUPERVISIONATI) == S1_PESI)
     check("pesi_accumulo: T = 0 -> pesi nulli (chunked_ce del lotto fisico vale 0); microbatch senza token -> peso 0",
           train_utils.pesi_accumulo([0, 0]) == [0.0, 0.0] and train_utils.pesi_accumulo([5, 0]) == [1.0, 0.0]
           and train_utils.pesi_accumulo([7]) == [1.0])
@@ -648,20 +646,25 @@ def controlla_run(amb: dict, dest: Path, tag: str, lotti_attesi: list[int], micr
     ok_div, ok_tok, ok_loss, dettagli = True, True, True, []
     for r, nomi in zip(righe, pn.lotti):
         lung, tok = lunghezze_lotto(amb, list(nomi))
-        attese = train_utils.dividi_microbatch(lung, 16)
         mb = r["microbatch"]
-        ok_div = ok_div and [x["posizioni"] for x in mb] == attese and [x["esempi"] for x in mb] == [len(p) for p in attese]
-        if len(nomi) == 32:
-            ok_div = ok_div and [list(x) for x in M.dividi_microbatch(lung, 16)] == attese
-        t = [sum(tok[i] for i in p) for p in attese]
+        pos = [x["posizioni"] for x in mb]
+        chiavi = [[(lung[i], i) for i in p] for p in pos]  # i più corti prima, a parità di lunghezza la posizione
+        ok_div = ok_div and (sorted(i for p in pos for i in p) == list(range(len(lung)))
+                             and all(p == sorted(p) for p in pos)
+                             and [len(p) for p in pos] == ([len(lung)] if len(lung) <= 16 else [16, len(lung) - 16])
+                             and all(max(a) < min(b) for a, b in zip(chiavi, chiavi[1:]))
+                             and [x["esempi"] for x in mb] == [len(p) for p in pos]
+                             and pos == train_utils.dividi_microbatch(lung, 16))
+        t = [sum(tok[i] for i in p) for p in pos]
         ok_tok = ok_tok and ([x["token_supervisionati"] for x in mb] == t and r["token_supervisionati"] == sum(t)
-                             and r["token_con_label"] == sum(t) and [x["peso"] for x in mb] == train_utils.pesi_accumulo(t)
-                             and [x["lunghezza"] for x in mb] == [max(lung[i] for i in p) for p in attese])
+                             and r["token_con_label"] == sum(t)
+                             and [x["peso"] for x in mb] == [ti / sum(t) if sum(t) else 0.0 for ti in t]
+                             and [x["lunghezza"] for x in mb] == [max(lung[i] for i in p) for p in pos])
         ok_loss = ok_loss and r["loss"] == math.fsum(x["loss"] * x["peso"] for x in mb)
         dettagli.append([len(x["posizioni"]) for x in mb])
-    check(f"{tag}: microbatch di ogni passo = divisione stabile per lunghezza (16 corti, poi i lunghi; uguale a quella "
-          f"del collaudo 32264 per i lotti da 32), dimensioni {micro_attesi}, nessuno vuoto; lunghezza col proprio padding",
-          ok_div and dettagli == micro_attesi, dettagli)
+    check(f"{tag}: microbatch di ogni passo = divisione stabile per lunghezza (i 16 più corti per (lunghezza, "
+          "posizione), poi gli altri, ciascuno nell'ordine originale, come train_utils.dividi_microbatch), dimensioni "
+          f"{micro_attesi}, nessuno vuoto; lunghezza col proprio padding", ok_div and dettagli == micro_attesi, dettagli)
     check(f"{tag}: t_i dei microbatch = token supervisionati dei loro esempi, T = token del lotto, pesi t_i / T; loss del "
           "passo = somma pesata delle loss dei microbatch", ok_tok and ok_loss)
     check(f"{tag}: consumati.tsv identico a piano.tsv (coppie (passo, ID) nell'ordine del piano, riordino solo dentro "

@@ -74,9 +74,9 @@ def dividi_microbatch(lunghezze: list[int], capacita: int) -> list[list[int]]:
     """Microbatch di un lotto per l'accumulo dei gradienti. Le posizioni del lotto (0..n-1, l'ordine del piano) si
     ordinano in modo stabile per (lunghezza, posizione) e si tagliano in gruppi consecutivi di `capacita`: il primo ha
     gli esempi più corti, l'ultimo può essere più corto degli altri; dentro ciascun microbatch torna l'ordine originale.
-    Con 32 esempi e capacità 16 è la divisione del collaudo 32264 (limite_vl.f1_precisione_mista.dividi_microbatch: 16
-    corti e 16 lunghi, ciascuno col proprio padding). Un lotto di al più `capacita` esempi resta un solo microbatch
-    nell'ordine originale; ogni posizione compare una volta, nessun microbatch è vuoto."""
+    Con 32 esempi e capacità 16 è la divisione B32A del collaudo 32264 (scheda §26: 16 corti e 16 lunghi, ciascuno col
+    proprio padding; il protocollo si legge alla revisione 7ce1d4b). Un lotto di al più `capacita` esempi resta un solo
+    microbatch nell'ordine originale; ogni posizione compare una volta, nessun microbatch è vuoto."""
     if not isinstance(capacita, int) or isinstance(capacita, bool) or capacita < 1:
         raise ValueError(f"capacità del microbatch {capacita!r}: atteso un intero >= 1")
     if not lunghezze:
