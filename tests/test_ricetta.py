@@ -6,7 +6,7 @@ scripts/pilota1_addestramento.py). Controlla:
   stesso ordine; adapter iniziale e corpus del 32194; percorsi uguali a quelli del lancio storico (comando nel manifest
   del 32194, se la copia c'è) e destinazione nuova sotto ${OUTPUT_ROOT}/runs/;
 - validazione: chiavi mancanti o in più, tipi, sha256, percorsi (assoluti, radici sconosciute, ..), destinazione fuori
-  da runs/ o con un nome non ammesso, valori non ancora supportati (esempi per riga, loss), prodotti dei proiettori
+  da runs/ o con un nome non ammesso, più esempi per riga, scelta della loss, prodotti dei proiettori
   bf16 senza encoder BF16 o con generazione_batch diverso da 1, fp16 o non stringa,
   insiemi e pacchetti del pilota, valori del trainer (coda, rami, NorMuon); risoluzione dei percorsi con le radici;
 - piano (esito noto): flusso e lotti di pilota1_dati.ordine e lotti, identità, piano.tsv nel formato di consumati.tsv,
@@ -273,7 +273,9 @@ def test_validazione():
         "esempi per passo zero": con(ric, piano__esempi_per_passo=0),
         "epoche zero": con(ric, piano__epoche=0),
         "due esempi per riga": con(ric, piano__esempi_per_riga=2),
-        "loss non supportata": con(ric, addestramento__loss="supervised_chunked_ce"),
+        "loss non supportata": con(ric, addestramento__loss="cross_entropy"),
+        "loss mancante": con(ric, addestramento__loss=KeyError),
+        "loss booleana": con(ric, addestramento__loss=True),
         "prodotti bf16 con l'encoder fp32": con(ric, modello__prodotti_proiettori="bf16"),
         "prodotti bf16 con generazione_batch 4": con(ric, modello__prodotti_proiettori="bf16",
                                                      modello__vision_precision="bf16", valutazione__generazione_batch=4),
@@ -316,6 +318,14 @@ def test_validazione():
               for n, c in dich.items()) and all(trainer.diagnostica_tensori(c) == n for n, c in dich.items()))
     cattive = [{**cfg16, diag: v} for v in (-1, True, 2.0, "3", None)]
     f1_6 = {**senza(cfg16, "coda"), "formato": trainer.FORMATO_F1_6}
+    nuova = con(ric, addestramento__loss="supervised_chunked_ce")
+    check("loss nella ricetta obbligatoria, solo supervised_chunked_ce passa alla config del trainer",
+          "loss" not in cfg16 and not rifiutata(nuova)
+          and ricette.config_trainer(nuova) == {**cfg16, "loss": "supervised_chunked_ce"})
+    check("config piatta, rifiuto della loss storica esplicita, ignota, non stringa e del campo prima di F1/7",
+          all(raises(lambda v=v: trainer.valida_config({**cfg16, "loss": v}), ValueError, "loss")
+              for v in ("chunked_ce", "cross_entropy", None, True))
+          and raises(lambda: trainer.valida_config({**f1_6, "loss": "supervised_chunked_ce"}), ValueError, "loss"))
     check("diagnostica: valida_config rifiuta negativi, booleani, decimali, stringhe e null, e il campo fuori da f1/7",
           all(raises(lambda c=c: trainer.valida_config(c), ValueError, diag) for c in cattive)
           and trainer.valida_config(f1_6) == f1_6 and raises(lambda: trainer.valida_config({**f1_6, diag: 1}), ValueError))
@@ -570,6 +580,11 @@ def test_destinazione(tmp: Path):
                                                                 FileExistsError))
     check("destinazione: ripresa con ricetta, config e piano uguali",
           ricette.stato_destinazione(dest, ric, cfg, pn)["stato"] == "ripresa")
+    nuova = con(ric, addestramento__loss="supervised_chunked_ce")
+    cfg_nuova = ricette.config_trainer(nuova)
+    check("ripresa storica, cambio di loss respinto sia nella ricetta sia nella sola config",
+          raises(lambda: ricette.stato_destinazione(dest, nuova, cfg_nuova, pn), ValueError, "addestramento.loss")
+          and raises(lambda: ricette.stato_destinazione(dest, ric, cfg_nuova, pn), ValueError, "config del trainer diversa"))
     lr = con(ric, addestramento__lr=0.002)
     b8 = con(ric, piano__esempi_per_passo=8)
     check("destinazione: ripresa rifiutata con un'altra ricetta (lr, batch)",

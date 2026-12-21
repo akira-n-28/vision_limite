@@ -32,9 +32,10 @@ ricetta vale su ogni macchina che le definisce. Non sono ammessi percorsi assolu
 
 **Trainer.** `config_trainer` traduce la ricetta nella config piatta del trainer nel formato `limite-vl-f1/7`, con la
 coda esplicita, che pilota1_addestramento.valida_config controlla: ciclo di training, ottimizzatori e controlli restano
-quelli di scripts/pilota1_addestramento.py. Alcuni campi ammettono solo il valore storico: `esempi_per_riga` 1 e
-`loss` "chunked_ce"; impacchettamento e loss sulle sole posizioni supervisionate appartengono agli interventi
-successivi. Un campo facoltativo passa alla config solo se la ricetta lo dichiara, senza default scritto: la config di
+quelli di scripts/pilota1_addestramento.py. `esempi_per_riga` ammette solo 1. La ricetta dichiara sempre
+`addestramento.loss`. Nella config piatta la chiave `loss` compare solo per "supervised_chunked_ce", che applica
+la testa alle sole posizioni supervisionate. La sua assenza identifica "chunked_ce" come nei run storici.
+Un campo facoltativo passa alla config solo se la ricetta lo dichiara, senza default scritto: la config di
 una ricetta senza il campo resta quella registrata nelle destinazioni esistenti, che quindi si riprendono, e una
 ricetta che lo dichiara lo registra in ricetta.json e config.json. Dichiararlo, toglierlo o cambiarlo rende la ricetta
 diversa, quindi non si riprende con l'altra forma.
@@ -83,7 +84,9 @@ FORMATO = "limite-vl-ricetta/1"
 FORMATO_TRAINER = "limite-vl-f1/7"  # pilota1_addestramento.FORMATO_F1_7
 RADICI = ("PROJECT_ROOT", "DATA_ROOT", "OUTPUT_ROOT", "CHECKPOINT_ROOT")  # da config/paths.env
 RADICE_RUN = "${OUTPUT_ROOT}/runs/"
-LOSS = ("chunked_ce",)  # testa di Violetto su tutte le posizioni (modeling.chunked_ce), la loss storica
+LOSS_STORICA = "chunked_ce"
+LOSS_SUPERVISIONATA = "supervised_chunked_ce"
+LOSS = (LOSS_STORICA, LOSS_SUPERVISIONATA)
 PRODOTTI_PROIETTORI = ("fp32", "bf16")  # VLModel.projector_matmul: "fp32" storico, "bf16" la precisione mista
 PRODOTTI_STORICI = "fp32"  # non passa alla config del trainer (config_trainer)
 FILE_DESTINAZIONE = ("ricetta.json", "config.json", "piano.tsv", "piano.json")
@@ -207,13 +210,14 @@ def carica(path: Path) -> dict:
 
 def config_trainer(ric: dict) -> dict:
     """Config piatta del trainer (limite-vl-f1/7) equivalente alla ricetta, nell'ordine delle chiavi delle config
-    registrate, con la coda, poi i prodotti dei proiettori se non sono quelli storici e i campi facoltativi dichiarati in
-    fondo. Un campo facoltativo assente nella ricetta manca anche nella config, e così `prodotti_proiettori` "fp32":
+    registrate, con la coda, poi i prodotti dei proiettori e la loss se diversi dai valori storici, infine i campi
+    facoltativi dichiarati. Un campo facoltativo assente nella ricetta manca anche nella config, come i valori storici:
     il confronto con config.json di una destinazione registrata prima di questi campi non cambia. Da validare con
     pilota1_addestramento.valida_config."""
     m, p, a, v = (copy.deepcopy(ric[k]) for k in ("modello", "piano", "addestramento", "valutazione"))
     prodotti = ({} if m["prodotti_proiettori"] == PRODOTTI_STORICI
                 else {"prodotti_proiettori": m["prodotti_proiettori"]})
+    loss = {} if a["loss"] == LOSS_STORICA else {"loss": a["loss"]}
     facoltativi = {k: a[k] for k in OPZIONALI["addestramento"] if k in a}
     return {"formato": FORMATO_TRAINER, "encoder": m["encoder"], "seme": p["seme"], "epoche": p["epoche"],
             "esempi_per_passo": p["esempi_per_passo"], "lr": a["lr"], "warmup_passi": a["warmup_passi"],
@@ -228,7 +232,7 @@ def config_trainer(ric: dict) -> dict:
                                  "origine": m["adapter_iniziale"]["origine"]},
             "vision_feature_block": m["vision_feature_block"], "rami_ausiliari": m["rami_ausiliari"],
             "reiniezione": m["reiniezione"], "norma_rami": m["norma_rami"], "coda": a["coda"], **prodotti,
-            **facoltativi}
+            **loss, **facoltativi}
 
 
 def risolvi(valore: str, env) -> Path:

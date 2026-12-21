@@ -26,6 +26,13 @@ Il campo facoltativo `addestramento.esempi_per_microbatch` (scheda §26.6) divid
 supervisionati, e fa un solo aggiornamento per lotto: per 32/16 `"esempi_per_passo": 32` nel piano e
 `"esempi_per_microbatch": 16` in `addestramento` (divisore di `esempi_per_passo`, minore di esso). Senza campo resta il
 forward unico del lotto, e le ricette e le destinazioni registrate non cambiano.
+
+Il campo obbligatorio `addestramento.loss` della ricetta ammette `"chunked_ce"` (scelta storica) e
+`"supervised_chunked_ce"` (sperimentale). La seconda applica la testa di Violetto solo alle posizioni che predicono
+una label valida. Entrambe usano la media sui token supervisionati, anche con accumulo. In `config.json` la chiave
+`loss` compare solo per `"supervised_chunked_ce"`. Se manca, il trainer usa `chunked_ce`. Per cambiare loss occorre
+una destinazione nuova. La ripresa verifica la ricetta e la config registrate prima di toccare i checkpoint e i registri.
+
 - `c3-mm1-riferimento-32194.json`: la ricetta effettiva del run 32194 (C3 su mm-1) per il confronto stretto col trainer
   storico, con la coda STORICA esplicita; la sua config del trainer è quella registrata qui sotto salvo formato e coda.
   Non è la ricetta del training principale F1 (batch, learning rate, warmup e mix da decidere; coda NUOVA).

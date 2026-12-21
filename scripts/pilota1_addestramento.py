@@ -127,6 +127,8 @@ convenzione delle valutazioni scientifiche: encoder BF16 (la torre del run), pro
 backward successivo. addestra verifica il modo prima del primo passo, dopo ogni valutazione e in ogni passo, dai forward
 di fc1 e fc2 (sonda_prodotti), e lo scrive nella riga di passi.jsonl; le valutazioni registrano i forward fp32. Senza il
 campo nulla cambia: niente sonda, nessuna chiave in più in passi.jsonl e valutazioni.jsonl.
+Nella config piatta il campo facoltativo `loss` ammette solo "supervised_chunked_ce". Se manca si usa "chunked_ce".
+La ricetta indica sempre la funzione in `addestramento.loss`. La scelta vale per ogni microbatch del run.
 Facoltativo `esempi_per_microbatch` (intero, presente solo se la ricetta lo dichiara; assente = un solo forward e
 backward per passo, il percorso storico): passo accumulato su un batch effettivo di `esempi_per_passo` esempi (B32A del
 collaudo 32264 con 32 e 16). La capacità deve essere minore di esempi_per_passo e suo divisore (ricetta.microbatch_ammesso).
@@ -134,9 +136,9 @@ Ogni passo parte dai lotti del piano: esempi preparati una volta, posizioni ordi
 sequenza multimodale con la posizione come spareggio, microbatch consecutivi di `esempi_per_microbatch` (il primo coi
 più corti), ciascuno collato col proprio padding e nell'ordine originale al suo interno (train_utils.dividi_microbatch);
 un lotto finale più corto ha meno microbatch, nessuno vuoto. Per il microbatch i, t_i = posizioni con labels[:, 1:] !=
-IGNORE (il denominatore di chunked_ce); il backward di loss_i · t_i / T (T = somma dei t_i del passo) segue il forward
-dello stesso microbatch, prima del successivo, e la loss del passo è la stessa media pesata, cioè chunked_ce del lotto
-fisico; con T = 0 pesi e loss sono 0, come chunked_ce (train_utils.pesi_accumulo). Clipping globale, NorMuon e AdamW,
+IGNORE (denominatore di entrambe le loss). Il backward di loss_i · t_i / T (T = somma dei t_i del passo) segue il forward
+dello stesso microbatch, prima del successivo. La loss del passo è la stessa media pesata, cioè la loss del lotto
+fisico. Con T = 0 pesi e loss sono 0 (train_utils.pesi_accumulo). Clipping globale, NorMuon e AdamW,
 schedule e azzeramento dei gradienti una volta per passo; nei passi della cadenza le norme per tensore misurano i
 gradienti accumulati prima del clipping e l'aggiornamento complessivo. Warmup, schedule, checkpoint, valutazioni e
 cadenza contano i passi del piano, cioè gli aggiornamenti; consumati.tsv resta nell'ordine del piano (il riordino vale
@@ -270,6 +272,7 @@ def valida_config(cfg: dict) -> dict:
         raise ValueError(f"config: formato {cfg.get('formato')!r}, atteso uno di {sorted(SCHEMI)}")
     opzionali = {**({DIAGNOSTICA_TENSORI: int} if cfg["formato"] in FORMATI_DIAGNOSTICA else {}),
                  **({PRODOTTI_PROIETTORI: str} if cfg["formato"] in FORMATI_PRODOTTI else {}),
+                 **({"loss": str} if cfg["formato"] == FORMATO_F1_7 else {}),
                  **({MICROBATCH: int} if cfg["formato"] in FORMATI_MICROBATCH else {})}
     missing, extra = sorted(set(schema) - set(cfg)), sorted(set(cfg) - set(schema) - set(opzionali))
     if missing or extra:
@@ -322,6 +325,8 @@ def valida_config(cfg: dict) -> dict:
         checks["coda"] = cfg["coda"] in CODE
     if DIAGNOSTICA_TENSORI in cfg:
         checks[DIAGNOSTICA_TENSORI] = cfg[DIAGNOSTICA_TENSORI] >= 0
+    if "loss" in cfg:
+        checks["loss"] = cfg["loss"] == ricette.LOSS_SUPERVISIONATA
     if PRODOTTI_PROIETTORI in cfg:  # precisione mista: encoder BF16 e valutazioni a batch 1
         checks[PRODOTTI_PROIETTORI] = (cfg[PRODOTTI_PROIETTORI] in PRODOTTI_MISTI and cfg["vision_precision"] == "bf16"
                                        and cfg["generazione_batch"] == 1)
@@ -804,6 +809,8 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     Precisione mista (prodotti_proiettori "bf16"): il modello arriva col modo del training (modello_reale), verificato
     prima del primo passo, dopo ogni valutazione (che genera coi prodotti fp32, prodotti_in_valutazione) e in ogni passo
     dai forward di fc1 e fc2 (sonda_prodotti, scritti nella riga di passi.jsonl); un modo diverso ferma il tentativo."""
+    loss_fn = {ricette.LOSS_STORICA: train_utils.chunked_ce,
+               ricette.LOSS_SUPERVISIONATA: train_utils.supervised_chunked_ce}[cfg.get("loss", ricette.LOSS_STORICA)]
     model.set_trainable("f1")
     trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
     expected = model.adapter_parameter_names()
@@ -907,7 +914,7 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
             for i, batch in enumerate(lotti):
                 dove = f"passo {step}" + ("" if parti is None else f", microbatch {i}")
                 with sonda_prodotti(model) if mista else contextlib.nullcontext() as visti:
-                    loss = model(**batch).loss
+                    loss = model(**batch, loss_fn=loss_fn).loss
                 if mista:  # modo dei prodotti visto da ogni fc1 e fc2 nel forward (il backward lo segue)
                     if set(visti) != {modo}:
                         raise RuntimeError(f"{dove}: prodotti dei proiettori {visti}, attesi {modo!r}")

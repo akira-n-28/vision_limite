@@ -32,6 +32,8 @@ Controlla:
 - interruzione fra i due microbatch di un passo (dopo il backward del primo, gradienti presenti) e ripresa: registri e
   checkpoint senza il passo incompleto, ripresa dall'ultimo checkpoint con il passo rifatto, nessuna riga scartata o
   duplicata, risultato uguale esattamente al run continuo.
+- scelta della loss nel forward e pesi effettivi nel backward anche senza label. Ripresa della loss supervisionata
+  dall’ingresso ordinario e rifiuto della loss diversa prima di modificare il run.
 Il collaudo d'integrazione B32A simulato e i controlli del suo verificatore (§26.6) sono ritirati con
 integrazione-prepara e integrazione-confronto di scripts/f1_precisione_mista.py: si leggono alla revisione 8033ff2.
 Importa torch e transformers: sul portatile o in un job CPU (slurm/tests_cpu.sbatch tests/test_accumulo.py). Con nomi di
@@ -234,12 +236,12 @@ def scene_token_diversi(n: int):
     return scenes, pngs
 
 
-def config_diretta(mista: bool, micro: int | None, batch: int = 8) -> dict:
+def config_diretta(mista: bool, micro: int | None, batch: int = 8, **campi) -> dict:
     """Config del trainer dalla ricetta di riferimento: batch `batch`, checkpoint a ogni passo, warmup 2, nessuna
     valutazione, diagnostica a ogni passo; precisione mista o storica; campo del microbatch se dato."""
     ric = TR.con(TR.riferimento(), piano__esempi_per_passo=batch, addestramento__checkpoint_ogni_passi=1,
                  addestramento__warmup_passi=2, valutazione__valuta_ai_passi=[], valutazione__intermedie=[],
-                 valutazione__finali=[], valutazione__insiemi=None, valutazione__max_nuovi_token=4)
+                 valutazione__finali=[], valutazione__insiemi=None, valutazione__max_nuovi_token=4, **campi)
     if mista:
         ric = TR.con(ric, modello__vision_precision="bf16", modello__prodotti_proiettori="bf16")
     if micro is not None:
@@ -778,9 +780,88 @@ def test_ingresso(tmp: Path):
     controlla_run(amb50, dest50, "ingresso 32/16, 50 scene", [32, 18], [[16, 16], [16, 2]])
 
 
+def test_loss(tmp: Path):
+    """Un passo con 0, 1 e 3 label, poi un lotto incompleto senza label. Osserva la funzione e il suo backward."""
+    scene, png = TA.scene_finte(7)
+    collate = trainer.collate
+    for nome, altra in (("chunked_ce", "supervised_chunked_ce"), ("supervised_chunked_ce", "chunked_ce")):
+        cfg = config_diretta(True, 2, batch=6, addestramento__loss=nome, addestramento__coda="nuova")
+        run = tmp / nome
+        run.mkdir(parents=True)
+        quanti = iter([0, 1, 3, 0])
+        chiamate, pesi, forward = [], [], []
+        originale = getattr(train_utils, nome)
+
+        def maschera(esempi, coda):
+            assert coda == "nuova"
+            batch = collate(esempi, coda)
+            y = batch["labels"].view(-1)
+            y[(y != IGNORE).nonzero().flatten()[next(quanti):]] = IGNORE
+            return batch
+
+        def osserva(lm, h, labels):
+            chiamate.append(int((labels[:, 1:] != IGNORE).sum()))
+            loss = originale(lm, h, labels)
+            loss.register_hook(lambda g: pesi.append(float(g)))
+            return loss
+
+        def vietata(*args, **kwargs):
+            raise AssertionError(f"chiamata {altra} con {nome} selezionata")
+
+        funzioni = {nome: osserva, altra: vietata}
+        with TR.finti(), TR.sostituiti(trainer, collate=maschera), TR.sostituiti(train_utils, **funzioni):
+            m, proc = modello(cfg)
+            with m.language_model.model.register_forward_hook(lambda *_: forward.append(1)):
+                trainer.addestra(m, proc, scene, png, cfg, run, "cpu", log=SILENZIO)
+        primo, ultimo = dati.leggi_jsonl(run / "passi.jsonl")
+        mb = primo["microbatch"]
+        precisione = trainer.precisione_effettiva(m)
+        check(f"{nome}, encoder e prodotti bf16, pesi master dell'adapter fp32",
+              precisione["adapter"] == ["torch.float32"] and precisione["encoder_pesi"] == ["torch.bfloat16"]
+              and primo["prodotti_proiettori"] == {"bf16": 3 * len(precisione["prodotti_strati"])})
+        check(f"{nome}, mista e coda nuova, un forward del decoder e una loss per microbatch, pesi nel backward",
+              len(forward) == 4 and chiamate == [0, 1, 3, 0] and pesi == [0., .25, .75, 0.]
+              and primo["norma_gradiente"] > 0 and primo["token_supervisionati"] == 4
+              and mb[0]["loss"] == 0 and primo["loss"] == .25 * mb[1]["loss"] + .75 * mb[2]["loss"],
+              (len(forward), chiamate, pesi))
+        check(f"{nome}, ultimo lotto di un esempio senza label, loss e tutti i gradienti nulli",
+              ultimo["esempi"] == 1 and ultimo["token_supervisionati"] == ultimo["loss"] == 0
+              and set(ultimo["norme_gradiente_tensori"].values()) == {0.})
+
+
+def test_ripresa_loss(tmp: Path):
+    """Trainer ordinario, precisione storica, un forward per lotto. Rifiuto a checkpoint esistente."""
+    amb = ambiente_n(tmp, 18)
+    ric = TR.con(amb["ric"], modello__vision_precision="fp32", modello__prodotti_proiettori="fp32",
+                 piano__esempi_per_passo=12, addestramento__esempi_per_microbatch=KeyError,
+                 addestramento__loss="supervised_chunked_ce")
+    codice, continuo = esegui(amb, "continuo", ric, "101")
+    interrotto, dest = esegui(amb, "ripresa", ric, "102", interrompi_al_forward=2)
+    esito = json.loads((dest / "esito-102.json").read_text())
+    check("supervised_chunked_ce, scelta registrata e interruzione dopo il checkpoint 1",
+          codice == 0 and interrotto == 1 and "InterruzioneSimulata" in esito["errore"]
+          and trainer.ultimo_checkpoint(dest).name == "passo-000001"
+          and trainer.carica_config(dest / "config.json")["loss"] == "supervised_chunked_ce"
+          and json.loads((dest / "ricetta.json").read_text())["addestramento"]["loss"] == "supervised_chunked_ce")
+    prima = TR.istantanea(dest)
+    diversa = TR.con(ric, addestramento__loss="chunked_ce")
+    check("ripresa supervisionata, loss storica respinta prima di modificare checkpoint e registri",
+          raises(lambda: esegui(amb, "ripresa", diversa, "103"), ValueError, "addestramento.loss")
+          and TR.istantanea(dest) == prima)
+    codice, _ = esegui(amb, "ripresa", ric, "104")
+    passi = [TR.senza_tempi(dati.leggi_jsonl(run / "passi.jsonl")) for run in (dest, continuo)]
+    check("supervised_chunked_ce, ripresa identica al continuo per passi, checkpoint, consumi e predizioni",
+          codice == 0 and json.loads((dest / "esito-104.json").read_text())["addestramento"]["passo_iniziale"] == 1
+          and TR.checkpoint_uguali(dest, continuo)[0] and TR.predizioni(dest) == TR.predizioni(continuo)
+          and (dest / "consumati.tsv").read_bytes() == (continuo / "consumati.tsv").read_bytes()
+          and passi[0] == passi[1])
+
+
 # ---------------------------------------------------------------- main
 
 TEST = {"test_logica": lambda tmp: test_logica(), "test_validazione": lambda tmp: test_validazione(),
+        "test_loss": lambda tmp: test_loss(tmp / "loss"),
+        "test_ripresa_loss": lambda tmp: test_ripresa_loss(tmp / "ripresa-loss"),
         "test_equivalenza": lambda tmp: test_equivalenza(tmp / "equivalenza"),
         "test_ingresso": lambda tmp: test_ingresso(tmp / "ingresso")}
 

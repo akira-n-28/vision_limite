@@ -1035,8 +1035,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
                 pixel_attention_mask: Tensor | None = None, spatial_shapes: Tensor | None = None,
                 labels: Tensor | None = None, position_ids: Tensor | None = None,
                 attention_mask: Tensor | None = None, past_key_values=None, use_cache: bool = False,
-                **kwargs) -> VLOutput:
-        """Con labels: loss a blocchi (chunked_ce) mediata sui token con label != -100. Logit con logits()."""
+                *, loss_fn=chunked_ce, **kwargs) -> VLOutput:
+        """Con labels, applica loss_fn agli stati finali (default chunked_ce). Logit con logits()."""
         kwargs.pop("num_examples", None)
         if kwargs:
             raise TypeError(f"argomenti inattesi: {sorted(kwargs)}")
@@ -1050,7 +1050,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
         finally:
             self._clear_staged()
         hidden = out.last_hidden_state
-        loss = chunked_ce(self.language_model, hidden, labels) if labels is not None else None
+        loss = loss_fn(self.language_model, hidden, labels) if labels is not None else None
         return VLOutput(loss=loss, hidden_states=hidden, past_key_values=out.past_key_values)
 
     def logits(self, hidden_states: Tensor) -> Tensor:
