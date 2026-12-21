@@ -36,8 +36,7 @@ base="$OUTPUT_ROOT/f1-precisione-mista"
 c3="$OUTPUT_ROOT/f1-architetture-3/run/C"
 for t in tests/test_f1_precisione_mista.py tests/test_f1_efficienza.py tests/test_f1_encoder_bf16.py \
          tests/test_f1_architetture_3.py tests/test_f1_architetture.py tests/test_f1_reiniezione_rms.py \
-         tests/test_pilota1_addestramento.py tests/test_encoder_order.py tests/test_f1_architetture_diagnosi.py \
-         tests/test_f1_livello.py; do
+         tests/test_pilota1_addestramento.py tests/test_encoder_order.py tests/test_f1_livello.py; do
   if ! srun "$RUN_PYTHON" -B "$t"; then
     ledger_note failed "F1 precisione mista di C3, verifica: $t fallito"
     exit 1

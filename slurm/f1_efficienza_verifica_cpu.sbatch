@@ -34,7 +34,7 @@ arch="$OUTPUT_ROOT/f1-encoder-bf16/inferenza-32238/BF16/predizioni"
 camp=config/diagnosi/f1-architetture-2-rami-campione.json
 for t in tests/test_f1_efficienza.py tests/test_f1_encoder_bf16.py tests/test_f1_architetture_3.py \
          tests/test_f1_architetture.py tests/test_f1_reiniezione_rms.py tests/test_pilota1_addestramento.py \
-         tests/test_encoder_order.py tests/test_f1_architetture_diagnosi.py tests/test_f1_livello.py; do
+         tests/test_encoder_order.py tests/test_f1_livello.py; do
   if ! srun "$RUN_PYTHON" -B "$t"; then
     ledger_note failed "F1 efficienza di C3, verifica: $t fallito"
     exit 1

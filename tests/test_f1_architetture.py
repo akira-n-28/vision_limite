@@ -12,7 +12,8 @@ Siglip2VisionModel piccolo vero di 27 blocchi. Controlla:
   hidden_states[k + 1]; tap del MUDD uguali agli stati del decoder;
 - perturbazione di un ramo alla volta: fusione = x0 cambia solo nelle posizioni immagine; reiniezione = x0 e blocchi
   precedenti uguali, prima differenza all'uscita del blocco assegnato, uscita grezza uguale, MUDD riceve x0 uguale e
-  stati diversi dopo l'inserimento; i controlli falliscono se il ramo entra nel posto sbagliato;
+  stati diversi dopo l'inserimento; i controlli falliscono se il ramo entra nel posto sbagliato; somma della fusione
+  (B, E) nelle posizioni immagine = principale più rami in float32 con un solo arrotondamento al dtype del decoder;
 - solo testo uguale a Violetto; generazione con la cache contro forward completo con residui non nulli; reiniezione una
   volta nel prefill e mai nella decodifica;
 - trainer, con le config registrate delle due serie (config/runs/f1-architetture-{1,2}-<X>.json, limite-vl-f1/4):
@@ -360,6 +361,25 @@ def test_passo_zero_e_mudd():
     check("perturbazione: il ramo 24 di E letto come reiniezione dopo il blocco 2 non passa",
           not FA.esito_perturbazione(e, 24, 2, conf)["ok"])
     e.remove_hooks()
+    # valore della fusione su un'immagine (una chiamata dei proiettori), coi rami fusi tutti perturbati: somma attesa
+    # dalle uscite catturate del principale e dei rami, in float32 in ordine di blocco e arrotondata una volta
+    uno = {k: v for k, v in trainer.collate([ex1]).items() if torch.is_tensor(v)}
+    for x in ("B", "E"):
+        model = variante(x)
+        fusi = [b for b, d in model.aux if d == "ingresso"]
+        with FA.perturbato(model, fusi, sigma=0.1):
+            tc = FA.cattura(model, uno, "eval")
+        model.remove_hooks()
+        emb = tc["emb"][tc["img_mask"]]
+        p = tc["proiettore_out"][0].float()
+        somma, ogni_passo = p, p.to(emb.dtype).float()
+        for b in fusi:
+            somma = somma + tc["aux_out"][b][0].float()
+            ogni_passo = (ogni_passo + tc["aux_out"][b][0].float()).to(emb.dtype).float()
+        check(f"{x}: fusione nelle posizioni immagine = bf16(principale + rami {fusi} in float32); arrotondare dopo "
+              "ogni somma darebbe altro", emb.dtype == torch.bfloat16 and len(tc["proiettore_out"]) == 1
+              and all(len(tc["aux_out"][b]) == 1 for b in fusi) and torch.equal(emb, somma.to(emb.dtype))
+              and not torch.equal(emb, ogni_passo.to(emb.dtype)) and not torch.equal(emb, p.to(emb.dtype)))
 
 
 def test_testo_cache_e_residui():

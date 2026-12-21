@@ -44,8 +44,8 @@ import f1_livello as FL  # noqa: E402
 import f1_reiniezione_rms as R  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import test_f1_architetture as TA  # noqa: E402
-import test_f1_architetture_diagnosi as TDG  # noqa: E402
 from limite_vl import modeling  # noqa: E402
+from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl.processing import IMAGE_PAD_ID  # noqa: E402
 
 FAILS: list[str] = []
@@ -217,7 +217,9 @@ def gradienti_seconda_matrice(model, batch, blocco: int, dest: int) -> dict:
 
 
 def test_gradienti_modello():
-    batch = TDG.esempio_finto()
+    # un esempio: immagine 64×96 col seme 11, domanda e risposta fisse, contratto f1-prefill-vuoto; solo i tensori
+    ex = dati.esempio(TA.ProcessoreFinto(), TA.png(64, 96, 11), "Where is L?", "first answer", "f1-prefill-vuoto")
+    batch = {k: v for k, v in trainer.collate([ex]).items() if torch.is_tensor(v)}
     out = {}
     for modo in ("diretta", "rms"):
         m = variante("C", modo)

@@ -30,7 +30,7 @@ mkdir -p "$MPLCONFIGDIR" "$OUTPUT_ROOT/f1-encoder-bf16"
 echo "venvs/current -> $(readlink "$VENVS_DIR/current")"
 for t in tests/test_f1_encoder_bf16.py tests/test_f1_architetture_3.py tests/test_f1_architetture.py \
          tests/test_f1_reiniezione_rms.py tests/test_pilota1_addestramento.py tests/test_encoder_order.py \
-         tests/test_f1_architetture_diagnosi.py tests/test_f1_livello.py; do
+         tests/test_f1_livello.py; do
   if ! srun "$RUN_PYTHON" -B "$t"; then
     ledger_note failed "F1 encoder BF16 su C3, verifica: $t fallito"
     exit 1

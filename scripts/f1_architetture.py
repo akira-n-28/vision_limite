@@ -12,12 +12,13 @@ appresi; blocchi indicizzati da zero):
 Ausiliari: uscita del blocco (hidden_states[k + 1]), LayerNorm per patch, 2×2, MLP con GELU, seconda matrice e bias
 d'uscita a zero all'inizio, somma sulle sole posizioni immagine (limite_vl.modeling, VLConfig.vision_aux).
 
-Contenuto: modello di una variante su encoder e decoder condivisi (costruisci); catture di un forward e confronto di due
-tracce (x0, blocchi del decoder, tap del MUDD, logit), coerenza del MUDD ed estrazione in una passata del ViT;
-perturbazione delle seconde matrici dei rami e suoi esiti attesi; logit e parità della generazione con la cache contro
-il forward completo; analisi dei registri del trainer per passo (gradienti e aggiornamenti dei rami, γ e β, schedule);
-esempi del lotto diagnostico. Le usano scripts/f1_architetture_diagnosi.py e i test, che le provano su CPU coi modelli
-piccoli (tests/test_f1_architetture.py e le suite della diagnosi, della reiniezione riscalata e della serie 3).
+Contenuto: nomi delle config registrate e rami delle varianti; catture di un forward e confronto di due tracce (x0,
+blocchi del decoder, tap del MUDD, logit), coerenza del MUDD ed estrazione in una passata del ViT; perturbazione delle
+seconde matrici dei rami e suoi esiti attesi; logit e parità della generazione con la cache contro il forward completo;
+analisi dei registri del trainer per passo (gradienti e aggiornamenti dei rami, γ e β, schedule); esempi del lotto
+diagnostico. Le usano i test, che le provano su CPU coi modelli piccoli (tests/test_f1_architetture.py e le suite della
+reiniezione riscalata e della serie 3). La diagnosi dei rami (scripts/f1_architetture_diagnosi.py, scheda §20-§21, con
+il modello di una variante costruito qui) si legge alla revisione 55816cc.
 
 Le dodici config delle serie 1 e 2 e i loro pesi iniziali restano registrati; i nuovi adapter iniziali si preparano
 dalla ricetta col percorso comune (src/limite_vl/inizializzazione.py). I sottocomandi storici `inizializza` (adapter
@@ -68,25 +69,6 @@ def rami_json(x: str) -> list[dict]:
 
 def nome_config(x: str, serie: str = NOME) -> str:
     return f"{serie}-{x}.json"
-
-
-# ---------------------------------------------------------------- modello di una variante
-
-def costruisci(cfg: dict, lm, vision, device, adapter: Path | None = None, controlla_blocco: bool = True,
-               percorsi: tuple[str, str] = ("-", "-")):
-    """Modello della variante su encoder e decoder già caricati (condivisi), col seme della config come
-    modello_reale; con adapter, load_adapter."""
-    import torch
-
-    import pilota1_addestramento as trainer
-    from limite_vl.modeling import LimiteVLForConditionalGeneration
-
-    torch.manual_seed(cfg["seme"])
-    model = LimiteVLForConditionalGeneration(trainer.vl_config(cfg, *percorsi), lm, vision).to(device)
-    trainer.controlla_modello(cfg, model)
-    if adapter is not None:
-        model.load_adapter(str(adapter), check_block=controlla_blocco)
-    return model
 
 
 # ---------------------------------------------------------------- catture e confronti (provati su CPU)
@@ -324,12 +306,6 @@ def sintesi_traccia(conf: dict) -> dict:
             "mudd": {s: {t: short(d) for t, d in v.items()} for s, v in conf["mudd"].items()}, "logit": short(conf["logit"])}
 
 
-def lotto_su(batch: dict, device) -> dict:
-    import torch
-
-    return {k: v.to(device) for k, v in batch.items() if torch.is_tensor(v)}
-
-
 def logit_su(model, batch: dict, modo: str):
     """Logit float32 su CPU di un forward senza gradiente."""
     import torch
@@ -475,13 +451,6 @@ def esempio_testo(processor, domanda: str, contratto: str):
 
     return processor.encode([{"role": "user", "content": domanda}], [], add_generation_prompt=True,
                             prefill=dati.CONTRATTI[contratto])
-
-
-def patch_png(data: bytes) -> tuple[int, int]:
-    from limite_vl import pilota1_dati as dati
-
-    im = dati.immagine(data)
-    return im.height // 16, im.width // 16
 
 
 def logit_su_lm(lm, batch: dict):
