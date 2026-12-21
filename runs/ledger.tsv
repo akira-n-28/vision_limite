@@ -1712,3 +1712,4 @@ time	job_id	job_name	status	note
 2026-12-20T23:04:33+01:00	33164	lvl-train-inizializza	ok	inizializzazione CPU da /home/lebone/vision_limite/outputs/collaudo-c7f4ffc-20261220/config/b.json (seme pesi 0, commit c7f4ffcb85ef6192bbea652bb6bd9a0dfa9d91dc) -> /home/lebone/vision_limite/outputs/iniziali/collaudo-c7f4ffc-20261220-b/ricetta.json
 2026-12-20T23:05:32+01:00	33165	lvl-train-verifica	ok	verifica CPU della ricetta /home/lebone/vision_limite/outputs/iniziali/collaudo-c7f4ffc-20261220-a/ricetta.json: preparazione valida; confronto con /home/lebone/vision_limite/outputs/f1-architetture-3/run/C/consumati.tsv, criterio coppie: rispettato; conforme -> /home/lebone/vision_limite/outputs/ricette-verifica/33165
 2026-12-20T23:07:17+01:00	33166	lvl-tests	ok	tests_cpu (tests/test_iniziali_33162.py)
+2026-12-21T17:51:04+01:00	33246	lvl-effic-verifica	failed	F1 efficienza di C3, verifica: tests/test_f1_efficienza.py fallito
