@@ -14,7 +14,9 @@ from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 
+import numpy as np
 import torch
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -24,9 +26,9 @@ import fixture_vl as FV  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import pilota1_encoder_cpu as cpu_job  # noqa: E402
 import test_f1_ottimizzatore as tfo  # noqa: E402
-import test_pilota1_minibatch as tmb  # noqa: E402
-from limite_vl import inizializzazione, modeling, provenance  # noqa: E402
-from limite_vl.processing import IMAGE_PAD_ID, VISION_END_ID, VISION_START_ID  # noqa: E402
+from test_pilota1_addestramento import StubLM  # noqa: E402
+from limite_vl import inizializzazione, modeling, processing, provenance  # noqa: E402
+from limite_vl.processing import EOS_ID, IGNORE, IMAGE_PAD_ID, VISION_END_ID, VISION_START_ID, Example  # noqa: E402
 
 FAILS: list[str] = []
 BLOCCHI_FINTI = 4
@@ -55,7 +57,7 @@ def componenti():
     if not BASE:
         BASE["vision"] = encoder_piccolo()
         torch.manual_seed(1)
-        BASE["lm"] = tmb.StubLM()
+        BASE["lm"] = StubLM()
     return copy.deepcopy(BASE["vision"]), copy.deepcopy(BASE["lm"])
 
 
@@ -68,8 +70,17 @@ def vl(block):
 
 
 def lotto():
-    imgs = tmb.images()
-    batch = trainer.collate([tmb.example(imgs[0], "rows", [7, 8, 9]), tmb.example(imgs[1], "rows", [10, 11])])
+    rng = np.random.RandomState(0)
+    examples = []
+    for h, w, answer in ((96, 64, [7, 8, 9]), (64, 128, [10, 11])):
+        image = Image.fromarray(rng.randint(0, 256, (h, w, 3), dtype=np.uint8))
+        patches, grid = processing.image_to_patches(image, processing.exact_patches(h, w), "rows")
+        prompt = [151644, 872, 198, VISION_START_ID] + [IMAGE_PAD_ID] * processing.image_tokens(grid)
+        prompt += [VISION_END_ID, 3838, 374, 30, 151645, 198, 151644, 77091, 198, 151665, 151666]
+        ids = np.asarray(prompt + answer + [EOS_ID], np.int32)
+        labels = np.asarray([IGNORE] * len(prompt) + answer + [EOS_ID], np.int32)
+        examples.append(Example(ids, labels, [patches], [grid]))
+    batch = trainer.collate(examples)
     return {k: v for k, v in batch.items() if torch.is_tensor(v)}
 
 
@@ -97,8 +108,8 @@ def test_config_modello():
         cfg = modeling.VLConfig("-", "-", projector_hidden=32, vision_feature_block=0)
         check(f"modello: vision_feature_block rifiutato con un encoder senza encoder.layers ({model_type})",
               FV.raises(lambda c=cfg, t=model_type: modeling.LimiteVLForConditionalGeneration(
-                  c, tmb.StubLM(), cpu_job.IdVision(t, "pixel")), ValueError))
-    ok = modeling.LimiteVLForConditionalGeneration(modeling.VLConfig("-", "-", projector_hidden=32), tmb.StubLM(),
+                  c, StubLM(), cpu_job.IdVision(t, "pixel")), ValueError))
+    ok = modeling.LimiteVLForConditionalGeneration(modeling.VLConfig("-", "-", projector_hidden=32), StubLM(),
                                                    cpu_job.IdVision("kanana2_vision_encoder", "pixel"))
     check("modello: encoder finti senza blocco invariati", ok.vision_blocks is None and ok.feature_block() is None)
 

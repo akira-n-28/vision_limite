@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Test CPU del trainer comune del pilota 1 (scripts/pilota1_addestramento.py, limite_vl.pilota1_dati) senza Violetto,
-pesi né dati veri: insiemi finti in una cartella temporanea, decoder finto di tests/test_pilota1_minibatch.py, encoder
+pesi né dati veri: insiemi finti in una cartella temporanea, decoder causale finto, encoder
 finti nei due ordini delle patch, processore finto con la stessa interfaccia di LimiteVLProcessor.encode. Controlla:
 - filtro dell'addestramento prima di leggere le altre righe, prefissi e PNG verificati;
 - ordine per epoca col seme, lotti, scene consumate (positivi e negativi);
@@ -29,6 +29,7 @@ import sys
 import tarfile
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import torch
@@ -42,12 +43,12 @@ import pilota1_addestramento as trainer  # noqa: E402
 import pilota1_encoder_cpu as cpu_job  # noqa: E402
 import pilota1_punteggio as punteggio  # noqa: E402
 import test_pilota1_correttore as tcorr  # noqa: E402
-import test_pilota1_minibatch as tmb  # noqa: E402
 from limite_vl import modeling, pilota1_dati as dati, processing  # noqa: E402
 from limite_vl.processing import EOS_ID, IGNORE, IMAGE_PAD_ID, VISION_END_ID, VISION_START_ID, Example  # noqa: E402
 
 FAILS = []
 CPU = torch.device("cpu")
+VOCAB = 151_680  # copre gli ID visivi e il prefill di Violetto
 PAIRS = 2  # coppie per compito negli insiemi finti
 GOLD = {"quadrant": ("first", "third"), "coords": ("(2, 3)", "(2, 5)"), "intersections": ("0", "2")}
 QUESTION = {"quadrant": "In which quadrant is point L?", "coords": "What are the coordinates of point L?",
@@ -145,11 +146,41 @@ class FakeProcessor:
         return Example(np.asarray(ids, np.int32), np.asarray(labels, np.int32), [p], [g])
 
 
+class StubInner(torch.nn.Module):
+    def __init__(self, hidden: int):
+        super().__init__()
+        self.embed_tokens = torch.nn.Embedding(VOCAB, hidden)
+        self.value_embeds = torch.nn.Embedding(VOCAB, hidden)
+        self.mix = torch.nn.Linear(hidden, hidden)
+
+    def forward(self, input_ids, attention_mask=None, position_ids=None, past_key_values=None, use_cache=False,
+                return_dict=True):
+        x = self.embed_tokens(input_ids) + 0.1 * self.value_embeds(input_ids)
+        steps = torch.arange(1, x.shape[1] + 1, dtype=x.dtype).view(1, -1, 1)
+        h = torch.cumsum(self.mix(x), dim=1) / steps  # ogni posizione vede le precedenti, token immagine compresi
+        h = h * torch.rsqrt(h.pow(2).mean(-1, keepdim=True) + 1e-6)
+        return SimpleNamespace(last_hidden_state=h, past_key_values=None)
+
+
+class StubLM(torch.nn.Module):
+    def __init__(self, hidden: int = 16):
+        super().__init__()
+        self.config = SimpleNamespace(hidden_size=hidden, _attn_implementation="eager")
+        self.model = StubInner(hidden)
+        self.lm_head = torch.nn.Linear(hidden, VOCAB, bias=False)
+
+    def get_input_embeddings(self):
+        return self.model.embed_tokens
+
+    def _softcapped_logits(self, h):
+        return 15.0 * torch.tanh(self.lm_head(h) / 15.0)
+
+
 def stub_model(model_type: str, norm: str = "layernorm"):
     torch.manual_seed(0)
     config = modeling.VLConfig(decoder_path="-", vision_path="-", projector_hidden=32, projector_input_norm=norm,
                                vision_precision="fp32")
-    return modeling.LimiteVLForConditionalGeneration(config, tmb.StubLM(), cpu_job.IdVision(model_type, "pixel"))
+    return modeling.LimiteVLForConditionalGeneration(config, StubLM(), cpu_job.IdVision(model_type, "pixel"))
 
 
 def config(**over) -> dict:
@@ -235,7 +266,9 @@ def test_training(scenes, pngs, tmp: Path):
         full = run_dir(tmp, f"intero-{order}")
         model = stub_model(model_type)
         before = {k: v.clone() for k, v in model.adapter_state_dict().items()}
-        out = trainer.addestra(model, proc, scenes, pngs, cfg, full, CPU, log=lambda s: None)
+        row_grads = []
+        with model.vision_token_embeds.register_hook(lambda g: row_grads.append(g.norm(dim=1))):
+            out = trainer.addestra(model, proc, scenes, pngs, cfg, full, CPU, log=lambda s: None)
         total = -(-2 * len(scenes) // cfg["esempi_per_passo"])
         steps = dati.leggi_jsonl(full / "passi.jsonl")
         check(f"training {order}: completo, scene consumate verificate, congelati identici",
@@ -244,8 +277,19 @@ def test_training(scenes, pngs, tmp: Path):
         check(f"training {order}: una riga per passo, loss e norma finite",
               len(steps) == total and all(np.isfinite(s["loss"]) and np.isfinite(s["norma_gradiente"]) for s in steps))
         after = model.adapter_state_dict()
-        check(f"training {order}: proiettore e righe visive aggiornati",
-              all(not torch.equal(before[k], after[k]) for k in before), sorted(before))
+        expected = {f"projector.{n}" for n, _ in model.projector.named_parameters()} | {"vision_token_embeds"}
+        check(f"training {order}: solo proiettore e delimitatori addestrabili, nessun gradiente sui congelati",
+              {n for n, p in model.named_parameters() if p.requires_grad} == expected
+              and all(p.grad is None for m in (model.vision, model.language_model) for p in m.parameters()))
+        norms = [s["norme_gradiente_tensori"] for s in steps]
+        check(f"training {order}: gradienti finiti e non nulli anche su ciascun delimitatore",
+              all(set(d) == expected and all(v is not None and 0 < v < float("inf") for v in d.values()) for d in norms)
+              and len(row_grads) == total and all(g.shape == (2,) and torch.isfinite(g).all() and (g > 0).all()
+                                                  for g in row_grads))
+        rows = "vision_token_embeds"
+        check(f"training {order}: proiettore ed entrambe le righe visive aggiornati",
+              all(not torch.equal(before[k], after[k]) for k in expected)
+              and (before[rows] != after[rows]).any(dim=1).tolist() == [True, True], sorted(before))
         check(f"training {order}: checkpoint finale con adapter, ottimizzatore e passo",
               trainer.ultimo_checkpoint(full).name == f"passo-{total:06d}"
               and (trainer.ultimo_checkpoint(full) / modeling.ADAPTER_WEIGHTS).is_file()

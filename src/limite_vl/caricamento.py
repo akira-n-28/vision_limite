@@ -2,8 +2,7 @@
 
 Il trainer (scripts/pilota1_addestramento.py, modello_reale) e le valutazioni (limite_vl.riferimento_c3, usato da
 scripts/algebra_grafico.py) costruiscono il modello con `costruisci` e il processore con `processore`, senza passare dagli
-script dei collaudi precedenti. Le funzioni vengono dal trainer e i valori degli snapshot dal passo tecnico del job 31878
-(scripts/pilota1_minibatch.py, che ora li riprende da qui), senza cambiamenti.
+script dei collaudi precedenti. Le funzioni vengono dal trainer e i valori degli snapshot dal passo tecnico del job 31878.
 
 - **Snapshot.** Violetto alla revisione limite_code.SOURCE_REVISION, SigLIP2 so400m NaFlex a SIGLIP_REVISION, Kanana-2
   alle revisioni di kanana_code.REVISIONS, nella cache Hugging Face del progetto: $HF_HOME/hub, altrimenti <repo>/hf/hub
@@ -65,12 +64,6 @@ def snapshot_encoder(nome: str) -> Path:
     if nome == "siglip2":
         return snapshot(SIGLIP_REPO, SIGLIP_REVISION)
     return kanana_code.snapshot(KANANA[nome])
-
-
-def snapshots() -> dict[str, Path]:
-    """Snapshot di tutti gli encoder per nome della config, Kanana-2 compreso (richiede HF_HOME): passo tecnico del
-    31878 (scripts/pilota1_minibatch.py)."""
-    return {name: snapshot_encoder(name) for name in ("siglip2", *KANANA)}
 
 
 def pesi(cfg: dict) -> list[dict]:

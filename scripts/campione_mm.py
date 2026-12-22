@@ -135,9 +135,9 @@ def processor_violetto(percorso: str | None):
     from limite_vl.processing import LimiteVLProcessor
 
     if percorso is None:
-        import pilota1_minibatch as mb
+        from limite_vl.caricamento import snapshot_violetto
 
-        percorso = str(mb.VIOLETTO)
+        percorso = str(snapshot_violetto())
     return LimiteVLProcessor.from_pretrained(percorso), percorso
 
 
@@ -242,7 +242,7 @@ def main() -> int:
     ap.add_argument("--seme", type=int, required=True)
     ap.add_argument("--pannello", type=Path, help="cartella di pannello-v3 (index.json)")
     ap.add_argument("--ocrbench", type=Path, help="parquet di OCRBench della revisione del pannello")
-    ap.add_argument("--violetto", help="snapshot di Violetto per il tokenizer (predefinito: pilota1_minibatch.VIOLETTO)")
+    ap.add_argument("--violetto", help="snapshot di Violetto per il tokenizer (predefinito: snapshot locale del progetto)")
     ap.add_argument("--prova", action="store_true", help="senza pannello e senza processor (sviluppo sul Mac)")
     args = ap.parse_args()
     provenance.refuse_existing(args.uscita)

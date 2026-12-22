@@ -28,7 +28,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "scripts"))
 from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 
@@ -120,8 +119,7 @@ def genera_testo(model, processor, domanda: str, contratto: str, max_new: int, d
 def cmd_t1(args) -> int:
     import torch
 
-    import pilota1_minibatch as mb
-    from limite_vl import limite_code
+    from limite_vl import caricamento
     from limite_vl.processing import LimiteVLProcessor
 
     if not torch.cuda.is_available():
@@ -132,10 +130,9 @@ def cmd_t1(args) -> int:
     provenance.refuse_existing(args.out)
     args.out.mkdir(parents=True)
     t0 = time.time()
-    processor = LimiteVLProcessor.from_pretrained(str(mb.VIOLETTO))
-    modeling = limite_code.load()
-    model = modeling.LimiteForCausalLM.from_pretrained(str(mb.VIOLETTO), local_files_only=True, dtype=torch.bfloat16,
-                                                       attn_implementation="sdpa").to(device).eval()
+    violetto = str(caricamento.snapshot_violetto())
+    processor = LimiteVLProcessor.from_pretrained(violetto)
+    model = caricamento.carica_violetto(device)
     load_s = time.time() - t0
     per_q = {}
     t1 = time.time()
@@ -146,7 +143,7 @@ def cmd_t1(args) -> int:
     dati.scrivi_predizioni(args.out / "predizioni-t1.jsonl", preds)
     provenance.write_new_json(args.out / "t1.json", {
         "job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT),
-        "modello": {"violetto": str(mb.VIOLETTO), "dtype": "bfloat16", "attenzione": "sdpa", "encoder": None},
+        "modello": {"violetto": violetto, "dtype": "bfloat16", "attenzione": "sdpa", "encoder": None},
         "contratto": args.contratto, "max_nuovi_token": args.max_nuovi_token, "batch": 1, "greedy": True,
         "ingressi": len(righe), "domande_distinte": len(domande), "caricamento_s": round(load_s, 1),
         "generazione_s": round(gen_s, 2), "per_domanda": per_q,

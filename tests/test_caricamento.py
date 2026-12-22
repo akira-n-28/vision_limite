@@ -60,6 +60,8 @@ OPERATIVI = {"src/limite_vl/caricamento.py": SPERIMENTALI | {"pilota1_addestrame
              "src/limite_vl/inizializzazione.py": SPERIMENTALI | {"pilota1_addestramento"},
              "src/limite_vl/riferimento_c3.py": SPERIMENTALI | {"pilota1_addestramento", "algebra_grafico"},
              "scripts/pilota1_addestramento.py": SPERIMENTALI,
+             "scripts/pilota1_controlli.py": SPERIMENTALI,
+             "scripts/campione_mm.py": SPERIMENTALI,
              "scripts/algebra_grafico.py": SPERIMENTALI | {"pilota1_addestramento"}}
 PROCESSORI: list[tuple[str, str]] = []  # (percorso, ordine delle patch) di ogni LimiteVLProcessor.from_pretrained
 

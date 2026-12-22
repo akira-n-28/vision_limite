@@ -132,6 +132,31 @@ def test_encode_images():
           raises(lambda: job.vl_model(job.IdVision("clip_vision_model")), KeyError))
 
 
+def test_single_batch():
+    # L'immagine più lunga viene prima. L'encoder le riceve in ordine crescente, con padding sulla corta.
+    images = [job.numbered_image(4, 8), job.numbered_image(6, 4, 100)]
+    for model_type, order in (("siglip2_vision_model", "rows"), (kanana_code.MODEL_TYPE, "blocks")):
+        torch.manual_seed(0)
+        cfg = modeling.VLConfig("-", "-", projector_hidden=64, vision_precision="fp32",
+                                vision_token_rows=False, image_value_embeds="token")
+        model = modeling.LimiteVLForConditionalGeneration(cfg, job.StubLM(16), job.IdVision(model_type, "pixel")).eval()
+        singles = [job.batch_of([image], order) for image in images]
+        features = []
+        with model.projector.register_forward_pre_hook(lambda _, args: features.append(args[0])):
+            batch = job.encode(model, job.batch_of(images, order), None)
+            alone = [job.encode(model, single) for single in singles]
+        together = batch.split([len(x) for x in alone])
+        padded, *individual = features
+        for i, single in enumerate(singles):
+            pixels = single["pixel_values"][0].float()
+            check(f"{order}, immagine {i}: stesse feature senza padding, nell'ordine delle patch",
+                  torch.equal(individual[i][0], pixels) and torch.equal(padded[1 - i, :len(pixels)], pixels))
+            ref = alone[i].double()
+            error = (ref - together[i].double()).norm() / ref.norm().clamp(min=1e-30)
+            check(f"{order}, immagine {i}: proiezione FP32 singola e in batch, ordine conservato",
+                  alone[i].dtype == batch.dtype == torch.float32 and error <= 1e-6, float(error))
+
+
 def test_snapshots():
     if not os.environ.get("HF_HOME"):
         print("salto test_snapshots: HF_HOME non impostata")
@@ -204,6 +229,7 @@ if __name__ == "__main__":
     test_shuffle()
     test_kanana_patches()
     test_encode_images()
+    test_single_batch()
     test_snapshots()
     test_processor()
     print("\nfalliti:", FAILS or "nessuno")
