@@ -17,23 +17,15 @@ import json
 import os
 import statistics
 import sys
-import tarfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from limite_vl.f1_mavis import describe, mavis_questions, mavis_truth, questions_example  # noqa: E402
 from limite_vl.f1_schema import geometry_scores  # noqa: E402
-from limite_vl.provenance import code_identity, file_entry  # noqa: E402
+from limite_vl.provenance import iter_json, code_identity, file_entry  # noqa: E402
 
 SAMPLE_PER_DEPTH = 15
-
-
-def iter_json(path: Path):
-    with tarfile.open(path, "r|") as tar:
-        for member in tar:
-            if member.isfile() and member.name.endswith(".json"):
-                yield json.loads(tar.extractfile(member).read())
 
 
 def perfect(s: dict) -> bool:

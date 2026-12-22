@@ -46,8 +46,8 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from shard_llava_pretrain import HashingWriter, add_member  # noqa: E402  (stessa cartella scripts/)
-from shard_mavis_geometry import check_shard  # noqa: E402
+from limite_vl.provenance import HashingWriter, add_member  # noqa: E402
+from limite_vl.data import check_shard  # noqa: E402
 
 from limite_vl.f1c import array_rows, split_lines  # noqa: E402
 from limite_vl.latex import despace, latex_tokens, visible_tokens  # noqa: E402

@@ -33,8 +33,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from shard_llava_pretrain import HashingWriter, add_member  # noqa: E402  (stessa cartella scripts/)
-from shard_mavis_geometry import check_shard  # noqa: E402
+from limite_vl.provenance import HashingWriter, add_member  # noqa: E402
+from limite_vl.data import check_shard  # noqa: E402
 
 from limite_vl import synth  # noqa: E402
 from limite_vl.provenance import code_identity  # noqa: E402

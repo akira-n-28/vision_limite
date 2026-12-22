@@ -44,9 +44,9 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from shard_llava_pretrain import HashingWriter, add_member  # noqa: E402  (stessa cartella scripts/)
+from limite_vl.provenance import HashingWriter, add_member  # noqa: E402
 
-from limite_vl.data import iter_shard  # noqa: E402
+from limite_vl.data import check_shard  # noqa: E402
 from limite_vl.mmfine import mmfine_key, split_of  # noqa: E402
 from limite_vl.processing import (DEFAULT_MAX_PATCHES, DIAGRAM_MAX_PATCHES, capped_size, exact_patches,  # noqa: E402
                                   target_size, to_rgb)
@@ -114,16 +114,6 @@ def rows_of(kind: str, path: Path, file_index: int):
             yield key, image, meta, missing
 
 
-def check_shard(path: Path, keys: list[str]) -> None:
-    got = []
-    for key, files in iter_shard(path):
-        if len(files) != 2 or "json" not in files or not ({"png", "jpg"} & set(files)):
-            raise RuntimeError(f"{path.name}: {key} ha {sorted(files)}")
-        got.append(key)
-    if got != keys:
-        raise RuntimeError(f"{path.name}: {len(got)} campioni riletti invece di {len(keys)}")
-
-
 def write_shard(path: Path, kind: str, files: list[tuple[int, Path]], pool: Pool, source: str) -> dict:
     t0 = time.time()
     tmp = path.with_name(path.name + ".tmp")
@@ -168,7 +158,7 @@ def write_shard(path: Path, kind: str, files: list[tuple[int, Path]], pool: Pool
                 flush()
         fh.flush()
         os.fsync(fh.fileno())
-    check_shard(tmp, written)
+    check_shard(tmp, written, jpeg=True)
     os.replace(tmp, path)
     return {"name": path.name, "files": [str(p) for _, p in files], "samples": len(written), "bytes": hw.n,
             "sha256": hw.sha.hexdigest(), "first": written[0] if written else None,

@@ -118,6 +118,17 @@ def iter_shard(path: Path | str) -> Iterator[tuple[str, dict[str, bytes]]]:
         yield key, files
 
 
+def check_shard(path: Path, keys: list[str], *, jpeg: bool = False) -> None:
+    """Rilegge il tar: stessi id nello stesso ordine, ognuno con json e PNG (anche JPEG per Parquet)."""
+    got = []
+    for key, files in iter_shard(path):
+        if set(files) != {"png", "json"} and not (jpeg and set(files) == {"jpg", "json"}):
+            raise RuntimeError(f"{path.name}: {key} ha {sorted(files)}")
+        got.append(key)
+    if got != keys:
+        raise RuntimeError(f"{path.name}: {len(got)} campioni riletti invece di {len(keys)}")
+
+
 def open_image(data: bytes) -> Image.Image:
     image = Image.open(io.BytesIO(data))
     image.load()

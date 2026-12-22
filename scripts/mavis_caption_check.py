@@ -19,22 +19,14 @@ import argparse
 import json
 import os
 import sys
-import tarfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from limite_vl.mavis_gen import compare  # noqa: E402
-from limite_vl.provenance import code_identity, file_entry  # noqa: E402
+from limite_vl.provenance import iter_json, code_identity, file_entry  # noqa: E402
 
 EXAMPLES = 20
-
-
-def iter_json(path: Path):
-    with tarfile.open(path, "r|") as tar:
-        for member in tar:
-            if member.isfile() and member.name.endswith(".json"):
-                yield json.loads(tar.extractfile(member).read())
 
 
 def main() -> None:

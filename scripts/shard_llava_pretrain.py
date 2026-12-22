@@ -35,33 +35,11 @@ import time
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from limite_vl.provenance import HashingWriter, add_member  # noqa: E402
+
 KEY_RE = re.compile(r"^[0-9A-Za-z_-]+$")
 PER_SAMPLE_OVERHEAD = 2048  # intestazioni tar e JSON del campione, stima per il piano
-
-
-class HashingWriter:
-    """File in scrittura che calcola SHA-256 e byte scritti mentre tarfile scrive."""
-
-    def __init__(self, fh):
-        self.fh, self.sha, self.n = fh, hashlib.sha256(), 0
-
-    def write(self, data: bytes) -> int:
-        self.fh.write(data)
-        self.sha.update(data)
-        self.n += len(data)
-        return len(data)
-
-    def tell(self) -> int:
-        return self.n
-
-    def flush(self) -> None:
-        self.fh.flush()
-
-
-def add_member(tar: tarfile.TarFile, name: str, data: bytes) -> None:
-    info = tarfile.TarInfo(name)
-    info.size, info.mtime, info.mode = len(data), 0, 0o644
-    tar.addfile(info, io.BytesIO(data))
 
 
 def load_captions(path: Path) -> tuple[dict[str, dict], list[str]]:

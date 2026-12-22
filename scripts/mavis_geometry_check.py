@@ -24,7 +24,6 @@ import math
 import os
 import re
 import sys
-import tarfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -32,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from limite_vl.f1_mavis import mavis_truth  # noqa: E402
 from limite_vl.f1_schema import angle_name  # noqa: E402
 from limite_vl.mavis_gen import figures  # noqa: E402
-from limite_vl.provenance import code_identity, file_entry  # noqa: E402
+from limite_vl.provenance import iter_json, code_identity, file_entry  # noqa: E402
 
 EXAMPLES = 15
 _NUM = r"\d+(?:\.\d+)?"
@@ -155,13 +154,6 @@ class Checker:
             elif len(name) >= 4:
                 self.polygon(name, kind, s)
         return self.results
-
-
-def iter_json(path: Path):
-    with tarfile.open(path, "r|") as tar:
-        for member in tar:
-            if member.isfile() and member.name.endswith(".json"):
-                yield json.loads(tar.extractfile(member).read())
 
 
 def main() -> None:

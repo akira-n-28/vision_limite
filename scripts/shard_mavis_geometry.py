@@ -47,9 +47,9 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from shard_llava_pretrain import HashingWriter, add_member  # noqa: E402  (stessa cartella scripts/)
+from limite_vl.provenance import HashingWriter, add_member  # noqa: E402
 
-from limite_vl.data import iter_shard  # noqa: E402
+from limite_vl.data import check_shard  # noqa: E402
 from limite_vl.processing import DIAGRAM_MAX_PATCHES, UNIT, target_size, to_rgb  # noqa: E402
 
 VARIANTS = ("caption", "text", "vision_dominant")
@@ -115,17 +115,6 @@ def convert(task: tuple[str, bytes, int]) -> tuple[str, bytes | None, str | None
         return key, None, f"{type(exc).__name__}: {exc}"[:200], None
     idempotent = target_size(th, tw, max_patches) == (th, tw)
     return key, buf.getvalue(), None, (width, height, tw, th, idempotent)
-
-
-def check_shard(path: Path, keys: list[str]) -> None:
-    """Rilegge il tar: stessi id nello stesso ordine, ognuno con png e json."""
-    got = []
-    for key, files in iter_shard(path):
-        if set(files) != {"png", "json"}:
-            raise RuntimeError(f"{path.name}: {key} ha {sorted(files)}")
-        got.append(key)
-    if got != keys:
-        raise RuntimeError(f"{path.name}: {len(got)} campioni riletti invece di {len(keys)}")
 
 
 def main() -> None:

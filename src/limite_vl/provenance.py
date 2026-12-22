@@ -6,6 +6,8 @@ calcolati nei job SLURM (regola del frontend in CLAUDE.md), non qui sul frontend
 from __future__ import annotations
 
 import hashlib
+import io
+import tarfile
 import json
 import os
 import subprocess
@@ -115,3 +117,35 @@ def replace_json(path: Path | str, obj: dict) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(obj, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp, path)
+
+
+class HashingWriter:
+    """File in scrittura che calcola SHA-256 e byte scritti mentre tarfile scrive."""
+
+    def __init__(self, fh):
+        self.fh, self.sha, self.n = fh, hashlib.sha256(), 0
+
+    def write(self, data: bytes) -> int:
+        self.fh.write(data)
+        self.sha.update(data)
+        self.n += len(data)
+        return len(data)
+
+    def tell(self) -> int:
+        return self.n
+
+    def flush(self) -> None:
+        self.fh.flush()
+
+
+def add_member(tar: tarfile.TarFile, name: str, data: bytes) -> None:
+    info = tarfile.TarInfo(name)
+    info.size, info.mtime, info.mode = len(data), 0, 0o644
+    tar.addfile(info, io.BytesIO(data))
+
+
+def iter_json(path: Path):
+    with tarfile.open(path, "r|") as tar:
+        for member in tar:
+            if member.isfile() and member.name.endswith(".json"):
+                yield json.loads(tar.extractfile(member).read())
