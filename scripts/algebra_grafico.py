@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Primo pilota di algebra dal grafico (docs/SCHEDA_PILOTA_1.md §28): pacchetto di sviluppo, verifica, prova tecnica del
-budget, inferenza di C3 e di Violetto nelle tre condizioni, punteggio. Il riservato resta chiuso.
+"""Primo pilota di algebra dal grafico (docs/SCHEDA_PILOTA_1.md §28): pacchetto di sviluppo, verifica, inferenza di C3 e di Violetto nelle tre condizioni, punteggio. Il riservato resta chiuso.
 
 Sottocomandi (tutti in un job SLURM):
 - `prepara --out P` (CPU). Indici delle geometrie già viste (scene function del corpus synth v4 dalle specifiche negli
@@ -11,15 +10,11 @@ Sottocomandi (tutti in un job SLURM):
   ingressi del modello separati da chiave, istanze e layout; manifest con lo sha256 di ogni file e il digest del lotto.
 - `verifica --pacchetto P` (CPU): rilegge il pacchetto dai file e ripete i controlli (sha256, gold dallo stato del
   generatore e dal layout, pixel dei marcatori, ingressi senza gold, tre condizioni per ID, griglie uguali).
-- `prova --pacchetto P --out O --max-nuovi N` (GPU): le istanze della prova tecnica, esterne al lotto, nelle tre
-  condizioni con un limite largo, per scegliere il budget con la regola BUDGET.
 - `inferenza --config K --out O` (GPU): il lotto nelle tre condizioni col budget registrato in K.
 - `punteggio --config K --inferenza O --out R` (CPU): correttore registrato, conteggi, numero principale, coppie,
-  costo, tavola di esempi e rapporto. Prima di scrivere controlla la corrispondenza fra la config richiesta, il manifest
+  costo e rapporto. Prima di scrivere controlla la corrispondenza fra la config richiesta, il manifest
   dell'inferenza e le predizioni effettive (`corrispondenza_inferenza`): digest della config e del lotto, correttori,
   condizioni, ID e budget di ogni riga; altrimenti rifiuta.
-- `chiavi --out J` (CPU): chiavi effettive della prova tecnica del pacchetto storico, che registrava la posizione al
-  posto della chiave (scheda §28.10); il pacchetto si legge soltanto.
 - `nt-ingressi`, `nt-inferenza`, `nt-punteggio` (CPU, GPU, CPU): la condizione neutra_trascritta, cioè C3 con la bianca
   della condizione neutra e il testo integrale della trascritta, sulle 32 domande algebriche registrate in CONFIG_NT;
   figura, neutra e trascritta dai grezzi archiviati del job 32730. Con `--config CONFIG_THINK` la stessa condizione
@@ -27,8 +22,7 @@ Sottocomandi (tutti in un job SLURM):
   prefill, `<think>` invece di `<think></think>`; nel punteggio anche neutra_trascritta dai grezzi del job 32771. Con
   `--config CONFIG_TT` Violetto congelato sulla trascritta col `<think>` aperto (trascritta_think, scheda §28.12): solo
   il testo della trascritta, senza immagine, e il prompt della trascritta del job 32730 col prefill `<think>`; nel
-  punteggio anche neutra_trascritta e neutra_trascritta_think dai grezzi dei job 32771 e 32774, col quadro 2×2 prompt
-  (chiuso o aperto) × percorso visivo (Violetto o C3 con la neutra).
+  punteggio anche neutra_trascritta e neutra_trascritta_think dai grezzi dei job 32771 e 32774.
 
 **Caricamento.** C3 di riferimento con limite_vl.riferimento_c3.carica: checkpoint 32194/3.605, config e precisioni
 della valutazione scientifica, costruito col percorso del trainer, limite_vl.caricamento.costruisci. Violetto si carica
@@ -44,9 +38,6 @@ budget per compito, greedy, batch 1, arresto solo su EOS o al limite):
 Per ogni generazione: testo grezzo e token, EOS o limite, token del prompt e generati, tempo totale e tempo al primo
 token (sincronizzazione CUDA a ogni passo, misurata nella stessa generazione).
 
-**Regola del budget** (BUDGET, fissata prima della prova): per gruppo di compiti (lettura; somma e prodotto insieme) M è
-il massimo dei token generati con arresto su EOS nella prova, sulle tre condizioni; il budget è il primo valore di
-BUDGET["scala"] non minore di BUDGET["fattore"]·M e del minimo del gruppo. Le uscite al limite della prova si riportano.
 """
 from __future__ import annotations
 
@@ -54,7 +45,6 @@ import argparse
 import hashlib
 import io
 import json
-import math
 import os
 import platform
 import random
@@ -63,7 +53,6 @@ import statistics
 import sys
 import time
 from collections import Counter, defaultdict
-from fractions import Fraction
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,8 +85,6 @@ SELEZIONE_C3 = "data/f1/mm-1/selezione.jsonl"  # addestramento di C3 (run 32194)
 COPPIE_PILOTA = "data/pilota-1/insiemi-1/coppie.jsonl"
 SEME_ID = "algebra-grafico/sviluppo-1/id"
 MIN_DISTANZA_COPPIA = 2  # posizioni fra le due varianti di una coppia negli ingressi
-BUDGET = {"scala": (64, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096), "fattore": 1.5,
-          "minimo": {"lettura": 64, "algebra": 256}}
 CORRETTORI = ("src/limite_vl/algebra_grafico_correttore.py", "src/limite_vl/pilota1_correttore.py")
 SUFFISSO_ELENCO = "-elenco"
 
@@ -639,119 +626,6 @@ def cmd_verifica(args) -> int:
     return 0 if res["esito"] == "conforme" else 1
 
 
-# ---------------------------------------------------------------- chiavi effettive del pacchetto storico (CPU)
-
-def integrita_pacchetto(pac: Path, man: dict) -> dict:
-    """sha256 di ogni file del manifest, elenco completo e digest del lotto e della prova ricalcolati dai file."""
-    digests = {"digest_lotto": digest_file(pac, file_insieme(pac)), "digest_prova": digest_file(pac, file_insieme(pac, "prova"))}
-    return {"sha256_dei_file": all(provenance.sha256_file(pac / r) == s for r, s in man["file"].items()),
-            "file_elencati": sorted(man["file"]) == sorted(file_insieme(pac) + file_insieme(pac, "prova")),
-            "digest_ricalcolati": digests, "digest_uguali_al_manifest": digests == {k: man[k] for k in digests}}
-
-
-def campi_specifica(a: dict, b: dict) -> dict[str, bool]:
-    """Confronto per parti di due specifiche: punti per ruolo, lettere per ruolo, nomi, coefficienti, stile."""
-    return {"punti_per_ruolo": a["punti"] == b["punti"], "lettere_per_ruolo": a["lettere"] == b["lettere"],
-            "nomi": (a["nome_parabola"], a["nome_retta"]) == (b["nome_parabola"], b["nome_retta"]),
-            "coefficienti": a["coefficienti"] == b["coefficienti"], "stile": a["stile"] == b["stile"],
-            "specifica_intera": a == b}
-
-
-def cmd_chiavi(args) -> int:
-    """Chiavi effettive delle istanze della prova tecnica del pacchetto storico (job 32727, usate dal job 32728), che
-    registrava la posizione («prova-<i>») invece della chiave. Il pacchetto si legge soltanto: integrità e digest si
-    controllano all'inizio e alla fine. La composizione si rifà col codice corrente (stessi indici e stessa validazione
-    di `prepara`), che conserva la chiave all'accettazione; ogni chiave deve rigenerare la specifica archiviata (punti,
-    ruoli, lettere, nomi, coefficienti e stile). Controllo indipendente da componi: fra tutte le chiavi tentate
-    («prova-00000» … tentativi_prova − 1) una sola rigenera ciascuna specifica. Si confrontano anche le figure ridisegnate
-    (informativo) e, per il lotto, istanze e chiavi esportate, che non devono cambiare."""
-    nel_job("chiavi")
-    pac = ROOT / args.pacchetto if not Path(args.pacchetto).is_absolute() else Path(args.pacchetto)
-    out = Path(args.out)
-    provenance.refuse_existing(out)
-    cfg = carica_config(ROOT / args.config)
-    man = json.loads((pac / "manifest.json").read_text(encoding="utf-8"))
-    registrati = {"digest_lotto": cfg["digest_lotto"], "digest_prova": cfg["provenienza"]["digest_prova"]}
-    inizio = integrita_pacchetto(pac, man)
-    t0 = time.time()
-    idx = indici(args)
-    rese = Rese()
-    lotto = G.componi(rese.valida, escluse=idx["escluse"])
-    t_comp = time.time() - t0
-    arch_lot = {x["istanza"]: x for x in leggi_jsonl(pac / "istanze.jsonl")}
-    arch_prova = {x["istanza"]: x for x in leggi_jsonl(pac / "prova" / "istanze.jsonl")}
-    rows_lot = righe_istanze(lotto, "ag1", prova=False)
-    rows_prova = righe_istanze(lotto, "ag1-prova", prova=True)
-    lotto_res = {
-        "istanze": len(rows_lot), "stesse_istanze": sorted(r["istanza"] for r in rows_lot) == sorted(arch_lot),
-        "specifiche_uguali": all(r["istanza"] in arch_lot and G.specifica(r["ist"]) == arch_lot[r["istanza"]]["specifica"]
-                                 for r in rows_lot),
-        "chiavi_esportate_uguali": all(r["istanza"] in arch_lot
-                                       and r["chiave_generatore"] == arch_lot[r["istanza"]]["chiave_generatore"]
-                                       for r in rows_lot)}
-    regen_basi = []
-    for r in rows_lot:
-        if r["ruolo_istanza"] != "base":
-            continue
-        if r["chiave_generatore"] == "controllo":
-            st = G.stile(synth.rng_for(f"{G.FAMIGLIA}/{lotto['chiave_stile_controllo']}"))
-            ok = st == arch_lot[r["istanza"]]["specifica"]["stile"]
-        else:
-            ist = G.campiona(r["chiave_generatore"], asse_y=True if r["tipo_controfattuale"] == "pendenza" else None)
-            ok = ist is not None and G.specifica(ist) == arch_lot[r["istanza"]]["specifica"]
-        regen_basi.append(ok)
-    lotto_res["basi_rigenerate_dalla_chiave"] = frazione(sum(regen_basi), len(regen_basi))
-    lotto_res["chiave_stile_controllo"] = lotto["chiave_stile_controllo"]
-    tentate = {}
-    for j in range(lotto["tentativi_prova"]):
-        ist = G.campiona(f"prova-{j:05d}")
-        if ist is not None:
-            tentate[f"prova-{j:05d}"] = G.specifica(ist)
-    corr = []
-    for r in rows_prova:
-        a = arch_prova.get(r["istanza"])
-        if a is None:
-            corr.append({"istanza": r["istanza"], "archiviata": False})
-            continue
-        regen = G.campiona(r["chiave_generatore"])
-        spec = G.specifica(regen) if regen is not None else None
-        png_ok = None
-        if regen is not None:
-            image, _ = G.rendi(regen)
-            png_ok = sha_byte(synth.png_bytes(image)) == a["sha256_png"]
-        corr.append({"istanza": r["istanza"], "chiave_archiviata": a["chiave_generatore"],
-                     "chiave_effettiva": r["chiave_generatore"],
-                     "composta_uguale_all_archiviata": G.specifica(r["ist"]) == a["specifica"],
-                     "rigenerata_dalla_chiave": campi_specifica(spec, a["specifica"]) if spec else None,
-                     "digest_geometria_uguale": regen is not None and G.digest_geometria(regen) == a["digest_geometria"],
-                     "chiavi_tentate_che_rigenerano": [k for k, s in tentate.items() if s == a["specifica"]],
-                     "png_ridisegnato_uguale": png_ok})
-    fine = integrita_pacchetto(pac, man)
-    ok_prova = (len(corr) == len(arch_prova) == G.Piano().prova
-                and all(c.get("composta_uguale_all_archiviata") and c["rigenerata_dalla_chiave"]
-                        and all(c["rigenerata_dalla_chiave"].values()) and c["digest_geometria_uguale"]
-                        and c["chiavi_tentate_che_rigenerano"] == [c["chiave_effettiva"]] for c in corr))
-    ok_pac = all(x["sha256_dei_file"] and x["file_elencati"] and x["digest_uguali_al_manifest"]
-                 and x["digest_ricalcolati"] == registrati for x in (inizio, fine))
-    ok_lot = (lotto_res["stesse_istanze"] and lotto_res["specifiche_uguali"] and lotto_res["chiavi_esportate_uguali"]
-              and all(regen_basi))
-    res = {"job_id": os.environ.get("SLURM_JOB_ID"), "nodo": platform.node(), "codice": provenance.code_identity(ROOT),
-           "comando": sys.argv, "versioni": {"python": platform.python_version(), **versioni_librerie()},
-           "pacchetto": str(pac), "digest_registrati": registrati, "integrita_inizio": inizio, "integrita_fine": fine,
-           "composizione_s": round(t_comp, 1), "tentativi_prova": lotto["tentativi_prova"],
-           "tentativi_basi": lotto["tentativi_basi"], "lotto": lotto_res, "prova": corr,
-           "esito": "conforme" if ok_prova and ok_pac and ok_lot else "non conforme",
-           "esiti_parziali": {"pacchetto_invariato": ok_pac, "lotto_invariato": ok_lot, "chiavi_della_prova": ok_prova}}
-    provenance.write_new_json(out, res)
-    print(f"pacchetto invariato {ok_pac} (digest {registrati}); lotto invariato {ok_lot} {json.dumps(lotto_res)}", flush=True)
-    for c in corr:
-        print(f"  {c['istanza']}: archiviata {c.get('chiave_archiviata')} -> effettiva {c.get('chiave_effettiva')}; "
-              f"rigenerata {c.get('rigenerata_dalla_chiave')}; png uguale {c.get('png_ridisegnato_uguale')}; "
-              f"chiavi che la rigenerano {c.get('chiavi_tentate_che_rigenerano')}", flush=True)
-    print(f"chiavi: {res['esito']} -> {out}", flush=True)
-    return 0 if res["esito"] == "conforme" else 1
-
-
 # ---------------------------------------------------------------- modelli e generazione (GPU)
 
 MODELLI = ("c3", "violetto")  # residenti in tutti i job registrati del pilota (32728-32777)
@@ -940,70 +814,6 @@ def ingressi_con_compito(root: Path) -> list[dict]:
 
 def gruppo(compito: str) -> str:
     return "lettura" if compito == "lettura" else "algebra"
-
-
-def budget_proposto(preds: list[dict], compiti: dict[str, str], limite: int) -> dict:
-    out = {}
-    for grp in ("lettura", "algebra"):
-        rows = [p for p in preds if gruppo(compiti[p["id"]]) == grp]
-        eos = [p["token_generati"] for p in rows if p["eos"]]
-        m = max(eos) if eos else None
-        need = max(BUDGET["minimo"][grp], math.ceil(BUDGET["fattore"] * m)) if m is not None else None
-        choice = next((b for b in BUDGET["scala"] if need is not None and b >= need), None)
-        out[grp] = {"generazioni": len(rows), "con_eos": len(eos), "al_limite": len(rows) - len(eos),
-                    "max_token_con_eos": m, "fattore": BUDGET["fattore"], "minimo": BUDGET["minimo"][grp],
-                    "budget": choice, "limite_della_prova": limite,
-                    "per_condizione": {c: {"max_con_eos": max([p["token_generati"] for p in rows if p["condizione"] == c
-                                                               and p["eos"]] or [0]),
-                                           "al_limite": sum(1 for p in rows if p["condizione"] == c and not p["eos"])}
-                                       for c in CONDIZIONI}}
-    return out
-
-
-def cmd_prova(args) -> int:
-    nel_job("prova")
-    import torch
-
-    if not torch.cuda.is_available():
-        sys.exit("CUDA non disponibile")
-    device = torch.device("cuda", 0)
-    pac = ROOT / args.pacchetto if not Path(args.pacchetto).is_absolute() else Path(args.pacchetto)
-    out = Path(args.out)
-    provenance.refuse_existing(out)
-    man = json.loads((pac / "manifest.json").read_text(encoding="utf-8"))
-    root = pac / "prova"
-    if digest_file(pac, file_insieme(pac, "prova")) != man["digest_prova"]:
-        raise SystemExit("prova: digest diverso dal manifest")
-    rows = ingressi_con_compito(root)
-    models = carica_modelli(device)
-    riscalda(models, root, rows, device)
-    t0 = time.time()
-    preds, prompts = esegui(models, root, rows, lambda r: args.max_nuovi, device, log_every=6)
-    gen_s = time.time() - t0
-    ck_end = R.controlla_checkpoint(models["cartella_checkpoint"])
-    out.mkdir(parents=True)
-    scrivi_jsonl(out / "predizioni.jsonl", preds)
-    key = {k["id"]: k for k in leggi_jsonl(root / "chiave.jsonl")}
-    esiti = [{"id": p["id"], "condizione": p["condizione"], "compito": key[p["id"]]["compito"],
-              **C.valuta(key[p["id"]]["compito"], p["testo"], key[p["id"]]["risposta"]),
-              "arresto": p["arresto"], "token_generati": p["token_generati"]} for p in preds]
-    scrivi_jsonl(out / "esiti.jsonl", esiti)
-    compiti = {i: k["compito"] for i, k in key.items()}
-    res = {**identita_job(), "pacchetto": str(pac), "digest_prova": man["digest_prova"], "contratto": CONTRATTO,
-           "max_nuovi_token": args.max_nuovi, "batch": 1, "greedy": True, "condizioni": list(CONDIZIONI),
-           "modelli": registro_modelli(models),
-           "checkpoint_fine": ck_end, "checkpoint_invariato": ck_end["adapter_sha256"] == models["checkpoint"]["adapter_sha256"]
-           and ck_end["mtime_ns"] == models["checkpoint"]["mtime_ns"],
-           "prompt_effettivi": prompts, "generazione_s": round(gen_s, 1),
-           "budget_regola": BUDGET, "budget_proposto": budget_proposto(preds, compiti, args.max_nuovi),
-           "esiti": {f"{c}/{t}": dict(Counter(e["esito"] for e in esiti if e["condizione"] == c and e["compito"] == t))
-                     for c in CONDIZIONI for t in G.COMPITI}}
-    provenance.write_new_json(out / "prova.json", res)
-    print(json.dumps({"budget_proposto": res["budget_proposto"], "esiti": res["esiti"],
-                      "prompt_col_prefill": {k: v["finisce_col_prefill"] for k, v in prompts.items()},
-                      "decoder_uguale": res["modelli"]["decoder_uguale"]}, ensure_ascii=False, indent=1), flush=True)
-    ok = res["checkpoint_invariato"] and all(v["finisce_col_prefill"] for v in prompts.values())
-    return 0 if ok else 1
 
 
 def carica_config(path: Path) -> dict:
@@ -1269,83 +1079,7 @@ def cmd_punteggio(args) -> int:
     out.mkdir(parents=True)
     scrivi_jsonl(out / "per_id.jsonl", per_id)
     provenance.write_new_json(out / "punteggio.json", res)
-    (out / "tabelle.md").write_text(tabelle_md(res, per_id, key), encoding="utf-8")
-    tavola(pac, per_id, key, istanze, out / "tavola.png")
-    print(tabelle_md(res, per_id, key), flush=True)
     return 0
-
-
-def tabelle_md(res: dict, per_id: list[dict], key: dict) -> str:
-    L = ["| compito | figura | neutra | trascritta |", "|---|---|---|---|"]
-    for t in G.COMPITI:
-        cells = []
-        for c in CONDIZIONI:
-            x = res["tabella"][f"{t}/{c}"]
-            extra = []
-            ni = x["esiti"].get("non interpretabile", 0)
-            if ni:
-                extra.append(f"{ni} non interpr.")
-            if x["al_limite"]:
-                extra.append(f"{x['al_limite']} al limite")
-            cells.append(f"{x['corretti']}/{x['totale']}" + (f" ({', '.join(extra)})" if extra else ""))
-        L.append(f"| {t} | " + " | ".join(cells) + " |")
-    L += ["", "| insieme | risolti con le premesse | anche con la figura | risolti con la figura | anche con le premesse | solo figura | neutra fra i risolti con la figura |",
-          "|---|---|---|---|---|---|---|"]
-    for g in ("algebra", "somma", "prodotto", "lettura"):
-        m = res["principale"][g]
-        L.append(f"| {g} | {m['trascritta']}/{m['totale']} | {m['figura_fra_risolti_trascritta']} | {m['figura']}/{m['totale']} "
-                 f"| {m['trascritta_fra_risolti_figura']} | {m['solo_figura']} | {m['neutra_fra_risolti_figura']} |")
-    L += ["", "| coppie | figura: entrambe | neutra: entrambe | trascritta: entrambe | figura: risposta cambiata |",
-          "|---|---|---|---|---|"]
-    for g in ("algebra", "lettura"):
-        x = res["coppie"][g]
-        L.append(f"| {g} ({x['coppie']}) | {x['figura']['entrambe_corrette']} | {x['neutra']['entrambe_corrette']} "
-                 f"| {x['trascritta']['entrambe_corrette']} | {x['figura']['risposta_cambiata']} |")
-    L += ["", "| condizione/compiti | token prompt (media) | token generati (media; max) | tempo s (media; totale) | primo token s (media) | token/s dopo il primo (mediana) |",
-          "|---|---|---|---|---|---|"]
-    for k, x in res["costo"].items():
-        if not x["token_prompt"].get("n"):
-            continue
-        L.append(f"| {k} | {x['token_prompt']['media']:.0f} | {x['token_generati']['media']:.1f}; {x['token_generati']['max']:.0f} "
-                 f"| {x['tempo_s']['media']:.2f}; {x['tempo_s']['somma']:.1f} | {x['ttft_s'].get('media', 0):.3f} "
-                 f"| {x['token_al_secondo_dopo_il_primo'].get('mediana', 0):.1f} |")
-    return "\n".join(L) + "\n"
-
-
-def tavola(pac: Path, per_id: list[dict], key: dict, istanze: dict, path: Path) -> None:
-    """Tavola delle coppie controfattuali algebriche: le due figure e, per condizione, la risposta estratta."""
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    from PIL import Image
-
-    pairs = defaultdict(dict)
-    for k in key.values():
-        if k["coppia"] and k["compito"] != "lettura":
-            pairs[k["coppia"]][k["variante"]] = k
-    names = sorted(pairs)
-    if not names:
-        return
-    by = {(r["id"], r["condizione"]): r for r in per_id}
-    fig, axes = plt.subplots(len(names), 3, figsize=(15, 4.2 * len(names)), gridspec_kw={"width_ratios": [1, 1, 1.6]})
-    for row, name in zip(axes, names):
-        for ax, var in zip(row[:2], ("a", "b")):
-            k = pairs[name][var]
-            ax.imshow(Image.open(pac / k["immagine"]))
-            ax.set_title(f"{k['istanza']} ({var}) gold {k['risposta']}", fontsize=10)
-            ax.axis("off")
-        a, b = pairs[name]["a"], pairs[name]["b"]
-        lines = [f"{name}: {a['compito']}, tipo {a['tipo_controfattuale']}", ""]
-        for c in CONDIZIONI:
-            ra, rb = by[(a["id"], c)], by[(b["id"], c)]
-            fmt = lambda r: f"{r['estratta']!s:.18}{' ✓' if r['esito'] == 'corretto' else ' ✗'}{' [lim]' if r['arresto'] == 'limite' else ''}"
-            lines.append(f"{c:10} a: {fmt(ra)}   b: {fmt(rb)}")
-        row[2].text(0.0, 0.9, "\n".join(lines), family="monospace", fontsize=9, va="top")
-        row[2].axis("off")
-    fig.tight_layout()
-    fig.savefig(path, dpi=60)
-    plt.close(fig)
 
 
 # ---------------------------------------------------------------- C3 con immagine neutra e premesse trascritte
@@ -1368,7 +1102,7 @@ ETICHETTE = {CONDIZIONE_TT: "trascritta_think (Violetto)", CONDIZIONE_THINK: "ne
 
 
 def condizioni_nt(cond: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    """(condizioni nell'ordine delle righe, ordine delle tabelle, condizioni del confronto appaiato) per la misura."""
+    """(condizioni nell'ordine delle righe, ordine delle condizioni, condizioni del confronto appaiato) per la misura."""
     if cond == CONDIZIONE_NT:
         return TUTTE_NT, (CONDIZIONE_NT, "neutra", "trascritta", "figura"), ("neutra", "trascritta")
     if cond == CONDIZIONE_THINK:
@@ -1858,8 +1592,7 @@ def cmd_nt_punteggio(args) -> int:
     misure precedenti registrate nella config (neutra_trascritta del 32771 per neutra_trascritta_think; anche
     neutra_trascritta_think del 32774 per trascritta_think) si rileggono dai loro grezzi, dopo la stessa corrispondenza
     con la loro config, e i loro esiti si confrontano con quelli del loro punteggio. Col <think> aperto il correttore
-    valuta «<think>» + testo generato e si aggiunge la lettura secondaria del ragionamento (diagnosi_think); per
-    trascritta_think le tabelle mostrano anche il quadro 2×2 prompt × percorso visivo."""
+    valuta «<think>» + testo generato e si aggiunge la lettura secondaria del ragionamento (diagnosi_think)."""
     nel_job("nt-punteggio")
     cfg_path = ROOT / args.config
     cfg = carica_config_nt(cfg_path)
@@ -1964,7 +1697,6 @@ def cmd_nt_punteggio(args) -> int:
         res[f"riferimento_{inf_p.get('job_id')}"] = {
             "cartella": str(pr["inferenza"]), "job_id": inf_p.get("job_id"), "corrispondenza": corr_p,
             f"esiti_uguali_al_{pr['job_punteggio']}": frazione(uguali(pr["per_id"], rifatte), len(rifatte))}
-    diag = None
     if contratto == CONTRATTO_THINK:
         diag = diagnosi_think(preds, key)
         res["prefisso_correttore"] = {c: PREFISSO_CORRETTORE[MISURE_NT.get(c, CONTRATTO)] for c in tutte}
@@ -1972,90 +1704,7 @@ def cmd_nt_punteggio(args) -> int:
     out.mkdir(parents=True)
     scrivi_jsonl(out / "per_id.jsonl", rows)
     provenance.write_new_json(out / "punteggio.json", res)
-    by = {(r["id"], r["condizione"]): r for r in rows}
-    dg = {d["id"]: d for d in diag["per_id"]} if diag else {}
-    head = ["id", "istanza", "compito", "coppia", "variante", "gold"]
-    for c in tutte:
-        head += [f"{c}_estratta", f"{c}_esito", f"{c}_arresto", f"{c}_token", f"{c}_tempo_s"]
-    if diag:
-        head += [f"{cond}_chiusure", f"{cond}_token_prima_della_chiusura", f"{cond}_esito_senza_prefisso"]
-    lines = ["\t".join(head)]
-    for i in sorted(want, key=lambda i: key[i]["posizione"]):
-        k = key[i]
-        cells = [i, k["istanza"], k["compito"], k["coppia"] or "", k["variante"] or "", k["risposta"]]
-        for c in tutte:
-            r = by[(i, c)]
-            cells += [str(r["estratta"]).replace("\t", " ").replace("\n", " "), r["esito"], r["arresto"],
-                      str(r["token_generati"]), f"{r['tempo_s']:.2f}"]
-        if diag:
-            d = dg[i]
-            cells += [str(d["chiusure"]), "" if d["token_prima_della_chiusura"] is None else str(d["token_prima_della_chiusura"]),
-                      d.get("esito_senza_prefisso", "")]
-        lines.append("\t".join(cells))
-    (out / "predizioni_per_id.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    md = tabelle_nt(res)
-    (out / "tabelle.md").write_text(md, encoding="utf-8")
-    print(md, flush=True)
     return 0
-
-
-def tabelle_nt(res: dict) -> str:
-    cond = next(k.split("/", 1)[1] for k in res["tabella"] if k.startswith("somma/"))
-    _, ordine, altre = condizioni_nt(cond)
-    sep = "|" + "---|" * (len(ordine) + 1)
-    L = ["| compito | " + " | ".join(ETICHETTE[c] for c in ordine) + " |", sep]
-    for g in ("somma", "prodotto", "algebra"):
-        cells = []
-        for c in ordine:
-            x = res["tabella"][f"{g}/{c}"]
-            extra = []
-            ni = x["esiti"].get("non interpretabile", 0)
-            if ni:
-                extra.append(f"{ni} non interpr.")
-            if x["al_limite"]:
-                extra.append(f"{x['al_limite']} al limite")
-            cells.append(f"{x['corretti']}/{x['totale']}" + (f" ({', '.join(extra)})" if extra else ""))
-        L.append(f"| {g} | " + " | ".join(cells) + " |")
-    if cond == CONDIZIONE_TT:
-        L += ["", "| quadro 2×2 (corretti/totale) | Violetto, prompt chiuso | Violetto, <think> aperto "
-              "| C3 neutra, prompt chiuso | C3 neutra, <think> aperto |", "|---|---|---|---|---|"]
-        for g in ("somma", "prodotto", "algebra"):
-            L.append(f"| {g} | " + " | ".join(f"{res['tabella'][f'{g}/{c}']['corretti']}/{res['tabella'][f'{g}/{c}']['totale']}"
-                                               for c in ("trascritta", CONDIZIONE_TT, CONDIZIONE_NT, CONDIZIONE_THINK)) + " |")
-    L += ["", f"| confronto appaiato | gruppo | entrambe | solo {cond} | solo l'altra | nessuna |",
-          "|---|---|---|---|---|---|"]
-    for other in altre:
-        for g in ("somma", "prodotto", "algebra"):
-            x = res["confronti"][g][f"{cond}_contro_{other}"]
-            L.append(f"| contro {other} | {g} | {x['entrambe']} | {x[f'solo_{cond}']} | {x[f'solo_{other}']} "
-                     f"| {x['nessuna']} |")
-    L += ["", "| coppie algebriche | " + " | ".join(ordine) + " |", sep]
-    L.append("| entrambe corrette | " + " | ".join(res["coppie"][c]["entrambe_corrette"] for c in ordine) + " |")
-    L.append("| risposta cambiata | " + " | ".join(res["coppie"][c]["risposta_cambiata"] for c in ordine) + " |")
-    L += ["", "| condizione | esito/arresto | token prompt (media) | token generati (media; max) | tempo s (media; totale) "
-          "| token/s dopo il primo (mediana) |", "|---|---|---|---|---|---|"]
-    for c in ordine:
-        x, a = res["costo"][c], res["arresti"][c]
-        ea = ", ".join(f"{k} {v}" for k, v in sorted(a["esito_e_arresto"].items()))
-        L.append(f"| {c} | {ea} | {x['token_prompt']['media']:.0f} | {x['token_generati']['media']:.1f}; "
-                 f"{x['token_generati']['max']:.0f} | {x['tempo_s']['media']:.2f}; {x['tempo_s']['somma']:.1f} "
-                 f"| {x['token_al_secondo_dopo_il_primo'].get('mediana', 0):.1f} |")
-    if "ragionamento" in res:
-        r = res["ragionamento"]
-
-        def st(s: dict) -> str:
-            return "—" if not s["n"] else f"{s['media']:.0f}; {s['mediana']:.0f}; {s['max']:.0f} (n {s['n']})"
-
-        aperti = ", ".join(f"{k} {v}" for k, v in r["non_chiusi_per_arresto"].items()) or "nessuno"
-        ls = r["lettura_secondaria"]
-        L += ["", f"| {cond}: ragionamento (lettura secondaria) | valore |", "|---|---|",
-              f"| chiuso da </think> | {r['ragionamento_chiuso']} |", f"| non chiuso, per arresto | {aperti} |",
-              f"| chiusure multiple | {r['chiusure_multiple']} |",
-              f"| token prima della chiusura (media; mediana; max) | {st(r['token_prima_della_chiusura'])} |",
-              f"| token dopo l'ultima chiusura (media; mediana; max) | {st(r['token_dopo_l_ultima_chiusura'])} |",
-              f"| token generati senza chiusura (media; mediana; max) | {st(r['token_generati_non_chiusi'])} |",
-              f"| corretti leggendo il testo non chiuso | {ls['corretti_leggendo_il_testo_non_chiuso']}/{ls['non_chiusi']} |"]
-    return "\n".join(L) + "\n"
 
 
 # ---------------------------------------------------------------- main
@@ -2074,11 +1723,6 @@ def main(argv=None) -> int:
     p.add_argument("--pacchetto", default=PACCHETTO)
     p.add_argument("--out")
     p.set_defaults(func=cmd_verifica)
-    p = sub.add_parser("prova")
-    p.add_argument("--pacchetto", default=PACCHETTO)
-    p.add_argument("--out", required=True)
-    p.add_argument("--max-nuovi", type=int, default=2048)
-    p.set_defaults(func=cmd_prova)
     p = sub.add_parser("inferenza")
     p.add_argument("--config", required=True)
     p.add_argument("--out", required=True)
@@ -2088,14 +1732,6 @@ def main(argv=None) -> int:
     p.add_argument("--inferenza", required=True)
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_punteggio)
-    p = sub.add_parser("chiavi")
-    p.add_argument("--pacchetto", default=PACCHETTO)
-    p.add_argument("--config", default="config/algebra_grafico/sviluppo-1.json")
-    p.add_argument("--corpus", default=CORPUS_V4)
-    p.add_argument("--selezione", default=SELEZIONE_C3)
-    p.add_argument("--insiemi", default=COPPIE_PILOTA)
-    p.add_argument("--out", required=True)
-    p.set_defaults(func=cmd_chiavi)
     p = sub.add_parser("nt-ingressi")
     p.add_argument("--config", default=CONFIG_NT)
     p.add_argument("--out", required=True)
