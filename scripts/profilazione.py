@@ -10,6 +10,7 @@ import gc
 import hashlib
 import json
 import os
+import resource
 import statistics as stat
 import sys
 from contextlib import nullcontext
@@ -36,6 +37,30 @@ def scrivi(path, dati):
     print(path, flush=True)
 
 
+def impronte(tensori):
+    return {k: [str(x.dtype), list(x.shape), hashlib.sha256(x.contiguous().numpy().tobytes()).hexdigest()]
+            for k, x in tensori.items()}
+
+
+def sorgenti():
+    from limite_vl import limite_code
+
+    limite_code.verify()
+    files = {"profilazione": provenance.file_entry(Path(__file__).resolve())}
+    for nome, mod in list(sys.modules.items()):
+        if nome.split(".")[0] in {"limite_vl", "pilota1_addestramento", "profilo_fasi", "profilo_generazione",
+                                 "f1_architetture_latenza"}:
+            path = Path(mod.__file__).resolve()
+            esigi(path.is_relative_to(ROOT), f"modulo esterno: {path}")
+            files[nome] = provenance.file_entry(path)
+        elif nome.startswith("limite_modeling."):
+            path = Path(mod.__file__).resolve()
+            esigi(path == (limite_code.VENDOR_DIR / path.name).resolve()
+                  and provenance.sha256_file(path) == limite_code.PINNED_SHA256[path.name], str(path))
+            files[nome] = provenance.file_entry(path)
+    return files
+
+
 def seleziona(prep, processore, ids):
     """Forme e denominatori veri sulla CPU, fuori dal percorso cronometrato."""
     cfg = prep["cfg"]
@@ -53,7 +78,7 @@ def seleziona(prep, processore, ids):
         for pos in parti:
             batch = T.collate([ex[i] for i in pos], T.coda_del_collator(cfg))
             pixels = batch["pixel_values"]
-            lotto.append(dict(posizioni=pos, lunghezze=[lunghezze[i] for i in pos],
+            lotto.append(dict(tensori=impronte(batch), posizioni=pos, lunghezze=[lunghezze[i] for i in pos],
                               patch=batch["pixel_attention_mask"].sum(1).tolist(),
                               allocate=pixels.shape[0]*pixels.shape[1], byte=sum(x.nbytes for x in batch.values()),
                               posizioni_totali=batch["input_ids"].numel(),
@@ -144,16 +169,21 @@ def prova(ric, modo, cfg, out, job, esposizioni, piano_cpu):
     start = perf_counter()
     print(f"{nome} --fino-al-passo {limite}", flush=True)
     dettaglio = modo == "dettaglio"
+    traccia = 1 if modo.startswith("breve-") else (limite-1 if dettaglio else None)
     confini = (cfg["warmup"]//n, limite)
     with (nullcontext() if modo == "spento" else
-          Profilo("cuda", dettaglio, limite-1 if dettaglio else None, confini)) as obs:
+          Profilo("cuda", dettaglio, traccia, confini)) as obs:
         code = T.esegui_ricetta(path, job, fino_al_passo=limite, profilo=obs)
         torch.cuda.synchronize()
         durata = perf_counter()-start
         esigi(code == 0, f"{nome}: uscita {code}")
         risultati = obs.risultati() if obs else {}
     righe = controlla_passi(dest, cfg["id"][:esposizioni], piano_cpu["lotti"][:limite], obs)
-    scrivi(out / f"misure-{nome}.json", dict(destinazione=str(dest), durata_s=durata, righe=righe, **risultati))
+    from safetensors.torch import load_file
+
+    adapter = impronte(load_file(str(T.ultimo_checkpoint(dest) / "vl_adapter.safetensors")))
+    scrivi(out / f"misure-{nome}.json", dict(destinazione=str(dest), durata_s=durata, righe=righe, adapter=adapter,
+                                           rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, **risultati))
     return dest, righe
 
 
@@ -279,26 +309,37 @@ def inferenza(cfg, out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("fase", choices=["verifica", "pilota", "misura", "inferenza"])
+    parser.add_argument("fase", choices=["verifica", "pilota", "misura", "inferenza",
+                                         "naturale", "breve", "regime"])
     parser.add_argument("protocollo", type=Path)
     parser.add_argument("--verifica", type=int)
     parser.add_argument("--pilota", type=int)
+    parser.add_argument("--replica", type=int, choices=[0, 1])
+    parser.add_argument("--breve", type=int)
     args = parser.parse_args()
     job = os.environ["SLURM_JOB_ID"]
     base = Path(os.environ["OUTPUT_ROOT"]) / "profili"
     out = base / job
+    revisione = os.environ["REVISIONE"]
+    if args.replica is not None:
+        out = out / revisione / str(args.replica)
     out.mkdir(parents=True)
     raw = args.protocollo.read_bytes()
     cfg = json.loads(raw)
     sha = hashlib.sha256(raw).hexdigest()
     info = T.identita(None, None, con_gpu=args.fase != "verifica")
     info.update(fase=args.fase, protocollo_sha256=sha)
+    info.update(radice=str(ROOT), eseguibile=sys.executable)
     scrivi(out / "identita.json", info)
     esigi(info["codice"]["commit"] == os.environ["REVISIONE"], "revisione inattesa")
     esigi(sha == os.environ["PROTOCOLLO_SHA256"], "protocollo diverso da quello sottomesso")
 
     def precedente(fase, numero):
-        dati = json.loads((base / str(numero) / "esito.json").read_bytes())
+        cartella = base / str(numero)
+        if fase == "breve":
+            cartella = cartella / revisione / "0"
+        dati = json.loads((cartella / "esito.json").read_bytes())
+        esigi(str(dati["job_id"]) == str(numero), f"job inatteso per {fase}")
         esigi(dati["fase"] == fase and dati["codice"]["commit"] == info["codice"]["commit"]
               and dati["protocollo_sha256"] == sha and dati["esito"] == "conforme", f"prerequisito {fase}")
         return dati["risultato"]
@@ -308,7 +349,23 @@ def main():
     else:
         esigi(torch.cuda.device_count() == 1, "attesa una GPU")
         piani = precedente("verifica", args.verifica)
-        if args.fase == "inferenza":
+        if args.fase == "naturale":
+            from profilo_generazione import naturale
+
+            res = naturale(cfg)
+        elif args.fase in ("breve", "regime"):
+            esigi(args.replica is not None, "replica mancante")
+            if args.fase == "regime":
+                breve = precedente("breve", args.breve)
+                esigi(set(breve) == set(piani), "prova breve incompleta")
+            n = cfg["breve"] if args.fase == "breve" else max(cfg["limiti"])
+            esigi(n <= 896, "limite tecnico")
+            res = {}
+            for ric in cfg["ricette"]:
+                modo = f"{args.fase}-{revisione[:8]}-{args.replica}"
+                dest, righe = prova(ric, modo, cfg, out, job, n, piani[ric["nome"]])
+                res[ric["nome"]] = dict(destinazione=str(dest), passi=len(righe), esposizioni=n)
+        elif args.fase == "inferenza":
             res = inferenza(cfg, out)
         elif args.fase == "pilota":
             res = pilota(cfg, out, job, piani)
@@ -320,6 +377,7 @@ def main():
             for ric in cfg["ricette"]:
                 dest, righe = prova(ric, "regime", cfg, out, job, n, piani[ric["nome"]])
                 res[ric["nome"]] = dict(destinazione=str(dest), passi=len(righe), esposizioni=n)
+    scrivi(out / "sorgenti.json", sorgenti())
     scrivi(out / "esito.json", dict(**info, esito="conforme", risultato=res))
 
 

@@ -160,7 +160,8 @@ class Profilo(ExitStack):
             self.riga["riservati"] = max(self.riga.get("dati_riservati", 0), torch.cuda.max_memory_reserved())
         if self.riga["passo"] == self.traccia:
             self.prof.stop()
-            self.operazioni = [dict(nome=x.key, forme=x.input_shapes, n=x.count, self_cpu_us=x.self_cpu_time_total)
+            self.operazioni = [dict(nome=x.key, forme=x.input_shapes, n=x.count, self_cpu_us=x.self_cpu_time_total,
+                                    self_device_us=x.self_device_time_total)
                                for x in self.prof.key_averages(group_by_input_shape=True)
                                if x.key.startswith(("aten::", "cuda"))]
             del self.prof

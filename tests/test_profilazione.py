@@ -14,6 +14,39 @@ import profilazione as P
 
 
 class Profili(unittest.TestCase):
+    def test_naturale(self):
+        import io
+        from PIL import Image
+        from profilo_generazione import cattura, controlla
+        from limite_vl.processing import EOS_ID
+
+        class Modello:
+            def eval(self):
+                pass
+
+            def generate(self, ids, **kwargs):
+                extra = [EOS_ID] if ids.size(1) < 12 else [42, 43]
+                return torch.cat([ids, torch.tensor([extra])], dim=1)
+
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 32)).save(buf, "PNG")
+        righe = [dict(id=str(i), domanda=q, immagine="png") for i, q in enumerate(["più lungo", "a"])]
+        cfg = dict(contratto=F.CONTRATTO, generazione_batch=1, max_nuovi_token=2)
+        m = Modello()
+        proc = F.ProcessoreFinto()
+        immagini = {"png": buf.getvalue()}
+        preds, ordine, tempi = cattura(m, proc, righe, immagini, cfg, "cpu")
+        self.assertEqual(ordine, [1, 0])
+        self.assertEqual([p["grezzi"] for p in preds], [[42, 43], [EOS_ID]])
+        self.assertEqual([p["troncata"] for p in preds], [True, False])
+        self.assertEqual(len(tempi), 2)
+        ripetute, _, _ = cattura(m, proc, righe, immagini, cfg, "cpu")
+        controlla(ripetute, preds)
+        with self.assertRaisesRegex(ValueError, "discordante"):
+            controlla([dict(preds[0], grezzi=[42, 44]), preds[1]], preds)
+        with self.assertRaisesRegex(ValueError, "discordante"):
+            controlla(list(reversed(preds)), preds)
+
     def test_prefissi(self):
         with tempfile.TemporaryDirectory() as d:
             base = F.ambiente(Path(d))
