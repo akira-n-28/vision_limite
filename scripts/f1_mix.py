@@ -43,12 +43,13 @@ import secrets
 import sys
 import tarfile
 import time
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from limite_vl import cieco, data, f1_dati, f1_mix, pilota1, provenance  # noqa: E402
+from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl import manifest as mf  # noqa: E402
 
 TAR_MTIME = 1764460800
@@ -98,6 +99,9 @@ def leggi_scelte(scelte: list[dict], records: dict[str, dict], adm, shards: list
             pool = list(meta["qa"]) + ([meta["pair"]] if "pair" in meta else [])
             listed = mf.qa_list_sha256((q["type"], mf.qa_item_sha256(q, data.SYNTH_QA_FIELDS)) for q in pool)
             r = records[key]
+            if not 0 <= s["indice"] < len(pool):
+                problems.append(f"{key}: indice della domanda fuori dal pool")
+                continue
             q = pool[s["indice"]]
             checks = {"pool": listed == adm_doc.get("qa_sha256"), "famiglia": adm_doc.get("famiglia") == meta.get("family") == r["famiglia"],
                       "compito_ammesso": s["compito"] in adm_doc["compiti_ammessi"],
@@ -156,12 +160,25 @@ def pacchetto_cieco(nome: str, rows: list[dict], out: Path, keydir: Path) -> dic
     return {"immagini": len(key), "per_compito": dict(sorted(Counter(r["compito"] for r in rows).items()))}
 
 
+def leggi_pacchetto(nome: str, out: Path, keydir: Path):
+    """Ingressi ciechi e PNG nell'ordine della chiave, anche per le immagini scambiate."""
+    root = out / "valutazione" / nome
+    rows = dati.ingressi_valutazione(root / "ingressi.jsonl")
+    key = dati.leggi_jsonl(keydir / nome / "chiave.jsonl")
+    if rows != [{f: k[f] for f in cieco.VISIBLE_FIELDS} for k in key]:
+        raise ValueError(f"{nome}: ID, ordine, immagini o domande diversi dalla chiave")
+    images = dati.immagini_tar(root / "immagini.tar", {r["immagine"] for r in rows})
+    digest = "sha256_mostrata" if nome == "pilota-sviluppo-scambiate" else "sha256"
+    for k in key:
+        if sha(images[k["immagine"]]) != k[digest]:
+            raise ValueError(f"{nome}: immagine di {k['id']} diversa dalla chiave")
+    return rows, key, images
+
+
 def sottopacchetto(nome: str, madre: str, scene: set[str], out: Path, keydir: Path) -> dict:
     """Pacchetto con un sottoinsieme delle righe di un altro, con gli stessi ID, immagini e chiave."""
-    rows = [json.loads(x) for x in (out / "valutazione" / madre / "ingressi.jsonl").read_text(encoding="utf-8").splitlines()]
-    key = [json.loads(x) for x in (keydir / madre / "chiave.jsonl").read_text(encoding="utf-8").splitlines()]
+    rows, key, images = leggi_pacchetto(madre, out, keydir)
     keep = [(r, k) for r, k in zip(rows, key) if k["scena"] in scene]
-    images = data_tar(out / "valutazione" / madre / "immagini.tar", {r["immagine"] for r, _ in keep})
     root, kroot = out / "valutazione" / nome, keydir / nome
     root.mkdir(parents=True)
     kroot.mkdir(parents=True)
@@ -174,36 +191,25 @@ def sottopacchetto(nome: str, madre: str, scene: set[str], out: Path, keydir: Pa
     return {"immagini": len(keep), "madre": madre, "per_compito": dict(sorted(Counter(k["compito"] for _, k in keep).items()))}
 
 
-def data_tar(path: Path, names: set[str]) -> dict[str, bytes]:
-    out = {}
-    with tarfile.open(path) as tar:
-        for m in tar:
-            if m.name in names:
-                out[m.name] = tar.extractfile(m).read()
-    return out
-
-
 def pacchetto_scambiato(insiemi: Path, chiave_pilota: Path, out: Path, keydir: Path) -> dict:
     """Sviluppo del pilota con, per ogni ID, l'immagine dell'altra variante della stessa coppia: stessi ID, domande e
     nomi delle immagini del pacchetto del pilota. La chiave aggiunge la risposta dell'immagine mostrata."""
-    src = insiemi / "valutazione" / "sviluppo"
-    rows = [json.loads(x) for x in (src / "ingressi.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
-    key = {k["id"]: k for k in (json.loads(x) for x in (chiave_pilota / "sviluppo" / "chiave.jsonl").read_text(
-        encoding="utf-8").splitlines() if x.strip())}
-    images = data_tar(src / "immagini.tar", {r["immagine"] for r in rows})
-    other = {(k["coppia"], k["variante"]): k for k in key.values()}
+    rows, key, images = leggi_pacchetto("sviluppo", insiemi, chiave_pilota)
+    other = {(k["coppia"], k["variante"]): k for k in key}
+    if not key or len(other) != len(key):
+        raise ValueError("sviluppo del pilota vuoto o con varianti duplicate")
     root, kroot = out / "valutazione" / "pilota-sviluppo-scambiate", keydir / "pilota-sviluppo-scambiate"
     root.mkdir(parents=True)
     kroot.mkdir(parents=True)
     cieco.write_model_inputs(root, rows)
     swapped = []
     with tarfile.open(root / "immagini.tar", "w") as tar:
-        for r in rows:
-            k = key[r["id"]]
-            o = other[(k["coppia"], "b" if k["variante"] == "a" else "a")]
-            payload = images[o["immagine"]]
-            tar_add(tar, r["immagine"], payload)
-            swapped.append({**k, "immagine_mostrata": o["scena"], "sha256_mostrata": sha(payload),
+        for k in key:
+            o = other[(k["coppia"], {"a": "b", "b": "a"}[k["variante"]])]
+            if k["sha256"] == o["sha256"]:
+                raise ValueError(f"{k['coppia']}: immagini delle due varianti identiche")
+            tar_add(tar, k["immagine"], images[o["immagine"]])
+            swapped.append({**k, "immagine_mostrata": o["scena"], "sha256_mostrata": o["sha256"],
                             "risposta_immagine_mostrata": o["risposta"]})
     with open(kroot / "chiave.jsonl", "x", encoding="utf-8") as fh:
         fh.writelines(json.dumps(k, ensure_ascii=False) + "\n" for k in swapped)
@@ -220,18 +226,22 @@ def verifica_derivati(man, folder: Path) -> dict:
     return out
 
 
-def cmd_prepara(args, reader=None, man=None) -> int:
-    """reader e man si iniettano solo nei collaudi (tests/test_f1_mix.py); il job usa manifest e shard veri."""
+def cmd_prepara(args) -> int:
     t0 = time.time()
     provenance.refuse_existing(args.out, args.chiave)
     problems: list[str] = []
     checks: dict[str, object] = {}
-    man = man or mf.load(args.manifest)
+    if args.chiave.resolve().is_relative_to(args.out.resolve()):
+        sys.exit("--chiave deve stare fuori da --out")
+    man = mf.load(args.manifest)
+    insiemi = f1_dati.leggi_manifest(args.insiemi)
+    f1_dati.sha256_registrati(args.insiemi, insiemi, ["coppie.jsonl", *f1_dati.file_pacchetto("pilota-sviluppo")],
+                              "degli insiemi")
     policy = man.meta.get("politica_domande", {})
     checks["politica_function_exists_esclusa"] = "function/exists" in policy.get("compiti_bloccati", {})
     checks["derivati_keys"] = verifica_derivati(man, args.manifest)
     train_shards = sorted(str(mf.shard_path(s["percorso"])) for s in man.meta["shards"] if s["insieme"] == "train")
-    shards_presenti = {s["percorso"]: mf.shard_path(s["percorso"]).is_file() for s in man.meta["shards"]} if reader is None else {}
+    shards_presenti = {s["percorso"]: mf.shard_path(s["percorso"]).is_file() for s in man.meta["shards"]}
     checks["shard_presenti"] = shards_presenti
     recs = {split: record_ammessi(man, split) for split in ("train", "dev")}
     scene, dedup, scelte, info = {}, {}, {}, {}
@@ -242,17 +252,19 @@ def cmd_prepara(args, reader=None, man=None) -> int:
     rows: dict[str, dict] = {}
     adm_info = {}
     for split in ("train", "dev"):
-        if reader is None:
-            adm = man.admission(train_shards, split, "synth_qa")
-            adm_info[split] = adm.describe()
-            rows[split] = leggi_scelte(scelte[split], by_key, adm, [Path(p) for p in train_shards], problems)
-        else:  # collaudo: lettore e filtro iniettati
-            rows[split] = reader(split, scelte[split], by_key, problems)
+        adm = man.admission(train_shards, split, "synth_qa")
+        adm_info[split] = adm.describe()
+        rows[split] = leggi_scelte(scelte[split], by_key, adm, [Path(p) for p in train_shards], problems)
     train_rows = [rows["train"][s["record"]] for s in scelte["train"] if s["record"] in rows["train"]]
     dev_rows = [rows["dev"][s["record"]] for s in scelte["dev"] if s["record"] in rows["dev"]]
     # separazione
     test_groups = {r["gruppo"] for recs_ in man.by_shard.values() for r in recs_.values() if r["split"] == "test"}
     groups = {"train": {r["gruppo"] for r in train_rows}, "dev": {r["gruppo"] for r in dev_rows}}
+    train_keys = set((args.manifest / "keys/train.txt").read_text(encoding="utf-8").split())
+    if not rows["train"].keys() <= train_keys:
+        problems.append("scene di train assenti da keys/train.txt")
+    if len(groups["train"]) != len(train_rows):
+        problems.append("gruppi ripetuti nella selezione di train")
     pil = pilota_impronte(args.insiemi)
     inst = {k: {r["_istanza"] for r in v if r["_istanza"]} for k, v in (("train", train_rows), ("dev", dev_rows))}
     pngs = {k: {r["sha256"] for r in v} for k, v in (("train", train_rows), ("dev", dev_rows))}
@@ -305,6 +317,9 @@ def cmd_prepara(args, reader=None, man=None) -> int:
     packs["f1-sviluppo-campione"] = sottopacchetto("f1-sviluppo-campione", "f1-sviluppo", {s["record"] for s in sample_dev},
                                                    args.out, args.chiave)
     packs["pilota-sviluppo-scambiate"] = pacchetto_scambiato(args.insiemi, args.chiave_pilota, args.out, args.chiave)
+    for nome in packs:
+        if nome != "f1-sviluppo":  # già riletto e verificato da sottopacchetto
+            leggi_pacchetto(nome, args.out, args.chiave)
     counts = {
         "record_ammessi": {s: len(recs[s]) for s in recs}, "un_record_per_gruppo": dedup,
         "selezione": info,
@@ -325,7 +340,7 @@ def cmd_prepara(args, reader=None, man=None) -> int:
                            "obiettivi": f1_mix.obiettivi(), "campione_addestramento_per_compito": args.campione_addestramento,
                            "campione_sviluppo_per_compito": args.campione_sviluppo},
                 "ingressi": {"manifest": str(args.manifest), "manifest_sha256": man.manifest_sha256,
-                             "insiemi_manifest_sha256": provenance.sha256_file(args.insiemi / "manifest.json"),
+                             "insiemi_manifest_sha256": insiemi[1],
                              "chiave_pilota_sviluppo_sha256": provenance.sha256_file(args.chiave_pilota / "sviluppo" / "chiave.jsonl")},
                 "filtro_reader": adm_info, "conteggi": counts, "pacchetti": packs, "controlli": checks,
                 "separazione_informativa": sep_info,

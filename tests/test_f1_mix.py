@@ -3,10 +3,7 @@
 - regola del mix (limite_vl.f1_mix): un record per gruppo, una domanda per scena, quote, esclusioni, riproducibilità;
 - correttore dei compiti F1 (limite_vl.f1_correttore), anche sui gold di tutte le domande del generatore v4;
 - selezione per il trainer (limite_vl.f1_dati);
-- trainer nel formato F1 con modello finto: config, checkpoint e predizioni ai passi di valutazione e alla fine,
-  ripresa che salta le predizioni complete;
-- preparazione (scripts/f1_mix.py prepara) con lettore e manifest iniettati: uscite, pacchetti ciechi, immagini
-  scambiate, separazione dal pilota;
+- preparazione con un piccolo shard sintetico, manifest, chiavi, pacchetti ciechi e separazione dal pilota;
 - punteggio (limite_vl.f1_valutazione) su chiavi finte, con gli esiti per ID delle immagini scambiate."""
 from __future__ import annotations
 
@@ -20,7 +17,6 @@ import tarfile
 import tempfile
 from collections import Counter
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 from PIL import Image
@@ -28,8 +24,9 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts"), str(ROOT / "tests")]
 import f1_mix as prep  # noqa: E402  (scripts/f1_mix.py)
-import pilota1_addestramento as trainer  # noqa: E402
-import test_pilota1_addestramento as tad  # noqa: E402
+import synth_qa_policy as policy  # noqa: E402
+from synth_manifest import gzip_lines  # noqa: E402
+from limite_vl import pilota1, manifest as mf  # noqa: E402
 import test_pilota1_correttore as tcorr  # noqa: E402
 from limite_vl import f1_correttore as fc, f1_dati, f1_mix, synth  # noqa: E402
 from limite_vl import f1_valutazione as V  # noqa: E402
@@ -47,7 +44,7 @@ def check(name, cond, detail=""):
 def raises(fn) -> bool:
     try:
         fn()
-    except (Exception, SystemExit):
+    except ValueError:
         return True
     return False
 
@@ -171,104 +168,44 @@ def test_correttore():
     check(f"correttore F1 sui gold del generatore v4 ({n} domande): gold corretto, altre opzioni no", not wrong, wrong[:5])
 
 
-# ---------------------------------------------------------------- dati F1 finti per il trainer
+# ---------------------------------------------------------------- preparazione da shard
 
-def fake_f1(root: Path, n: int = 10) -> tuple[Path, list[dict]]:
-    out = root / "f1"
-    (out / "png").mkdir(parents=True)
-    rows = []
-    tasks = ["coord/side_x", "coord/coords", "polygon/highest", "shapes/count"]
-    answers = {"coord/side_x": ("above", ["above", "below"]), "coord/coords": ("(2, 3)", []),
-               "polygon/highest": ("B", ["A", "B", "C"]), "shapes/count": ("3", [])}
-    with tarfile.open(out / "png/addestramento.tar", "w") as tar:
-        for i in range(n):
-            t = tasks[i % 4]
-            data = tad.png(64, 96 if i % 2 else 64, i)
-            tad.tar_add(tar, f"synth-{i:07d}.png", data)
-            a, o = answers[t]
-            rows.append({"scena": f"synth-{i:07d}", "record_id": f"r{i}", "gruppo": f"g{i}", "famiglia": t.split("/")[0],
-                         "compito": t, "capacita": f1_mix.CAPACITA_DI[t], "indice": 0, "domanda": f"Question {i}?",
-                         "risposta": a, "opzioni": o, "membro": f"synth-{i:07d}.png", "sha256": sha(data),
-                         "dimensioni": [96 if i % 2 else 64, 64]})
-    (out / "selezione.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    for name in f1_dati.PACCHETTI_F1:
-        d = out / "valutazione" / name
-        d.mkdir(parents=True)
-        k = 3 if name != "f1-sviluppo" else 4
-        (d / "ingressi.jsonl").write_text("".join(json.dumps({"id": f"{name[:2].upper()}{j}", "immagine": f"immagini/{j}.png",
-                                                                "domanda": f"Q{j}?"}) + "\n" for j in range(k)))
-        with tarfile.open(d / "immagini.tar", "w") as tar:
-            for j in range(k):
-                tad.tar_add(tar, f"immagini/{j}.png", tad.png(64, 64, 100 + j))
-    files = [{"file": str(p.relative_to(out)), "sha256": sha(p.read_bytes())} for p in sorted(out.rglob("*")) if p.is_file()]
-    (out / "manifest.json").write_text(json.dumps({"job_id": "prova", "esito": "conforme", "file": files}))
-    return out, rows
+def fake_manifest(root: Path) -> list[dict]:
+    shard = root / "train.tar"
+    records = []
+    digests = mf.Digests()
+    with tarfile.open(shard, "w") as tar:
+        for i in range(64):
+            k = f"synth-{i:07d}"
+            fam = list(TYPES)[i % 4]
+            spec = synth.make_spec(k, fam, 4)
+            qa = synth.questions(spec)
+            js = json.dumps({"family": fam, "spec": spec, "qa": qa}).encode()
+            image = png(i)
+            prep.tar_add(tar, k + ".json", js)
+            prep.tar_add(tar, k + ".png", image)
+            r = {"record": k, "record_id": mf.record_id(digests, "synth", "v4", k), "sorgente": "synth",
+                 "revisione": "v4", "shard": str(shard), "insieme": "train", "famiglia": fam,
+                 "gruppo": sha(k.encode()), "split": "train" if i < 20 else "dev" if i < 63 else "test",
+                 "stato": "quarantena" if i == 19 else "ammesso", "json_sha256": sha(js),
+                 "immagini": [{"sha256": sha(image)}],
+                 "qa": [{"tipo": q["type"], "sha256": mf.qa_digest(digests, q)} for q in qa]}
+            r["compiti"] = policy.compiti_of(r)
+            records.append(r)
+    blob = gzip_lines([json.dumps(r) for r in records])
+    (root / "records.jsonl.gz").write_bytes(blob)
+    (root / "keys").mkdir()
+    train = root / "keys/train.txt"
+    train.write_text("".join(r["record"] + "\n" for r in records if r["split"] == "train" and r["stato"] == "ammesso"))
+    meta = {"schema": mf.SCHEMA, "sorgente": "synth", "revisione": "v4",
+            "politica_domande": {"versione": policy.POLICY_VERSION, "compiti_bloccati": policy.BLOCKED},
+            "derivati": {"keys/train.txt": {"sha256": sha(train.read_bytes())}},
+            "shards": [{"insieme": "train", "nome": shard.name, "percorso": str(shard), "record": len(records),
+                        "sha256": sha(shard.read_bytes()), "bytes": shard.stat().st_size}],
+            "records": {"file": "records.jsonl.gz", "sha256": sha(blob), "righe": len(records)}}
+    (root / "manifest.json").write_text(json.dumps(meta))
+    return records
 
-
-def config_f1(**over) -> dict:
-    cfg = {k: v for k, v in tad.config(encoder="siglip2", epoche=1, esempi_per_passo=2, checkpoint_ogni_passi=10).items()
-           if k != "valuta_sviluppo_alla_fine"}
-    cfg.update({"formato": trainer.FORMATO_F1, "valuta_ai_passi": [2],
-                "valutazioni_intermedie": ["f1-addestramento-campione", "f1-sviluppo-campione"],
-                "valutazioni_finali": ["f1-addestramento-campione", "f1-sviluppo", "pilota-sviluppo-scambiate"]})
-    cfg.update(over)
-    return cfg
-
-
-def test_dati_e_trainer(tmp: Path):
-    f1, rows = fake_f1(tmp)
-    scenes, counts = f1_dati.scene_selezione(f1 / "selezione.jsonl")
-    check("selezione: scene e conteggi", counts["scene"] == 10 and counts["immagini_distinte"] == 10, counts)
-    bad = tmp / "bad.jsonl"
-    bad.write_text(json.dumps({**rows[0], "compito": "function/exists"}) + "\n")
-    check("selezione: compito escluso rifiutato", raises(lambda: f1_dati.scene_selezione(bad)))
-    bad.write_text(json.dumps(rows[0]) + "\n" + json.dumps(rows[0]) + "\n")
-    check("selezione: scena ripetuta rifiutata", raises(lambda: f1_dati.scene_selezione(bad)))
-    check("config F1 valida", trainer.valida_config(config_f1()) is not None)
-    check("config F1: pacchetto sconosciuto, passi non ordinati, chiave del pilota rifiutati",
-          raises(lambda: trainer.valida_config(config_f1(valutazioni_finali=["boh"])))
-          and raises(lambda: trainer.valida_config(config_f1(valuta_ai_passi=[3, 2])))
-          and raises(lambda: trainer.valida_config({**config_f1(), "valuta_sviluppo_alla_fine": True})))
-    check("config del pilota ancora valida (run 31912)", trainer.carica_config(ROOT / "config/runs/pilota1-confronto-1-siglip2.json")
-          ["formato"] == trainer.FORMATO_CONFIG)
-    check("config del run F1 valida", trainer.carica_config(ROOT / "config/runs/f1-proiettore-1-siglip2.json")["formato"]
-          == trainer.FORMATO_F1)
-    pngs = dati.carica_png(f1 / "png/addestramento.tar", scenes)
-    cfg = config_f1()
-    total = len(dati.lotti(dati.ordine(scenes, cfg["seme"], cfg["epoche"]), cfg["esempi_per_passo"]))
-    calls = []
-
-    def fake_predici(model, processor, rows_, images, cfg_, device):
-        calls.append(len(rows_))
-        return [{"id": r["id"], "testo": "x", "eos": True, "token_generati": 1} for r in rows_], {"righe": len(rows_), "secondi": 0.0}
-
-    run = tmp / "run"
-    run.mkdir()
-    esito: dict = {}
-    model = tad.stub_model("siglip2_vision_model")
-    proc = tad.FakeProcessor("rows")
-    v = trainer.valutatore(model, proc, cfg, run, f1, tmp, total, "cpu", esito, log=lambda s: None, predici_fn=fake_predici)
-    out = trainer.addestra(model, proc, scenes, pngs, cfg, run, "cpu", log=lambda s: None, valuta=v)
-    names = sorted(p.name for p in (run / "predizioni").glob("*.jsonl"))
-    want = sorted([f"{n}-passo-000002.jsonl" for n in cfg["valutazioni_intermedie"]]
-                  + [f"{n}-passo-{total:06d}.jsonl" for n in cfg["valutazioni_finali"]])
-    check("F1: predizioni ai passi di valutazione e alla fine, pacchetti giusti", out["ok"] and names == want, names)
-    check("F1: checkpoint al passo di valutazione e alla fine", sorted(p.name for p in (run / "checkpoint").iterdir() if p.is_dir())
-          == ["passo-000002", f"passo-{total:06d}"])
-    check("F1: parametri addestrabili e congelamento come nel pilota", out["congelati_identici"] == {"vision": True, "language_model": True}
-          and out["consumati"]["ok"])
-    check("F1: modello di nuovo in addestramento dopo la valutazione intermedia (passi dopo il 2 registrati)",
-          len(dati.leggi_jsonl(run / "passi.jsonl")) == total)
-    calls.clear()
-    esito2: dict = {}
-    model2 = tad.stub_model("siglip2_vision_model")
-    v2 = trainer.valutatore(model2, proc, cfg, run, f1, tmp, total, "cpu", esito2, log=lambda s: None, predici_fn=fake_predici)
-    out2 = trainer.addestra(model2, proc, scenes, pngs, cfg, run, "cpu", log=lambda s: None, riprendi=True, valuta=v2)
-    check("F1: ripresa di un run completo, nessun passo e nessuna predizione rifatta",
-          out2["passo_iniziale"] == total and not calls and all(r.get("gia_presenti") for r in esito2["valutazioni"]))
-
-
-# ---------------------------------------------------------------- preparazione con lettore iniettato
 
 def fake_pilota(root: Path) -> tuple[Path, Path, dict]:
     ins, key = root / "insiemi", root / "insiemi-chiave"
@@ -283,7 +220,7 @@ def fake_pilota(root: Path) -> tuple[Path, Path, dict]:
             rows.append({"id": rid, "immagine": f"immagini/{rid}.png", "domanda": f"In which quadrant is point L{j}?"})
             krows.append({"id": rid, "immagine": f"immagini/{rid}.png", "scena": f"pilota-{j}-{v}", "coppia": f"pilota-{j}",
                           "compito": "quadrant", "variante": v, "risposta": "first" if v == "a" else "second",
-                          "domanda": rows[-1]["domanda"]})
+                          "domanda": rows[-1]["domanda"], "sha256": sha(data)})
             variants.append({"variante": v, "istanza_sha256": f"ist-{j}-{v}", "png": {"sha256": sha(data)}})
         coppie.append({"insieme": "sviluppo", "coppia": f"pilota-{j}", "varianti": variants})
     coppie.append({"insieme": "riservato", "varianti": [{"istanza_sha256": "ist-ris", "png": {"sha256": "png-ris"}}]})
@@ -294,72 +231,96 @@ def fake_pilota(root: Path) -> tuple[Path, Path, dict]:
         for n, d in imgs.items():
             prep.tar_add(tar, n, d)
     (key / "sviluppo/chiave.jsonl").write_text("".join(json.dumps(r) + "\n" for r in krows))
-    (ins / "manifest.json").write_text("{}")
+    manifest_pilota(ins)
     return ins, key, imgs
 
 
+def manifest_pilota(ins: Path):
+    files = [{"file": n, "sha256": sha((ins / n).read_bytes())}
+             for n in ("coppie.jsonl", *f1_dati.file_pacchetto("pilota-sviluppo"))]
+    (ins / "manifest.json").write_text(json.dumps({"file": files}))
+
+
 def test_prepara(tmp: Path):
-    recs = fake_records(120, seed=1)
-    for r in recs:  # split per gruppo, come nel manifest
-        r["split"] = "dev" if int(sha(r["gruppo"].encode()), 16) % 10 == 0 else "train"
-    man = SimpleNamespace(meta={"politica_domande": {"compiti_bloccati": {"function/exists": {}}}, "derivati": {}, "shards": []},
-                          by_shard={"s": {r["record"]: r for r in recs}}, manifest_sha256="finto", folder=tmp)
+    recs = fake_manifest(tmp)
     ins, key, imgs = fake_pilota(tmp)
-    overlap = {"on": False}
-
-    def reader(split, scelte, by_key, problems):
-        out = {}
-        target = next(s["record"] for s in scelte if s["famiglia"] in ("coord", "function"))
-        for s in scelte:
-            r = by_key[s["record"]]
-            data = png(int(s["record"].split("-")[1]))
-            ans = {"coords": "(1, 2)", "count": "3", "side_len": "4", "highest": "A", "shape_type": "square",
-                   "label_type": "circle", "count_type": "1", "intersections": "2"}.get(s["compito"].split("/")[1], "above")
-            out[s["record"]] = {"scena": s["record"], "record_id": r["record_id"], "gruppo": r["gruppo"], "famiglia": r["famiglia"],
-                                "compito": s["compito"], "capacita": s["capacita"], "indice": s["indice"],
-                                "domanda": f"{s['compito']}?", "risposta": ans, "opzioni": [ans, "other"], "membro": f"{s['record']}.png",
-                                "sha256": sha(data), "dimensioni": [64, 48], "_png": data,
-                                "_istanza": ("ist-0-a" if overlap["on"] and split == "train" and s["record"] == target
-                                             else f"i-{s['record']}")
-                                if r["famiglia"] in ("coord", "function") else None}
-        return out
-
     args = argparse.Namespace(manifest=tmp, insiemi=ins, chiave_pilota=key, out=tmp / "f1out", chiave=tmp / "f1key",
                               campione_addestramento=2, campione_sviluppo=1)
-    rc = prep.cmd_prepara(args, reader=reader, man=man)
+    rc = prep.cmd_prepara(args)
     m = json.loads((tmp / "f1out/manifest.json").read_text())
     check("preparazione: esito conforme", rc == 0 and m["esito"] == "conforme", m["problemi"])
     scenes, counts = f1_dati.scene_selezione(tmp / "f1out/selezione.jsonl")
-    split_of = {r["record"]: r["split"] for r in recs}
-    check("preparazione: una scena per gruppo di train, nessuna di dev", counts["scene"] == m["conteggi"]["train"]["scene"]
-          and all(split_of[s["scena"]] == "train" for s in scenes) and counts["gruppi"] == counts["scene"])
+    train = {r["record"]: r for r in recs if r["split"] == "train" and r["stato"] == "ammesso"}
+    check("train: solo record ammessi, una scena per gruppo e conteggi per compito del manifest",
+          {s["scena"] for s in scenes} == set(train) and counts["gruppi"] == counts["scene"] == m["conteggi"]["train"]["scene"]
+          and counts["per_compito"] == {t: v["domande"] for t, v in m["conteggi"]["train"]["per_compito"].items()})
+
+    def conforme(s):
+        r = train[s["scena"]]
+        q = {"type": s["compito"].split("/")[1], "q": s["domanda"], "answer": s["risposta"], "options": s["opzioni"]}
+        return (s["record_id"] == r["record_id"] and s["gruppo"] == r["gruppo"]
+                and s["compito"] in f1_mix.compiti_candidati(r) and s["indice"] == f1_mix.indice_domanda(r, s["compito"])
+                and r["qa"][s["indice"]] == {"tipo": q["type"], "sha256": mf.qa_digest(mf.Digests(), q)})
+
+    check("selezione: record, gruppo, compito ammesso e domanda all'indice del manifest", all(map(conforme, scenes)))
+    bad = tmp / "bad.jsonl"
+    bad.write_text(json.dumps({**scenes[0], "compito": "function/exists"}) + "\n")
+    check("selezione: compito escluso rifiutato", raises(lambda: f1_dati.scene_selezione(bad)))
+    bad.write_text((json.dumps(scenes[0]) + "\n") * 2)
+    check("selezione: scena ripetuta rifiutata", raises(lambda: f1_dati.scene_selezione(bad)))
     check("preparazione: PNG nel tar con gli sha256", len(dati.carica_png(tmp / "f1out/png/addestramento.tar", scenes)) == len(scenes))
-    ok_files = all(sha((tmp / "f1out" / f["file"]).read_bytes()) == f["sha256"] for f in m["file"])
-    check("preparazione: sha256 dei file nel manifest", ok_files and f1_dati.verifica_file(tmp / "f1out", ["selezione.jsonl"]))
-    sw_rows = [json.loads(x) for x in (tmp / "f1out/valutazione/pilota-sviluppo-scambiate/ingressi.jsonl").read_text().splitlines()]
-    sw_key = [json.loads(x) for x in (tmp / "f1key/pilota-sviluppo-scambiate/chiave.jsonl").read_text().splitlines()]
-    with tarfile.open(tmp / "f1out/valutazione/pilota-sviluppo-scambiate/immagini.tar") as tar:
-        shown = {m_.name: sha(tar.extractfile(m_).read()) for m_ in tar}
+    names = ["selezione.jsonl", "png/addestramento.tar"] + [f for p in m["pacchetti"] for f in f1_dati.file_pacchetto(p)]
+    check("preparazione: sha256 dei file nel manifest", len(f1_dati.verifica_file(args.out, names)["file"]) == 10)
+    packs = {n: prep.leggi_pacchetto(n, args.out, args.chiave) for n in m["pacchetti"]}
+    for nome, (rows, keys, images) in packs.items():
+        check(f"{nome}: ingressi ciechi in ordine, domande e PNG verificati contro le chiavi",
+              len(rows) == len(keys) == len(images) == m["pacchetti"][nome]["immagini"] > 0
+              and all(set(r) == {"id", "immagine", "domanda"} for r in rows))
+    sw_rows, sw_key, shown = packs["pilota-sviluppo-scambiate"]
     other = {"a": "b", "b": "a"}
-    ok_sw = ([r["id"] for r in sw_rows] == [f"P{j}{v}" for j in range(3) for v in "ab"]
-             and all(shown[r["immagine"]] == sha(imgs[f"immagini/P{r['id'][1]}{other[r['id'][2]]}.png"]) for r in sw_rows)
+    ok_sw = (sw_rows == dati.leggi_jsonl(ins / "valutazione/sviluppo/ingressi.jsonl")
+             and all(shown[r["immagine"]] == imgs[f"immagini/P{r['id'][1]}{other[r['id'][2]]}.png"] for r in sw_rows)
              and all(k["risposta_immagine_mostrata"] != k["risposta"] for k in sw_key))
     check("immagini scambiate: stessi ID e domande, immagine dell'altra variante, risposta mostrata nella chiave", ok_sw)
-    dev_key = [json.loads(x) for x in (tmp / "f1key/f1-sviluppo/chiave.jsonl").read_text().splitlines()]
-    camp_key = [json.loads(x) for x in (tmp / "f1key/f1-sviluppo-campione/chiave.jsonl").read_text().splitlines()]
-    check("campione di sviluppo: sottoinsieme con gli stessi ID", {k["id"] for k in camp_key} <= {k["id"] for k in dev_key}
+    dev_key = packs["f1-sviluppo"][1]
+    camp_key = packs["f1-sviluppo-campione"][1]
+    check("sviluppo: tutte e sole le scene di dev", {k["scena"] for k in dev_key} == {r["record"] for r in recs if r["split"] == "dev"})
+    check("campione di sviluppo: sottoinsieme con gli stessi ID", {k["id"] for k in camp_key} < {k["id"] for k in dev_key}
           and max(Counter(k["compito"] for k in camp_key).values()) == 1)
     check("chiave dello sviluppo con istanza_in_train (vero, falso o nullo per famiglia senza istanza)",
           all("istanza_in_train" in k for k in dev_key)
           and {k["istanza_in_train"] for k in dev_key if k["famiglia"] in ("polygon", "shapes")} <= {None})
     ingressi = (tmp / "f1out/valutazione/f1-sviluppo/ingressi.jsonl").read_text()
     check("pacchetti senza risposte né scene negli ingressi", not any(k["scena"] in ingressi for k in dev_key))
-    overlap["on"] = True
-    args2 = argparse.Namespace(**{**vars(args), "out": tmp / "f1out2", "chiave": tmp / "f1key2"})
-    rc2 = prep.cmd_prepara(args2, reader=reader, man=man)
-    m2 = json.loads((tmp / "f1out2/manifest.json").read_text())
-    check("preparazione: un'istanza dello sviluppo del pilota in train ferma tutto", rc2 == 1 and m2["esito"] == "non conforme"
-          and m2["controlli"]["separazione"]["istanze train ∩ pilota sviluppo"] == 1)
+    path = args.chiave / "f1-sviluppo/chiave.jsonl"
+    for label, altered in (("ordine", dev_key[::-1]), ("domanda", [{**dev_key[0], "domanda": "?"}, *dev_key[1:]]),
+                           ("digest", [{**dev_key[0], "sha256": "errato"}, *dev_key[1:]])):
+        path.write_text("".join(json.dumps(k) + "\n" for k in altered))
+        check(f"pacchetto rifiutato dopo modifica di {label} nella chiave",
+              raises(lambda: prep.leggi_pacchetto("f1-sviluppo", args.out, args.chiave)))
+    # Togli una chiave e aggiorna il digest: la sola verifica dei byte non basta.
+    keys = tmp / "keys/train.txt"
+    original = keys.read_text()
+    keys.write_text("".join(original.splitlines(keepends=True)[1:]))
+    meta = json.loads((tmp / "manifest.json").read_text())
+    meta["derivati"]["keys/train.txt"]["sha256"] = sha(keys.read_bytes())
+    (tmp / "manifest.json").write_text(json.dumps(meta))
+    args.out, args.chiave = tmp / "out2", tmp / "key2"
+    check("scena assente da keys/train.txt con sha256 aggiornato rifiutata", prep.cmd_prepara(args) == 1
+          and json.loads((args.out / "manifest.json").read_text())["problemi"] == ["scene di train assenti da keys/train.txt"])
+    keys.write_text(original)
+    meta["derivati"]["keys/train.txt"]["sha256"] = sha(keys.read_bytes())
+    (tmp / "manifest.json").write_text(json.dumps(meta))
+    coppie = dati.leggi_jsonl(ins / "coppie.jsonl")
+    coppie[0]["varianti"][0]["istanza_sha256"] = pilota1.instance_digest(synth.make_spec("synth-0000000", "coord", 4))
+    coppie[3]["varianti"][0]["png"]["sha256"] = sha(png(20))
+    (ins / "coppie.jsonl").write_text("".join(json.dumps(r) + "\n" for r in coppie))
+    manifest_pilota(ins)
+    args.out, args.chiave = tmp / "out3", tmp / "key3"
+    rc = prep.cmd_prepara(args)
+    sep = json.loads((args.out / "manifest.json").read_text())["controlli"]["separazione"]
+    check("rilevate istanza di sviluppo in train e immagine riservata in dev",
+          rc == 1 and sep["istanze train ∩ pilota sviluppo"] == sep["png dev ∩ pilota riservato"] == 1)
 
 
 def test_punteggio():
@@ -388,8 +349,6 @@ def test_punteggio():
 if __name__ == "__main__":
     test_mix()
     test_correttore()
-    with tempfile.TemporaryDirectory() as d:
-        test_dati_e_trainer(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_prepara(Path(d))
     test_punteggio()

@@ -502,6 +502,10 @@ def test_config():
           all(raises(lambda c=c: trainer.valida_config(c), ValueError) for c in (
               {k: v for k, v in config().items() if k != "seme"}, {**config(), "extra": 1}, config(lr="1e-3"),
               config(encoder="qwen"), config(risoluzione="448"), config(projector_input_norm="rms"), config(epoche=True))))
+    f1 = trainer.carica_config(ROOT / "config/runs/f1-proiettore-1-siglip2.json")
+    check("config F1: pacchetto sconosciuto, passi non ordinati e chiave del pilota rifiutati",
+          all(raises(lambda: trainer.valida_config({**f1, **mod}), ValueError) for mod in (
+              {"valutazioni_finali": ["boh"]}, {"valuta_ai_passi": [3, 2]}, {"valuta_sviluppo_alla_fine": True})))
     f = trainer.lr_lambda(config(warmup_passi=2, schedule="coseno"), 10)
     check("schedule: riscaldamento lineare poi coseno fino a 0", [round(f(i), 3) for i in (0, 1, 2)] == [0.5, 1.0, 1.0]
           and f(10) < 1e-9)

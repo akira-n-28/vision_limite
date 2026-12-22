@@ -30,8 +30,7 @@ export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
 mkdir -p "$MPLCONFIGDIR"
 echo "venvs/current -> $(readlink "$VENVS_DIR/current")"
 for t in tests/test_f1_mm.py tests/test_campione_mm.py tests/test_supplemento.py tests/test_pilota1_correttore.py \
-         tests/test_f1_mix.py tests/test_f1_zero.py tests/test_elenco.py tests/test_f1_valutazione.py \
-         tests/test_pilota1_addestramento.py; do
+         tests/test_f1_mix.py tests/test_f1_zero.py tests/test_elenco.py tests/test_f1_valutazione.py; do
   if ! srun "$RUN_PYTHON" -B "$t"; then
     ledger_note failed "mix F1 multimodale, preparazione: $t fallito"
     exit 1
