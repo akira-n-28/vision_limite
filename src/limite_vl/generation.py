@@ -42,7 +42,7 @@ def left_pad(examples: list[Example], pad_id: int = EOS_ID) -> dict[str, torch.T
     return batch
 
 
-@torch.no_grad()
+@torch.inference_mode()
 def generate_batch(model, tokenizer, examples: list[Example], max_new_tokens: int,
                    sampling: dict | None = None, seed: int = 0, device="cuda") -> list[dict]:
     """[{text, eos, new_tokens}] per ogni esempio; greedy, oppure campionata con sampling (temperature, top_p)."""
