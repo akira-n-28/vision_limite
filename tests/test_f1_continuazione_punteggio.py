@@ -80,13 +80,29 @@ def test_lettere():
         for c in range(2):
             for v, ans in (("a", opts[0]), ("b", opts[1])):
                 i = f"{t[-2:]}{c}{v}"
-                chiave.append({"id": i, "coppia": f"{t}-{c}", "compito": t, "variante": v, "risposta": ans, "opzioni": opts})
+                chiave.append({"id": i, "coppia": f"{t}-{c}", "compito": t, "variante": v, "risposta": ans,
+                               "domanda": f"domanda {t}-{c}", "opzioni": opts})
                 ok = not (c == 1 and v == "b")  # la seconda coppia di ogni compito ha una variante sbagliata
                 preds.append({"id": i, "testo": ans if ok else opts[0]})
     r = V.punteggio_lettere(chiave, preds)
     check("lettere: coppia corretta solo con entrambe le varianti, per compito e in totale",
           all(v["coppie_corrette"] == 1 and v["coppie"] == 2 for v in r["per_compito"].values())
           and r["totale"]["coppie_corrette"] == 2 and r["completa"], r["per_compito"])
+
+    coppia = chiave[:2]  # stessa domanda, gold left e right
+    pacchetto = "lettere-sviluppo"
+    for testi, attesi in [
+        (("right", "right"), (0.5, 0, 1, 0, 0.0)),
+        (("left", "right"), (1.0, 1, 1, 1, 1.0)),
+        (("right", "left"), (0.0, 0, 1, 1, 1.0)),
+        (("left", "boh"), (0.5, 0, 0, 0, 0.0)),
+    ]:
+        pred = [{"id": k["id"], "testo": t} for k, t in zip(coppia, testi)]
+        p = V.punteggio_lettere(coppia, pred)["per_compito"]["coord/pair_lr"]
+        vis = V.coppie_domanda_identica({"_preds": {pacchetto: pred}}, {pacchetto: coppia})[pacchetto]["coord/pair_lr"]
+        esiti = (p["accuratezza_immagini"], p["coppie_corrette"], vis["leggibili"], vis["cambi"], vis["quota_cambi"])
+        check(f"lettere {testi}: accuratezza, coppie corrette, coppie leggibili, cambi, quota cambi",
+              esiti == attesi and vis["coppie_corrette"] == p["coppie_corrette"], esiti)
 
 
 def test_confronti_e_regola():
