@@ -21,6 +21,7 @@ from pathlib import Path
 from . import f1_mix
 from . import provenance
 
+FILE_INSIEMI = ("coppie.jsonl", "png/addestramento.tar")
 CAMPI_SELEZIONE = ("scena", "record_id", "gruppo", "famiglia", "compito", "capacita", "indice", "domanda", "risposta",
                    "opzioni", "membro", "sha256", "dimensioni")
 # Formato 2 (mix della continuazione, scripts/f1_continuazione.py): scene di origini diverse; coppia e variante per le
@@ -140,6 +141,16 @@ def sha256_registrati(cartella: Path, manifest: tuple[dict, str], nomi, dove: st
                              + (f"registra {recorded[name][:16]}" if name in recorded else "non lo registra"))
         out[name] = digest
     return out
+
+
+def verifica_file_insiemi(insiemi: Path, nomi=FILE_INSIEMI, manifest: tuple[dict, str] | None = None,
+                          letti: dict[str, bytes] | None = None) -> dict:
+    """sha256 dei file usati uguali a quelli del manifest degli insiemi (campo file), senza requisiti sull'esito.
+    `manifest`: (contenuto, sha256) già restituiti da leggi_manifest; senza, il manifest si legge qui.
+    `letti`: come in sha256_registrati."""
+    contenuto, sha = leggi_manifest(insiemi) if manifest is None else manifest
+    return {"manifest_sha256": sha, "job_insiemi": contenuto.get("job_id"),
+            "file": sha256_registrati(insiemi, (contenuto, sha), nomi, "degli insiemi", letti)}
 
 
 def verifica_file(cartella: Path, nomi, manifest: tuple[dict, str] | None = None,

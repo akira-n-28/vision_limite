@@ -16,7 +16,7 @@ sviluppo con un incrocio stretto o un quasi contatto, mescolate poi sul portatil
 
 Scrive in --out (cartella nuova): png/<scena>.png e selezione.json con seme, regola, soglie, misure, motivo, transizione,
 domanda e risposta di ogni immagine. È materiale della chiave: il pacchetto per il revisore si costruisce sul portatile
-e non mostra motivo, misure né risposte. Solo in un job CPU (slurm/pilota1_percorso_cpu.sbatch).
+e non mostra motivo, misure né risposte. Solo in un job CPU (slurm/pilota1_revisione_selezione_cpu.sbatch).
 """
 from __future__ import annotations
 
@@ -26,14 +26,11 @@ import os
 import random
 import secrets
 import sys
-import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "scripts"))
-import pilota1_addestramento as trainer  # noqa: E402  (verifica_file_insiemi)
-from limite_vl import pilota1_dati as dati, provenance  # noqa: E402
+from limite_vl import f1_dati, pilota1_dati as dati, provenance  # noqa: E402
 
 FORMATO = "pilota1-revisione-intersezioni-selezione/1"
 
@@ -41,15 +38,6 @@ FORMATO = "pilota1-revisione-intersezioni-selezione/1"
 def misure(v: dict) -> dict:
     ind = v["indipendente"]
     return {"angoli_incrocio_gradi": ind.get("angoli_incrocio_gradi", []), "distanza_minima_px": ind.get("distanza_minima_px")}
-
-
-def segnalata(pair: dict, gradi: float, px: float) -> bool:
-    for v in pair["varianti"]:
-        m = misure(v)
-        if any(a < gradi for a in m["angoli_incrocio_gradi"]) or (m["distanza_minima_px"] is not None
-                                                                   and m["distanza_minima_px"] < px):
-            return True
-    return False
 
 
 def coppie_sviluppo_intersezioni(path: Path) -> list[dict]:
@@ -66,8 +54,13 @@ def coppie_sviluppo_intersezioni(path: Path) -> list[dict]:
 
 
 def scegli(pairs: list[dict], gradi: float, px: float, seed: int) -> tuple[list[dict], list[dict]]:
-    flagged = [p for p in pairs if segnalata(p, gradi, px)]
-    pool = sorted((p for p in pairs if not segnalata(p, gradi, px)), key=lambda p: p["coppia"])
+    flagged, pool = [], []
+    for p in pairs:
+        if dati.coppia_segnalata(p, gradi, px):
+            flagged.append(p)
+        else:
+            pool.append(p)
+    pool.sort(key=lambda p: p["coppia"])
     rng = random.Random(seed)
     controls = []
     for p in sorted(flagged, key=lambda p: p["coppia"]):
@@ -81,14 +74,14 @@ def main() -> int:
     ap.add_argument("--insiemi", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--seme", type=int)
-    ap.add_argument("--soglia-gradi", type=float, default=10.0)
-    ap.add_argument("--soglia-px", type=float, default=5.0)
-    ap.add_argument("--attese", type=int, default=5)
+    ap.add_argument("--soglia-gradi", type=float, default=dati.SOGLIA_GRADI)
+    ap.add_argument("--soglia-px", type=float, default=dati.SOGLIA_PX)
+    ap.add_argument("--attese", type=int, default=dati.SEGNALATE_ATTESE["sviluppo"])
     args = ap.parse_args()
     if not os.environ.get("SLURM_JOB_ID"):
         sys.exit("pilota1_revisione_selezione.py va eseguito in un job SLURM")
     provenance.refuse_existing(args.out)
-    ident = trainer.verifica_file_insiemi(args.insiemi, ("coppie.jsonl", "png/sviluppo.tar"))
+    ident = f1_dati.verifica_file_insiemi(args.insiemi, ("coppie.jsonl", "png/sviluppo.tar"))
     pairs = coppie_sviluppo_intersezioni(args.insiemi / "coppie.jsonl")
     seed = args.seme if args.seme is not None else secrets.randbits(64)
     flagged, controls = scegli(pairs, args.soglia_gradi, args.soglia_px, seed)
@@ -108,20 +101,14 @@ def main() -> int:
                               "transizione": p["transizione"], "misure": misure(v), "membro": v["png"]["membro"],
                               "sha256": v["png"]["sha256"], "dimensioni": v["png"]["dimensioni"]})
     (args.out / "png").mkdir(parents=True)
-    want = {it["membro"]: it for it in items}
-    with tarfile.open(args.insiemi / "png/sviluppo.tar") as tar:
-        for member in tar:
-            it = want.get(member.name)
-            if it is None:
-                continue
-            data = tar.extractfile(member).read()
-            if dati.sha256_bytes(data) != it["sha256"]:
-                problems.append(f"{member.name}: sha256 diverso")
-            (args.out / "png" / f"{it['scena']}.png").write_bytes(data)
+    try:
+        pngs = dati.carica_png(args.insiemi / "png/sviluppo.tar", items)
+    except ValueError as exc:
+        problems.append(str(exc))
+    else:
+        for it in items:
             it["file"] = f"png/{it['scena']}.png"
-    missing = [it["scena"] for it in items if "file" not in it]
-    if missing:
-        problems.append(f"PNG mancanti: {missing}")
+            (args.out / it["file"]).write_bytes(pngs[it["scena"]])
     record = {"formato": FORMATO, "job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT),
               "insiemi": ident, "seme": seed,
               "regola": {"insieme": "sviluppo", "compito": "intersections", "soglia_gradi": args.soglia_gradi,

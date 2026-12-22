@@ -156,7 +156,7 @@ compare in esattamente un gruppo, nessun altro tensore vi compare e γ e β stan
 
 Il training scrive manifest-<job>.json ed esito-<job>.json nella cartella del run. Su Lagrange solo in un job GPU
 (inizializzazione e verifica della ricetta in job CPU); le funzioni si provano su CPU in tests/test_pilota1_addestramento.py e
-tests/test_ricetta.py e sui dati veri in scripts/pilota1_percorso_cpu.py.
+tests/test_ricetta.py.
 """
 from __future__ import annotations
 
@@ -190,6 +190,7 @@ from limite_vl import train_utils  # noqa: E402
 from limite_vl.caricamento import (BLOCCHI_DECODER, BLOCCHI_ENCODER, controlla_modello, gpu, norm_adapter,  # noqa: E402,F401
                                    pesi, precisione_effettiva, vl_config)
 from limite_vl.collator import CODA_NUOVA, CODA_STORICA, CODE, PackedCollator  # noqa: E402
+from limite_vl.f1_dati import FILE_INSIEMI, verifica_file_insiemi  # noqa: E402,F401
 from limite_vl.processing import IGNORE, IMAGE_PAD_ID  # noqa: E402
 
 FORMATO_CONFIG = "pilota1-addestramento/1"
@@ -256,7 +257,6 @@ CAMPI_NORMUON = {"tensori": list, "lr": float, "momentum": float, "beta2": float
 CAMPI_INIZIALIZZAZIONE = {"adapter_sha256": str, "origine": str}
 ENCODER = ("siglip2", "kanana-medium", "kanana-tiny")
 SCHEDULE = ("costante", "coseno")
-FILE_INSIEMI = ("coppie.jsonl", "png/addestramento.tar")
 CHECKPOINT_DIR = "checkpoint"
 ULTIMO = "ULTIMO"
 
@@ -386,16 +386,6 @@ def _controlli_ottimizzatore(spec: dict) -> dict[str, bool]:
     elif tipo == "normuon":
         out["ottimizzatore.normuon"] = False
     return out
-
-
-def verifica_file_insiemi(insiemi: Path, nomi=FILE_INSIEMI, manifest: tuple[dict, str] | None = None,
-                          letti: dict[str, bytes] | None = None) -> dict:
-    """sha256 dei file usati uguali a quelli del manifest degli insiemi (campo file), senza requisiti sull'esito.
-    `manifest`: (contenuto, sha256) già restituiti da f1_dati.leggi_manifest; senza, il manifest si legge qui.
-    `letti`: come in f1_dati.sha256_registrati."""
-    contenuto, sha = f1_dati.leggi_manifest(insiemi) if manifest is None else manifest
-    return {"manifest_sha256": sha, "job_insiemi": contenuto.get("job_id"),
-            "file": f1_dati.sha256_registrati(insiemi, (contenuto, sha), nomi, "degli insiemi", letti)}
 
 
 def lr_lambda(cfg: dict, total: int):

@@ -162,33 +162,54 @@ def blind_package(split: str, records: list[dict], pngs: dict[str, bytes], out: 
 
 def check_package(split: str, out: Path, key_dir: Path, records: list[dict], pngs: dict[str, bytes]) -> list[str]:
     """La regola di cieco sul pacchetto scritto: ID opachi unici, campi visibili, nessuna parola o identificativo della
-    chiave, stessi byte degli originali, PNG senza metadati, entrambe le varianti di ogni coppia, chiave separata."""
+    chiave, stessi byte degli originali, PNG senza metadati, entrambe le varianti di ogni coppia, chiave separata.
+    T2 cambia solo l'immagine, che dev'essere bianca e delle stesse dimensioni."""
+    from PIL import Image
+
     problems = []
     root, kroot = out / "valutazione" / split, key_dir / split
-    visible = [json.loads(x) for x in (root / "ingressi.jsonl").read_text(encoding="utf-8").splitlines()]
+    original = (root / "ingressi.jsonl").read_text(encoding="utf-8")
+    neutral = (root / "ingressi_neutri.jsonl").read_text(encoding="utf-8")
+    visible = [json.loads(x) for x in original.splitlines()]
     key = [json.loads(x) for x in (kroot / "chiave.jsonl").read_text(encoding="utf-8").splitlines()]
     ids = [v["id"] for v in visible]
     if len(set(ids)) != len(ids) or any(len(i) != cieco.ID_LEN or set(i) - set(cieco.ALPHABET) for i in ids):
         problems.append(f"{split}: ID non opachi o ripetuti")
-    if any(set(v) != set(cieco.VISIBLE_FIELDS) for v in visible):
-        problems.append(f"{split}: campi visibili diversi da {cieco.VISIBLE_FIELDS}")
-    if [k["id"] for k in key] != ids:
+    if visible != [{field: k[field] for field in cieco.VISIBLE_FIELDS} for k in key]:
         problems.append(f"{split}: chiave e ingressi non allineati")
     secrets_ = {p["coppia"] for p in records} | {v["scena"] for p in records for v in p["varianti"]} | {
         v["png"]["sha256"] for p in records for v in p["varianti"]} | {p["chiave"] for p in records}
-    text = (root / "ingressi.jsonl").read_text(encoding="utf-8") + (root / "ingressi_neutri.jsonl").read_text(encoding="utf-8")
+    text = original + neutral
     if any(s in text for s in secrets_) or any(w in text.lower() for w in cieco.FORBIDDEN_WORDS):
         problems.append(f"{split}: identificativi o parole della chiave negli ingressi")
     with tarfile.open(root / "immagini.tar") as tar:
-        members = {m.name: tar.extractfile(m).read() for m in tar.getmembers()}
-    for v, k in zip(visible, key):
-        data = members.get(v["immagine"])
+        members = {m.name: tar.extractfile(m).read() for m in tar}
+        if len(members) != len(tar.getmembers()):
+            problems.append(f"{split}: nomi duplicati nel tar delle immagini")
+    expected, sizes = [], {}
+    for k in key:
+        data = members.get(k["immagine"])
         if data is None or hashlib.sha256(data).hexdigest() != k["sha256"] or data != pngs[k["scena"]]:
-            problems.append(f"{split}: immagine {v['id']} diversa dall'originale")
+            problems.append(f"{split}: immagine {k['id']} diversa dall'originale")
             break
         if set(cieco.png_chunks(data)) & cieco.TEXT_CHUNKS:
             problems.append(f"{split}: PNG con metadati testuali")
             break
+        with Image.open(io.BytesIO(data)) as image:
+            w, h = image.size
+        name = f"neutre/{w}x{h}.png"
+        sizes[name] = (w, h)
+        expected.append({"id": k["id"], "domanda": k["domanda"], "immagine": name})
+    if [json.loads(x) for x in neutral.splitlines()] != expected:
+        problems.append(f"{split}: ingressi neutri diversi dagli originali per numero, ordine, campi o dimensioni")
+    with tarfile.open(root / "neutre.tar") as tar:
+        if sorted(tar.getnames()) != sorted(sizes):
+            problems.append(f"{split}: elenco delle immagini neutre diverso dall'atteso")
+        else:
+            for name, size in sizes.items():
+                with Image.open(tar.extractfile(name)) as image:
+                    if image.size != size or image.mode != "RGB" or image.getextrema() != ((255, 255),) * 3:
+                        problems.append(f"{split}: {name} non bianca RGB o di dimensioni errate")
     if len(members) != len(visible) or len(visible) != 2 * len(records):
         problems.append(f"{split}: {len(members)} immagini, {len(visible)} ingressi per {len(records)} coppie")
     pairs = Counter(k["coppia"] for k in key)

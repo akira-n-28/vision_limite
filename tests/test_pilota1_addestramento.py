@@ -19,7 +19,7 @@ finti nei due ordini delle patch, processore finto con la stessa interfaccia di 
 - coda del collator (scheda §27.4): limite-vl-f1/7 con `coda` obbligatoria fra "nuova" e "storica", formati precedenti
   (tutte le config registrate) con la storica, collate col default nuovo; il ciclo di training passa al collator la
   coda della config.
-Importa torch: solo in un job (slurm/pilota1_percorso_cpu.sbatch) o sul portatile."""
+Importa torch: solo in un job CPU o sul portatile."""
 from __future__ import annotations
 
 import io
@@ -356,9 +356,11 @@ def test_predictions(pngs, tmp: Path):
 
     preds = trainer.predici(stub_model("kanana2_vision_encoder"), FakeProcessor("blocks"), rows, images, config(), CPU,
                             generate=fake_generate)
-    check("predizioni: prompt senza label, chiuso dal prefill, con immagine e domanda",
-          len(seen) == len(rows) and all((e.labels == IGNORE).all() and list(e.input_ids[-2:]) == [151665, 151666]
-                                         and (e.input_ids == IMAGE_PAD_ID).sum() > 0 for e in seen))
+    tail = [VISION_END_ID] + FakeProcessor.text_ids(QUESTION["quadrant"]) + [151645, 151644, 151665, 151666]
+    check("predizioni: dopo l'immagine solo domanda e prefill, senza ID né label",
+          len(seen) == len(rows) and all((e.labels == IGNORE).all() and (e.input_ids == IMAGE_PAD_ID).any()
+                                         and e.input_ids[-len(tail):].tolist() == tail
+                                         for e in seen))
     check("predizioni: ID opaco, testo, eos e token generati, nell'ordine degli ingressi",
           [p["id"] for p in preds] == [r["id"] for r in rows] and all(set(p) == {"id", "testo", "eos", "token_generati"}
                                                                      for p in preds))
@@ -494,14 +496,18 @@ def test_flagged(tmp: Path):
                              {"indipendente": {"angoli_incrocio_gradi": list(angles_b), "distanza_minima_px": dist_b}}]}
     rows = [row("s1", "sviluppo", [9.9], None), row("s2", "sviluppo", [10.0], None), row("s3", "sviluppo", [], 4.9),
             row("s4", "sviluppo", [], 5.0), row("s5", "sviluppo", [30.0], None, [], 3.0),
-            row("r1", "riservato", [2.0], None), {"insieme": "addestramento", "compito": "coords"}]
+            row("s6", "sviluppo", [35.0], None), row("r1", "riservato", [2.0], None),
+            {"insieme": "addestramento", "compito": "coords"}]
+    for i, r in enumerate(rows[:6]):
+        r["transizione"] = (i // 2, i // 2 + 1)
     path = tmp / "coppie-segnalate.jsonl"
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     got = dati.coppie_segnalate(path, "sviluppo")
     check("coppie segnalate: angolo < 10° o distanza < 5 px in una variante, solo l'insieme chiesto",
           got == {"s1", "s3", "s5"} and dati.coppie_segnalate(path, "riservato") == {"r1"}, sorted(got))
-    check("coppie segnalate: stessa regola di pilota1_revisione_selezione",
-          all(dati.coppia_segnalata(r) == sel.segnalata(r, 10.0, 5.0) for r in rows[:6]))
+    flagged, controls = sel.scegli(sel.coppie_sviluppo_intersezioni(path), 10.0, 5.0, seed=7)
+    check("revisione: sole segnalate di sviluppo e controlli distinti con le stesse transizioni",
+          {p["coppia"] for p in flagged} == got and [p["coppia"] for p in controls] == ["s2", "s4", "s6"])
     real = ROOT / "data/pilota-1/insiemi-1/coppie.jsonl"
     selection = ROOT / "outputs/pilota1-revisione/intersezioni-31895/selezione.json"
     if real.is_file() and selection.is_file():

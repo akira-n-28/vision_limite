@@ -18,11 +18,12 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl.collator import CODA_NUOVA, CODE, PackedCollator  # noqa: E402
 from limite_vl.data import generation_prompt  # noqa: E402
 from limite_vl.processing import (DEFAULT_MAX_PATCHES, DIAGRAM_MAX_PATCHES, EOS_ID, F1_PREFILL, IGNORE,  # noqa: E402
                                   IMAGE_PAD_ID, MAX_IMAGE_TOKENS, VISION_END_ID, VISION_START_ID, Example,
-                                  LimiteVLProcessor, image_to_patches, image_tokens, target_size)
+                                  LimiteVLProcessor, exact_patches, image_to_patches, image_tokens, target_size)
 
 VIOLETTO = ROOT / "hf/hub/models--paradigma-inc--limite-1b-violetto/snapshots/b1f3d572ccacb6919f4d64c321b70ba034ddaef2"
 FAILS = []
@@ -131,7 +132,8 @@ def test_prefill(proc):
     tok = proc.tokenizer
     messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "Describe."}]},
                 {"role": "assistant", "content": "a red square", "prefill": F1_PREFILL}]
-    ex = proc.encode(messages, [noise(64, 64)])
+    patches = exact_patches(64, 64)
+    ex = proc.encode(messages, [noise(64, 64)], max_patches=patches)
     ids = ex.input_ids.tolist()
     target = tok.decode(ex.input_ids[ex.labels != IGNORE].tolist(), skip_special_tokens=False)
     check("prefill F1: label solo su didascalia ed EOS", target == "a red square<|endoftext|>", repr(target))
@@ -143,7 +145,18 @@ def test_prefill(proc):
     text = tok.decode(ids, skip_special_tokens=False)
     check("prefill F1: dopo l'apertura dell'assistente",
           text.endswith("<|im_start|>assistant\n<think></think>a red square<|endoftext|>"), repr(text[-60:]))
-    ex = proc.encode(messages[:1], [noise(64, 64)], add_generation_prompt=True, prefill=F1_PREFILL)
+    ex = proc.encode(messages[:1], [noise(64, 64)], max_patches=patches, add_generation_prompt=True, prefill=F1_PREFILL)
+    prompt = ex.input_ids.tolist()
+    check("prefill F1: prompt di generazione identico al prefisso del training", prompt == ids[:-n])
+    for seed, answer in enumerate(("a red square", "two blue triangles")):
+        buf = io.BytesIO()
+        noise(64, 64, seed).save(buf, format="PNG")
+        train = dati.esempio(proc, buf.getvalue(), "Describe.", answer, "f1-prefill-vuoto")
+        gen = dati.esempio(proc, buf.getvalue(), "Describe.", None, "f1-prefill-vuoto")
+        gold = tok(answer, add_special_tokens=False)["input_ids"] + [EOS_ID]
+        check(f"variante {seed}: stesso prompt, solo risposta ed EOS supervisionati",
+              gen.input_ids.tolist() == prompt and bool((gen.labels == IGNORE).all())
+              and train.input_ids.tolist() == prompt + gold and train.labels.tolist() == [IGNORE] * len(prompt) + gold)
     text = tok.decode(ex.input_ids.tolist(), skip_special_tokens=False)
     raw = [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "<think>r</think>A"}]
     ids = proc.encode(raw).input_ids.tolist()

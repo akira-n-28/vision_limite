@@ -106,10 +106,36 @@ def test_end_to_end():
                 names = set(tar.getnames())
             check(f"valutazione {split}: 6 ingressi con soli id, immagine e domanda, neutri allineati",
                   len(visible) == 6 and all(set(v) == {"id", "immagine", "domanda"} for v in visible)
-                  and [v["id"] for v in neutral] == [v["id"] for v in visible]
+                  and [(v["id"], v["domanda"]) for v in neutral] == [(v["id"], v["domanda"]) for v in visible]
                   and all(v["immagine"] in names for v in neutral))
             check(f"valutazione {split}: chiave fuori dalla cartella degli ingressi",
                   (tmp / "uno-chiave" / split / "chiave.jsonl").is_file() and not (root / "chiave.jsonl").exists())
+        dev_pairs = [p for p in pairs if p["insieme"] == "sviluppo"]
+        with tarfile.open(tmp / "uno/png/sviluppo.tar") as tar:
+            pngs = {v["scena"]: tar.extractfile(v["png"]["membro"]).read() for p in dev_pairs for v in p["varianti"]}
+
+        def problems():
+            return job.check_package("sviluppo", tmp / "uno", tmp / "uno-chiave", dev_pairs, pngs)
+
+        root = tmp / "uno/valutazione/sviluppo"
+        path = root / "ingressi_neutri.jsonl"
+        lines = path.read_text().splitlines(keepends=True)
+        for cause, bad in (("riga mancante", lines[:-1]), ("ordine invertito", lines[::-1]),
+                           ("domanda diversa", [json.dumps(dict(json.loads(lines[0]), domanda="?")) + "\n", *lines[1:]])):
+            path.write_text("".join(bad))
+            check(f"T2: rifiuto per {cause}", any("ingressi neutri" in error for error in problems()))
+        path.write_text("".join(lines))
+        with tarfile.open(root / "neutre.tar") as tar:
+            images = {m.name: tar.extractfile(m).read() for m in tar}
+        v = dev_pairs[0]["varianti"][0]
+        w, h = v["png"]["dimensioni"]
+        for cause, bad_png in (("dimensioni errate", job.png_white(w + 1, h)), ("immagine vera", pngs[v["scena"]])):
+            images[f"neutre/{w}x{h}.png"] = bad_png
+            with tarfile.open(root / "neutre.tar", "w") as tar:
+                for name, data in images.items():
+                    job.tar_add(tar, name, data)
+            check(f"T2: rifiuto per {cause}", any("non bianca" in error for error in problems()))
+
         with tarfile.open(tmp / "uno" / "png" / "riservato.tar") as tar:
             members = tar.getmembers()
         check("tar riproducibili: data fissa, proprietario e permessi uniformi",
