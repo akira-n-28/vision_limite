@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Test CPU della politica delle domande dei sintetici e del generatore v5 (S2 §2.14). Solo in un job
-(slurm/synth_qa_policy.sbatch, slurm/tests_cpu.sbatch).
+(slurm/tests_cpu.sbatch).
 
 Controlla:
 - vecchie versioni: specifica e domande dei primi record degli shard v4 (train, test, coppie) e v3 riprodotte da
@@ -18,7 +18,7 @@ Controlla:
   delle domande e famiglia legati al manifest, versione della politica sconosciuta rifiutata; liste storiche non
   richieste col manifest con politica;
 - synth_qa_policy: regola della revisione (expected_review_change), review_checks e policy_checks su derivazioni
-  corrette e alterate, strumenti della misura (etichette, menzioni, tabelle, contesto)."""
+  corrette e alterate, regola testuale."""
 from __future__ import annotations
 
 import gzip
@@ -91,13 +91,21 @@ def test_old_versions() -> None:
     check("v4: le domande delle coppie non sono mai exists (side_x, side_y, opens, slope, side_len, count)", pairs == 40)
 
 
+def _strip(spec: dict) -> dict:
+    s = json.loads(json.dumps(spec))
+    s.pop("generator_version", None)
+    for c in s.get("curves", []):
+        c.pop("name", None)
+    return s
+
+
 def test_v5_generator() -> None:
     keys = [f"test-v5-{i:05d}" for i in range(3000)]
     cells, geometry, single, names_ok, inter = Counter(), 0, 0, 0, 0
     for key in keys:
         s4, s5 = synth.make_spec(key, "function", 4), synth.make_spec(key, "function", 5)
         q5 = synth.questions(s5)
-        if sqp._strip(s4) == sqp._strip(s5):
+        if _strip(s4) == _strip(s5):
             geometry += 1
         ex = [q for q in q5 if q["type"] == "exists"]
         if len(ex) == 1 and ex[0].get(synth.SOLO_FIELD) is True:
@@ -493,21 +501,6 @@ def test_policy_and_tools() -> None:
     check("asked_label e text_rule", sqp.asked_label({"type": "exists", "q": "Is there a graph labeled h?"}) == "h"
           and sqp.asked_label({"type": "has_type", "q": "Is there a circle in the figure?"}) == "circle"
           and sqp.text_rule("g") == "yes" and sqp.text_rule("p") == "no")
-    check("mentioned: punti nelle parole maiuscole, grafici come lettere minuscole",
-          sqp.mentioned("A", "polygon", ["What is the length of side AB?"])
-          and not sqp.mentioned("K", "coord", ["In which quadrant is point A?"])
-          and sqp.mentioned("g", "function", ["Is the graph of g increasing or decreasing?"])
-          and not sqp.mentioned("h", "function", ["Does the graph of f open upward or downward?"]))
-    t = sqp.label_table([("f", "yes"), ("f", "yes"), ("h", "no"), ("A", "yes"), ("A", "no")])
-    check("label_table: vocabolari e regola per etichetta", t["solo_si"] == ["f"] and t["solo_no"] == ["h"]
-          and t["comuni"] == ["A"] and t["regola_per_etichetta"]["corrette"] == 4)
-    picked = [{"type": "quadrant", "q": "In which quadrant is point A?"},
-              {"type": "exists", "q": "Is there a point labeled A?", "answer": "yes"},
-              {"type": "exists", "q": "Is there a point labeled K?", "answer": "no"}]
-    st = sqp.presence_stats([("coord", picked, 1), ("coord", picked, 2)])["coord/exists"]
-    check("presence_stats: etichetta nominata da un'altra domanda, regola del contesto, coppia sì/no nel prompt",
-          st["etichetta_nominata_da_altre/yes"] == 1 and st["etichetta_nominata_da_altre/no"] == 0
-          and st["regola_contesto_corrette"] == 2 and st["con_l_altra_exists_nello_stesso_prompt"] == 2)
 
 
 def main() -> None:

@@ -3,7 +3,7 @@
 esiti per campione di scripts/synth_semantics_check.py, mirati ai difetti trovati in v3 e nelle revisioni
 (docs/specs/S2_AMMISSIONE_PRIME_FAMIGLIE.md §§2, 5). Comprendono le correzioni dopo l'analisi degli scarti (§2.5):
 coppie polygon per riscalatura, punto segnato lontano dalle misure, tacche -1 senza numero, coordinate lette dalle
-tacche vicine, limiti esatti delle contraddizioni di scripts/synth_review.py.
+tacche vicine, limiti esatti delle contraddizioni di synth_check.
 
 Le parti che disegnano usano matplotlib e leggono gli shard v3: si eseguono in un job (slurm/tests_cpu.sbatch,
 slurm/synth_semantics_check.sbatch), mai sul frontend."""
@@ -810,19 +810,18 @@ def test_coords_from_ticks():
 
 
 def test_review_bounds():
-    """scripts/synth_review.py: i limiti esatti del lato opposto (opposite_range) contengono ogni valore campionato e la
+    """synth_check: i limiti esatti del lato opposto (opposite_range) contengono ogni valore campionato e la
     griglia li raggiunge; le contraddizioni delle coppie si dimostrano con un margine, non con la griglia."""
     import math
     import random
 
-    rv = load_script("synth_review")
     rng, bad, worst = random.Random(0), [], 0.0
     for _ in range(300):
         p0, q0, t0 = rng.uniform(1, 15), rng.uniform(1, 15), rng.uniform(10, 168)
         P, Q, T = (p0, p0 + rng.uniform(0, 1)), (q0, q0 + rng.uniform(0, 1)), (t0, t0 + rng.uniform(0, 2))
-        lo, hi = rv.opposite_range(P, Q, T)
-        vals = [math.sqrt(a * a + b * b - 2 * a * b * math.cos(math.radians(c))) for a in rv._grid(*P, 21)
-                for b in rv._grid(*Q, 21) for c in rv._grid(*T, 5)]
+        lo, hi = synth_check.opposite_range(P, Q, T)
+        vals = [math.sqrt(a * a + b * b - 2 * a * b * math.cos(math.radians(c))) for a in synth_check._grid(*P, 21)
+                for b in synth_check._grid(*Q, 21) for c in synth_check._grid(*T, 5)]
         if min(vals) < lo or max(vals) > hi:
             bad.append((P, Q, T, lo, hi, min(vals), max(vals)))
         worst = max(worst, min(vals) - lo, hi - max(vals))
@@ -830,12 +829,12 @@ def test_review_bounds():
           not bad and worst < 0.01, (round(worst, 5), bad[:2]))
     tri = {"points": [[0, 0]] * 3, "shown": [0, 1, 2], "labels": ["S", "T", "U"], "sides": ["ST", "TU", "US"],
            "lengths": ["5.9", "11.7", "12.8"], "angle": {"vertex": 1, "value": 47}}
-    proof = rv.contradiction_proof(tri, (1, 46.5, 47.5), False)
+    proof = synth_check.contradiction_proof(tri, (1, 46.5, 47.5), False)
     check("coppia 00033: con 5.9, 11.7 e 47° in T, US sta sotto 9 ed è scritto 12.8: impossibile, margine oltre 3",
           proof["proven"] and proof["margin"] > 3 and proof["opposite_range"][1] < 9, proof["constraint"])
     tri = {"points": [[0, 0]] * 3, "shown": [0, 1, 2], "labels": ["G", "H", "K"], "sides": ["GH", "HK", "KG"],
            "lengths": ["50", "17", "48"], "angle": None}
-    loose, strict = (rv.contradiction_proof(tri, (2, 90.0, 90.0), e) for e in (False, True))
+    loose, strict = (synth_check.contradiction_proof(tri, (2, 90.0, 90.0), e) for e in (False, True))
     check("coppia 00285: angolo retto in K, 17 e 48 danno 50.9: compatibile con interi arrotondati, impossibile se esatti",
           not loose["proven"] and strict["proven"], (loose["margin"], strict["margin"]))
 

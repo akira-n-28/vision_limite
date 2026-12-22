@@ -106,6 +106,14 @@ def test_valori_attesi():
     ra = Image.frombytes("RGBa", (1, 1), bytes([100, 50, 0, 128]))
     check("RGBa: premoltiplicato composto su bianco (c + 255 - α)", pixels(to_rgb(ra)) == [(227, 177, 127)], pixels(to_rgb(ra)))
 
+    gif = io.BytesIO()
+    palette = Image.new("P", (2, 1))
+    palette.putpalette([10, 20, 30, 200, 100, 50])
+    palette.putpixel((1, 0), 1)
+    palette.save(gif, "GIF", transparency=0)
+    with Image.open(io.BytesIO(gif.getvalue())) as im:
+        check("GIF con trasparenza", pixels(to_rgb(im)) == pixels(to_rgb_v1(im)) == [W, (200, 100, 50)])
+
     # trasparenza a chiave da PNG
     lk = png_roundtrip(Image.fromarray(np.array([[0, 128, 255]], dtype=np.uint8)), transparency=0)
     check("L con chiave 0 da PNG: il nero trasparente va su bianco", lk.mode == "L"

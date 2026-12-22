@@ -23,6 +23,7 @@ non_ammissibili. Un campione è verificato solo senza violazioni e con tutte le 
 """
 from __future__ import annotations
 
+import itertools
 import math
 import re
 
@@ -695,3 +696,91 @@ def check_sample(meta: dict, layout: dict) -> dict:
                 r.update(status="non_ammissibile", why="scena con violazioni bloccanti: " + ", ".join(blocking))
     return {"questions": results, "violations": violations, "blocking": blocking,
             "verified": not violations and all(r["status"] == "ok" for r in results)}
+
+
+def _interval(text: str, integers_exact: bool) -> tuple[float, float]:
+    v = float(text)
+    if "." in text:
+        return v - 0.05, v + 0.05
+    return (v, v) if integers_exact else (v - 0.5, v + 0.5)
+
+
+def _grid(lo: float, hi: float, n: int = 9) -> list[float]:
+    return [lo] if hi <= lo else [lo + (hi - lo) * k / (n - 1) for k in range(n)]
+
+
+def triangle_feasible(printed: dict[int, tuple[float, float]], angle: tuple[int, float, float] | None) -> bool:
+    """Esiste un triangolo con i lati stampati (intervalli; il lato i va dal vertice i al vertice i+1) e con l'angolo
+    dichiarato (vertice, intervallo in gradi), se c'è? I lati non stampati sono liberi."""
+    if angle is None:
+        if len(printed) < 3:
+            return True
+        return any(s[0] < s[1] + s[2] and s[1] < s[0] + s[2] and s[2] < s[0] + s[1]
+                   for s in itertools.product(*(_grid(*printed[i]) for i in range(3))))
+    k, lo, hi = angle
+    p, q, o = (k - 1) % 3, k, (k + 1) % 3  # i due lati del vertice k e il lato opposto
+    known = set(printed)
+    if len(known) <= 1 or known == {p, q}:
+        return True
+    thetas = [math.radians(t) for t in _grid(lo, hi)]
+    if known == {p, q, o}:  # teorema del coseno: serve uno zero di f nella scatola degli intervalli
+        vals = [a * a + b * b - 2 * a * b * math.cos(t) - c * c for a in _grid(*printed[p]) for b in _grid(*printed[q])
+                for c in _grid(*printed[o]) for t in thetas]
+        return min(vals) <= 0 <= max(vals)
+    adj = p if p in known else q  # un lato del vertice e l'opposto: l'altro lato del vertice è libero
+    for a in _grid(*printed[adj]):
+        for c in _grid(*printed[o]):
+            for t in thetas:
+                disc = c * c - (a * math.sin(t)) ** 2
+                if disc >= 0 and a * math.cos(t) + math.sqrt(disc) > 0:
+                    return True
+    return False
+
+
+EPS = 1e-9  # i limiti calcolati in virgola mobile si allargano di tanto verso l'esterno
+
+
+def opposite_range(p: tuple[float, float], q: tuple[float, float], theta: tuple[float, float]) -> tuple[float, float]:
+    """Limiti esatti del lato opposto a un angolo theta (gradi, in (0, 180)) compreso fra due lati p e q, con p, q e
+    theta negli intervalli dati. o² = g(p, q, θ) = p² + q² − 2pq cos θ:
+    - cresce con θ, perché pq > 0: il massimo è a θ massimo e il minimo a θ minimo;
+    - a θ fisso g è convessa in (p, q): il massimo sta in un vertice del rettangolo degli intervalli;
+    - il minimo sta sul bordo, perché l'unico punto critico è l'origine. Su ogni lato del rettangolo g è una parabola
+      col vertice in q = p cos θ (o p = q cos θ), riportato dentro l'intervallo."""
+    def g(a: float, b: float, c: float) -> float:
+        return a * a + b * b - 2 * a * b * c
+
+    def clamp(v: float, lo: float, hi: float) -> float:
+        return min(max(v, lo), hi)
+
+    c_min, c_max = math.cos(math.radians(theta[1])), math.cos(math.radians(theta[0]))
+    g_max = max(g(a, b, c_min) for a in p for b in q)
+    g_min = min([g(a, clamp(a * c_max, *q), c_max) for a in p] + [g(clamp(b * c_max, *p), b, c_max) for b in q])
+    return math.sqrt(max(g_min, 0.0)) - EPS, math.sqrt(g_max) + EPS
+
+
+def contradiction_proof(spec: dict, angle: tuple[int, float, float] | None, integers_exact: bool) -> dict | None:
+    """Tre lati stampati e un angolo dichiarato: il lato opposto all'angolo, dati gli altri due, sta fra i limiti
+    esatti di opposite_range; `margin` > 0 è la distanza dal suo intervallo stampato e dimostra che il triangolo non
+    esiste. None se il triangolo non ha tre lati stampati e un angolo dichiarato."""
+    if len(spec["points"]) != 3 or len(spec["shown"]) != 3 or angle is None:
+        return None
+    k, lo, hi = angle
+    p, q, o = (k - 1) % 3, k, (k + 1) % 3
+    P, Q, O = (_interval(spec["lengths"][j], integers_exact) for j in (p, q, o))
+    f_min, f_max = opposite_range(P, Q, (lo, hi))
+    margin = max(f_min - O[1], O[0] - f_max)
+    sides, labels = spec["sides"], spec["labels"]
+    what = "angolo retto" if lo == hi == 90.0 else f"angolo {spec['angle']['value']}° (±0.5°)"
+    return {"vertex": labels[k], "angle": [lo, hi], "sides": [sides[p], sides[q], sides[o]],
+            "intervals": [list(P), list(Q), list(O)], "opposite_range": [round(f_min, 4), round(f_max, 4)],
+            "margin": round(margin, 4), "proven": margin > 0,
+            "constraint": f"{what} in {labels[k]} fra {sides[p]} e {sides[q]}: {sides[o]} deve stare fra {f_min:.3f} e "
+                          f"{f_max:.3f}, è scritto {spec['lengths'][o]} ({O[0]:g}-{O[1]:g})"}
+
+
+def uniform_scale_ok(printed: dict[int, tuple[float, float]], drawn: list[float]) -> bool:
+    """Le misure stampate sono quelle disegnate per un solo fattore di scala, entro gli intervalli?"""
+    lo = max(printed[i][0] / drawn[i] for i in printed)
+    hi = min(printed[i][1] / drawn[i] for i in printed)
+    return lo <= hi
