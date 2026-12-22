@@ -45,7 +45,6 @@ import hashlib
 import io
 import json
 import os
-import random
 import secrets
 import sys
 import tarfile
@@ -115,12 +114,6 @@ def exclusion_reason(da: str, db: str, excluded: dict[str, set[str]], used: dict
 
 # ---------------------------------------------------------------- scrittura
 
-def tar_add(tar: tarfile.TarFile, name: str, data: bytes) -> None:
-    info = tarfile.TarInfo(name)
-    info.size, info.mtime, info.mode, info.uid, info.gid, info.uname, info.gname = len(data), TAR_MTIME, 0o644, 0, 0, "", ""
-    tar.addfile(info, io.BytesIO(data))
-
-
 def png_white(width: int, height: int) -> bytes:
     buf = io.BytesIO()
     pilota1_correttore.immagine_neutra(width, height).save(buf, format="PNG", optimize=True)
@@ -142,11 +135,11 @@ def blind_package(split: str, records: list[dict], pngs: dict[str, bytes], out: 
     cieco.write_model_inputs(root, visible)
     with tarfile.open(root / "immagini.tar", "w") as tar:
         for k in key:
-            tar_add(tar, k["immagine"], pngs[k["scena"]])
+            provenance.add_member(tar, k["immagine"], pngs[k["scena"]], mtime=TAR_MTIME)
     sizes = sorted({tuple(s) for s in size_of.values()})
     with tarfile.open(root / "neutre.tar", "w") as tar:
         for w, h in sizes:
-            tar_add(tar, f"neutre/{w}x{h}.png", png_white(w, h))
+            provenance.add_member(tar, f"neutre/{w}x{h}.png", png_white(w, h), mtime=TAR_MTIME)
     with open(root / "ingressi_neutri.jsonl", "x", encoding="utf-8") as fh:
         for v, k in zip(visible, key):
             w, h = size_of[k["scena"]]
@@ -369,7 +362,7 @@ def generate(args, excluded: dict[str, set[str]], historical, log=print) -> tupl
                     for name in "ab":
                         v = variants[name]
                         scene_id = f"{pair_id}-{name}"
-                        tar_add(tar, f"{scene_id}.png", v["png"])
+                        provenance.add_member(tar, f"{scene_id}.png", v["png"], mtime=TAR_MTIME)
                         pngs[scene_id] = v["png"]
                         primary = sorted({paths[0] for paths in v["fonts"]})
                         fonts_used.update(primary)

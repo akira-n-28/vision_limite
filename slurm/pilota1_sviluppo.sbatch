@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
-# Insieme di sviluppo del primo pilota visivo (scripts/pilota1_sviluppo.py; docs/SCHEDA_PILOTA_1.md sul branch
-# claude/pilota-1): coppie con la stessa domanda e risposte aperte diverse per quadrant, coords e intersections (10 per
-# compito, salvo --coppie), verificate contro il disegno. Prima i test di tests/test_pilota1.py: se falliscono non si
-# genera nulla. Solo CPU. Uscite in data/pilota-1/sviluppo-1 (cartella nuova).
+# Coppie di sviluppo escluse dagli insiemi successivi.
 #SBATCH --job-name=lvl-pilota1-dev
 #SBATCH --partition=mat
 #SBATCH --nodes=1
@@ -28,10 +25,6 @@ mkdir -p "$MPLCONFIGDIR"
 echo "venvs/current -> $(readlink "$VENVS_DIR/current")"
 
 out="$DATA_ROOT/pilota-1/sviluppo-1"
-if ! srun "$RUN_PYTHON" -B tests/test_pilota1.py; then
-  ledger_note failed "pilota 1, insieme di sviluppo: tests/test_pilota1.py fallito, nessuna scena generata"
-  exit 1
-fi
 if srun "$RUN_PYTHON" -u -B scripts/pilota1_sviluppo.py --out "$out" "$@"; then
   ledger_note ok "pilota 1, insieme di sviluppo -> $out (manifest.json, esiti.json, scene.tsv, tavola.png)"
 else

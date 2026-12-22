@@ -133,7 +133,7 @@ def test_end_to_end():
             images[f"neutre/{w}x{h}.png"] = bad_png
             with tarfile.open(root / "neutre.tar", "w") as tar:
                 for name, data in images.items():
-                    job.tar_add(tar, name, data)
+                    job.provenance.add_member(tar, name, data, mtime=job.TAR_MTIME)
             check(f"T2: rifiuto per {cause}", any("non bianca" in error for error in problems()))
 
         with tarfile.open(tmp / "uno" / "png" / "riservato.tar") as tar:

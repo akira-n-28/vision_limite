@@ -60,12 +60,6 @@ def sha(data_: bytes) -> str:
     return hashlib.sha256(data_).hexdigest()
 
 
-def tar_add(tar, name: str, payload: bytes) -> None:
-    info = tarfile.TarInfo(name)
-    info.size, info.mtime, info.mode, info.uid, info.gid, info.uname, info.gname = len(payload), TAR_MTIME, 0o644, 0, 0, "", ""
-    tar.addfile(info, io.BytesIO(payload))
-
-
 def record_ammessi(man, split: str) -> list[dict]:
     return [r for recs in man.by_shard.values() for r in recs.values() if r["split"] == split and r["stato"] == "ammesso"]
 
@@ -150,7 +144,7 @@ def pacchetto_cieco(nome: str, rows: list[dict], out: Path, keydir: Path) -> dic
     cieco.write_model_inputs(root, visible)
     with tarfile.open(root / "immagini.tar", "w") as tar:
         for k in key:
-            tar_add(tar, k["immagine"], by_scene[k["scena"]]["_png"])
+            provenance.add_member(tar, k["immagine"], by_scene[k["scena"]]["_png"], mtime=TAR_MTIME)
     with open(kroot / "chiave.jsonl", "x", encoding="utf-8") as fh:
         for k in key:
             r = by_scene[k["scena"]]
@@ -185,7 +179,7 @@ def sottopacchetto(nome: str, madre: str, scene: set[str], out: Path, keydir: Pa
     cieco.write_model_inputs(root, [r for r, _ in keep])
     with tarfile.open(root / "immagini.tar", "w") as tar:
         for r, _ in keep:
-            tar_add(tar, r["immagine"], images[r["immagine"]])
+            provenance.add_member(tar, r["immagine"], images[r["immagine"]], mtime=TAR_MTIME)
     with open(kroot / "chiave.jsonl", "x", encoding="utf-8") as fh:
         fh.writelines(json.dumps(k, ensure_ascii=False) + "\n" for _, k in keep)
     return {"immagini": len(keep), "madre": madre, "per_compito": dict(sorted(Counter(k["compito"] for _, k in keep).items()))}
@@ -208,7 +202,7 @@ def pacchetto_scambiato(insiemi: Path, chiave_pilota: bytes, out: Path, keydir: 
             o = other[(k["coppia"], {"a": "b", "b": "a"}[k["variante"]])]
             if k["sha256"] == o["sha256"]:
                 raise ValueError(f"{k['coppia']}: immagini delle due varianti identiche")
-            tar_add(tar, k["immagine"], images[o["immagine"]])
+            provenance.add_member(tar, k["immagine"], images[o["immagine"]], mtime=TAR_MTIME)
             swapped.append({**k, "immagine_mostrata": o["scena"], "sha256_mostrata": o["sha256"],
                             "risposta_immagine_mostrata": o["risposta"]})
     with open(kroot / "chiave.jsonl", "x", encoding="utf-8") as fh:
@@ -316,7 +310,7 @@ def cmd_prepara(args) -> int:
             fh.write(json.dumps({k: r[k] for k in f1_dati.CAMPI_SELEZIONE}, ensure_ascii=False) + "\n")
     with tarfile.open(args.out / "png" / "addestramento.tar", "w") as tar:
         for r in train_rows:
-            tar_add(tar, r["membro"], r["_png"])
+            provenance.add_member(tar, r["membro"], r["_png"], mtime=TAR_MTIME)
     packs = {}
     sample_train = f1_mix.campione_per_compito([{"record": r["scena"], "compito": r["compito"]} for r in train_rows],
                                                args.campione_addestramento, f1_mix.SEME + "/campione-addestramento")
@@ -345,7 +339,10 @@ def cmd_prepara(args) -> int:
                                                     for t in sorted({r["compito"] for r in train_rows})}},
         "dev": {"scene": len(dev_rows), "per_compito": dict(sorted(Counter(r["compito"] for r in dev_rows).items()))}}
     files = sorted(p for p in args.out.rglob("*") if p.is_file())
-    manifest = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT),
+    manifest = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": {**provenance.code_identity(ROOT),
+                "sha256": {n: provenance.sha256_file(ROOT / n) for n in
+                           ("scripts/f1_mix.py", "src/limite_vl/f1_mix.py", "src/limite_vl/provenance.py",
+                            "src/limite_vl/f1_dati.py", "src/limite_vl/cieco.py")}},
                 "scopo": "mix del primo run F1 (proiettore e delimitatori), una domanda per scena",
                 "regole": {"seme": f1_mix.SEME, "capacita": f1_mix.CAPACITA, "pesi": f1_mix.PESI, "esclusi": sorted(f1_mix.ESCLUSI),
                            "obiettivi": f1_mix.obiettivi(), "campione_addestramento_per_compito": args.campione_addestramento,
@@ -355,6 +352,8 @@ def cmd_prepara(args) -> int:
                              "chiave_pilota_sviluppo_sha256": chiave_sha256},
                 "filtro_reader": adm_info, "conteggi": counts, "pacchetti": packs, "controlli": checks,
                 "separazione_informativa": sep_info,
+                "file_chiave": [{"file": str(p.relative_to(args.chiave)), "sha256": provenance.sha256_file(p)}
+                                for p in sorted(args.chiave.rglob("*")) if p.is_file()],
                 "file": [{"file": str(p.relative_to(args.out)), "sha256": provenance.sha256_file(p), "byte": p.stat().st_size}
                          for p in files],
                 "esito": "conforme" if not problems else "non conforme", "problemi": problems[:50],

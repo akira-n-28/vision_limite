@@ -27,13 +27,12 @@ le lettere scambiate e mix dei due run da 500 passi (AdamW e NorMuon), con un so
    per passo), conteggi, controlli e sha256. Le chiavi in CK (cartella nuova): lettere-sviluppo/ (chiave e coppie
    complete) e le copie delle chiavi F1.
 
-Esce con 1 se un controllo bloccante fallisce. Solo in un job CPU (slurm/f1_continuazione_prep_cpu.sbatch).
+Esce con 1 se un controllo bloccante fallisce. Solo in un job CPU (slurm/f1_mix_cpu.sbatch continuazione-1).
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import json
 import math
 import os
@@ -68,12 +67,6 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def tar_add(tar, name: str, payload: bytes) -> None:
-    info = tarfile.TarInfo(name)
-    info.size, info.mtime, info.mode, info.uid, info.gid, info.uname, info.gname = len(payload), TAR_MTIME, 0o644, 0, 0, "", ""
-    tar.addfile(info, io.BytesIO(payload))
-
-
 # ---------------------------------------------------------------- esclusioni
 
 def impronte_insiemi(insiemi: Path) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
@@ -92,15 +85,17 @@ def impronte_insiemi(insiemi: Path) -> tuple[dict[str, set[str]], dict[str, set[
     return dict(inst), dict(pngs)
 
 
-def verifica_insiemi(insiemi: Path) -> dict:
+def verifica_insiemi(insiemi: Path, chiave: Path) -> dict:
     """Gli insiemi del pilota richiedono gli sha256 registrati, senza vincoli sull'esito."""
     man = f1_dati.leggi_manifest(insiemi)
+    f1_dati.sha256_registrati(chiave, man, ["sviluppo/chiave.jsonl"], "del pilota", campo="file_chiave")
     files = f1_dati.sha256_registrati(insiemi, man, ["coppie.jsonl", "png/addestramento.tar"], "degli insiemi")
     return {"manifest_sha256": man[1], "job": man[0].get("job_id"), "file": files}
 
 
-def verifica_proiettore(f1: Path) -> dict:
+def verifica_proiettore(f1: Path, chiave: Path) -> dict:
     """Verifica insieme la selezione e tutti i pacchetti da copiare, prima di preparare il nuovo corpus."""
+    f1_dati.verifica_chiavi(f1, chiave, PACCHETTI_F1_COPIATI, proiettore=True)
     return f1_dati.verifica_file(f1, ["selezione.jsonl", "png/addestramento.tar", *FILE_PACCHETTI_F1])
 
 
@@ -365,7 +360,7 @@ def pacchetto_lettere(records: list[dict], pngs: dict[str, bytes], out: Path, ke
     cieco.write_model_inputs(root, visible)
     with tarfile.open(root / "immagini.tar", "w") as tar:
         for k in key:
-            tar_add(tar, k["immagine"], pngs[k["scena"]])
+            provenance.add_member(tar, k["immagine"], pngs[k["scena"]], mtime=TAR_MTIME)
     with open(kroot / "chiave.jsonl", "x", encoding="utf-8") as fh:
         for k in key:
             fh.write(json.dumps({**k, **extra[k["scena"]]}, ensure_ascii=False) + "\n")
@@ -436,8 +431,8 @@ def cmd_prepara(args) -> int:
     if args.chiave.resolve().is_relative_to(args.out.resolve()):
         sys.exit("--chiave deve stare fuori da --out")
     problems: list[str] = []
-    f1 = verifica_proiettore(args.f1)
-    ingressi = {"insiemi": verifica_insiemi(args.insiemi),
+    f1 = verifica_proiettore(args.f1, args.f1_chiave)
+    ingressi = {"insiemi": verifica_insiemi(args.insiemi, args.chiave_pilota),
                 "f1": {"manifest_sha256": f1["manifest_sha256"], "job": f1["job_preparazione"],
                        "file": {n: f1["file"][n] for n in ("selezione.jsonl", "png/addestramento.tar")}},
                 "chiave_pilota_sviluppo_sha256": provenance.sha256_file(args.chiave_pilota / "sviluppo" / "chiave.jsonl")}
@@ -511,7 +506,7 @@ def cmd_prepara(args) -> int:
             fh.write(json.dumps({k: r[k] for k in f1_dati.CAMPI_SELEZIONE_2}, ensure_ascii=False) + "\n")
     with tarfile.open(args.out / "png" / "addestramento.tar", "w") as tar:
         for r in rows:
-            tar_add(tar, r["membro"], all_png[r["scena"]])
+            provenance.add_member(tar, r["membro"], all_png[r["scena"]], mtime=TAR_MTIME)
     with open(args.out / "lettere-addestramento.jsonl", "x", encoding="utf-8") as fh:
         for p in records:
             if p["insieme"] == "addestramento":
@@ -539,7 +534,8 @@ def cmd_prepara(args) -> int:
               "pilota": counts_p, "ampio": info_f, "selezione_riletta": reread_counts}
     files = sorted(p for p in args.out.rglob("*") if p.is_file())
     key_files = sorted(p for p in args.chiave.rglob("*") if p.is_file())
-    code = ("scripts/f1_continuazione.py", "src/limite_vl/lettere.py", "src/limite_vl/f1_dati.py", "src/limite_vl/f1_mix.py",
+    code = ("src/limite_vl/provenance.py",
+            "scripts/f1_continuazione.py", "src/limite_vl/lettere.py", "src/limite_vl/f1_dati.py", "src/limite_vl/f1_mix.py",
             "src/limite_vl/pilota1.py", "src/limite_vl/synth.py", "src/limite_vl/synth_check.py", "src/limite_vl/cieco.py",
             "src/limite_vl/f1_correttore.py", "scripts/pilota1_sviluppo.py", "scripts/pilota1_insiemi.py")
     manifest = {

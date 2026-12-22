@@ -120,14 +120,14 @@ def leggi_manifest(cartella: Path, atteso: str | None = None, dove: str = "quell
 
 
 def sha256_registrati(cartella: Path, manifest: tuple[dict, str], nomi, dove: str,
-                      letti: dict[str, bytes] | None = None) -> dict[str, str]:
-    """nome -> sha256 dei file `nomi` di <cartella>, ciascuno uguale a quello del campo `file` del manifest (contenuto,
+                      letti: dict[str, bytes] | None = None, *, campo: str = "file") -> dict[str, str]:
+    """nome -> sha256 dei file `nomi` di <cartella>, ciascuno uguale a quello del campo `file` o `file_chiave` del manifest (contenuto,
     sha256); ValueError al primo diverso o non registrato, col percorso, i due digest e lo sha256 del manifest. Comune
     al corpus (verifica_file) e agli insiemi (verifica_file_insiemi). `letti`: riceve i byte di ogni file, letto una
     volta per intero, perché chi chiama interpreti gli stessi byte verificati (pacchetti di valutazione); senza, sha256
     a blocchi."""
     contenuto, sha = manifest
-    recorded = {f["file"]: f["sha256"] for f in contenuto["file"]}
+    recorded = {f["file"]: f["sha256"] for f in contenuto[campo]}
     out = {}
     for name in nomi:
         path = Path(cartella) / name
@@ -141,6 +141,19 @@ def sha256_registrati(cartella: Path, manifest: tuple[dict, str], nomi, dove: st
                              + (f"registra {recorded[name][:16]}" if name in recorded else "non lo registra"))
         out[name] = digest
     return out
+
+
+def verifica_chiavi(dati: Path, chiavi: Path, pacchetti, *, proiettore: bool = False) -> None:
+    """Verifica solo i file dei pacchetti da copiare, compresi semi e coppie se presenti."""
+    man = leggi_manifest(dati)
+    if proiettore and "file_chiave" not in man[0]:  # formato originale di proiettore-1
+        return
+    if "file_chiave" not in man[0]:
+        raise ValueError(f"{dati}: manca file_chiave")
+    registrati = {r["file"] for r in man[0]["file_chiave"]}
+    nomi = [f"{p}/{n}" for p in pacchetti for n in ("chiave.jsonl", "seme.json", "coppie.jsonl")
+            if n == "chiave.jsonl" or f"{p}/{n}" in registrati or (chiavi / p / n).is_file()]
+    sha256_registrati(chiavi, man, nomi, "delle chiavi", campo="file_chiave")
 
 
 def verifica_file_insiemi(insiemi: Path, nomi=FILE_INSIEMI, manifest: tuple[dict, str] | None = None,

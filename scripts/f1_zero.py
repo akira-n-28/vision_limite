@@ -28,7 +28,7 @@
 Uscite in Z (selezione.jsonl nel formato 2 di limite_vl.f1_dati, png/addestramento.tar, valutazione/, manifest.json con
 ordine, conteggi, verifiche e sha256) e in ZK (chiavi). Esce con 1 se un controllo bloccante fallisce.
 
-Solo in un job CPU (slurm/f1_zero_prep_cpu.sbatch).
+Solo in un job CPU (slurm/f1_mix_cpu.sbatch zero-1).
 """
 from __future__ import annotations
 
@@ -261,7 +261,7 @@ def pacchetto_elenco(items: list[dict], out: Path, keydir: Path) -> tuple[dict, 
     cieco.write_model_inputs(root, visible)
     with tarfile.open(root / "immagini.tar", "w") as tar:
         for k in key:
-            fc.tar_add(tar, k["immagine"], by_scene[k["scena"]]["_png"])
+            provenance.add_member(tar, k["immagine"], by_scene[k["scena"]]["_png"], mtime=fc.TAR_MTIME)
     with open(kroot / "chiave.jsonl", "x", encoding="utf-8") as fh:
         for k in key:
             fh.write(json.dumps({**k, "opzioni": [], **by_scene[k["scena"]]["_extra"]}, ensure_ascii=False) + "\n")
@@ -359,9 +359,10 @@ def cmd_prepara(args) -> int:
         sys.exit("--chiave deve stare fuori da --out")
     problems: list[str] = []
     log = lambda s: print(f"[{time.time() - t0:.0f} s] {s}", flush=True)  # noqa: E731
-    f1 = fc.verifica_proiettore(args.f1)
+    f1 = fc.verifica_proiettore(args.f1, args.f1_chiave)
+    f1_dati.verifica_chiavi(args.continuazione, args.continuazione_chiave, ["lettere-sviluppo"])
     nomi = ("selezione.jsonl", "png/addestramento.tar", *f1_dati.file_pacchetto("f1-sviluppo"))
-    ingressi = {"insiemi": fc.verifica_insiemi(args.insiemi),
+    ingressi = {"insiemi": fc.verifica_insiemi(args.insiemi, args.chiave_pilota),
                 "f1": {**f1, "file": {n: f1["file"][n] for n in nomi}},
                 "continuazione": f1_dati.verifica_file(args.continuazione, ["lettere-addestramento.jsonl",
                                                                             "png/addestramento.tar",
@@ -437,11 +438,11 @@ def cmd_prepara(args) -> int:
             fh.write(json.dumps({k: r[k] for k in f1_dati.CAMPI_SELEZIONE_2}, ensure_ascii=False) + "\n")
     with tarfile.open(args.out / "png" / "addestramento.tar", "w") as tar:
         for r in rows:
-            fc.tar_add(tar, r["membro"], all_png[r["scena"]])
+            provenance.add_member(tar, r["membro"], all_png[r["scena"]], mtime=fc.TAR_MTIME)
     with open(args.out / "elenco-verifiche.jsonl", "x", encoding="utf-8") as fh:
         for c in ck_l + ck_a:
             fh.write(json.dumps(c, ensure_ascii=False, sort_keys=True) + "\n")
-    packs, pp = {}, []
+    packs = {}
     packs["elenco-sviluppo"], p1 = pacchetto_elenco(dev_items, args.out, args.chiave)
     packs["copie_f1"], p2 = fc.copia_pacchetti_f1(args.f1, args.f1_chiave, args.out, args.chiave, f1)
     packs["lettere-sviluppo"], p3 = copia_lettere_sviluppo(
@@ -470,7 +471,8 @@ def cmd_prepara(args) -> int:
               "ampio": counts_f, "pilota": counts_p, "selezione_riletta": reread_counts}
     files = sorted(p for p in args.out.rglob("*") if p.is_file())
     key_files = sorted(p for p in args.chiave.rglob("*") if p.is_file())
-    code = ("scripts/f1_zero.py", "scripts/f1_continuazione.py", "src/limite_vl/elenco.py", "src/limite_vl/f1_dati.py",
+    code = ("src/limite_vl/provenance.py",
+            "scripts/f1_zero.py", "scripts/f1_continuazione.py", "src/limite_vl/elenco.py", "src/limite_vl/f1_dati.py",
             "src/limite_vl/f1_mix.py", "src/limite_vl/f1_correttore.py", "src/limite_vl/pilota1.py", "src/limite_vl/synth.py",
             "src/limite_vl/cieco.py", "scripts/pilota1_sviluppo.py")
     manifest = {

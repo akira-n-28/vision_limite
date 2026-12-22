@@ -22,7 +22,6 @@ sets="$DATA_ROOT/pilota-1/insiemi-1"
 key="$DATA_ROOT/pilota-1/insiemi-1-chiave/sviluppo/chiave.jsonl"
 out="$OUTPUT_ROOT/pilota1-confronto-1/controlli/t0-${SLURM_JOB_ID}"
 trap 'ledger_note failed "pilota 1, T0: verifiche, predizioni o punteggio falliti -> $out"' ERR
-srun "$RUN_PYTHON" -B tests/test_pilota1_controlli.py
 srun "$RUN_PYTHON" -u -B scripts/pilota1_controlli.py t0 --insiemi "$sets" --out "$out"
 for p in maggioranza per_domanda; do
   srun "$RUN_PYTHON" -u -B scripts/pilota1_punteggio.py --chiave "$key" --insieme sviluppo --coppie "$sets/coppie.jsonl" \

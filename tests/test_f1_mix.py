@@ -183,8 +183,8 @@ def fake_manifest(root: Path) -> list[dict]:
             qa = synth.questions(spec)
             js = json.dumps({"family": fam, "spec": spec, "qa": qa}).encode()
             image = png(i)
-            prep.tar_add(tar, k + ".json", js)
-            prep.tar_add(tar, k + ".png", image)
+            prep.provenance.add_member(tar, k + ".json", js, mtime=prep.TAR_MTIME)
+            prep.provenance.add_member(tar, k + ".png", image, mtime=prep.TAR_MTIME)
             r = {"record": k, "record_id": mf.record_id(digests, "synth", "v4", k), "sorgente": "synth",
                  "revisione": "v4", "shard": str(shard), "insieme": "train", "famiglia": fam,
                  "gruppo": sha(k.encode()), "split": "train" if i < 20 else "dev" if i < 63 else "test",
@@ -230,7 +230,7 @@ def fake_pilota(root: Path) -> tuple[Path, Path, dict]:
     (ins / "valutazione/sviluppo/ingressi.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     with tarfile.open(ins / "valutazione/sviluppo/immagini.tar", "w") as tar:
         for n, d in imgs.items():
-            prep.tar_add(tar, n, d)
+            prep.provenance.add_member(tar, n, d, mtime=prep.TAR_MTIME)
     (key / "sviluppo/chiave.jsonl").write_text("".join(json.dumps(r) + "\n" for r in krows))
     manifest_pilota(ins, key)
     return ins, key, imgs
@@ -286,13 +286,18 @@ def test_prepara(tmp: Path):
     check("preparazione: PNG nel tar con gli sha256", len(dati.carica_png(tmp / "f1out/png/addestramento.tar", scenes)) == len(scenes))
     names = ["selezione.jsonl", "png/addestramento.tar"] + [f for p in m["pacchetti"] for f in f1_dati.file_pacchetto(p)]
     check("preparazione: sha256 dei file nel manifest", len(f1_dati.verifica_file(args.out, names)["file"]) == 10)
-    verificati = continuazione.verifica_proiettore(args.out)
+    chiave = args.chiave / "f1-sviluppo/chiave.jsonl"
+    dati_chiave = chiave.read_bytes()
+    chiave.write_bytes(dati_chiave + b" ")
+    check("chiave di proiettore-1 alterata", raises(lambda: continuazione.verifica_proiettore(args.out, args.chiave)))
+    chiave.write_bytes(dati_chiave)
+    verificati = continuazione.verifica_proiettore(args.out, args.chiave)
     check("proiettore-1 conforme accettato", set(verificati["file"]) == set(names))
     manifest = args.out / "manifest.json"
     registrato = manifest.read_bytes()
     manifest.write_text(json.dumps({**m, "esito": "non conforme"}))
     check("proiettore-1 non conforme con digest intatti rifiutato",
-          raises(lambda: continuazione.verifica_proiettore(args.out)))
+          raises(lambda: continuazione.verifica_proiettore(args.out, args.chiave)))
     manifest.write_bytes(registrato)
     packs = {n: prep.leggi_pacchetto(n, args.out, (args.chiave / n / "chiave.jsonl").read_bytes()) for n in m["pacchetti"]}
     for nome, (rows, keys, images) in packs.items():

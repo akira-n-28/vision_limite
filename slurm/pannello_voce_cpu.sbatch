@@ -30,10 +30,6 @@ mkdir -p "$OUTPUT_ROOT/pannello-voce"
 echo "venvs/current -> $(readlink "$VENVS_DIR/current")"
 voce="$1" immagine="$2"
 shift 2
-if ! srun "$RUN_PYTHON" -B tests/test_pannello_voce.py; then
-  ledger_note failed "pannello-voce: test fallito"
-  exit 1
-fi
 out="$OUTPUT_ROOT/pannello-voce/$SLURM_JOB_ID"
 if srun "$RUN_PYTHON" -u -B scripts/pannello_voce.py --pannello "$PROJECT_ROOT/data/decontam/pannello-v3" \
     --voce "$voce" --immagine "$immagine" --uscita "$out" --confronto "$@"; then

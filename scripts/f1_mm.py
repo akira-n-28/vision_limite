@@ -32,7 +32,6 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
-import io
 import json
 import math
 import os
@@ -48,7 +47,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 import campione_mm as CM  # noqa: E402
-from limite_vl import cieco, f1_dati, f1_mix, mm_correttore, mm_formule, mm_pagine, mm_punteggio, provenance  # noqa: E402
+from limite_vl import cieco, f1_dati, f1_mix, mm_correttore, mm_formule, mm_punteggio, provenance  # noqa: E402
 from limite_vl import mm_campione as M  # noqa: E402
 from limite_vl import mm_mix as X  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
@@ -67,12 +66,6 @@ def log(msg: str, t0=[time.time()]) -> None:  # noqa: B006 - orologio del job
 
 def sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
-
-
-def tar_add(tar, name: str, payload: bytes) -> None:
-    info = tarfile.TarInfo(name)
-    info.size, info.mtime, info.mode, info.uid, info.gid, info.uname, info.gname = len(payload), TAR_MTIME, 0o644, 0, 0, "", ""
-    tar.addfile(info, io.BytesIO(payload))
 
 
 def leggi(path: Path) -> list[dict]:
@@ -226,7 +219,7 @@ def scrivi_pacchetto(nome: str, items: list[dict], out: Path, keydir: Path) -> t
     cieco.write_model_inputs(root, visible)
     with tarfile.open(root / "immagini.tar", "w") as tar:
         for k in key:
-            tar_add(tar, k["immagine"], by_scene[k["scena"]]["_png"])
+            provenance.add_member(tar, k["immagine"], by_scene[k["scena"]]["_png"], mtime=TAR_MTIME)
     righe_chiave = [{**k, **by_scene[k["scena"]]["_extra"]} for k in key]
     with open(kroot / "chiave.jsonl", "x", encoding="utf-8") as fh:
         for k in righe_chiave:
@@ -279,6 +272,7 @@ def copia_pacchetti_zero1(zero1: Path, zero1_key: Path, out: Path, keydir: Path)
     """Copia byte per byte dei pacchetti di zero-1 e delle loro chiavi; restituisce anche gli sha256 delle immagini
     delle chiavi (per la separazione)."""
     names = [f for p in PACCHETTI_ZERO1 for f in f1_dati.file_pacchetto(p)]
+    f1_dati.verifica_chiavi(zero1, zero1_key, PACCHETTI_ZERO1)
     src = f1_dati.verifica_file(zero1, names)
     problems, info, shas = [], {}, {}
     for n in names:
@@ -423,7 +417,7 @@ def cmd_prepara(args) -> int:
             esempi.append(e)
             proc.aggiungi(scena, png, v["domanda"], v["gold"], cand["famiglia"], cand["split"])
             if cand["split"] == "addestramento":
-                tar_add(tar, f"{scena}.png", png)
+                provenance.add_member(tar, f"{scena}.png", png, mtime=TAR_MTIME)
                 sel_mm.append(riga_selezione(scena, e["origine"], cand["istanza"] if coppia else None, variante,
                                              cand["famiglia"], v["compito"], v["domanda"], v["gold"], v.get("opzioni"), png,
                                              e["dimensioni"]))
@@ -458,13 +452,13 @@ def cmd_prepara(args) -> int:
         esempi.append(e)
         proc.aggiungi(scena, png32[r["id"]], r["domanda"], r["gold"], r["famiglia"], r["split"])
         if r["split"] == "addestramento":
-            tar_add(tar, f"{scena}.png", png32[r["id"]])
+            provenance.add_member(tar, f"{scena}.png", png32[r["id"]], mtime=TAR_MTIME)
             sel_32.append(riga_selezione(scena, e["origine"], e["istanza"] if coppia else None, r["variante"], r["famiglia"],
                                          r["compito"], r["domanda"], r["gold"], r["opzioni"], png32[r["id"]], r["dimensioni"]))
         else:
             png_dev[scena] = png32[r["id"]]
     for r in geo:
-        tar_add(tar, r["membro"], png_geo[r["scena"]])
+        provenance.add_member(tar, r["membro"], png_geo[r["scena"]], mtime=TAR_MTIME)
     tar.close()
     proc.svuota()
     log(f"campione 32078: {len(sel_32)} di addestramento; processor: {sum(p['ok'] for p in proc.righe)}/{len(proc.righe)}")
@@ -483,7 +477,6 @@ def cmd_prepara(args) -> int:
         for i, b in enumerate(batches):
             for j, s in enumerate(b):
                 fh.write(f"{i}\t{j}\t{s}\t{sha_of[s]}\n")
-    origin_of = {r["scena"]: r["origine"] for r in rows}
     fam_of = {r["scena"]: (r["famiglia"] if r["origine"] in (X.ORIGINE_MM, X.ORIGINE_MM_COPPIE, X.ORIGINE_CAMPIONE,
                                                              X.ORIGINE_CAMPIONE_COPPIE) else "geometria") for r in rows}
     ordine = {**ORDINE, "passi": len(batches), "esempi": len(rows),
@@ -528,6 +521,7 @@ def cmd_prepara(args) -> int:
                # f1-addestramento-campione è per costruzione un campione del training (diagnostica), fuori da questo controllo
                **{f"zero-1 {p}": s for p, s in shas_zero1.items() if p != "f1-addestramento-campione"}}
     if not args.prova:
+        ingressi["insiemi"] = f1_dati.verifica_file_insiemi(args.insiemi, ["coppie.jsonl"])
         for ins, s in impronte_pilota(args.insiemi).items():
             if ins != "addestramento":
                 dev_sha[f"pilota {ins}"] = s
@@ -639,7 +633,8 @@ def cmd_prepara(args) -> int:
             fh.write(json.dumps(p, ensure_ascii=False) + "\n")
     files = sorted(p for p in args.out.rglob("*") if p.is_file())
     key_files = sorted(p for p in args.chiave.rglob("*") if p.is_file())
-    code = ("scripts/f1_mm.py", "scripts/campione_mm.py", "src/limite_vl/mm_mix.py", "src/limite_vl/mm_campione.py",
+    code = ("src/limite_vl/provenance.py",
+            "scripts/f1_mm.py", "scripts/campione_mm.py", "src/limite_vl/mm_mix.py", "src/limite_vl/mm_campione.py",
             "src/limite_vl/mm_grafici.py", "src/limite_vl/mm_formule.py", "src/limite_vl/mm_pagine.py",
             "src/limite_vl/mm_correttore.py", "src/limite_vl/mm_punteggio.py", "src/limite_vl/f1_dati.py",
             "src/limite_vl/f1_mix.py", "src/limite_vl/cieco.py")
