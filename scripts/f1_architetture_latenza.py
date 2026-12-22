@@ -25,22 +25,27 @@ CAMPIONE_SHA256 = "fede23cf0e41e74ba51b81bbba3fc5b2f87efc77f4f83ab30e88fd1c51125
 def ingressi_campione(campione_path: Path, dati: Path) -> tuple[list[dict], dict]:
     """Ingressi del campione registrato nell'ordine del file, con PNG e domanda dai pacchetti di dati; un file diverso
     da CAMPIONE_SHA256 è rifiutato prima di leggere i dati."""
-    from limite_vl import f1_dati, provenance
+    from limite_vl import f1_dati
     from limite_vl import pilota1_dati as D
 
-    sha = provenance.sha256_file(campione_path)
+    raw = campione_path.read_bytes()
+    sha = D.sha256_bytes(raw)
     if sha != CAMPIONE_SHA256:
         raise ValueError(f"{campione_path}: sha256 {sha}, atteso il campione registrato {CAMPIONE_SHA256}")
-    campione = json.loads(campione_path.read_text(encoding="utf-8"))
+    campione = json.loads(raw.decode("utf-8"))
     out, ident = [], {}
-    for p in sorted({e["pacchetto"] for e in campione["elenco"]}):
+    pacchetti = sorted({e["pacchetto"] for e in campione["elenco"]})
+    for p in pacchetti:
         if "riservato" in p or p not in f1_dati.PACCHETTI_F1:
             raise ValueError(f"pacchetto {p!r}")
+    manifest = f1_dati.leggi_manifest(dati)
+    for p in pacchetti:
         ingressi, tar = f1_dati.file_pacchetto(p)
-        ident[p] = f1_dati.verifica_file(dati, (ingressi, tar))
-        rows = {r["id"]: r for r in D.ingressi_valutazione(dati / ingressi)}
+        letti = {}
+        ident[p] = f1_dati.verifica_file(dati, (ingressi, tar), manifest, letti)
+        rows = {r["id"]: r for r in D.ingressi_valutazione(dati / ingressi, letti[ingressi])}
         sel = [e for e in campione["elenco"] if e["pacchetto"] == p]
-        imgs = D.immagini_tar(dati / tar, {rows[e["id"]]["immagine"] for e in sel})
+        imgs = D.immagini_tar(dati / tar, {rows[e["id"]]["immagine"] for e in sel}, letti[tar])
         for e in sel:
             data = imgs[rows[e["id"]]["immagine"]]
             if D.sha256_bytes(data) != e["sha256"]:
@@ -136,7 +141,7 @@ def controllo_generate(model, processor, x: dict, contratto: str, device) -> dic
                              spatial_shapes=batch.get("spatial_shapes"), max_new_tokens=1, do_sample=False, use_cache=True,
                              pad_token_id=EOS_ID)
     g = int(gen[0, batch["input_ids"].shape[1]])
-    m = int(top.indices[0])
+    m = int(lg.argmax())
     return {"misurato": m, "generate": g, "uguale": m == g, "distanza_primi_due": float(top.values[0] - top.values[1])}
 
 
