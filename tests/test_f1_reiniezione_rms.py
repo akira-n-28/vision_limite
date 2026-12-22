@@ -40,7 +40,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
-import f1_livello as FL  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import fixture_vl as FV  # noqa: E402
 from limite_vl import modeling  # noqa: E402
@@ -55,9 +54,6 @@ def check(name, cond, detail=""):
     print(("ok   " if cond else "FAIL ") + name + (f"  ({detail})" if detail != "" else ""))
     if not cond:
         FAILS.append(name)
-
-
-raises = FL.raises
 
 
 # ---------------------------------------------------------------- formula
@@ -82,7 +78,7 @@ def test_formula():
     z = torch.zeros_like(r)
     check("formula: r = 0 lascia h uguale bit per bit (bf16 e float32, entrambe le modalità)",
           all(torch.equal(modeling.reinjection_sum(t, z, m), t) for t in (h, hb) for m in ("rms", "diretta")))
-    check("formula: modalità ignota = errore", raises(lambda: modeling.reinjection_sum(h, r, "somma"), ValueError))
+    check("formula: modalità ignota = errore", FV.raises(lambda: modeling.reinjection_sum(h, r, "somma"), ValueError))
     # gradienti: scala fermata, via diretta di h e via di r differenziabili
     h1 = (torch.randn(4, 8) * 3).requires_grad_()
     r1 = (torch.randn(4, 8) * 0.1).requires_grad_()
@@ -114,8 +110,8 @@ def test_modello():
     testo, prompt = FV.prompt_generazione()
     violetto_testo = FV.logit_su_lm(testo)
     check("modello: «rms» rifiutato senza rami reiniettati (A, B, D, E) e modalità ignota rifiutata",
-          all(raises(lambda x=x: variante(x, "rms"), ValueError) for x in ("A", "B", "D", "E"))
-          and raises(lambda: variante("C", "somma"), ValueError))
+          all(FV.raises(lambda x=x: variante(x, "rms"), ValueError) for x in ("A", "B", "D", "E"))
+          and FV.raises(lambda: variante("C", "somma"), ValueError))
     for x in ("C", "F"):
         rami = FV.VARIANTI[x][1]
         blocchi = [b for b, _ in rami]
@@ -128,19 +124,19 @@ def test_modello():
             check(f"formula {x}: somma diretta nelle sole posizioni immagine", diretta == attesi, diretta)
         with FV.adapter_attivo(variante(x, "rms")) as mr:
             check(f"modello {x}: stessi tensori dell'adapter della somma diretta (la modalità non consuma il generatore)",
-                  FL.adapter_uguali(FL.adapter_cpu(mr), FL.adapter_cpu(md)))
+                  FV.stessi_tensori(mr.adapter_state_dict(), md.adapter_state_dict()))
             tr = FV.cattura(mr, diag, f"{x} RMS")
             FV.verifica_passo_zero(check, f"passo zero {x} RMS e diretta", tr_d, tr)
             del tr_d, tr
             check(f"passo zero {x}: logit in addestramento uguali bit per bit",
-                  FL.uguali(FV.logit_su(mr, diag, "train"), train_d))
+                  FV.uguali(FV.logit_su(mr, diag, "train"), train_d))
             del train_d
             with FV.perturbato(mr, blocchi):
                 with FV.reiniezioni(mr, diag, "rms") as rms:
                     pert_r = FV.logit_su(mr, diag, "eval")
                 check(f"formula {x}: somma RMS nelle sole posizioni immagine, distinta dalla diretta", rms == attesi, rms)
                 check(f"formula {x}: con residui non nulli le due modalità danno logit diversi",
-                      not FL.uguali(pert_r, pert_d))
+                      not FV.uguali(pert_r, pert_d))
                 del pert_d, pert_r
                 # Stessi residui, ma l'hook del modello applica la somma diretta.
                 originale = modeling.reinjection_sum
@@ -149,7 +145,7 @@ def test_modello():
                         mr(**{k: v for k, v in diag.items() if k != "labels"})
                 check(f"formula {x}: somma diretta al posto della RMS rilevata in ogni blocco",
                       errata == dict.fromkeys(attesi, False), errata)
-            check(f"solo testo {x}: logit uguali a Violetto", FL.uguali(FV.logit_su(mr, testo, "eval"), violetto_testo))
+            check(f"solo testo {x}: logit uguali a Violetto", FV.uguali(FV.logit_su(mr, testo, "eval"), violetto_testo))
             FV.verifica_cache(check, x, mr, prompt, sigma=0.1, nuovi=8)
 
 
@@ -248,23 +244,23 @@ def test_ricarica(tmp: Path):
     m.remove_hooks()
     m2 = variante("C", "rms")
     m2.load_adapter(str(tmp / "rms"))
-    check("ricarica: il modello rms rilegge il checkpoint con gli stessi logit", FL.uguali(FV.logit_su(m2, diag, "eval"), prima))
+    check("ricarica: il modello rms rilegge il checkpoint con gli stessi logit", FV.uguali(FV.logit_su(m2, diag, "eval"), prima))
     m2.remove_hooks()
     md = variante("C")
     md.save_adapter(str(tmp / "diretta"))
-    before = FL.adapter_cpu(md)
+    before = FV.adapter_cpu(md)
     check("ricarica: la somma diretta rifiuta il checkpoint rms prima di toccare i pesi",
-          raises(lambda: md.load_adapter(str(tmp / "rms")), ValueError) and FL.adapter_uguali(FL.adapter_cpu(md), before))
+          FV.raises(lambda: md.load_adapter(str(tmp / "rms")), ValueError) and FV.stessi_tensori(md.adapter_state_dict(), before))
     storico = senza_campo(tmp / "diretta", tmp / "storico")
     md.load_adapter(str(storico))
     check("ricarica: un checkpoint storico senza il campo è della somma diretta",
           json.loads((tmp / "diretta" / modeling.ADAPTER_CONFIG).read_text())["aux_reinjection"] == "diretta")
     md.remove_hooks()
     m3 = variante("C", "rms")
-    before = FL.adapter_cpu(m3)
+    before = FV.adapter_cpu(m3)
     check("ricarica: rms rifiuta il checkpoint diretto e quello storico (controllo stretto) prima di toccare i pesi",
-          raises(lambda: m3.load_adapter(str(tmp / "diretta")), ValueError)
-          and raises(lambda: m3.load_adapter(str(storico)), ValueError) and FL.adapter_uguali(FL.adapter_cpu(m3), before))
+          FV.raises(lambda: m3.load_adapter(str(tmp / "diretta")), ValueError)
+          and FV.raises(lambda: m3.load_adapter(str(storico)), ValueError) and FV.stessi_tensori(m3.adapter_state_dict(), before))
     m3.load_adapter(str(storico), check_block=False)
     check("ricarica: rms accetta lo storico come pesi iniziali (check_block=False)", True)
     strano = senza_campo(tmp / "diretta", tmp / "strano")
@@ -272,7 +268,7 @@ def test_ricarica(tmp: Path):
     vl["aux_reinjection"] = "somma"
     (strano / modeling.ADAPTER_CONFIG).write_text(json.dumps(vl))
     check("ricarica: una modalità ignota nel vl_config.json è un errore anche per i pesi iniziali",
-          raises(lambda: m3.load_adapter(str(strano), check_block=False), ValueError))
+          FV.raises(lambda: m3.load_adapter(str(strano), check_block=False), ValueError))
     m3.remove_hooks()
     # verifica_inizializzazione: modalità diversa solo con le uscite dei rami reiniettati a zero
     from limite_vl.provenance import sha256_file
@@ -290,7 +286,7 @@ def test_ricarica(tmp: Path):
     (sporco / modeling.ADAPTER_CONFIG).write_text(json.dumps(vl))
     sha2 = sha256_file(sporco / modeling.ADAPTER_WEIGHTS)
     check("verifica_inizializzazione: modalità diversa con uscite dei rami non nulle = errore",
-          raises(lambda: trainer.verifica_inizializzazione(config_c("rms", sha2), sporco, projector_hidden=48, aux_hidden=40),
+          FV.raises(lambda: trainer.verifica_inizializzazione(config_c("rms", sha2), sporco, projector_hidden=48, aux_hidden=40),
                  ValueError))
 
 
@@ -300,14 +296,14 @@ def test_config():
           "reiniezione rifiutate",
           c4["formato"] == trainer.FORMATO_F1_4 and "reiniezione" not in c4
           and c5["formato"] == trainer.FORMATO_F1_5 and c5["reiniezione"] == "rms"
-          and raises(lambda: trainer.valida_config({k: v for k, v in c5.items() if k != "reiniezione"}), ValueError)
-          and raises(lambda: trainer.valida_config({**c4, "reiniezione": "rms"}), ValueError))
+          and FV.raises(lambda: trainer.valida_config({k: v for k, v in c5.items() if k != "reiniezione"}), ValueError)
+          and FV.raises(lambda: trainer.valida_config({**c4, "reiniezione": "rms"}), ValueError))
     check("config: «rms» senza rami reiniettati (B, fusione all'ingresso) e modalità ignota rifiutate; «diretta» "
           "ammessa anche con la fusione",
           b4["formato"] == trainer.FORMATO_F1_4 and all(r["inserimento"] == "ingresso" for r in b4["rami_ausiliari"])
-          and raises(lambda: trainer.valida_config({**b4, "formato": trainer.FORMATO_F1_5, "reiniezione": "rms"}),
+          and FV.raises(lambda: trainer.valida_config({**b4, "formato": trainer.FORMATO_F1_5, "reiniezione": "rms"}),
                      ValueError)
-          and raises(lambda: trainer.valida_config({**c5, "reiniezione": "somma"}), ValueError)
+          and FV.raises(lambda: trainer.valida_config({**c5, "reiniezione": "somma"}), ValueError)
           and trainer.valida_config({**b4, "formato": trainer.FORMATO_F1_5, "reiniezione": "diretta"})["reiniezione"] == "diretta")
     check("config: vl_config della modalità (F1/4 = diretta)", trainer.vl_config(c5, "-", "-").aux_reinjection == "rms"
           and trainer.vl_config(c4, "-", "-").aux_reinjection == "diretta")

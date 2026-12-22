@@ -158,14 +158,6 @@ def stato(model) -> dict[str, tuple[str, str]]:
     return out
 
 
-def adapter(model) -> dict[str, torch.Tensor]:
-    return {k: v.detach().clone() for k, v in model.adapter_state_dict().items()}
-
-
-def uguali(a: dict, b: dict) -> bool:
-    return set(a) == set(b) and all(a[k].dtype == b[k].dtype and torch.equal(a[k], b[k]) for k in a)
-
-
 # ---------------------------------------------------------------- 1. costanti e dipendenze
 
 def test_costanti():
@@ -285,10 +277,10 @@ def test_costruisci(home: Path, sha: dict[str, str]):
         torch.manual_seed(cfg["seme"])
         m4 = modeling.LimiteVLForConditionalGeneration.from_pretrained(caricamento.vl_config(cfg, str(v), str(s)),
                                                                        dtype=torch.bfloat16, device="cpu")
-        a1, a2, a3, a4 = (adapter(m) for m in (m1, m2, m3, m4))
+        a1, a2, a3, a4 = (m.adapter_state_dict() for m in (m1, m2, m3, m4))
         check("inizializzazione: seme della config subito prima di from_pretrained (stessi tensori a ogni costruzione "
               "e come la costruzione diretta; diversi con un altro seme)",
-              uguali(a1, a2) and uguali(a1, a4) and not uguali(a1, a3) and stato(m1) == stato(m2))
+              FV.stessi_tensori(a1, a2) and FV.stessi_tensori(a1, a4) and not FV.stessi_tensori(a1, a3) and stato(m1) == stato(m2))
         check("processore: tokenizer dello snapshot di Violetto, ordine delle patch di SigLIP2",
               PROCESSORI == [(str(v), "rows")] * 3 and p1.patch_order == "rows" == m1.patch_order)
         check("info: snapshot, precisioni (decoder BF16, encoder FP32 della config storica), blocco e rami",
@@ -304,16 +296,16 @@ def test_costruisci(home: Path, sha: dict[str, str]):
         with torch.no_grad():
             for t in m1.adapter_state_dict().values():
                 t.add_(0.01)
-        att = adapter(m1)
+        att = FV.adapter_cpu(m1)
         ck = home.parent / "adapter-prova"
         m1.save_adapter(str(ck))
         m5, _, _ = caricamento.costruisci(cfg, "cpu", adapter=ck)
-        check("adapter: tensori del file caricati esattamente", uguali(adapter(m5), att))
+        check("adapter: tensori del file caricati esattamente", FV.stessi_tensori(m5.adapter_state_dict(), att))
         altro = {**cfg, "vision_feature_block": 20}
         ok_blocco = raises(lambda: caricamento.costruisci(altro, "cpu", adapter=ck), ValueError)
         m6, _, _ = caricamento.costruisci(altro, "cpu", adapter=ck, controlla_blocco=False)
         check("adapter: blocco del file diverso dalla config rifiutato, ammesso con controlla_blocco=False",
-              ok_blocco and uguali(adapter(m6), att) and m6.config.vision_feature_block == 20)
+              ok_blocco and FV.stessi_tensori(m6.adapter_state_dict(), att) and m6.config.vision_feature_block == 20)
         check("adapter: rami diversi dalla config rifiutati anche con controlla_blocco=False",
               raises(lambda: caricamento.costruisci({**cfg, "rami_ausiliari": [{"blocco_vit": 8, "inserimento": 0}]},
                                                     "cpu", adapter=ck, controlla_blocco=False), ValueError))
@@ -356,7 +348,7 @@ def test_inizializza(tmp: Path, home: Path, sha: dict[str, str]):
         gruppi = trainer.gruppi_ottimizzatore(cfg, [(n, p) for n, p in m.named_parameters() if p.requires_grad])
         matrici = {k for k in stato if k.endswith((".fc1.weight", ".fc2.weight"))}
         check(f"{caso}: ricarica stretta, addestrabili FP32 e NorMuon sulle sole matrici dei proiettori",
-              uguali(stato, adapter(m)) and all(t.dtype == torch.float32 for t in stato.values())
+              FV.stessi_tensori(stato, m.adapter_state_dict()) and all(t.dtype == torch.float32 for t in stato.values())
               and set(gruppi) == set(stato) == m.adapter_parameter_names()
               and {k for k, g in gruppi.items() if g == "normuon"} == matrici)
         m.remove_hooks()
@@ -367,7 +359,7 @@ def test_inizializza(tmp: Path, home: Path, sha: dict[str, str]):
         c, digest = genera("c3")
         torch.rand(127)
         bis, digest_bis = genera("bis")
-        check("stessa ricetta dopo aver perturbato il generatore: tensori identici", uguali(c, bis))
+        check("stessa ricetta dopo aver perturbato il generatore: tensori identici", FV.stessi_tensori(c, bis))
         check("stessa ricetta: stesso sha256 del safetensors", digest == digest_bis)
         altro, _ = genera("seme", modello__adapter_iniziale__seme=7)
         costanti = set(caricamento.norm_adapter(c)) | {k for k in c if k.startswith("aux_") and ".fc2." in k}
@@ -379,9 +371,9 @@ def test_inizializza(tmp: Path, home: Path, sha: dict[str, str]):
         esteso, _ = genera("esteso", modello__rami_ausiliari=rami, modello__reiniezione="diretta", piano__seme=42)
         pre, _ = genera("pre", modello__norma_rami="pre-shuffle")
         check("principale e delimitatori invariati senza rami e con altro blocco principale",
-              uguali(solo, {k: t for k, t in c.items() if not k.startswith("aux_")}))
+              FV.stessi_tensori(solo, {k: t for k, t in c.items() if not k.startswith("aux_")}))
         check("blocco 3 prima di 8 e 16, altri inserimenti, somma diretta e altro seme dati: identici tutti i condivisi",
-              uguali(c, {k: t for k, t in esteso.items() if not k.startswith("aux_projectors.3.")}))
+              FV.stessi_tensori(c, {k: t for k, t in esteso.items() if not k.startswith("aux_projectors.3.")}))
         check("pre/post-shuffle: identici tutti i compatibili, norm affini 1 e 0, uscite dei rami nulle",
               all(torch.equal(c[k], pre[k]) for k in c.keys() & pre.keys())
               and all(len(caricamento.norm_adapter(s)) == n and all(
@@ -416,7 +408,7 @@ def addestra_osservata(entrate: list):
     originale = trainer.addestra
 
     def osserva(model, processor, scenes, pngs, cfg, run, device, **kw):
-        entrate.append({"adapter": adapter(model), "decoder": stato(model.language_model), "modello": model,
+        entrate.append({"adapter": FV.adapter_cpu(model), "decoder": stato(model.language_model), "modello": model,
                         "riprendi": kw.get("riprendi")})
         return TR.addestra_osservato(model, processor, scenes, pngs, cfg, run, device, **kw)
 
@@ -463,7 +455,7 @@ def test_ingresso_ricetta(tmp: Path, home: Path, sha: dict[str, str]):
               c1 == 0 and esito["esito"] == "conforme" and esito["addestramento"]["inizializzazione_verificata"]
               and esito["addestramento"]["passo_iniziale"] == 0 and e0.get("riprendi") is False, esito.get("errore"))
         check("ricetta: tensori addestrabili all'ingresso di addestra uguali all'adapter iniziale (controlla_blocco=False)",
-              bool(e0) and uguali(e0["adapter"], file0))
+              bool(e0) and FV.stessi_tensori(e0["adapter"], file0))
         check("ricetta: decoder di C3 uguale tensore per tensore e dtype a Violetto caricato da solo (carica_violetto)",
               bool(e0) and e0["decoder"] == stato(violetto))
         check("ricetta: manifest con gli snapshot del percorso comune, precisioni e pesi verificati",
@@ -546,7 +538,7 @@ def test_riferimento(tmp: Path, home: Path):
               and eff["adapter"] == ["torch.float32"] and eff["prodotti_proiettori"] == "fp32"
               and set(eff["prodotti_strati"].values()) == {"fp32"} and not c3.training)
         check("riferimento: adapter del checkpoint caricato esattamente",
-              uguali(adapter(c3), load_file(str(ck / modeling.ADAPTER_WEIGHTS))))
+              FV.stessi_tensori(c3.adapter_state_dict(), load_file(str(ck / modeling.ADAPTER_WEIGHTS))))
         vecchio, _, info_v = trainer.modello_reale(ref["cfg"], "cpu", adapter=ck)
         check("riferimento: stesso modello e stesse info di trainer.modello_reale con la config di valutazione",
               stato(c3) == stato(vecchio) and info_v == ref["info"])

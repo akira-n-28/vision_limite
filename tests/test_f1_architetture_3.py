@@ -39,7 +39,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
-import f1_livello as FL  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import fixture_vl as FV  # noqa: E402
 from limite_vl import modeling, provenance  # noqa: E402
@@ -54,14 +53,6 @@ def check(name, cond, detail=""):
     print(("ok   " if cond else "FAIL ") + name + (f"  ({detail})" if detail != "" else ""))
     if not cond:
         FAILS.append(name)
-
-
-def raises(fn, exc=Exception) -> bool:
-    try:
-        fn()
-    except exc:
-        return True
-    return False
 
 
 # ---------------------------------------------------------------- quattro patch
@@ -195,9 +186,9 @@ def test_modello_e_ricarica(tmp: Path):
     check("modello: solo γ e β dei rami cambiano nome, tensori comuni uguali con lo stesso seme",
           s_n.keys() - comuni == set(BLOCK_NORM_C)
           and s_s.keys() - comuni == {k.replace("block_norm", "norm") for k in BLOCK_NORM_C}
-          and all(FL.uguali(s_n[k], s_s[k]) for k in comuni))
+          and all(FV.uguali(s_n[k], s_s[k]) for k in comuni))
     ln = FV.logit_su(nuovo, batch, "eval")
-    check("modello: passo zero uguale bit per bit alla storica (seconde matrici dei rami a zero)", FL.uguali(ln, ls))
+    check("modello: passo zero uguale bit per bit alla storica (seconde matrici dei rami a zero)", FV.uguali(ln, ls))
     with torch.no_grad():
         for b in (8, 16):
             nuovo.aux_projectors[str(b)].block_norm.weight.normal_()
@@ -206,49 +197,49 @@ def test_modello_e_ricarica(tmp: Path):
     with verifica_rami(nuovo), FV.reiniezioni(nuovo, batch, "rms") as esiti:
         nuovo(**{k: v for k, v in batch.items() if k != "labels"})
     check("modello: residui float32 reiniettati con RMS nei blocchi 0 e 1", esiti == {0: True, 1: True}, esiti)
-    check("modello: ordine sconosciuto rifiutato", raises(lambda: FV.variante("C", lm, vision, aux_norm_order="boh"), ValueError))
+    check("modello: ordine sconosciuto rifiutato", FV.raises(lambda: FV.variante("C", lm, vision, aux_norm_order="boh"), ValueError))
     # ricarica
     nuovo.save_adapter(str(tmp / "nuovo"))
     vl = json.loads((tmp / "nuovo" / modeling.ADAPTER_CONFIG).read_text())
     check("ricarica: vl_config.json registra aux_norm_order 'post-shuffle'", vl.get("aux_norm_order") == POST)
-    atteso = FL.adapter_cpu(nuovo)
+    atteso = FV.adapter_cpu(nuovo)
     nuovo.remove_hooks()
     storico = FV.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms")
     with torch.no_grad():
         storico.aux_projectors["8"].norm.weight.normal_()
     storico.save_adapter(str(tmp / "storico-con-campo"))
     senza_ordine(tmp / "storico-con-campo", tmp / "storico")
-    prima = FL.adapter_cpu(storico)
-    rif = FL.raises(lambda: storico.load_adapter(str(tmp / "nuovo")), ValueError)
+    prima = FV.adapter_cpu(storico)
+    rif = FV.raises(lambda: storico.load_adapter(str(tmp / "nuovo")), ValueError)
     check("ricarica: il modello storico rifiuta il checkpoint nuovo prima di toccare i pesi",
-          rif and FL.adapter_uguali(FL.adapter_cpu(storico), prima))
+          rif and FV.stessi_tensori(storico.adapter_state_dict(), prima))
     fresco = FV.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms")
     fresco.load_adapter(str(tmp / "storico"))
     check("ricarica: checkpoint storico senza campo riletto dal modello storico (pre-shuffle)",
-          FL.adapter_uguali(FL.adapter_cpu(fresco), prima))
+          FV.stessi_tensori(fresco.adapter_state_dict(), prima))
     fresco.remove_hooks()
     storico.remove_hooks()
     n2 = FV.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
-    p2 = FL.adapter_cpu(n2)
-    rifiuti = [FL.raises(lambda: n2.load_adapter(str(tmp / d)), ValueError) for d in ("storico", "storico-con-campo")]
+    p2 = FV.adapter_cpu(n2)
+    rifiuti = [FV.raises(lambda: n2.load_adapter(str(tmp / d)), ValueError) for d in ("storico", "storico-con-campo")]
     check("ricarica: il modello nuovo rifiuta i checkpoint storici (senza campo o pre-shuffle) prima di toccare i pesi",
-          all(rifiuti) and FL.adapter_uguali(FL.adapter_cpu(n2), p2))
+          all(rifiuti) and FV.stessi_tensori(n2.adapter_state_dict(), p2))
     check("ricarica: anche coi pesi iniziali (check_block=False) l'ordine conta",
-          FL.raises(lambda: n2.load_adapter(str(tmp / "storico"), check_block=False), ValueError))
+          FV.raises(lambda: n2.load_adapter(str(tmp / "storico"), check_block=False), ValueError))
     n2.load_adapter(str(tmp / "nuovo"))
-    check("ricarica: checkpoint nuovo riletto uguale", FL.adapter_uguali(FL.adapter_cpu(n2), atteso))
+    check("ricarica: checkpoint nuovo riletto uguale", FV.stessi_tensori(n2.adapter_state_dict(), atteso))
     n2.remove_hooks()
     vl["aux_norm_order"] = "boh"
     (tmp / "nuovo" / modeling.ADAPTER_CONFIG).write_text(json.dumps(vl))
     n3 = FV.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
-    check("ricarica: ordine sconosciuto nel file rifiutato", FL.raises(lambda: n3.load_adapter(str(tmp / "nuovo")), ValueError))
+    check("ricarica: ordine sconosciuto nel file rifiutato", FV.raises(lambda: n3.load_adapter(str(tmp / "nuovo")), ValueError))
     n3.remove_hooks()
     a = FV.variante("A", lm, vision, projector_input_norm="layernorm-affine")
     a.save_adapter(str(tmp / "A"))
     a.remove_hooks()
     a2 = FV.variante("A", lm, vision, projector_input_norm="layernorm-affine", aux_norm_order=POST)
     a2.load_adapter(str(tmp / "A"))
-    check("ricarica: senza rami l'ordine non conta", FL.adapter_uguali(FL.adapter_cpu(a2), FL.adapter_cpu(a)))
+    check("ricarica: senza rami l'ordine non conta", FV.stessi_tensori(a2.adapter_state_dict(), a.adapter_state_dict()))
     a2.remove_hooks()
 
 
@@ -269,7 +260,8 @@ def test_trainer(tmp: Path):
     senza = {k: v for k, v in c6.items() if k != "norma_rami"}
     check("trainer: config registrata di C3 in F1/6 con 'post-shuffle'; senza norma_rami o con un ordine sconosciuto "
           "rifiutata", c6["formato"] == trainer.FORMATO_F1_6 and c6["norma_rami"] == POST
-          and raises(lambda: trainer.valida_config(senza)) and raises(lambda: trainer.valida_config({**c6, "norma_rami": "boh"})))
+          and FV.raises(lambda: trainer.valida_config(senza))
+          and FV.raises(lambda: trainer.valida_config({**c6, "norma_rami": "boh"})))
     check("trainer: vl_config con l'ordine della config (F1/6) e 'pre-shuffle' per i formati precedenti",
           trainer.vl_config(c6, "-", "-").aux_norm_order == POST and trainer.vl_config(c5, "-", "-").aux_norm_order == PRE)
     nomi = ["projector.norm.weight", "aux_projectors.8.block_norm.bias", "aux_projectors.8.fc1.weight",
@@ -285,7 +277,7 @@ def test_trainer(tmp: Path):
     check("trainer: verifica_inizializzazione registra l'ordine dei pesi e della config",
           ver["norma_rami"] == {"pesi_iniziali": POST, "config": POST})
     check("trainer: pesi iniziali post-shuffle rifiutati da una config storica",
-          raises(lambda: trainer.verifica_inizializzazione({**c5, "inizializzazione": {"adapter_sha256": sha, "origine": "x"}},
+          FV.raises(lambda: trainer.verifica_inizializzazione({**c5, "inizializzazione": {"adapter_sha256": sha, "origine": "x"}},
                                                            tmp / "ini", projector_hidden=48, aux_hidden=40), ValueError))
 
     cfg = trainer.valida_config({**c6, "esempi_per_passo": 2})

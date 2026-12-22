@@ -49,7 +49,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
-import f1_livello as FL  # noqa: E402
 import f1_mm_verifiche as MV  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import fixture_vl as FV  # noqa: E402
@@ -74,9 +73,6 @@ def check(name, cond, detail=""):
         FAILS.append(name)
 
 
-raises = FL.raises
-
-
 # ---------------------------------------------------------------- aux_spec e modello
 
 def test_aux_spec():
@@ -96,10 +92,10 @@ def test_aux_spec():
            [{"blocco_vit": 8, "inserimento": 0}, {"blocco_vit": 16, "inserimento": 0}], {"blocco_vit": 8, "inserimento": 0},
            ["8"]]
     check("aux_spec: campi, tipi, blocco oltre il principale (25 con 24), inserimento fuori dal decoder, ripetizioni "
-          "rifiutati", all(raises(lambda b=b: spec(b, 27, 24, 48), ValueError) for b in bad))
+          "rifiutati", all(FV.raises(lambda b=b: spec(b, 27, 24, 48), ValueError) for b in bad))
     check("modello: rami rifiutati con un blocco oltre il principale e con un inserimento fuori dal decoder",
-          raises(lambda: FV.variante("A", vision_aux=[{"blocco_vit": 25, "inserimento": 0}]), ValueError)
-          and raises(lambda: FV.variante("D", vision_aux=[{"blocco_vit": 8, "inserimento": 48}]), ValueError))
+          FV.raises(lambda: FV.variante("A", vision_aux=[{"blocco_vit": 25, "inserimento": 0}]), ValueError)
+          and FV.raises(lambda: FV.variante("D", vision_aux=[{"blocco_vit": 8, "inserimento": 48}]), ValueError))
 
 
 def test_modello():
@@ -142,19 +138,20 @@ def test_ricarica(tmp: Path):
     b.remove_hooks()
     nuovo = FV.variante("B")
     nuovo.load_adapter(str(tmp / "B"))
-    check("ricarica: adapter della stessa variante riletto uguale", FL.adapter_uguali(FL.adapter_cpu(nuovo), FL.adapter_cpu(b)))
+    check("ricarica: adapter della stessa variante riletto uguale",
+          FV.stessi_tensori(nuovo.adapter_state_dict(), b.adapter_state_dict()))
     nuovo.remove_hooks()
     rifiuti = {}
     for x in ("A", "C", "E"):
         m = FV.variante(x)
-        before = FL.adapter_cpu(m)
-        rifiuti[x] = raises(lambda m=m: m.load_adapter(str(tmp / "B"), check_block=False), ValueError) \
-            and FL.adapter_uguali(before, FL.adapter_cpu(m))
+        before = FV.adapter_cpu(m)
+        rifiuti[x] = FV.raises(lambda m=m: m.load_adapter(str(tmp / "B"), check_block=False), ValueError) \
+            and FV.stessi_tensori(before, m.adapter_state_dict())
         m.remove_hooks()
     check("ricarica: A, C ed E rifiutano l'adapter di B senza toccare i pesi (anche senza controllo del blocco)",
           all(rifiuti.values()), rifiuti)
     m = FV.variante("B", aux_hidden=24)
-    check("ricarica: aux_hidden diverso rifiutato", raises(lambda: m.load_adapter(str(tmp / "B")), ValueError))
+    check("ricarica: aux_hidden diverso rifiutato", FV.raises(lambda: m.load_adapter(str(tmp / "B")), ValueError))
     m.remove_hooks()
     from safetensors.torch import load_file, save_file
 
@@ -166,7 +163,7 @@ def test_ricarica(tmp: Path):
         shutil.copy(tmp / "B" / modeling.ADAPTER_CONFIG, d / modeling.ADAPTER_CONFIG)
         save_file(mod, str(d / modeling.ADAPTER_WEIGHTS))
         m = FV.variante("B")
-        check(f"ricarica: tensore {nome} rifiutato", raises(lambda m=m, d=d: m.load_adapter(str(d)), ValueError))
+        check(f"ricarica: tensore {nome} rifiutato", FV.raises(lambda m=m, d=d: m.load_adapter(str(d)), ValueError))
         m.remove_hooks()
 
 
@@ -205,20 +202,20 @@ def traccia_iniziale(x, model, batch, riferimenti):
     if x == "A":
         with torch.no_grad():
             for dati in ingressi:
-                ref = FL.encoder_intero(vision, dati)
+                ref = FV.encoder_intero(vision, dati)
                 hs = ref.hidden_states
                 check("ViT completo: post_layernorm dell'ultimo blocco", len(hs) == 28
-                      and FL.uguali(vision.post_layernorm(hs[-1]), ref.last_hidden_state))
+                      and FV.uguali(vision.post_layernorm(hs[-1]), ref.last_hidden_state))
                 riferimenti.append((dati, {b: hs[b + 1] for b in (8, 16, 24)},
                                     {24: vision.post_layernorm(hs[25]), 26: ref.last_hidden_state}))
     for g, (dati, (attesi, aux, principali)) in enumerate(zip(ingressi, riferimenti, strict=True)):
         check(f"{x}: gruppo {g}, stessi ingressi del ViT completo e post_layernorm del blocco {main}",
-              dati.keys() == attesi.keys() and all(FL.uguali(dati[k], attesi[k]) for k in dati)
-              and FL.uguali(proiettori["principale"][g], principali[main]))
+              FV.stessi_tensori(dati, attesi)
+              and FV.uguali(proiettori["principale"][g], principali[main]))
         for b, _ in rami:
             feat = proiettori[str(b)][g]
             check(f"{x}: gruppo {g}, ramo {b} uguale al blocco e a hidden_states[{b + 1}]",
-                  FL.uguali(feat, uscite[b][g]) and FL.uguali(feat, aux[b]))
+                  FV.uguali(feat, uscite[b][g]) and FV.uguali(feat, aux[b]))
     return zero
 
 
@@ -228,15 +225,15 @@ def errore_perturbazione(zero, prova, dest, img):
     if dest == "ingresso":
         i = 0
     else:
-        if not FL.uguali(zero["emb"], prova["emb"]):
+        if not FV.uguali(zero["emb"], prova["emb"]):
             return "embedding cambiato"
         for t in range(dest + 1):
-            if not FL.uguali(a[t], b[t]):
+            if not FV.uguali(a[t], b[t]):
                 return f"x{t} cambiato prima della reiniezione"
-        if not FL.uguali(zero["grezze"][dest], prova["grezze"][dest]):
+        if not FV.uguali(zero["grezze"][dest], prova["grezze"][dest]):
             return f"uscita grezza del blocco {dest} cambiata"
         i = dest + 1
-    if not FL.uguali(a[i][~img], b[i][~img]) or torch.equal(a[i][img], b[i][img]):
+    if not FV.uguali(a[i][~img], b[i][~img]) or torch.equal(a[i][img], b[i][img]):
         return f"x{i} deve cambiare solo nelle posizioni immagine"
     # La cattura ha già verificato x0 e ogni altro tap nei due forward.
     for sito, tap in FV.SITI_MUDD.items():
@@ -283,14 +280,14 @@ def test_passo_zero_e_mudd():
     riferimenti = []
     for x, (_, rami) in FV.VARIANTI.items():
         with FV.adapter_attivo(FV.variante(x)) as model:
-            prima = FL.adapter_cpu(model)
+            prima = FV.adapter_cpu(model)
             zero = traccia_iniziale(x, model, batch, riferimenti)
             train = FV.logit_su(model, batch, "train")
             if not rami:  # A precede B e C, D precede E e F
                 base, rif, train_rif = x, zero, train
             else:
                 FV.verifica_passo_zero(check, f"{x} al passo zero rispetto a {base}", rif, zero)
-                check(f"{x}: logit uguali a {base} in addestramento", FL.uguali(train, train_rif))
+                check(f"{x}: logit uguali a {base} in addestramento", FV.uguali(train, train_rif))
             del train
             attese = [(d, n_img) for _, d in rami if d != "ingresso"]
             check(f"{x}: una reiniezione per blocco assegnato in valutazione e addestramento",
@@ -311,7 +308,7 @@ def test_passo_zero_e_mudd():
             del zero
             if x in ("B", "E"):
                 verifica_fusione(x, model, uno)
-            check(f"{x}: adapter invariato dopo le perturbazioni", FL.adapter_uguali(model.adapter_state_dict(), prima))
+            check(f"{x}: adapter invariato dopo le perturbazioni", FV.stessi_tensori(model.adapter_state_dict(), prima))
 
 
 def test_testo_cache_e_residui():
@@ -320,21 +317,25 @@ def test_testo_cache_e_residui():
     for x in FV.VARIANTI:
         with FV.adapter_attivo(FV.variante(x)) as model:
             check(f"{x}: solo testo, logit uguali a Violetto senza hook",
-                  FL.uguali(FV.logit_su(model, testo, "eval"), violetto))
+                  FV.uguali(FV.logit_su(model, testo, "eval"), violetto))
             FV.verifica_cache(check, x, model, prompt, sigma=0.02, nuovi=6)
-    check("hook tolti: Violetto da solo di nuovo uguale a prima", FL.uguali(FV.logit_su_lm(testo), violetto))
+    check("hook tolti: Violetto da solo di nuovo uguale a prima", FV.uguali(FV.logit_su_lm(testo), violetto))
     with FV.adapter_attivo(FV.variante("C")) as m:
         m._armed = {0: ((torch.zeros(1, dtype=torch.long), torch.zeros(1, dtype=torch.long)), torch.zeros(1, 64))}
         check("residuo armato e non consumato: errore e stato ripulito",
-              raises(m._check_consumed, RuntimeError) and not m._armed)
+              FV.raises(m._check_consumed, RuntimeError) and not m._armed)
         stub = FV.lotto_diagnostico()[0]
         stub["input_ids"] = stub["input_ids"].masked_fill(stub["input_ids"] == IMAGE_PAD_ID, 1000)
-        check("token <|image_pad|> diversi dalle feature: errore", raises(lambda: m(**stub), ValueError))
+        check("token <|image_pad|> diversi dalle feature: errore", FV.raises(lambda: m(**stub), ValueError))
 
 
 # ---------------------------------------------------------------- trainer
 
 def test_config_f1_4():
+    def chiavi_diverse(*config):
+        return sorted(k for k in set().union(*config)
+                      if len({json.dumps(c.get(k), sort_keys=True) for c in config}) > 1)
+
     ricetta = trainer.carica_config(RICETTA)
     cfgs = {x: config_registrata(x) for x in FV.VARIANTI}
     cfgs2 = {x: config_registrata(x, serie=2) for x in FV.VARIANTI}
@@ -345,7 +346,7 @@ def test_config_f1_4():
           cfgs["F"]["ottimizzatore"]["normuon"]["tensori"] == trainer.matrici_adapter(FV.rami("F"))
           and len(cfgs["F"]["ottimizzatore"]["normuon"]["tensori"]) == 8
           and cfgs["A"]["ottimizzatore"]["normuon"]["tensori"] == ["projector.fc1.weight", "projector.fc2.weight"])
-    diverse = FL.chiavi_diverse(cfgs)
+    diverse = chiavi_diverse(*cfgs.values())
     altri_ottimizzatore = {json.dumps({**c["ottimizzatore"], "normuon": {**c["ottimizzatore"]["normuon"],
                                                                          "tensori": None}}, sort_keys=True)
                            for c in cfgs.values()}
@@ -353,7 +354,7 @@ def test_config_f1_4():
           set(diverse) == {"vision_feature_block", "rami_ausiliari", "ottimizzatore", "inizializzazione"}
           and len(altri_ottimizzatore) == 1, diverse)
     check("config F1/4: serie 2 uguale alla serie 1 salvo la LayerNorm con γ e β e i pesi iniziali",
-          all(FL.chiavi_diverse({"1": cfgs[x], "2": cfgs2[x]}) == ["inizializzazione", "projector_input_norm"]
+          all(chiavi_diverse(cfgs[x], cfgs2[x]) == ["inizializzazione", "projector_input_norm"]
               and cfgs[x]["projector_input_norm"] == "layernorm" and cfgs2[x]["projector_input_norm"] == AFF
               for x in FV.VARIANTI))
     c = cfgs["C"]
@@ -366,7 +367,7 @@ def test_config_f1_4():
            {k: v for k, v in c.items() if k != "rami_ausiliari"},
            {**ricetta, "rami_ausiliari": FV.rami("B")}]
     check("config F1/4 rifiutate: blocco oltre il principale, inserimento fuori, NorMuon senza le matrici dei rami o con "
-          "una mancante, campo assente; F1/3 col campo", all(raises(lambda b=b: trainer.valida_config(b), ValueError)
+          "una mancante, campo assente; F1/3 col campo", all(FV.raises(lambda b=b: trainer.valida_config(b), ValueError)
                                                              for b in bad))
 
 
@@ -386,19 +387,19 @@ def test_gruppi_effettivi():
     p0 = adam.param_groups[0]["params"][0]
     adam.param_groups[0]["params"].append(muon.param_groups[0]["params"][0])
     check("gruppi effettivi: tensore in due ottimizzatori rifiutato",
-          raises(lambda: trainer.gruppi_effettivi(opt, trainable, groups), RuntimeError))
+          FV.raises(lambda: trainer.gruppi_effettivi(opt, trainable, groups), RuntimeError))
     adam.param_groups[0]["params"].pop()
     adam.param_groups[0]["params"].remove(p0)
-    check("gruppi effettivi: tensore mancante rifiutato", raises(lambda: trainer.gruppi_effettivi(opt, trainable, groups),
-                                                                 RuntimeError))
+    check("gruppi effettivi: tensore mancante rifiutato",
+          FV.raises(lambda: trainer.gruppi_effettivi(opt, trainable, groups), RuntimeError))
     adam.param_groups[0]["params"].insert(0, p0)
     adam.param_groups[0]["params"].append(torch.nn.Parameter(torch.zeros(2)))
-    check("gruppi effettivi: tensore estraneo rifiutato", raises(lambda: trainer.gruppi_effettivi(opt, trainable, groups),
-                                                                 RuntimeError))
+    check("gruppi effettivi: tensore estraneo rifiutato",
+          FV.raises(lambda: trainer.gruppi_effettivi(opt, trainable, groups), RuntimeError))
     adam.param_groups[0]["params"].pop()
     sbagliati = {**groups, "projector.fc1.weight": "adamw"}
     check("gruppi effettivi: tensore nell'ottimizzatore sbagliato rifiutato",
-          raises(lambda: trainer.gruppi_effettivi(opt, trainable, sbagliati), RuntimeError))
+          FV.raises(lambda: trainer.gruppi_effettivi(opt, trainable, sbagliati), RuntimeError))
     model.remove_hooks()
 
 
@@ -446,16 +447,16 @@ def test_norm_appresa():
 
     for x in ("B", "C", "F"):
         with FV.adapter_attivo(FV.variante(x)) as old:
-            sd_old = FL.adapter_cpu(old)
+            sd_old = FV.adapter_cpu(old)
             logit_old = {m: FV.logit_su(old, batch, m) for m in ("eval", "train")}
             if x in ("B", "C"):
                 logit_old["perturbati"] = con_rami(old)
         with FV.adapter_attivo(FV.variante(x, projector_input_norm=AFF)) as new:
-            sd_new = FL.adapter_cpu(new)
+            sd_new = FV.adapter_cpu(new)
             nomi = nomi_norm(x)
             check(f"norm appresa {x}: tensori della serie 1 uguali, più γ e β del principale e di ogni ramo",
                   sorted(set(sd_new) - set(sd_old)) == sorted(nomi) and set(sd_old) <= set(sd_new)
-                  and all(FL.uguali(sd_new[k], sd_old[k]) for k in sd_old), sorted(set(sd_new) - set(sd_old)))
+                  and all(FV.uguali(sd_new[k], sd_old[k]) for k in sd_old), sorted(set(sd_new) - set(sd_old)))
             check(f"norm appresa {x}: γ = 1 e β = 0 in float32, un elemento per canale dell'encoder (32)",
                   all(sd_new[n].dtype == torch.float32 and tuple(sd_new[n].shape) == (32,)
                       and bool((sd_new[n] == (1.0 if n.endswith("weight") else 0.0)).all()) for n in nomi))
@@ -463,28 +464,28 @@ def test_norm_appresa():
                   new.projector.input_norm == AFF and all(new.aux_projectors[str(b)].input_norm == AFF for b, _ in new.aux))
             base = FV.logit_su(new, batch, "eval")
             check(f"norm appresa {x}: logit uguali bit per bit alla norm senza parametri, in valutazione e in addestramento",
-                  FL.uguali(logit_old["eval"], base) and FL.uguali(logit_old["train"], FV.logit_su(new, batch, "train")))
+                  FV.uguali(logit_old["eval"], base) and FV.uguali(logit_old["train"], FV.logit_su(new, batch, "train")))
             if x in ("B", "C"):
                 check(f"norm appresa {x}: con residui non nulli γ = 1 e β = 0 danno ancora gli stessi logit",
-                      FL.uguali(logit_old["perturbati"], con_rami(new)))
+                      FV.uguali(logit_old["perturbati"], con_rami(new)))
             del logit_old
             if x == "C":
                 verifica_effetto_norm(new, batch, base)
     check("norm appresa: i rami non accettano la norm assente",
-          raises(lambda: modeling.aux_projector(8, 8, 8, "rows", "none"), ValueError))
+          FV.raises(lambda: modeling.aux_projector(8, 8, 8, "rows", "none"), ValueError))
 
 
 def test_trainer_norm(tmp: Path):
     """Fusione all'ingresso con norm per patch. Il caso reiniettato con block_norm è in test_f1_architetture_3."""
     cfg = config_registrata("E", serie=2, esempi_per_passo=2)
     model = FV.variante("E", projector_input_norm=AFF)
-    prima = FL.adapter_cpu(model)
+    prima = FV.adapter_cpu(model)
     out = trainer.addestra(model, FV.ProcessoreFinto(), *FV.scene_finte(4), cfg, tmp, "cpu")
     check("trainer E: fusione senza reiniezioni, backbone invariati",
           out["ok"] and not model.reinjection_log and out["congelati_identici"] == {"vision": True, "language_model": True})
     fermi = {f"aux_projectors.{b}.{m}.{t}" for b in (8, 16, 24) for m in ("fc1", "norm") for t in ("weight", "bias")}
     FV.controlla_primi_passi(check, "E", model.adapter_parameter_names(), fermi, dati.leggi_jsonl(tmp / "passi.jsonl"))
-    dopo = FL.adapter_cpu(model)
+    dopo = FV.adapter_cpu(model)
 
     batch = FV.lotto_diagnostico()[0]
     logit = FV.logit_su(model, batch, "eval")
@@ -495,21 +496,22 @@ def test_trainer_norm(tmp: Path):
     # Stessi rami, ma senza γ e β nella serie 1. Entrambi i rifiuti devono lasciare i pesi intatti.
     vecchio = FV.variante("E")
     vecchio.save_adapter(str(tmp / "vecchio"))
-    stato = FL.adapter_cpu(vecchio)
+    stato = FV.adapter_cpu(vecchio)
     check("serie 1: checkpoint con norm appresa rifiutato senza toccare i pesi",
-          raises(lambda: vecchio.load_adapter(str(ck)), ValueError) and FL.adapter_uguali(FL.adapter_cpu(vecchio), stato))
+          FV.raises(lambda: vecchio.load_adapter(str(ck)), ValueError) and FV.stessi_tensori(vecchio.adapter_state_dict(), stato))
     vecchio.remove_hooks()
     nuovo = FV.variante("E", projector_input_norm=AFF)
     nuovo.load_adapter(str(ck))
     check("norm appresa: checkpoint ricaricato con la stessa norm, gli stessi pesi e logit",
-          vl["projector_input_norm"] == AFF and FL.adapter_uguali(FL.adapter_cpu(nuovo), dopo)
+          vl["projector_input_norm"] == AFF and FV.stessi_tensori(nuovo.adapter_state_dict(), dopo)
           and torch.equal(logit, FV.logit_su(nuovo, batch, "eval")))
     check("serie 2: adapter senza norm appresa rifiutato senza toccare i pesi",
-          raises(lambda: nuovo.load_adapter(str(tmp / "vecchio")), ValueError) and FL.adapter_uguali(FL.adapter_cpu(nuovo), dopo))
+          FV.raises(lambda: nuovo.load_adapter(str(tmp / "vecchio")), ValueError)
+          and FV.stessi_tensori(nuovo.adapter_state_dict(), dopo))
     nuovo.load_adapter_state(prima, "iniziale")
     check("norm appresa: stato del modello con γ e β accettato; lo stesso senza un tensore rifiutato",
-          FL.adapter_uguali(FL.adapter_cpu(nuovo), prima)
-          and raises(lambda: nuovo.load_adapter_state({k: v for k, v in prima.items() if k != "projector.norm.bias"}),
+          FV.stessi_tensori(nuovo.adapter_state_dict(), prima)
+          and FV.raises(lambda: nuovo.load_adapter_state({k: v for k, v in prima.items() if k != "projector.norm.bias"}),
                      ValueError))
     nuovo.remove_hooks()
 
@@ -534,7 +536,7 @@ def test_gruppi_norm():
               and all(eff["weight_decay_per_tensore"][n] == wd for n in altri), eff["norm_apprese"])
     adam.param_groups[1]["weight_decay"] = 0.1
     check("gruppi con γ e β: weight decay non nullo su γ e β rifiutato",
-          raises(lambda: trainer.gruppi_effettivi(opt, trainable, groups), RuntimeError))
+          FV.raises(lambda: trainer.gruppi_effettivi(opt, trainable, groups), RuntimeError))
     adam.param_groups[1]["weight_decay"] = 0.0
     cfg_a = {**cfg, "ottimizzatore": {"tipo": "adamw"}}
     opt_a, _, groups_a = trainer.costruisci_ottimizzatore(cfg_a, trainable, 10, "cpu")

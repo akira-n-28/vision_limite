@@ -33,6 +33,32 @@ VARIANTI = {
 SITI_MUDD = {24: (0, 12, 24), 47: (0, 23, 47)}
 
 BASE: dict = {}
+raises = tpa.raises
+
+
+def uguali(a, b) -> bool:
+    # torch.equal verifica forma e valori, ma accetta dtype diversi.
+    return a.dtype == b.dtype and torch.equal(a, b)
+
+
+def stessi_tensori(a: dict, b: dict) -> bool:
+    return a.keys() == b.keys() and all(uguali(a[k], b[k]) for k in a)
+
+
+def adapter_cpu(model) -> dict:
+    """Copia indipendente anche se il modello è già su CPU."""
+    return {k: v.detach().to("cpu", copy=True) for k, v in model.adapter_state_dict().items()}
+
+
+@torch.no_grad()
+def encoder_intero(vision, ingressi):
+    """Riferimento SigLIP2 completo per le prove con encoder FP32."""
+    flags = torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32
+    try:
+        torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
+        return vision(**ingressi, output_hidden_states=True)
+    finally:
+        torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = flags
 
 
 def violetto_piccolo():
@@ -205,8 +231,6 @@ def logit_su(model, batch: dict, modo: str):
 def cattura(model, batch: dict, caso: str) -> dict:
     """Traccia in eval. x[0] entra nel decoder, x[i+1] esce dal blocco i dopo gli hook.
     Il decoder produce nuovi stati a ogni blocco. Prima della reiniezione si salva una copia della sua uscita grezza."""
-    import f1_livello as FL
-
     dec = model.language_model.model
     emb, x, grezze, siti = [], [], {}, []
     destinazioni = {d for _, d in model.aux if d != "ingresso"}
@@ -223,7 +247,7 @@ def cattura(model, batch: dict, caso: str) -> dict:
         if attesi is None or len(taps) != len(attesi):
             raise AssertionError(f"{caso}: sito MUDD {layer_idx} con {len(taps)} tap")
         for t, stato in zip(attesi, taps, strict=True):
-            if not FL.uguali(stato, x[t]):
+            if not uguali(stato, x[t]):
                 raise AssertionError(f"{caso}: MUDD {layer_idx}, tap diverso da x{t}")
         return coppia(taps, current, layer_idx)
 
@@ -245,13 +269,11 @@ def cattura(model, batch: dict, caso: str) -> dict:
 
 def verifica_passo_zero(check, caso, rif, nuova):
     """I tap sono già stati verificati contro gli stessi stati in ciascun forward."""
-    import f1_livello as FL
-
-    diversi = [i for i, (a, b) in enumerate(zip(rif["x"], nuova["x"], strict=True)) if not FL.uguali(a, b)]
-    check(f"{caso}: embedding e stati x0…x48 identici", FL.uguali(rif["emb"], nuova["emb"]) and not diversi, diversi or "")
-    cambiati = [i for tr in (rif, nuova) for i, grezza in tr["grezze"].items() if not FL.uguali(grezza, tr["x"][i + 1])]
+    diversi = [i for i, (a, b) in enumerate(zip(rif["x"], nuova["x"], strict=True)) if not uguali(a, b)]
+    check(f"{caso}: embedding e stati x0…x48 identici", uguali(rif["emb"], nuova["emb"]) and not diversi, diversi or "")
+    cambiati = [i for tr in (rif, nuova) for i, grezza in tr["grezze"].items() if not uguali(grezza, tr["x"][i + 1])]
     check(f"{caso}: blocchi invariati con residui nulli", not cambiati, cambiati or "")
-    check(f"{caso}: logit identici in valutazione", FL.uguali(rif["logits"], nuova["logits"]))
+    check(f"{caso}: logit identici in valutazione", uguali(rif["logits"], nuova["logits"]))
 
 
 @contextmanager
@@ -431,8 +453,6 @@ def scene_finte(n: int):
 def mm_finto(root: Path, scenes, pngs) -> tuple[Path, Path]:
     """Cartella nel formato di data/f1/mm-1: selezione, tar, ordine, esempi-mm, pacchetti (mm-sviluppo,
     mm-sviluppo-stile-nuovo, supplemento-32090, f1-addestramento-campione) e manifest; insiemi finti con lo sviluppo."""
-    import test_f1_livello as tll
-
     out = root / "mm-1"
     (out / "png").mkdir(parents=True)
     with tarfile.open(out / "png/addestramento.tar", "w") as tar:
@@ -488,6 +508,18 @@ def mm_finto(root: Path, scenes, pngs) -> tuple[Path, Path]:
                 "ingressi": {"pannello": {"index_sha256": "da-sostituire"}},
                 "decontaminazione": {"evidenze_phash_negli_esempi": []}}
     (out / "manifest.json").write_text(json.dumps(manifest))
+
     sets = tpa.fake_sets(root)
-    tll.sviluppo_finto(sets, tpa)
+    sub = sets / "valutazione/sviluppo"
+    sub.mkdir(parents=True)
+    rows = [{"id": f"S{i:03d}", "immagine": f"immagini/S{i:03d}.png", "domanda": tpa.QUESTION["quadrant"]}
+            for i in range(10)]
+    (sub / "ingressi.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    with tarfile.open(sub / "immagini.tar", "w") as tar:
+        for i, r in enumerate(rows):
+            tpa.tar_add(tar, r["immagine"], png(64, 96, 2000 + i))
+    manifest = json.loads((sets / "manifest.json").read_text())
+    manifest["file"] += [{"file": f"valutazione/sviluppo/{nome}", "sha256": provenance.sha256_file(sub / nome)}
+                         for nome in ("ingressi.jsonl", "immagini.tar")]
+    (sets / "manifest.json").write_text(json.dumps(manifest))
     return out, sets
