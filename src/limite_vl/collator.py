@@ -25,6 +25,20 @@ CODA_NUOVA, CODA_STORICA = "nuova", "storica"
 CODE = (CODA_NUOVA, CODA_STORICA)
 
 
+def visual_tensors(patches: list[np.ndarray], grids: list[tuple[int, int]]) -> dict[str, torch.Tensor]:
+    """Rettangolo delle immagini già validate, nell'ordine dei segnaposto del lotto."""
+    if not patches:
+        return {}
+    longest = max(p.shape[0] for p in patches)
+    pixels = np.zeros((len(patches), longest, patches[0].shape[1]), dtype=np.uint8)
+    mask = np.zeros((len(patches), longest), dtype=np.int32)
+    for i, p in enumerate(patches):
+        pixels[i, :p.shape[0]] = p
+        mask[i, :p.shape[0]] = 1
+    return {"pixel_values": torch.from_numpy(pixels), "pixel_attention_mask": torch.from_numpy(mask),
+            "spatial_shapes": torch.tensor(grids, dtype=torch.long)}
+
+
 class PackedCollator:
     """Righe di esempi -> tensori: input_ids, labels, position_ids (B, max_len) e, se ci sono immagini,
     pixel_values uint8 (N, P, 768), pixel_attention_mask (N, P), spatial_shapes (N, 2). Le posizioni ripartono da 0 a
@@ -68,13 +82,5 @@ class PackedCollator:
             position_ids[r, pos:] = np.arange(start, start + self.max_len - pos)
         batch = {"input_ids": torch.from_numpy(input_ids), "labels": torch.from_numpy(labels),
                  "position_ids": torch.from_numpy(position_ids), "num_examples": torch.tensor(n_examples)}
-        if patches:
-            longest = max(p.shape[0] for p in patches)
-            pixel_values = np.zeros((len(patches), longest, patches[0].shape[1]), dtype=np.uint8)
-            mask = np.zeros((len(patches), longest), dtype=np.int32)
-            for i, p in enumerate(patches):
-                pixel_values[i, : p.shape[0]] = p
-                mask[i, : p.shape[0]] = 1
-            batch.update(pixel_values=torch.from_numpy(pixel_values), pixel_attention_mask=torch.from_numpy(mask),
-                         spatial_shapes=torch.tensor(grids, dtype=torch.long))
+        batch.update(visual_tensors(patches, grids))
         return batch

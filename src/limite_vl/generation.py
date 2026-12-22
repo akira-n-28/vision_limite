@@ -11,6 +11,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
+from .collator import visual_tensors
 from .processing import EOS_ID, Example, check_example_images
 
 
@@ -30,15 +31,7 @@ def left_pad(examples: list[Example], pad_id: int = EOS_ID) -> dict[str, torch.T
         patches.extend(e.patches)
         grids.extend(e.grids)
     batch = {"input_ids": torch.from_numpy(input_ids), "attention_mask": torch.from_numpy(mask)}
-    if patches:
-        longest = max(p.shape[0] for p in patches)
-        pixel_values = np.zeros((len(patches), longest, patches[0].shape[1]), dtype=np.uint8)
-        pmask = np.zeros((len(patches), longest), dtype=np.int32)
-        for i, p in enumerate(patches):
-            pixel_values[i, : p.shape[0]] = p
-            pmask[i, : p.shape[0]] = 1
-        batch.update(pixel_values=torch.from_numpy(pixel_values), pixel_attention_mask=torch.from_numpy(pmask),
-                     spatial_shapes=torch.tensor(grids, dtype=torch.long))
+    batch.update(visual_tensors(patches, grids))
     return batch
 
 
