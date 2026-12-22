@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Preparazione CPU del confronto F1 da zero, AdamW contro NorMuon (docs/SCHEDA_PILOTA_1.md §14; via libera di Davide del
-2026-12-02 sul piano della scheda §13.2, con le due correzioni: coppie intere idonee per l'elenco e quota completata
-con scene idonee del mix ampio; lettere riconosciute e sequenza esatta misurate entrambe).
+"""Preparazione CPU del corpus zero-1 per il mix multimodale mm-1 (docs/SCHEDA_PILOTA_1.md §§14, 17).
 
 `prepara --insiemi D --chiave-pilota K --f1 F1 --f1-chiave F1K --continuazione C --continuazione-chiave CK --out Z
 --chiave ZK`:
-1. **Mix** (una epoca, seme 0, 16 esempi per passo; un solo manifest e lo stesso ordine per i due rami):
+1. **Mix** (una epoca, seme 0, 16 esempi per passo):
    - tutte le 49.276 scene della selezione F1 (job 31948), con la loro domanda (origine f1-proiettore-1);
    - le 3.600 immagini delle 1.800 coppie di addestramento del job 31880 (pilota1-31880);
    - le 1.200 immagini delle 600 coppie con le lettere scambiate del job 31978 (lettere-1), con le domande originali;
@@ -30,12 +28,6 @@ con scene idonee del mix ampio; lettere riconosciute e sequenza esatta misurate 
 Uscite in Z (selezione.jsonl nel formato 2 di limite_vl.f1_dati, png/addestramento.tar, valutazione/, manifest.json con
 ordine, conteggi, verifiche e sha256) e in ZK (chiavi). Esce con 1 se un controllo bloccante fallisce.
 
-`inizializza --config C --out DIR`: proiettore 2×2 + MLP e delimitatori come nel trainer (modello_reale col seme della
-config, senza adapter: nn.Linear di torch e righe di <|vision_start|> e <|vision_end|> di Violetto), salvati una volta
-in DIR (vl_adapter.safetensors e vl_config.json, in sola lettura), con sha256 del file, impronta dei tensori (quella che
-il trainer confronta al passo 0 con --parti-da), forme, norme e la verifica che i delimitatori siano le righe di
-Violetto e che il file ricaricato dia la stessa impronta.
-
 Solo in un job CPU (slurm/f1_zero_prep_cpu.sbatch).
 """
 from __future__ import annotations
@@ -49,7 +41,7 @@ import shutil
 import sys
 import tarfile
 import time
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,7 +60,6 @@ SVILUPPO_AMPIO = 150
 ORDINE = {"seme": 0, "epoche": 1, "esempi_per_passo": 16}
 ATTESI = {"f1-proiettore-1": 49276, "pilota1-31880": 3600, "lettere-1": 1200}
 ORIGINI_ELENCO = ("elenco-lettere-1", "elenco-ampio-1")
-PACCHETTI_F1_COPIATI = fc.PACCHETTI_F1_COPIATI  # dal job 31948
 FILE_LETTERE_SVILUPPO = ("chiave.jsonl", "coppie.jsonl", "seme.json")
 
 
@@ -504,54 +495,9 @@ def cmd_prepara(args) -> int:
     return 0 if not problems else 1
 
 
-# ---------------------------------------------------------------- pesi iniziali
-
-def cmd_inizializza(args) -> int:
-    import hashlib
-
-    import torch
-
-    import pilota1_addestramento as trainer
-    from limite_vl.modeling import ADAPTER_CONFIG, ADAPTER_WEIGHTS, VISION_END_ID, VISION_START_ID
-
-    t0 = time.time()
-    provenance.refuse_existing(args.out)
-    cfg = json.loads(args.config.read_text(encoding="utf-8"))
-    model, _, info = trainer.modello_reale(cfg, torch.device("cpu"))
-    model.save_adapter(str(args.out))
-    path = args.out / ADAPTER_WEIGHTS
-    model.set_trainable("f1")
-    trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
-    imp_model = trainer.impronta_sintetica({n: hashlib.sha256(p.detach().cpu().contiguous().reshape(-1).view(torch.uint8)
-                                                              .numpy().tobytes()).hexdigest() for n, p in trainable})
-    imp_file = trainer.impronta_file_adapter(path)
-    rows = model.language_model.get_input_embeddings().weight.detach()[[VISION_START_ID, VISION_END_ID]].float()
-    delim_ok = bool(torch.equal(model.vision_token_embeds.detach().float(), rows))
-    for f in (path, args.out / ADAPTER_CONFIG):
-        os.chmod(f, 0o444)
-    res = {"job_id": os.environ.get("SLURM_JOB_ID"), "codice": provenance.code_identity(ROOT),
-           "config": {"file": str(args.config), "sha256": provenance.sha256_file(args.config),
-                      **{k: cfg[k] for k in ("seme", "encoder", "vision_precision", "projector_input_norm")}},
-           "modello": info, "adapter_sha256": provenance.sha256_file(path), "vl_config_sha256": provenance.sha256_file(args.out / ADAPTER_CONFIG),
-           "impronta_tensori": imp_file, "impronta_modello": imp_model,
-           "tensori": [{"nome": n, "forma": list(p.shape), "dtype": str(p.dtype), "norma_fro": float(p.detach().float().norm())}
-                       for n, p in trainable],
-           "controlli": {"impronta_file_uguale_al_modello": imp_file == imp_model, "delimitatori_uguali_alle_righe_di_violetto": delim_ok,
-                         "tensori_attesi": sorted(n for n, _ in trainable) == sorted(
-                             ["projector.fc1.weight", "projector.fc1.bias", "projector.fc2.weight", "projector.fc2.bias",
-                              "vision_token_embeds"])},
-           "durata_s": round(time.time() - t0, 1)}
-    res["esito"] = "conforme" if all(res["controlli"].values()) else "non conforme"
-    provenance.write_new_json(args.out.parent / f"{args.out.name}.json", res)
-    print(json.dumps({k: res[k] for k in ("adapter_sha256", "impronta_tensori", "tensori", "controlli")}, ensure_ascii=False))
-    print(f"ESITO: {res['esito']} ({res['durata_s']} s) -> {args.out}", flush=True)
-    return 0 if res["esito"] == "conforme" else 1
-
-
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    a = sub.add_parser("prepara")
+    a = ap.add_subparsers(required=True).add_parser("prepara")
     a.add_argument("--insiemi", type=Path, required=True, help="insiemi del pilota (job 31880)")
     a.add_argument("--chiave-pilota", type=Path, required=True, help="chiavi degli insiemi (si registra solo lo sviluppo)")
     a.add_argument("--f1", type=Path, required=True, help="dati del primo run F1 (job 31948)")
@@ -561,14 +507,10 @@ def main(argv=None) -> int:
     a.add_argument("--out", type=Path, required=True)
     a.add_argument("--chiave", type=Path, required=True)
     a.add_argument("--senza-slurm", action="store_true", help="solo per i test")
-    i = sub.add_parser("inizializza")
-    i.add_argument("--config", type=Path, required=True, help="config con seme, encoder, precisione e norm del proiettore")
-    i.add_argument("--out", type=Path, required=True)
-    i.add_argument("--senza-slurm", action="store_true", help="solo per i test")
     args = ap.parse_args(argv)
     if not os.environ.get("SLURM_JOB_ID") and not args.senza_slurm:
         sys.exit("f1_zero.py va eseguito in un job SLURM")
-    return cmd_prepara(args) if args.cmd == "prepara" else cmd_inizializza(args)
+    return cmd_prepara(args)
 
 
 if __name__ == "__main__":

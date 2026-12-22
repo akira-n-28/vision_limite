@@ -1,20 +1,16 @@
 #!/usr/bin/env python3
-"""Test CPU del confronto F1 da zero: preparazione (scripts/f1_zero.py), regola di calibrazione e costo
-(scripts/f1_zero_calibrazione.py), punteggio dell'elenco (limite_vl.f1_valutazione) e decisione
-(scripts/f1_zero_punteggio.py), su scene disegnate dal generatore v4 e su dati finti.
+"""Test CPU del corpus zero-1 e del punteggio comune dell'elenco su scene v4 e dati sintetici.
 - verifica_scena: stessi byte, stessi pixel con byte diversi, disegno diverso, scena non idonea;
 - elenco sulle coppie con le lettere: solo coppie intere (una variante alterata scarta la coppia), gold diversi fra le
   varianti, scene e coppie proprie con gli stessi PNG;
 - elenco sul mix ampio: ordine di sha256 del seme, quota rispettata, chiavi non coord scartate;
 - sviluppo dell'elenco: istanze di training escluse, pacchetto cieco con la chiave a parte e controlli superati;
 - controlli del mix: un elenco su un'immagine fuori dal mix è segnalato;
-- calibrazione: fattore in banda, conferma, seconda correzione; rapporto delle mediane nella finestra; costo a blocchi;
-- punteggio dell'elenco (sequenza, insieme, lettere trovate e in più, coppie delle lettere) e regola di decisione.
-Usa torch solo per importare il trainer (scripts/f1_zero_calibrazione.py)."""
+- punteggio dell'elenco: sequenza, insieme, lettere attese, trovate e in più, coppie con lettere scambiate.
+"""
 from __future__ import annotations
 
 import io
-import json
 import sys
 import tempfile
 from pathlib import Path
@@ -23,11 +19,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 import f1_zero as Z  # noqa: E402
-import f1_zero_calibrazione as C  # noqa: E402
-import f1_zero_punteggio as P  # noqa: E402
 import pilota1_sviluppo as base  # noqa: E402
 from limite_vl import elenco, lettere, pilota1, synth  # noqa: E402
-from limite_vl import f1_valutazione as V  # noqa: E402
+from limite_vl.f1_valutazione import punteggio_elenco  # noqa: E402
 
 FAILS: list[str] = []
 
@@ -186,52 +180,19 @@ def test_controlli_mix():
         Z.QUOTA_ELENCO = old[1]
 
 
-def passi_finti(r1: float, r2: float, n: int = 150) -> list[dict]:
-    return [{"passo": i, "secondi": 1.0 + (0.5 if i < 5 else 0.0), "secondi_ottimizzatore": 0.01,
-             "aggiornamento_relativo_tensori": {"projector.fc1.weight": r1, "projector.fc2.weight": r2}} for i in range(n)]
-
-
-def test_calibrazione():
-    r = C.rapporto(passi_finti(0.02, 0.01), passi_finti(0.01, 0.01))
-    check("calibrazione: rapporto delle mediane nella finestra (media geometrica)",
-          abs(r["media_geometrica_A_su_B"] - 2 ** 0.5) < 1e-12, r["media_geometrica_A_su_B"])
-    a = C.regola(0.014, 1.3, None)
-    check("regola: fattore in banda → eta1 senza conferma", a["eta"] == 0.018 and not a["serve_conferma"], a)
-    b = C.regola(0.014, 4.0, None)
-    check("regola: fattore fuori banda senza conferma → nessun eta", b["serve_conferma"] and b["eta"] is None, b)
-    c = C.regola(0.014, 4.0, 1.1)
-    check("regola: conferma in banda → eta1", c["eta"] == 0.056 and c["come"] == "eta1, confermato", c)
-    d = C.regola(0.014, 4.0, 1.5)
-    check("regola: conferma fuori banda → seconda correzione", d["eta"] == 0.084, d)
-    slow = [dict(s, secondi=1.2) for s in passi_finti(0.01, 0.01, 25)]
-    cost = C.costo_blocchi({"adamw": [passi_finti(0.01, 0.01, 25)] * 3, "normuon": [slow] * 3})
-    check("costo a blocchi: primi passi esclusi, rapporto delle mediane", abs(cost["rapporto_normuon_su_adamw"] - 1.2) < 1e-12
-          and cost["per_ramo"]["adamw"]["passi"] == 3 * (25 - C.ESCLUSI_TEMPI), cost["per_ramo"]["adamw"])
-
-
-def test_punteggio():
+def test_punteggio_elenco():
     key = [{"id": "1", "coppia": "c1", "origine": "lettere-sviluppo", "risposta": "A, B", "punti": 2},
            {"id": "2", "coppia": "c1", "origine": "lettere-sviluppo", "risposta": "B, A", "punti": 2},
-           {"id": "3", "coppia": "s3", "origine": "f1-sviluppo", "risposta": "C, D, E", "punti": 3},
-           {"id": "4", "coppia": "s4", "origine": "f1-sviluppo", "risposta": "F, G", "punti": 2}]
-    preds = [{"id": "1", "testo": "A, B"}, {"id": "2", "testo": "A, B"}, {"id": "3", "testo": "D, C, E"},
-             {"id": "4", "testo": "F, G, H"}]
-    s = V.punteggio_elenco(key, preds)
+           {"id": "3", "coppia": "s3", "origine": "f1-sviluppo", "risposta": "C, D, E", "punti": 3}]
+    preds = [{"id": "1", "testo": "A, B"}, {"id": "2", "testo": "A, B"}, {"id": "3", "testo": "C, F"}]
+    s = punteggio_elenco(key, preds)
     t = s["totale"]
     check("punteggio elenco: sequenze, insiemi, lettere trovate e in più",
-          t["sequenza_esatta"] == 1 and t["insieme_esatto"] == 3 and t["lettere_trovate"] == 9 and t["lettere_attese"] == 9
-          and t["lettere_in_piu"] == 1 and t["lettere_date"] == 10, t)
-    check("punteggio elenco: coppie delle lettere", s["coppie_lettere"] == {"coppie": 1, "sequenze_esatte_entrambe": 0,
-                                                                           "insiemi_esatti_entrambi": 1}, s["coppie_lettere"])
-    m = lambda d, lo, hi: {"differenza": d, "ic95": [lo, hi]}  # noqa: E731
-    cases = [((m(0.06, 0.01, 0.11), m(0, -0.01, 0.01), 1.05, True), "NorMuon"),
-             ((m(0.06, 0.01, 0.11), m(0, -0.01, 0.01), 1.20, True), "AdamW: NorMuon non supera il costo"),
-             ((m(0.06, 0.01, 0.11), m(-0.03, -0.04, -0.02), 1.0, True), "AdamW: NorMuon non supera la tenuta"),
-             ((m(-0.06, -0.1, -0.02), m(0, -0.01, 0.01), 1.0, True), "AdamW: migliore sul primario"),
-             ((m(0.02, -0.01, 0.05), m(0, -0.01, 0.01), 1.0, True), "nessun vincitore chiaro: si resta su AdamW"),
-             ((m(0.06, 0.01, 0.11), m(0, -0.01, 0.01), 1.0, False), "nessuna decisione: run o valutazioni non conformi")]
-    bad = [(want, P.decisione(*a)["esito"]) for a, want in cases if P.decisione(*a)["esito"] != want]
-    check("decisione: regola registrata", not bad, bad)
+          t["sequenza_esatta"] == 1 and t["insieme_esatto"] == 2 and t["lettere_trovate"] == 5 and t["lettere_attese"] == 7
+          and t["lettere_in_piu"] == 1 and t["lettere_date"] == 6, t)
+    check("punteggio elenco: coppie con lettere scambiate",
+          s["coppie_lettere"] == {"coppie": 1, "sequenze_esatte_entrambe": 0, "insiemi_esatti_entrambi": 1},
+          s["coppie_lettere"])
 
 
 if __name__ == "__main__":
@@ -240,7 +201,6 @@ if __name__ == "__main__":
     test_elenco_ampio()
     test_sviluppo_e_pacchetto()
     test_controlli_mix()
-    test_calibrazione()
-    test_punteggio()
+    test_punteggio_elenco()
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)
