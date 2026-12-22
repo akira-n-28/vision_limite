@@ -31,8 +31,7 @@ Sottocomandi:
 - `ricetta RICETTA --verifica --out DIR [--riferimento-consumati TSV --criterio coppie|sequenza]`: verifica CPU.
 - `predici --run RUN --insiemi D --insieme sviluppo|riservato [--neutre] --out FILE`;
 - `predici --run RUN --pacchetto DIR --out FILE`: stesse regole su un pacchetto diagnostico (ingressi.jsonl e
-  immagini.tar in DIR), con gli sha256 registrati nel manifest.json della cartella madre, che deve essere conforme
-  (scripts/pilota1_coords_varianti.py prepara).
+  immagini.tar in DIR), con gli sha256 registrati nel manifest.json della cartella madre, che deve essere conforme.
 Il sottocomando storico `addestra --config` dei run registrati, 32194 compreso, e i suoi launcher sono ritirati: si
 leggono alla revisione e295126 (`git show e295126:scripts/pilota1_addestramento.py`). La funzione addestra resta il
 ciclo di training della ricetta e dei collaudi.
