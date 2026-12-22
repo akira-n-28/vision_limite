@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
+from pathlib import Path
 import re
 import unicodedata
 from collections import Counter, defaultdict
@@ -26,6 +28,8 @@ from dataclasses import dataclass
 
 from PIL import Image
 
+from .latex import formula_string, despace
+from .provenance import file_entry
 from .processing import RGB_CONVENTION_V1, to_rgb_v1
 
 # parole latine e cifre; ogni ideogramma CJK è una parola (senza, le domande in cinese si riducevano a numeri e
@@ -186,3 +190,79 @@ class TextIndex:
         for g in word_ngrams(normalize_words(text), self.n):
             hits.update(self.grams.get(g, ()))
         return sorted(hits)
+
+class PanelError(Exception):
+    """Indice o input del pannello non conforme."""
+
+
+def read_index(index_dir: Path) -> tuple[dict, str]:
+    data = (index_dir / "index.json").read_bytes()
+    return json.loads(data.decode("utf-8")), hashlib.sha256(data).hexdigest()
+
+
+def is_hme(row: dict) -> bool:
+    """Domande di OCRBench con le formule manoscritte di HME100K (Handwritten Mathematical Expression Recognition)."""
+    return "mathematical expression" in str(row.get("question_type") or "").lower() \
+        or str(row.get("dataset") or "").lower().startswith("hme")
+
+
+def ocrbench_formulas(path: Path, items: list[dict]) -> tuple[list[tuple[int, str]], dict]:
+    """(voce dell'indice, formula) per le risposte delle domande HME100K di OCRBench, lette dal parquet della revisione
+    del pannello; ogni riga scelta deve ritrovare la sua voce (`test-00000-of-00001:<posizione>`) con gli stessi
+    dataset e tipo di domanda. Restituisce anche la copertura."""
+    import pyarrow.parquet as pq
+
+    names = pq.read_schema(path).names
+    missing = [c for c in ("dataset", "question_type", "answer") if c not in names]
+    if missing:
+        raise PanelError(f"{path}: colonne mancanti {missing}")
+    rows = pq.read_table(path, columns=["dataset", "question_type", "answer"]).to_pylist()
+    stem = Path(path).stem
+    by_item = {it["item"]: j for j, it in enumerate(items) if it["benchmark"] == "ocrbench"}
+    out, bad, kinds, empty = [], [], Counter(), 0
+    for n, row in enumerate(rows):
+        if not is_hme(row):
+            continue
+        kinds[f"{row.get('dataset')} / {row.get('question_type')}"] += 1
+        j = by_item.get(f"{stem}:{n}")
+        hints = items[j].get("hints") or {} if j is not None else {}
+        if j is None or hints.get("dataset") != row.get("dataset") or hints.get("question_type") != row.get("question_type"):
+            bad.append(f"{stem}:{n}")
+            continue
+        answers = row.get("answer")
+        answers = [answers] if isinstance(answers, str) else [a for a in (answers or []) if isinstance(a, str)]
+        answers = [a.strip() for a in answers if a and a.strip()]
+        empty += not answers
+        out += [(j, a) for a in answers]
+    if bad:
+        raise PanelError(f"OCRBench: {len(bad)} domande HME senza la loro voce nell'indice, es. {bad[:3]}")
+    elements = {j for j, _ in out}
+    return out, {"file": file_entry(path), "righe": len(rows), "domande_hme": sum(kinds.values()),
+                 "tipi": dict(kinds), "con_risposta": len(elements), "senza_risposta": empty, "formule": len(out)}
+
+
+def benchmark_formulas(items: list[dict], ocr: list[tuple[int, str]]) -> tuple[dict, dict]:
+    """Formula visibile -> [(voce, token visibili)] per UniMER-Test (la formula del pannello, con gli spazi del formato
+    im2latex tolti come negli shard: latex.despace) e per le risposte HME di OCRBench."""
+    formulas: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    cov = {"unimer_test": Counter(), "ocrbench": Counter()}
+    for j, it in enumerate(items):
+        if it["benchmark"] != "unimer_test":
+            continue
+        raw = ((it.get("hints") or {}).get("formula") or "").strip()
+        vis = formula_string(despace(raw)) if raw else ""
+        cov["unimer_test"]["elementi"] += 1
+        if not vis:
+            cov["unimer_test"]["senza_formula"] += 1
+            continue
+        cov["unimer_test"]["con_formula"] += 1
+        formulas[vis].append((j, len(vis.split())))
+    for j, answer in ocr:
+        vis = formula_string(despace(answer))
+        cov["ocrbench"]["risposte"] += 1
+        if not vis:
+            cov["ocrbench"]["risposte_senza_formula"] += 1
+            continue
+        if (j, len(vis.split())) not in formulas[vis]:
+            formulas[vis].append((j, len(vis.split())))
+    return dict(formulas), {k: dict(v) for k, v in cov.items()}

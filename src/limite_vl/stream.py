@@ -1,20 +1,14 @@
 """Sorgenti di shard grezzi e loro lettura verificata: configurazione e ammissione (`Source`, `make_sources`), lettura
 di un'epoca di una sorgente per un worker (`epoch_samples`), rietichettature (`apply_relabel`) e validazione
 (`validation_samples`). Il trainer operativo di C3 non passa di qui: legge le scene del corpus preparato. Questa lettura
-serve ai collaudi dei manifest e degli shard grezzi (scripts/manifest_check.py, scripts/reader_smoke.py,
-scripts/mavis_c9.py), che costruiscono gli esempi con data.build_example. Il flusso misto del vecchio trainer a shard
-(MixedRowStream: campionamento pesato, buffer di mescolamento, packing, micro-batch e ripresa dallo stato dei worker) è
-ritirato e si legge alla revisione d3fe696; il reader continuo che serviva al flusso (SourceReader.next, da un'epoca
-all'altra, con la guardia dei worker senza campioni) alla revisione bed6e48.
+serve al confronto indipendente degli shard con i manifest in scripts/reader_smoke.py.
 
 Sorgenti: shard tar di un tipo (data.SAMPLE_LOADERS). Il peso della config si valida, ma la lettura non lo usa.
 `epoch_samples` è un iteratore finito: legge ogni shard della sorgente una volta, in un ordine mescolato con il seed
 (lo stesso a ogni lettura con lo stesso seed: quello dell'epoca 0 del reader continuo), e tiene i campioni con indice
 nello shard ≡ id del worker (mod numero di worker): nessun campione è letto da due worker. Finisce con l'ultimo shard,
 senza aprire l'epoca successiva; chi smette prima non legge altri record. Un worker senza campioni ammessi finisce
-l'epoca senza consegnarne: i collaudi confrontano le chiavi consegnate con quelle attese. Senza manifest, i primi
-`val_count` campioni dell'ultimo shard (in ordine di nome) sono di validazione: la lettura li salta e
-`validation_samples` li restituisce.
+l'epoca senza consegnarne: i collaudi confrontano le chiavi consegnate con quelle attese. Senza manifest non si ricava uno split di validazione.
 
 Con un manifest delle ammissioni (limite_vl.manifest, S1; campi `manifest` e `split` della sorgente) si leggono
 solo i record `ammesso` dello split richiesto, e la validazione è lo split dev del manifest. Gli shard di
@@ -56,10 +50,6 @@ class Source:
     relabel: dict[str, tuple[str, str]] | None = None
     # manifest delle ammissioni (S1): solo i record ammessi dello split richiesto, validazione dallo split dev
     admission: Admission | None = None
-
-    @property
-    def val_shard(self) -> str:
-        return self.shards[-1]
 
 
 def make_sources(specs: list[dict]) -> list[Source]:
@@ -136,8 +126,7 @@ def apply_relabel(source: Source, key: str, files: dict[str, bytes]) -> dict[str
     return {**files, "json": json.dumps(meta, ensure_ascii=False).encode()}
 
 
-def epoch_samples(source: Source, seed: int, worker: int, n_workers: int, val_count: int,
-                  counts: Counter) -> Iterator[tuple[str, dict[str, bytes]]]:
+def epoch_samples(source: Source, seed: int, worker: int, n_workers: int, counts: Counter) -> Iterator[tuple[str, dict[str, bytes]]]:
     """Campioni (chiave, file) di un'epoca della sorgente per un worker: gli shard una volta ciascuno nell'ordine
     mescolato col seed, ognuno dal primo campione; ammissione, controlli e contatori come nel docstring del modulo."""
     # seed stringa, stabile fra processi; il suffisso /0 conserva l'ordine dell'epoca 0 del reader continuo (bed6e48)
@@ -149,9 +138,6 @@ def epoch_samples(source: Source, seed: int, worker: int, n_workers: int, val_co
             if index % n_workers != worker:
                 continue
             counts["letti"] += 1
-            if admission is None and path == source.val_shard and index < val_count:
-                counts["saltati_validazione"] += 1
-                continue
             if admission is not None:
                 why = admission.refusal(key)  # non ammesso, di un altro split (dev compreso), senza il compito
                 if why is not None:
@@ -178,26 +164,18 @@ def epoch_samples(source: Source, seed: int, worker: int, n_workers: int, val_co
 
 
 def validation_samples(source: Source, count: int) -> list[tuple[str, dict[str, bytes]]]:
-    """I primi `count` campioni dell'ultimo shard: la parte che epoch_samples salta. Con un manifest, i primi `count`
-    record ammessi dello split dev (con un compito ammesso per il tipo, per UniMER e MAVIS), nell'ordine degli shard
-    della sorgente, con la decisione del manifest allegata; un record diverso da quello ammesso ferma la validazione."""
-    if source.admission is not None:
-        picked: list[tuple[str, dict[str, bytes]]] = []
-        for path in source.shards:
-            for key, files in iter_shard(path):
-                if len(picked) >= count:
-                    return picked
-                if not source.admission.validation(key) or key in source.exclude:
-                    continue
-                problem = source.admission.check(key, files)
-                if problem:
-                    raise ManifestError(f"{source.name}: {key} di validazione: {problem}")
-                picked.append((key, source.admission.attach(key, apply_relabel(source, key, files))))
-        return picked
-    out = []
-    for index, (key, files) in enumerate(iter_shard(source.val_shard)):
-        if index >= count:
-            break
-        if key not in source.exclude:  # la parte di validazione resta la stessa, meno i contaminati
-            out.append((key, apply_relabel(source, key, files)))
-    return out
+    """Solo record ammessi dello split dev, nell'ordine degli shard."""
+    if source.admission is None:
+        raise ManifestError(f"{source.name}: validazione senza manifest")
+    picked: list[tuple[str, dict[str, bytes]]] = []
+    for path in source.shards:
+        for key, files in iter_shard(path):
+            if len(picked) >= count:
+                return picked
+            if not source.admission.validation(key) or key in source.exclude:
+                continue
+            problem = source.admission.check(key, files)
+            if problem:
+                raise ManifestError(f"{source.name}: {key} di validazione: {problem}")
+            picked.append((key, source.admission.attach(key, apply_relabel(source, key, files))))
+    return picked

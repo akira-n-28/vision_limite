@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test CPU dei dati di F1, in due parti. Locali, senza dati reali né processor: LaTeX senza spazi, capped_size e
 lettura di un'epoca (stream.epoch_samples) su shard sintetici costruiti qui (partizione fra worker, copertura di
-un'epoca, validazione esclusa, ordine riproducibile col seed). Di integrazione, col processor di Violetto e gli shard
+un'epoca, ordine riproducibile col seed). Di integrazione, col processor di Violetto e gli shard
 reali di MAVIS, UniMER e MMFineReason: costruzione degli esempi, dimensioni delle immagini e patch, richieste, prefill
 e token supervisionati; uno shard assente è un controllo fallito. I controlli del flusso misto ritirato (pesi 3:1,
 buffer, micro-batch, determinismo e ripresa di MixedRowStream) si leggono alla revisione d3fe696. Da eseguire in
@@ -22,12 +22,12 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from limite_vl.data import (FORMULA_PROMPTS, MAVIS_CAPTION_PROMPTS, STEM_CAPTION_PROMPTS, build_example,  # noqa: E402
-                            generation_prompt, iter_shard, mavis_caption_prompt)
+from limite_vl.data import (FORMULA_PROMPTS, STEM_CAPTION_PROMPTS, build_example,  # noqa: E402
+                            generation_prompt, iter_shard, mavis_f1_sample)
 from limite_vl.latex import despace, latex_tokens, same_latex  # noqa: E402
 from limite_vl.processing import (DIAGRAM_MAX_PATCHES, EOS_ID, IGNORE, IMAGE_PAD_ID, PATCH_SIZE,  # noqa: E402
                                   LimiteVLProcessor, capped_size, exact_patches, image_tokens, target_size)
-from limite_vl.stream import Source, epoch_samples  # noqa: E402
+from limite_vl.stream import Source, epoch_samples, make_sources  # noqa: E402
 
 VIOLETTO = ROOT / "hf/hub/models--paradigma-inc--limite-1b-violetto/snapshots/b1f3d572ccacb6919f4d64c321b70ba034ddaef2"
 MAVIS = ROOT / "data/shards/mavis-geometry/9c80fff3-caption/mavis-geometry-caption-00000.tar"
@@ -47,9 +47,13 @@ def test_mavis_example(proc):
     if not MAVIS.is_file():
         check("shard MAVIS presente", False, str(MAVIS))
         return
-    key, files = next(iter_shard(MAVIS))
-    meta = json.loads(files["json"])
-    ex = build_example(proc, "mavis_caption", key, files)
+    config = json.loads((ROOT / "config/runs/f0-c7-reader-unimer-mavis.json").read_text())
+    spec = next(x for x in config["sources"] if x["kind"] == "mavis_f1")
+    source, = make_sources([{**spec, "shards": str(MAVIS)}])
+    key, files = next(epoch_samples(source, 0, 0, 1, Counter()))
+    sample = mavis_f1_sample(key, files)
+    prompt = sample.messages[0]["content"][1]["text"]
+    ex = build_example(proc, "mavis_f1", key, files)
     with Image.open(io.BytesIO(files["png"])) as im:
         size = (im.height, im.width)
     rows, cols = ex.grids[0]
@@ -58,28 +62,23 @@ def test_mavis_example(proc):
     check("MAVIS: token immagine = griglia/4", int((ex.input_ids == IMAGE_PAD_ID).sum()) == image_tokens(ex.grids[0])
           == (rows // 2) * (cols // 2), str(image_tokens(ex.grids[0])))
     labelled = ex.input_ids[ex.labels != IGNORE].tolist()
-    caption = meta["text_en"]["caption"].strip()
-    check("MAVIS: label = didascalia + EOS", labelled[-1] == EOS_ID
+    caption = sample.messages[-1]["content"]
+    check("MAVIS: label = risposta + EOS", labelled[-1] == EOS_ID
           and proc.tokenizer.decode(labelled[:-1]) == caption, proc.tokenizer.decode(labelled[:-1])[:80])
     first = int(np.argmax(ex.labels != IGNORE))
-    check("MAVIS: prefill <think></think> senza label subito prima della didascalia",
+    check("MAVIS: prefill <think></think> senza label subito prima della risposta",
           ex.input_ids[first - 2:first].tolist() == [THINK, END_THINK]
           and (ex.labels[first - 2:first] == IGNORE).all())
-    prompt = mavis_caption_prompt(key)
-    check("MAVIS: richiesta dalla lista, deterministica", prompt in MAVIS_CAPTION_PROMPTS
-          and prompt == mavis_caption_prompt(key) and prompt in proc.tokenizer.decode(ex.input_ids.tolist()))
-    prompts = {mavis_caption_prompt(f"d0-{i}") for i in range(200)}
-    check("MAVIS: tutte le richieste usate", len(prompts) == len(MAVIS_CAPTION_PROMPTS), str(len(prompts)))
-    gen, reference = generation_prompt(proc, "mavis_caption", key, files)
+    gen, reference = generation_prompt(proc, "mavis_f1", key, files)
     check("MAVIS: prompt di generazione = esempio fino al prefill incluso, senza label",
           gen.input_ids.tolist() == ex.input_ids[:first].tolist() and (gen.labels == IGNORE).all()
           and reference == caption)
-    check("MAVIS: chiave e sorgente nell'esempio", ex.key == key and ex.source == "mavis_caption")
-    white = build_example(proc, "mavis_caption", key, files, image_mode="white")
+    check("MAVIS: chiave e sorgente nell'esempio", ex.key == key and ex.source == "mavis_f1")
+    white = build_example(proc, "mavis_f1", key, files, image_mode="white")
     check("immagine bianca: stessi token e label, patch tutte 255",
           (white.input_ids == ex.input_ids).all() and (white.labels == ex.labels).all()
           and white.grids == ex.grids and all((p == 255).all() for p in white.patches))
-    none = build_example(proc, "mavis_caption", key, files, image_mode="none")
+    none = build_example(proc, "mavis_f1", key, files, image_mode="none")
     check("senza immagine: niente token immagine né patch, stessa risposta con label",
           not (none.input_ids == IMAGE_PAD_ID).any() and not none.patches
           and none.input_ids[none.labels != IGNORE].tolist() == labelled
@@ -203,24 +202,22 @@ def write_shard(path: Path, prefix: str, n: int, seed: int) -> list[str]:
     return keys
 
 
-def epoch_keys(source: Source, worker: int, n_workers: int, val_count: int, seed: int = 0) -> list[str]:
-    return [key for key, _ in epoch_samples(source, seed, worker, n_workers, val_count, Counter())]
+def epoch_keys(source: Source, worker: int, n_workers: int, seed: int = 0) -> list[str]:
+    return [key for key, _ in epoch_samples(source, seed, worker, n_workers, Counter())]
 
 
 def test_reader(tmp: Path):
     a_keys = sum((write_shard(tmp / f"a-{s}.tar", f"a{s}", 40, s) for s in range(3)), [])
     a = Source("a", "llava", sorted(str(p) for p in tmp.glob("a-*.tar")), 1.0)
-    val = 4
 
-    # partizione: due worker, un'epoca, chiavi disgiunte che coprono tutto tranne la validazione
-    w0, w1 = epoch_keys(a, 0, 2, val), epoch_keys(a, 1, 2, val)
-    expected = set(a_keys) - {f"a2-{i:03d}" for i in range(val)}
+    # partizione: due worker, un'epoca, chiavi disgiunte che coprono tutto
+    w0, w1 = epoch_keys(a, 0, 2), epoch_keys(a, 1, 2)
+    expected = set(a_keys)
     check("reader: worker disgiunti", not set(w0) & set(w1), str(set(w0) & set(w1)))
-    check("reader: un'epoca copre tutto tranne la validazione", set(w0) | set(w1) == expected
+    check("reader: un'epoca copre tutto", set(w0) | set(w1) == expected
           and len(w0) + len(w1) == len(expected), f"{len(w0)}+{len(w1)} contro {len(expected)}")
-    check("reader: validazione = primi campioni dell'ultimo shard", a.val_shard.endswith("a-2.tar"))
     check("reader: stesso seed, stessa sequenza di chiavi; un altro seed cambia l'ordine degli shard",
-          epoch_keys(a, 0, 2, val) == w0 and epoch_keys(a, 0, 2, val, seed=1) != w0)
+          epoch_keys(a, 0, 2) == w0 and epoch_keys(a, 0, 2, seed=1) != w0)
 
 
 if __name__ == "__main__":

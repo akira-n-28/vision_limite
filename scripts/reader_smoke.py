@@ -19,9 +19,8 @@ JPEG di ogni esempio invariati e coi digest del manifest.
    dell'esempio coerenti coi token (processing.check_example_images, il controllo del collator).
 
 I conteggi del manifest valgono per la sorgente intera; quelli osservati per il sottoinsieme o per letture parziali.
-Lo smoke test non è una verifica completa del training. Schema reader-smoke/2: senza la fase del flusso misto
-(MixedRowStream, opzioni --stream-batches e --max-len, campo `flusso` del report), ritirata col flusso e leggibile alla
-revisione d3fe696; i riepiloghi in docs/reader_smoke/ sono di reader-smoke/1.
+Questa verifica C7 è specifica degli asset originali. Il confronto indipendente con records.jsonl.gz
+controlla ID, ordine e motivi di scarto. Le sonde sui target usano solo esempi ammessi.
 
     srun $RUN_PYTHON -u -B scripts/reader_smoke.py --config config/runs/f0-c7-reader-unimer-mavis.json \\
         --out DIR --summary FILE [--examples 300] [--dev 200]
@@ -116,7 +115,7 @@ def read_pass(source, keep: set[str], first_n: int) -> dict:
 
     t0 = time.time()
     keys, files_kept, counts = [], {}, Counter()
-    for key, files in epoch_samples(source, seed=0, worker=0, n_workers=1, val_count=0, counts=counts):
+    for key, files in epoch_samples(source, seed=0, worker=0, n_workers=1, counts=counts):
         keys.append(key)
         if key in keep or len(files_kept) < first_n:
             files_kept[key] = files

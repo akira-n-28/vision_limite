@@ -420,8 +420,8 @@ def test_decisions():
           and set(st["quarantena"].values()) == {"quarantena"} and set(st["escluso"].values()) == {"escluso"}
           and pd.task_states(tasks, "ammesso")[2]["domande"] == 3)
     check("OCRBench: domande HME riconosciute dal tipo o dal dataset",
-          pd.is_hme({"question_type": HME}) and pd.is_hme({"dataset": "HME100k"})
-          and not pd.is_hme({"question_type": "Regular Text Recognition", "dataset": "IIIT5K"}))
+          dc.is_hme({"question_type": HME}) and dc.is_hme({"dataset": "HME100k"})
+          and not dc.is_hme({"question_type": "Regular Text Recognition", "dataset": "IIIT5K"}))
     # ritaglio: uguale a quello del loader per la riga che il loader sceglie
     key, image, meta = tu.line("train-0000012", tu.ARRAY, tu.png(12))
     files = {"png": image, "json": json.dumps(meta).encode()}

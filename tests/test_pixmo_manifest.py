@@ -38,7 +38,6 @@ import test_pixmo_inventory as tpi  # noqa: E402
 from limite_vl import data as dt  # noqa: E402
 from limite_vl import manifest as mf  # noqa: E402
 from limite_vl import stream as st  # noqa: E402
-from limite_vl.data_lists import missing_required  # noqa: E402
 from limite_vl.processing import to_rgb  # noqa: E402
 from limite_vl.provenance import sha256_file  # noqa: E402
 from PIL import Image  # noqa: E402
@@ -389,9 +388,6 @@ def test_reader(tmp: Path, fx: dict, mm: dict) -> None:
           "prima di leggerli; lo stesso shard fuori dalle cartelle protette si accetta",
           inside[0] == "ManifestError" and "si leggono solo con un manifest" in inside[1]
           and outside == ("accettata", ""), (inside[0], inside[1][:120], outside))
-    check("liste storiche non richieste con il manifest, richieste senza",
-          not missing_required([{"name": "p", "shards": real, "manifest": "x"}])
-          and len(missing_required([{"name": "p", "shards": real}])) == 2)
 
 
 def main() -> None:

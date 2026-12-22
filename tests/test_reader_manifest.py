@@ -44,7 +44,7 @@ import unimer_manifest as um  # noqa: E402
 from limite_vl import data as dt  # noqa: E402
 from limite_vl import manifest as mf  # noqa: E402
 from limite_vl import stream as st  # noqa: E402
-from limite_vl.data_lists import missing_required, provenance  # noqa: E402
+from limite_vl.data_lists import provenance  # noqa: E402
 from limite_vl.f1_mavis import mavis_questions, mavis_truth  # noqa: E402
 from limite_vl.latex import effective_label  # noqa: E402
 from limite_vl.provenance import sha256_file  # noqa: E402
@@ -332,9 +332,14 @@ def test_mavis(tmp: Path) -> dict:
     check("MAVIS: record ammesso senza compiti utilizzabili saltato dal reader, contato, mai consegnato",
           c.get("saltati_manifest/nessun_compito_ammesso") == 1 and victim not in [k for k, _ in got_alt]
           and alt_src.admission.refusal(victim) == "nessun_compito_ammesso", c)
-    stops = {"tipo mavis_caption (compiti non registrati)": spec("x", "train", kind="mavis_caption"),
-             "tipo mavis_qa (compiti non registrati)": spec("x", "train", kind="mavis_qa"),
-             "tipo di UniMER col manifest di MAVIS": spec("x", "train", kind="unimer_formula"),
+    for kind in ("mavis_caption", "mavis_qa", "mavis_count_caption"):
+        try:
+            st.make_sources([spec("x", "train", kind=kind)])
+        except ValueError as exc:
+            check(f"tipo ritirato {kind}", kind in str(exc) and "sconosciuto" in str(exc))
+        else:
+            check(f"tipo ritirato {kind}", False)
+    stops = {"tipo di UniMER col manifest di MAVIS": spec("x", "train", kind="unimer_formula"),
              "sha256 dichiarato diverso": spec("x", "train", manifest_sha256="1" * 64)}
     for name, sp in stops.items():
         why = refused(lambda sp=sp: st.make_sources([sp]))
@@ -371,8 +376,8 @@ def test_protected_roots(tmp: Path, unimer: dict, mavis: dict) -> None:
           all(why == ("accettata", "") for why in outside.values()), outside)
     spec = {"name": "u", "kind": "unimer_formula", "shards": "data/shards/unimer/2343ddd9-dense/unimer-train-*.tar",
             "manifest": "data/manifests/unimer-candidato-2", "manifest_sha256": "0" * 64, "split": "train"}
-    check("liste storiche: non richieste con il manifest, richieste senza (comportamento di prima)",
-          missing_required([spec]) == [] and missing_required([{k: v for k, v in spec.items() if k != "manifest"}]))
+
+
     check("provenienza: manifest con lo sha256 dichiarato dalla config",
           provenance([{**spec, "manifest": str(unimer["manifest"])}])["u"]["manifest"]["sha256_dichiarato"] == "0" * 64)
 

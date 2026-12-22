@@ -32,19 +32,7 @@ from .manifest import ADMISSION_FILE, ManifestError, qa_item_sha256, qa_list_sha
 from .processing import (DIAGRAM_MAX_PATCHES, F1_PREFILL, Example, LimiteVLProcessor, capped_size,
                          exact_patches, to_rgb)
 
-# Richieste per le didascalie di MAVIS-Geometry, scelte in modo deterministico dalla chiave del campione.
-MAVIS_CAPTION_PROMPTS = (
-    "Describe the diagram.",
-    "Describe this geometric figure in detail.",
-    "Write a precise description of the figure, including the labelled lengths and angles.",
-    "What does this diagram show? Describe the shapes and their measurements.",
-    "Give a detailed caption for this geometry diagram.",
-    "Describe the shapes in the figure and how they are attached to each other.",
-    "List the shapes in this diagram and the measurements marked on it.",
-    "Provide a careful description of this figure.",
-)
 
-# Richieste per le descrizioni dense (PixMo-Cap: foto; MMFineReason: immagini STEM), scelte allo stesso modo.
 DETAILED_CAPTION_PROMPTS = (
     "Describe this image in detail.",
     "Give a detailed description of the image.",
@@ -153,21 +141,6 @@ def pick_prompt(key: str, prompts: tuple[str, ...]) -> str:
     return prompts[int.from_bytes(digest, "little") % len(prompts)]
 
 
-def mavis_caption_prompt(key: str) -> str:
-    return pick_prompt(key, MAVIS_CAPTION_PROMPTS)
-
-
-def mavis_caption_sample(key: str, files: dict[str, bytes]) -> Sample:
-    """MAVIS-Geometry (scripts/shard_mavis_geometry.py): PNG caption.jpg già a 2304 patch, didascalia
-    di text_en come target, richiesta scelta dalla chiave."""
-    meta = json.loads(files["json"])
-    if meta.get("variant") != "caption":
-        raise ValueError(f"{key}: variante {meta.get('variant')!r}, per le didascalie serve 'caption'")
-    messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": mavis_caption_prompt(key)}]},
-                {"role": "assistant", "content": meta["text_en"]["caption"].strip(), "prefill": F1_PREFILL}]
-    return Sample(messages, open_image(files["png"]), meta.get("max_patches", DIAGRAM_MAX_PATCHES))
-
-
 def unimer_formula_sample(key: str, files: dict[str, bytes]) -> Sample:
     """UniMER (scripts/shard_unimer.py): PNG già alla dimensione finale (capped_size), LaTeX senza gli spazi
     fra token (latex.despace) come target, richiesta scelta dalla chiave. Col manifest: compito transcribe ammesso e,
@@ -222,43 +195,11 @@ def stem_caption_sample(key: str, files: dict[str, bytes]) -> Sample:
     return Sample(messages, image, max_patches)
 
 
-# ---- F1c (limite_vl.f1c, limite_vl.synth): domande verificabili e testi solo visivi ----
-
-def _qa_sample(key: str, questions: list[dict], image: Image.Image, max_patches: int) -> Sample:
-    from .f1c import pick_questions, qa_messages
-
-    prompt, answer = qa_messages(pick_questions(key, questions))
-    messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt}]},
-                {"role": "assistant", "content": answer, "prefill": F1_PREFILL}]
-    return Sample(messages, image, max_patches)
-
-
 def _mavis_meta(key: str, files: dict[str, bytes]) -> dict:
     meta = json.loads(files["json"])
     if meta.get("variant") != "caption":
         raise ValueError(f"{key}: variante {meta.get('variant')!r}, per le domande serve 'caption'")
     return meta
-
-
-def mavis_qa_sample(key: str, files: dict[str, bytes]) -> Sample:
-    """MAVIS-Geometry: da 1 a 5 domande verificabili ricavate dalla didascalia (f1c.mavis_questions), su caption.jpg
-    che disegna tutte le misure citate."""
-    from .f1c import mavis_questions
-
-    meta = _mavis_meta(key, files)
-    questions = mavis_questions(meta["text_en"]["caption"].strip(), meta["depth"], key)
-    return _qa_sample(key, questions, open_image(files["png"]), meta.get("max_patches", DIAGRAM_MAX_PATCHES))
-
-
-def mavis_count_caption_sample(key: str, files: dict[str, bytes]) -> Sample:
-    """MAVIS-Geometry: didascalia preceduta da "The figure contains N shapes: ..." (f1c.mavis_count_caption)."""
-    from .f1c import mavis_count_caption
-
-    meta = _mavis_meta(key, files)
-    caption = mavis_count_caption(meta["text_en"]["caption"].strip(), meta["depth"])
-    messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": mavis_caption_prompt(key)}]},
-                {"role": "assistant", "content": caption, "prefill": F1_PREFILL}]
-    return Sample(messages, open_image(files["png"]), meta.get("max_patches", DIAGRAM_MAX_PATCHES))
 
 
 def mavis_f1_sample(key: str, files: dict[str, bytes]) -> Sample:
@@ -469,12 +410,9 @@ TEXT_ONLY_KINDS = frozenset({"text_replay"})
 
 SAMPLE_LOADERS: dict[str, Callable[[str, dict[str, bytes]], Sample]] = {
     "llava": llava_pretrain_sample,
-    "mavis_caption": mavis_caption_sample,
     "unimer_formula": unimer_formula_sample,
     "pixmo_caption": pixmo_caption_sample,
     "stem_caption": stem_caption_sample,
-    "mavis_qa": mavis_qa_sample,
-    "mavis_count_caption": mavis_count_caption_sample,
     "mavis_f1": mavis_f1_sample,
     "stem_visible": stem_visible_sample,
     "unimer_line": unimer_line_sample,

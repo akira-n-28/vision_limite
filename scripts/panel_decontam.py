@@ -103,7 +103,8 @@ from limite_vl.data import open_image  # noqa: E402
 from limite_vl.decontam import (IMAGE_CONVENTION, HashIndex, TextIndex, hash_image_bytes, index_convention,  # noqa: E402
                                 normalize_words, pixel_sha256, word_ngrams)
 from limite_vl.f1_mavis import describe, mavis_questions, mavis_truth  # noqa: E402
-from limite_vl.latex import despace, effective_label, visible_tokens  # noqa: E402
+from limite_vl.decontam import PanelError as Failed, read_index, ocrbench_formulas, benchmark_formulas
+from limite_vl.latex import formula_string  # noqa: E402
 from limite_vl.processing import capped_size, to_rgb_v1  # noqa: E402
 from limite_vl.provenance import code_identity, file_entry, sha256_file, write_new_json  # noqa: E402
 
@@ -208,10 +209,6 @@ MISSING = {
 G: dict = {}  # strutture dell'indice, condivise coi processi del pool (fork)
 
 
-class Failed(Exception):
-    """Un ingresso o un controllo non superato: niente manifest."""
-
-
 def rel(path) -> str:
     return um.rel(Path(path))
 
@@ -226,88 +223,8 @@ def label_of(i: tuple[str, str]) -> str:
     return f"{i[0]}/{i[1]}"
 
 
-def formula_string(label: str) -> str:
-    """Formula visibile come la confronta run2 (unimer_test_overlap.vis_string, unimer_manifest.vis_digest)."""
-    return " ".join(visible_tokens(effective_label(label)[0]))
-
-
-# ---------------------------------------------------------------- indice, formule dei benchmark, provenienze
-
-def read_index(index_dir: Path) -> tuple[dict, str]:
-    path = index_dir / "index.json"
-    return json.loads(path.read_text(encoding="utf-8")), sha256_file(path)
-
-
 def element_of(it: dict) -> str:
     return f"{it['benchmark']}/{it['item']}"
-
-
-def is_hme(row: dict) -> bool:
-    """Domande di OCRBench con le formule manoscritte di HME100K (Handwritten Mathematical Expression Recognition)."""
-    return "mathematical expression" in str(row.get("question_type") or "").lower() \
-        or str(row.get("dataset") or "").lower().startswith("hme")
-
-
-def ocrbench_formulas(path: Path, items: list[dict]) -> tuple[list[tuple[int, str]], dict]:
-    """(voce dell'indice, formula) per le risposte delle domande HME100K di OCRBench, lette dal parquet della revisione
-    del pannello; ogni riga scelta deve ritrovare la sua voce (`test-00000-of-00001:<posizione>`) con gli stessi
-    dataset e tipo di domanda. Restituisce anche la copertura."""
-    import pyarrow.parquet as pq
-
-    names = pq.read_schema(path).names
-    missing = [c for c in ("dataset", "question_type", "answer") if c not in names]
-    if missing:
-        raise Failed(f"{path}: colonne mancanti {missing}")
-    rows = pq.read_table(path, columns=["dataset", "question_type", "answer"]).to_pylist()
-    stem = Path(path).stem
-    by_item = {it["item"]: j for j, it in enumerate(items) if it["benchmark"] == "ocrbench"}
-    out, bad, kinds, empty = [], [], Counter(), 0
-    for n, row in enumerate(rows):
-        if not is_hme(row):
-            continue
-        kinds[f"{row.get('dataset')} / {row.get('question_type')}"] += 1
-        j = by_item.get(f"{stem}:{n}")
-        hints = items[j].get("hints") or {} if j is not None else {}
-        if j is None or hints.get("dataset") != row.get("dataset") or hints.get("question_type") != row.get("question_type"):
-            bad.append(f"{stem}:{n}")
-            continue
-        answers = row.get("answer")
-        answers = [answers] if isinstance(answers, str) else [a for a in (answers or []) if isinstance(a, str)]
-        answers = [a.strip() for a in answers if a and a.strip()]
-        empty += not answers
-        out += [(j, a) for a in answers]
-    if bad:
-        raise Failed(f"OCRBench: {len(bad)} domande HME senza la loro voce nell'indice, es. {bad[:3]}")
-    elements = {j for j, _ in out}
-    return out, {"file": file_entry(path), "righe": len(rows), "domande_hme": sum(kinds.values()),
-                 "tipi": dict(kinds), "con_risposta": len(elements), "senza_risposta": empty, "formule": len(out)}
-
-
-def benchmark_formulas(items: list[dict], ocr: list[tuple[int, str]]) -> tuple[dict, dict]:
-    """Formula visibile -> [(voce, token visibili)] per UniMER-Test (la formula del pannello, con gli spazi del formato
-    im2latex tolti come negli shard: latex.despace) e per le risposte HME di OCRBench."""
-    formulas: dict[str, list[tuple[int, int]]] = defaultdict(list)
-    cov = {"unimer_test": Counter(), "ocrbench": Counter()}
-    for j, it in enumerate(items):
-        if it["benchmark"] != "unimer_test":
-            continue
-        raw = ((it.get("hints") or {}).get("formula") or "").strip()
-        vis = formula_string(despace(raw)) if raw else ""
-        cov["unimer_test"]["elementi"] += 1
-        if not vis:
-            cov["unimer_test"]["senza_formula"] += 1
-            continue
-        cov["unimer_test"]["con_formula"] += 1
-        formulas[vis].append((j, len(vis.split())))
-    for j, answer in ocr:
-        vis = formula_string(despace(answer))
-        cov["ocrbench"]["risposte"] += 1
-        if not vis:
-            cov["ocrbench"]["risposte_senza_formula"] += 1
-            continue
-        if (j, len(vis.split())) not in formulas[vis]:
-            formulas[vis].append((j, len(vis.split())))
-    return dict(formulas), {k: dict(v) for k, v in cov.items()}
 
 
 def mathverse_sources(paths) -> dict:

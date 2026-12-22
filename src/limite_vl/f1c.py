@@ -1,12 +1,7 @@
 """Dati di F1c: domande visive brevi con risposte verificabili e testi senza informazioni non visibili.
 
 - Domande e risposte: una richiesta con 1-5 domande numerate e una risposta breve per riga (`qa_messages`). Le
-  domande vengono da fatti certi: i diagrammi sintetici (limite_vl.synth) e le didascalie di MAVIS, dove
-  `caption.jpg` disegna tutte le misure citate (`mavis_questions`). Ogni domanda ha anche le opzioni per la
-  valutazione a scelta forzata.
-- MAVIS: didascalia preceduta dal numero e dall'elenco delle figure (`mavis_count_caption`), così il conteggio
-  viene scritto prima della descrizione; le domande "Is there a shape named X?" con un nome inventato nello stile
-  di MAVIS (FEGH dopo ADEF) allenano a non aggiungere figure.
+  domande MAVIS provengono da f1_mavis o mavis_c9.
 - STEM: `visible_caption` tiene solo le sezioni sul contenuto visibile delle descrizioni di Qwen3-VL e toglie le
   frasi che parlano della domanda, del problema o di proprietà dedotte.
 - Formule su più righe: `array_rows` divide un ambiente array nelle sue righe, `split_lines` taglia l'immagine nei
@@ -18,13 +13,11 @@ import hashlib
 import random
 import re
 
-from .facts import mavis_facts
 from .f2 import _IMAGE_TITLE
 from .latex import visible_tokens
 
 QA_ONE = "Answer the question with a short answer.\n"
 QA_MANY = "Answer each question with a short answer.\n"
-YES_NO = ["yes", "no"]
 
 
 def key_rng(key: str) -> random.Random:
@@ -46,95 +39,6 @@ def pick_questions(key: str, items: list[dict]) -> list[dict]:
     rng = key_rng(key + "/pick")
     k = min(len(items), rng.choice([1, 2, 3, 3, 4, 5]))
     return rng.sample(items, k)
-
-
-def _qa(qtype: str, q: str, options: list[str], answer: str) -> dict:
-    if answer not in options:
-        raise ValueError(f"{q}: risposta {answer!r} fuori dalle opzioni {options}")
-    return {"type": qtype, "q": q, "options": options, "answer": answer}
-
-
-# ---------------------------------------------------------------- MAVIS
-
-MAVIS_KINDS = ("square", "rectangle", "parallelogram", "rhombus", "trapezoid", "kite", "triangle", "right triangle",
-               "isosceles triangle", "equilateral triangle", "sector", "circle", "semicircle")
-LENGTH_POOL = ("3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "2*√(2)", "3*√(2)", "2*√(3)", "4*√(3)")
-ANGLE_POOL = ("30°", "45°", "60°", "90°", "120°", "135°")
-
-
-def _main_shapes(f: dict) -> list[str]:
-    return [k for k in f["shape_order"] if not k.startswith("ext:")]
-
-
-def _options(rng: random.Random, answer: str, pool, n: int = 4) -> list[str]:
-    opts = [answer] + rng.sample([x for x in dict.fromkeys(pool) if x != answer], n - 1)
-    rng.shuffle(opts)
-    return opts
-
-
-def _fake_name(f: dict, main: list[str]) -> str:
-    """Nome di una figura che non c'è, come la continuerebbe MAVIS: le ultime due lettere dell'ultima figura al
-    contrario più le due lettere successive non usate (ADEF -> FEGH)."""
-    used = set("".join(f["display"].values()))
-    last = f["display"][f"shape:{main[-1]}"]
-    nxt = [c for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if c not in used and c > max(used)]
-    return last[-1] + last[-2] + "".join(nxt[:2]) if len(nxt) >= 2 else ""
-
-
-def mavis_questions(caption: str, depth: int, key: str) -> list[dict]:
-    """Domande verificabili su un diagramma MAVIS (caption.jpg). Figura inventata solo se le regole trovano tante
-    figure principali quante ne dice la profondità (depth + 1); conteggio solo se in più nessun lato è prolungato in
-    un'altra figura (a vista sarebbe una figura in più)."""
-    f = mavis_facts(caption)
-    rng = key_rng(key + "/mavis-qa")
-    main = _main_shapes(f)
-    consistent = bool(main) and len(main) == depth + 1
-    out = []
-    # un lato prolungato in un triangolo o in un semicerchio a vista è una figura in più: conteggio ambiguo
-    if consistent and len(main) == len(f["shape"]):
-        out.append(_qa("count", "How many shapes are in the figure?", ["1", "2", "3", "4", "5"], str(len(main))))
-    extended = [set(k[4:]) for k in f["shape"] if k.startswith("ext:")]
-    for k in main:
-        if any(e <= set(k) for e in extended):  # un lato prolungato: a vista non è più "rectangle" (audit di F1c)
-            continue
-        out.append(_qa("shape_type", f"What type of shape is {f['display'][f'shape:{k}']}?",
-                       _options(rng, f["shape"][k], MAVIS_KINDS), f["shape"][k]))
-    raw_sides = [f["raw"][f"side:{k}"] for k in f["side"]]
-    for k in f["side"]:
-        raw = f["raw"][f"side:{k}"]
-        out.append(_qa("side_len", f"What is the length of side {f['display'][f'side:{k}']}?",
-                       _options(rng, raw, raw_sides + list(LENGTH_POOL)), raw))
-    for k in f["angle"]:
-        ans = f["raw"][f"angle:{k}"] + "°"
-        out.append(_qa("angle_val", f"What is the measure of angle {f['display'][f'angle:{k}']}?",
-                       _options(rng, ans, ANGLE_POOL + (ans,)), ans))
-    for a, b in zip(main, main[1:]):
-        na, nb = f["display"][f"shape:{a}"], f["display"][f"shape:{b}"]
-        sides = [na[i] + na[(i + 1) % len(na)] for i in range(len(na))]
-        common = {c for c in na if c in nb}
-        shared = [s for s in sides if set(s) == common]
-        if len(common) == 2 and len(shared) == 1:
-            out.append(_qa("shared_side", f"Which side do {na} and {nb} share?", sides[:4] if shared[0] in sides[:4]
-                           else sides[:3] + shared, shared[0]))
-    if consistent:
-        out.append(_qa("exists", f"Is there a shape named {f['display'][f'shape:{rng.choice(main)}']}?", YES_NO, "yes"))
-        fake = _fake_name(f, main)
-        if fake:
-            out.append(_qa("exists", f"Is there a shape named {fake}?", YES_NO, "no"))
-    return out
-
-
-def mavis_count_caption(caption: str, depth: int) -> str:
-    """Didascalia preceduta da "The figure contains N shapes: ...", se le figure trovate sono depth + 1 e nessun lato
-    è prolungato in un'altra figura."""
-    f = mavis_facts(caption)
-    main = _main_shapes(f)
-    if not main or len(main) != depth + 1 or len(main) != len(f["shape"]):  # niente prolungamenti (conteggio ambiguo)
-        return caption
-    items = [f"{f['display'][f'shape:{k}']} ({f['shape'][k]})" for k in main]
-    listing = items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
-    noun = "shape" if len(main) == 1 else "shapes"
-    return f"The figure contains {len(main)} {noun}: {listing}. {caption}"
 
 
 # ---------------------------------------------------------------- STEM

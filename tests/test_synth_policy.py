@@ -39,7 +39,6 @@ import synth_qa_policy as sqp  # noqa: E402
 from limite_vl import data as dt  # noqa: E402
 from limite_vl import manifest as mf  # noqa: E402
 from limite_vl import synth  # noqa: E402
-from limite_vl.data_lists import missing_required  # noqa: E402
 from limite_vl.f1c import pick_questions, qa_messages  # noqa: E402
 
 V3, V4 = ROOT / "data/shards/synth/v3", ROOT / "data/shards/synth/v4"
@@ -304,7 +303,7 @@ def read_all(source) -> tuple[dict[str, dict], Counter]:
     from limite_vl.stream import epoch_samples
 
     counts: Counter = Counter()
-    return dict(epoch_samples(source, seed=0, worker=0, n_workers=1, val_count=0, counts=counts)), counts
+    return dict(epoch_samples(source, seed=0, worker=0, n_workers=1, counts=counts)), counts
 
 
 def test_manifest_and_loader(tmp: Path) -> None:
@@ -323,9 +322,8 @@ def test_manifest_and_loader(tmp: Path) -> None:
     same = all(dt.synth_qa_sample(k, f).messages[1]["content"]
                == qa_messages(pick_questions(k, json.loads(f["json"])["qa"]))[1] for k, f in files.items())
     check("senza politica: la scelta delle domande è quella di prima (exists compresa)", same)
-    fake = "data/shards/synth/v4/train/*.tar"  # missing_required guarda solo la cartella e il manifest
-    check("senza politica: la lista storica dei sintetici resta obbligatoria",
-          bool(missing_required([spec(old, "train", fake)])))
+
+
     # con politica: per compito
     check("con politica: manifest non identificato rifiutato",
           raises(lambda: make_sources([spec(new, "train", str(new["tmp"] / "train.tar"))])))
@@ -333,8 +331,8 @@ def test_manifest_and_loader(tmp: Path) -> None:
     lst.write_text("f1\n")
     check("con politica: liste exclude della config rifiutate", raises(lambda: make_sources(
         [spec(new, "train", str(new["tmp"] / "train.tar"), manifest_sha256=new["sha"], exclude=[str(lst)])])))
-    check("con politica: nessuna lista storica richiesta",
-          not missing_required([spec(new, "train", fake, manifest_sha256=new["sha"])]))
+
+
     src = make_sources([spec(new, "train", str(new["tmp"] / "train.tar"), manifest_sha256=new["sha"])])[0]
     files, counts = read_all(src)
     check("con politica: sorgente per compito, record senza compiti ammessi saltato col motivo",

@@ -19,7 +19,6 @@ Sottocomandi:
   shard (posizione e json_sha256 del manifest): esatto, rappresentazione, visualizzato previsto e risposta di lettura
   di ogni misura devono essere quelli ricavati dalle annotazioni. Rapporto in una cartella nuova; il candidato non
   cambia.
-- `lettore`: collegamento col reader (C7) sul primo shard, col manifest C9 e col genitore.
 - `correzione`: versione nuova derivata da una versione C9 in cui cambia solo la rappresentazione dei valori,
   ricalcolata con la regola corretta (la scrittura prevista dal renderer); i record senza cambi restano byte per byte
   quelli del genitore. Verifica col confronto sistematico genitore/figlio e coi valori contro i JSON originali.
@@ -29,8 +28,6 @@ Sottocomandi:
         --report DIR --index DIR --index-sha256 HEX --summary FILE --version N [--workers 4]
     srun $RUN_PYTHON -u -B scripts/mavis_c9.py verifica --manifest DIR --manifest-sha256 HEX --new DIR --new-sha256 HEX \\
         --report DIR [--out DIR] [--workers 4]
-    srun $RUN_PYTHON -u -B scripts/mavis_c9.py lettore --manifest DIR --manifest-sha256 HEX --new DIR --new-sha256 HEX \\
-        --shards GLOB --out DIR
 """
 from __future__ import annotations
 
@@ -1081,95 +1078,6 @@ def cmd_verifica(args) -> int:
 
 # ---------------------------------------------------------------- collegamento col reader
 
-def cmd_lettore(args) -> int:
-    """Il primo shard letto per intero, in train e in dev, col manifest C9 e col genitore (C7): chiavi consegnate uguali
-    ai record ammessi dei record grezzi; ogni campione costruito dal loader col manifest C9 (digest del pool C9
-    verificato), compiti solo fra gli ammessi, shape_type mai, domande shape_type C9 contate fra le bloccate, e gli stessi
-    messaggi del genitore; senza la costruzione dichiarata il pool C9 viene rifiutato."""
-    import glob
-
-    import reader_smoke as rs
-    from limite_vl import data as dt
-    from limite_vl.stream import make_sources
-
-    t0 = time.time()
-    if args.out.exists() and any(args.out.iterdir()):
-        raise Failed(f"{args.out} non è vuota")
-    first = sorted(glob.glob(args.shards))[0]
-    specs = [{"name": f"{name}/{split}", "kind": "mavis_f1", "shards": first, "weight": 1.0, "manifest": str(folder),
-              "manifest_sha256": sha, "split": split}
-             for name, folder, sha in (("c9", args.new, args.new_sha256), ("c7", args.manifest, args.manifest_sha256))
-             for split in ("train", "dev")]
-    sources = dict(zip((s["name"] for s in specs), make_sources(specs)))
-    raw = {"c9": rs.raw_records(Path(args.new), args.new_sha256), "c7": rs.raw_records(Path(args.manifest),
-                                                                                      args.manifest_sha256)}
-    rel = str(Path(first).resolve().relative_to(ROOT))
-    checks, out = [], {}
-
-    def ok(name, cond, detail=None):
-        checks.append({"controllo": name, "esito": bool(cond), "dettaglio": detail})
-        print(("ok   " if cond else "FAIL ") + name + (f"  ({str(detail)[:300]})" if detail is not None else ""),
-              flush=True)
-
-    for split in ("train", "dev"):
-        got = {}
-        for name in ("c9", "c7"):
-            s = sources[f"{name}/{split}"]
-            recs = raw[name][rel]
-            want = [k for k in sorted(recs, key=lambda k: recs[k][6]) if rs.entering(recs[k], "mavis_f1", split) is None]
-            res = rs.read_pass(s, set(), 10 ** 9)
-            ok(f"{name} {split}: chiavi consegnate uguali ai record ammessi dei record grezzi, nell'ordine dello shard",
-               res["keys"] == want and not res["counts"].get("errori_manifest"), (len(res["keys"]), len(want)))
-            got[name] = res
-        bad, blocked9, blocked7, tasks, refused = Counter(), Counter(), Counter(), Counter(), 0
-        for key in got["c9"]["keys"]:
-            f9, f7 = got["c9"]["files"][key], got["c7"]["files"].get(key)
-            s9 = dt.SAMPLE_LOADERS["mavis_f1"](key, f9)
-            adm = dt.admission_of(f9)
-            n_shape = next((t[2] for t in raw["c9"][rel][key][3] if t[0] == "shape_type"), 0)
-            tasks.update(s9.tasks)
-            blocked9.update(s9.blocked or {})
-            if adm.get("costruzione_qa") != c9.CONSTRUCTION:
-                bad["costruzione non dichiarata nella decisione allegata"] += 1
-            if "shape_type" in s9.tasks or not set(s9.tasks) <= set(adm["compiti_ammessi"]):
-                bad["compiti fuori dagli ammessi o shape_type"] += 1
-            expect = 0 if s9.tasks == ("describe",) else n_shape  # la descrizione non tocca il pool delle domande
-            if (s9.blocked or {}).get("shape_type", 0) != expect:
-                bad["domande shape_type C9 bloccate diverse dal pool"] += 1
-            if f7 is None:
-                bad["record consegnato col C9 ma non col genitore"] += 1
-                continue
-            s7 = dt.SAMPLE_LOADERS["mavis_f1"](key, f7)
-            blocked7.update(s7.blocked or {})
-            if s9.messages != s7.messages or s9.tasks != s7.tasks:
-                bad["messaggi o compiti diversi dal genitore"] += 1
-            stripped = {**f9, mf.ADMISSION_FILE: mf.canonical({k: v for k, v in adm.items()
-                                                                if k != "costruzione_qa"}).encode()}
-            try:
-                dt.SAMPLE_LOADERS["mavis_f1"](key, stripped)
-            except mf.ManifestError:
-                refused += 1
-        with_shape = sum(1 for k in got["c9"]["keys"]
-                         if any(t[0] == "shape_type" for t in raw["c7"][rel][k][3]))
-        ok(f"{split}: campioni costruiti col manifest C9, compiti solo fra gli ammessi, shape_type mai, stessi messaggi "
-           "del genitore", not bad, dict(bad))
-        ok(f"{split}: senza la costruzione dichiarata il pool C9 è rifiutato dal digest (record con shape_type storiche)",
-           refused == with_shape, {"rifiutati": refused, "record_con_shape_type_storiche": with_shape})
-        out[split] = {"consegnati": len(got["c9"]["keys"]), "compiti_emessi": dict(sorted(tasks.items())),
-                      "bloccate_c9": dict(blocked9), "bloccate_genitore": dict(blocked7),
-                      "contatori_reader_c9": got["c9"]["counts"], "secondi": round(time.time() - t0, 1)}
-    passed = sum(x["esito"] for x in checks)
-    result = {"schema": "mavis-c9-lettore/1", "job_id": os.environ.get("SLURM_JOB_ID"), "codice": code_identity(),
-              "shard": Path(first).name, "c9": {"manifest": str(args.new), "manifest_sha256": args.new_sha256},
-              "genitore": {"manifest": str(args.manifest), "manifest_sha256": args.manifest_sha256},
-              "controlli": checks, "superati": passed, "totale": len(checks), "esito": passed == len(checks),
-              "per_split": out, "secondi": round(time.time() - t0, 1), "rss_max_mib": um.rss_mib(),
-              "nota": "lettura di un solo shard: collega il candidato C9 al reader, non verifica il flusso intero"}
-    args.out.mkdir(parents=True, exist_ok=True)
-    write_new_json(args.out / "lettore.json", result)
-    print(json.dumps({"lettore": f"{passed}/{len(checks)}", "secondi": result["secondi"]}))
-    return 0 if result["esito"] else 1
-
 
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1195,13 +1103,8 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--version", required=True)
         else:
             p.add_argument("--new-sha256", help="sha256 atteso del manifest.json del candidato")
-    p = sub.add_parser("lettore")
-    p.add_argument("--manifest", type=Path, required=True, help="genitore (C7)")
-    p.add_argument("--manifest-sha256", required=True)
-    p.add_argument("--new", type=Path, required=True, help="candidato C9")
-    p.add_argument("--new-sha256", required=True)
-    p.add_argument("--shards", required=True, help="glob degli shard; si legge il primo in ordine di nome")
-    p.add_argument("--out", type=Path, required=True)
+
+
     p = sub.add_parser("correzione")
     p.add_argument("--manifest", type=Path, required=True, help="genitore C9 (mavis-geometry-candidato-4)")
     p.add_argument("--manifest-sha256", required=True)
@@ -1219,7 +1122,7 @@ def main() -> None:
     args = parser().parse_args()
     try:
         sys.exit({"sonda": cmd_sonda, "costruzione": cmd_costruzione, "verifica": cmd_verifica,
-                  "lettore": cmd_lettore, "correzione": cmd_correzione}[args.cmd](args))
+                  "correzione": cmd_correzione}[args.cmd](args))
     except Failed as exc:
         print(f"ERRORE: {exc}", file=sys.stderr)
         sys.exit(1)

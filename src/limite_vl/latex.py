@@ -214,3 +214,8 @@ def effective_label(label: str) -> tuple[str, list[str]]:
         out = new
         rules.append("indice_isolato")
     return out, rules
+
+
+def formula_string(label: str) -> str:
+    """Formula visibile come la confronta run2 (unimer_test_overlap.vis_string, unimer_manifest.vis_digest)."""
+    return " ".join(visible_tokens(effective_label(label)[0]))

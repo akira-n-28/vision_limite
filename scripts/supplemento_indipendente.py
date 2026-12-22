@@ -420,13 +420,13 @@ def cmd_verifica(args) -> None:
     ocrbench = args.ocrbench or Path(os.environ["PROJECT_ROOT"]) / CM.OCRBENCH_REL
     deco = CM.Decontaminazione(pannello, ocrbench)
     log(f"pannello-v3: {len(deco.items)} voci, {len(deco.formule)} formule distinte")
-    import panel_decontam as P
+    from limite_vl.latex import formula_string
 
     conti_deco = Counter()
     for c in cand:
         if c["sorgente"] == "unimer":
             conti_deco["formule"] += 1
-            vis = P.formula_string(c["riga_originale"])
+            vis = formula_string(c["riga_originale"])
             if vis in deco.formule:
                 motivi[c["id"]].append("formula uguale a " + ", ".join(deco._voce(j) for j, _ in deco.formule[vis][:2]))
             testo = c["gold"]

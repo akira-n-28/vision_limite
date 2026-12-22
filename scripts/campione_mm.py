@@ -69,15 +69,14 @@ class Decontaminazione:
     10-gram in comune coi testi del pannello, pixel identici (scarti); pHash entro raggio 4 (evidenze registrate)."""
 
     def __init__(self, cartella: Path, ocrbench: Path):
-        import panel_decontam as P
         from limite_vl import decontam as D
 
-        self.P, self.D = P, D
-        index, self.index_sha = P.read_index(cartella)
+        self.D = D
+        index, self.index_sha = D.read_index(cartella)
         self.items = index["items"]
         self.convenzione = D.index_convention(index, D.IMAGE_CONVENTION)  # errore se l'indice ne dichiara un'altra
-        ocr, self.cop_ocr = P.ocrbench_formulas(ocrbench, self.items)
-        self.formule, self.cop_formule = P.benchmark_formulas(self.items, ocr)
+        ocr, self.cop_ocr = D.ocrbench_formulas(ocrbench, self.items)
+        self.formule, self.cop_formule = D.benchmark_formulas(self.items, ocr)
         con_hash = [(i, int(it["phash"], 16)) for i, it in enumerate(self.items) if it.get("phash")]
         self.hash_idx = [i for i, _ in con_hash]
         self.hidx = D.HashIndex([h for _, h in con_hash], radius=4)
@@ -105,7 +104,7 @@ class Decontaminazione:
         self.conti["testi_controllati"] += 1
         if cand["famiglia"] == "formule":
             self.conti["formule_controllate"] += 1
-            vis = self.P.formula_string(v["record"]["latex"])
+            vis = self.D.formula_string(v["record"]["latex"])
             if vis in self.formule:
                 out.append(f"formula uguale a {', '.join(self._voce(j) for j, _ in self.formule[vis][:2])}")
         for j in self.tidx.query(testo_visibile(cand, v))[:2]:

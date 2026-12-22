@@ -61,13 +61,13 @@ def main() -> None:
     ap.add_argument("--uscita", type=Path, required=True, help="cartella nuova")
     args = ap.parse_args()
 
-    import panel_decontam as P
+    from limite_vl.decontam import read_index
     import panel_index as PI
     from limite_vl.decontam import hamming, index_convention
     from limite_vl.provenance import code_identity
 
     args.uscita.mkdir(parents=True, exist_ok=False)
-    index, index_sha = P.read_index(args.pannello)
+    index, index_sha = read_index(args.pannello)
     convenzione = index_convention(index)
     items = index["items"]
     benchmark, elemento = args.voce.split("/", 1)

@@ -600,7 +600,7 @@ def test_pipeline(tmp: Path) -> None:
 
     c9_sha = sha256_file(args.new / "manifest.json")
     sources = st.make_sources([spec("c9", args.new, c9_sha, "train"), spec("c7", parent, parent_sha, "train")])
-    got = {src.name: dict(st.epoch_samples(src, seed=3, worker=0, n_workers=1, val_count=0, counts=Counter()))
+    got = {src.name: dict(st.epoch_samples(src, seed=3, worker=0, n_workers=1, counts=Counter()))
            for src in sources}
     bad = []
     for key, files in got["c9"].items():

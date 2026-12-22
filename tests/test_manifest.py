@@ -167,11 +167,11 @@ def build_tiny(tmp: Path) -> dict:
     return {"folder": folder, "shards": shards, "records": info, "tmp": tmp}
 
 
-def epoch(source, n_workers: int = 1, val_count: int = 0) -> tuple[list[tuple[str, dict]], Counter]:
+def epoch(source, n_workers: int = 1) -> tuple[list[tuple[str, dict]], Counter]:
     """(chiave, file) consegnati in un'epoca (seed 3) da n_workers worker, uno dopo l'altro, e i loro contatori sommati.
     Usata anche da test_reader_manifest e test_pixmo_manifest."""
     counts: Counter = Counter()
-    got = [s for w in range(n_workers) for s in epoch_samples(source, 3, w, n_workers, val_count, counts)]
+    got = [s for w in range(n_workers) for s in epoch_samples(source, 3, w, n_workers, counts)]
     return got, counts
 
 
@@ -227,7 +227,7 @@ def test_reader():
               {f"{s}/{n}": dict(c) for (s, n), (_, c) in reads.items()})
         (dev_a,) = make_sources([{**base, "shards": str(tmp / "train-a.tar"), "split": "dev"}])
         counts: Counter = Counter()
-        samples = epoch_samples(dev_a, 3, 0, 1, 0, counts)
+        samples = epoch_samples(dev_a, 3, 0, 1, counts)
         first, at_first = next(samples)[0], dict(counts)
         rest = [k for k, _ in samples]
         check("reader: lettura interrotta al primo consegnato (t4 di train-a, dopo t0-t3 scartati): contatori dei soli "
@@ -243,14 +243,9 @@ def test_reader():
               [k for k, _ in validation_samples(train, 2)] == ["t4", "t6"])
         (legacy,) = make_sources([{k: v for k, v in base.items() if k != "manifest"}])
         legacy_all = sorted(k for k, _ in epoch(legacy)[0])
-        legacy_got, legacy_counts = epoch(legacy, val_count=2)
-        legacy_val = sorted(k for k, _ in legacy_got)
-        check("sorgente senza manifest (fuori da MANIFEST_REQUIRED): comportamento di prima, coi contatori",
+        check("senza manifest fuori da MANIFEST_REQUIRED: tutti i record, nessuno split implicito",
               legacy.admission is None and legacy_all == sorted(f"t{i}" for i in range(12))
-              and legacy_val == sorted(f"t{i}" for i in range(12) if i not in (6, 7))
-              and dict(legacy_counts) == {"letti": 12, "saltati_validazione": 2, "consegnati": 10}
-              and [k for k, _ in validation_samples(legacy, 2)] == ["t6", "t7"],
-              (legacy_all, legacy_val, dict(legacy_counts)))
+              and raises(lambda: validation_samples(legacy, 2)))
         files = {"json": b"{}", "png": png()}
         check("record diverso da quello ammesso: motivo dal controllo degli sha256",
               train.admission.check("t0", files) == "JSON diverso da quello del manifest"
@@ -280,7 +275,7 @@ def test_reader():
         lone: Counter = Counter()
         check("reader: un worker senza record ammessi (il 2 di 7: t2 in quarantena, t8 del test) finisce l'epoca senza "
               "consegnare nulla e conta i suoi due record letti: nessun errore, nessun ciclo",
-              list(epoch_samples(train, 3, 2, 7, 0, lone)) == []
+              list(epoch_samples(train, 3, 2, 7, lone)) == []
               and dict(lone) == {"letti": 2, "saltati_manifest": 2, "saltati_manifest/quarantena": 1,
                                  "saltati_manifest/split_test": 1}, dict(lone))
 
