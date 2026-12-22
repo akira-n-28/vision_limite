@@ -6,10 +6,7 @@ sulle stesse coppie attese (150 per compito sullo sviluppo). Due esecuzioni A e 
   di Newcombe per dati appaiati (Newcombe 1998, metodo 10: intervalli di Wilson delle due quote combinati con la
   correlazione phi della tabella 2x2), più il test esatto di McNemar bilaterale sulle coppie discordanti;
 - **media dei tre compiti** (`differenza_media`): media semplice delle tre differenze, con intervallo MOVER (Zou e
-  Donner 2008) costruito dagli intervalli di Newcombe dei compiti, che sono campioni indipendenti;
-- **decisione col margine** (`decisione`): sulla media, con un margine pratico (5 punti): se l'intervallo sta tutto
-  sopra il margine il vantaggio giustifica l'encoder più costoso; se sta tutto sotto, no; se lo attraversa la scelta
-  resta aperta.
+  Donner 2008) costruito dagli intervalli di Newcombe dei compiti, che sono campioni indipendenti.
 
 Solo libreria standard. Le quote sono frazioni in [0, 1]; i punti percentuali si ottengono moltiplicando per 100.
 """
@@ -83,13 +80,3 @@ def media_quote(conteggi: list[tuple[int, int]]) -> dict:
     m = differenza_media(rows)
     return {"quota": m["differenza"], "ic95": [max(0.0, m["ic95"][0]), min(1.0, m["ic95"][1])],
             "metodo": "media semplice; intervallo MOVER dagli intervalli di Wilson dei compiti"}
-
-
-def decisione(media: dict, margine: float = 0.05) -> str:
-    """Esito sulla media A − B, con A l'encoder più costoso: «giustificato», «non giustificato» o «aperta»."""
-    low, high = media["ic95"]
-    if low > margine:
-        return "giustificato"
-    if high < margine:
-        return "non giustificato"
-    return "aperta"

@@ -65,6 +65,8 @@ La stessa revisione conserva i comandi storici F1c, F2 e replay, i launcher del 
 
 Il vecchio trainer a shard `scripts/train_f1.py`, con config piatte a `sources`, ripresa e checkpoint propri, è ritirato insieme agli strumenti che ne importavano le funzioni: `check_train_config`, `check_vision_padding`, `check_vision_precision`, `stream_stats`, `eval_f1_val`, `eval_f1_formulas` e `f1_error_gen`. Si leggono alla revisione `a2f4e4c`, per esempio con `git show a2f4e4c:scripts/train_f1.py`.
 
+La tabella dei tre encoder al passo 675, con la decisione sul margine di cinque punti e i tempi di `sacct`, si recupera con `git show fb582b4:scripts/pilota1_tabella.py` e `git show fb582b4:slurm/pilota1_valutazione_cpu.sbatch`. Restano il [launcher T0](slurm/pilota1_preparazione_cpu.sbatch) e i [confronti appaiati](src/limite_vl/pilota1_confronto.py).
+
 Il percorso CPU storico del pilota si recupera con `git show 4770767:scripts/pilota1_percorso_cpu.py` e `git show 4770767:slurm/pilota1_percorso_cpu.sbatch`. Il [launcher di selezione](slurm/pilota1_revisione_selezione_cpu.sbatch) prepara le coppie per la [revisione cieca delle intersezioni](scripts/revisione_conteggio.py).
 
 La revisione `3565a5d` conserva il collaudo dei tre encoder del pilota (§§8, 10), la simulazione CPU, i due launcher `slurm/pilota1_collaudo_*.sbatch` e la verifica di `predici` sui checkpoint del job 31907 (`scegli-id` e `verifica-predizioni`). Per consultare il protocollo usa `git show 3565a5d:scripts/pilota1_collaudo_gpu.py`. Restano [T0 e T1](scripts/pilota1_controlli.py), il [punteggio](scripts/pilota1_punteggio.py) e [`predici`](scripts/pilota1_addestramento.py).

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test dei confronti appaiati del pilota 1 (limite_vl.pilota1_confronto): intervallo di Wilson e McNemar esatto su
 valori noti, intervallo di Newcombe per dati appaiati (proprietà, simmetria, accordo con Wald per n grande), media con
-MOVER e decisione col margine. Solo libreria standard."""
+MOVER. Solo libreria standard."""
 from __future__ import annotations
 
 import math
@@ -67,7 +67,7 @@ def test_newcombe():
         check("Newcombe: lunghezze diverse rifiutate", True)
 
 
-def test_mover_decision():
+def test_mover():
     r = {"differenza": 0.1, "ic95": [0.02, 0.2]}
     m = cf.differenza_media([r, r, r])
     check("MOVER: tre compiti uguali → stessa differenza, semiampiezze divise per √3",
@@ -76,14 +76,11 @@ def test_mover_decision():
     m2 = cf.differenza_media([{"differenza": 0.3, "ic95": [0.2, 0.4]}, {"differenza": -0.1, "ic95": [-0.2, 0.0]},
                               {"differenza": 0.1, "ic95": [0.0, 0.2]}])
     check("MOVER: media semplice dei tre compiti", abs(m2["differenza"] - 0.1) < 1e-12 and m2["ic95"][0] < 0.1 < m2["ic95"][1])
-    check("decisione col margine di 5 punti: sopra, sotto, attraverso",
-          cf.decisione({"ic95": [0.06, 0.2]}) == "giustificato" and cf.decisione({"ic95": [-0.1, 0.04]}) == "non giustificato"
-          and cf.decisione({"ic95": [0.01, 0.09]}) == "aperta" and cf.decisione({"ic95": [0.05, 0.09]}) == "aperta")
 
 
 if __name__ == "__main__":
     test_wilson_mcnemar()
     test_newcombe()
-    test_mover_decision()
+    test_mover()
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)
