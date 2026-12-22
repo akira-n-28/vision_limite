@@ -18,14 +18,13 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from limite_vl import pilota1_dati as dati  # noqa: E402
+from limite_vl import caricamento, pilota1_dati as dati  # noqa: E402
 from limite_vl.collator import CODA_NUOVA, CODE, PackedCollator  # noqa: E402
 from limite_vl.data import generation_prompt  # noqa: E402
 from limite_vl.processing import (DEFAULT_MAX_PATCHES, DIAGRAM_MAX_PATCHES, EOS_ID, F1_PREFILL, IGNORE,  # noqa: E402
                                   IMAGE_PAD_ID, MAX_IMAGE_TOKENS, VISION_END_ID, VISION_START_ID, Example,
                                   LimiteVLProcessor, exact_patches, image_to_patches, image_tokens, target_size)
 
-VIOLETTO = ROOT / "hf/hub/models--paradigma-inc--limite-1b-violetto/snapshots/b1f3d572ccacb6919f4d64c321b70ba034ddaef2"
 FAILS = []
 
 
@@ -254,14 +253,15 @@ if __name__ == "__main__":
     test_patches_match_siglip2()
     test_alpha_on_white()
     test_collator()
-    if VIOLETTO.is_dir():
-        processor = LimiteVLProcessor.from_pretrained(str(VIOLETTO))
+    violetto = caricamento.snapshot_violetto()
+    if violetto.is_dir():
+        processor = LimiteVLProcessor.from_pretrained(str(violetto))
         test_encode_single_turn(processor)
         test_encode_multi_turn(processor)
         test_prefill(processor)
         test_rejects(processor)
         test_generation_prompt(processor)
     else:
-        check("tokenizer di Violetto presente", False, str(VIOLETTO))
+        check("tokenizer di Violetto presente", False, str(violetto))
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

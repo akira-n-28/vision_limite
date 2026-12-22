@@ -40,9 +40,9 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import pilota1_addestramento as trainer  # noqa: E402
-import pilota1_encoder_cpu as cpu_job  # noqa: E402
 import pilota1_punteggio as punteggio  # noqa: E402
 import test_pilota1_correttore as tcorr  # noqa: E402
+from test_encoder_order import IdVision  # noqa: E402
 from limite_vl import modeling, pilota1_dati as dati, processing  # noqa: E402
 from limite_vl.processing import EOS_ID, IGNORE, IMAGE_PAD_ID, VISION_END_ID, VISION_START_ID, Example  # noqa: E402
 
@@ -180,7 +180,7 @@ def stub_model(model_type: str, norm: str = "layernorm"):
     torch.manual_seed(0)
     config = modeling.VLConfig(decoder_path="-", vision_path="-", projector_hidden=32, projector_input_norm=norm,
                                vision_precision="fp32")
-    return modeling.LimiteVLForConditionalGeneration(config, StubLM(), cpu_job.IdVision(model_type, "pixel"))
+    return modeling.LimiteVLForConditionalGeneration(config, StubLM(), IdVision(model_type, "pixel"))
 
 
 def config(**over) -> dict:

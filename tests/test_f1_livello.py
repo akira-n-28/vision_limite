@@ -24,9 +24,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import fixture_vl as FV  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
-import pilota1_encoder_cpu as cpu_job  # noqa: E402
 import test_f1_ottimizzatore as tfo  # noqa: E402
 from test_pilota1_addestramento import StubLM  # noqa: E402
+from test_encoder_order import IdVision  # noqa: E402
 from limite_vl import inizializzazione, modeling, processing, provenance  # noqa: E402
 from limite_vl.processing import EOS_ID, IGNORE, IMAGE_PAD_ID, VISION_END_ID, VISION_START_ID, Example  # noqa: E402
 
@@ -108,9 +108,9 @@ def test_config_modello():
         cfg = modeling.VLConfig("-", "-", projector_hidden=32, vision_feature_block=0)
         check(f"modello: vision_feature_block rifiutato con un encoder senza encoder.layers ({model_type})",
               FV.raises(lambda c=cfg, t=model_type: modeling.LimiteVLForConditionalGeneration(
-                  c, StubLM(), cpu_job.IdVision(t, "pixel")), ValueError))
+                  c, StubLM(), IdVision(t, "pixel")), ValueError))
     ok = modeling.LimiteVLForConditionalGeneration(modeling.VLConfig("-", "-", projector_hidden=32), StubLM(),
-                                                   cpu_job.IdVision("kanana2_vision_encoder", "pixel"))
+                                                   IdVision("kanana2_vision_encoder", "pixel"))
     check("modello: encoder finti senza blocco invariati", ok.vision_blocks is None and ok.feature_block() is None)
 
 
