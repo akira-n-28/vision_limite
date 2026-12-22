@@ -173,6 +173,7 @@ import sys
 import tempfile
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -791,6 +792,8 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     risultato registra l'identità del piano consumato e, a fine run, che consumati.tsv sia il suo flusso.
     profilo: osservatore opzionale di profilazione. Prima del reset può leggere i picchi della preparazione.
     Senza osservatore nessun evento, sincronizzazione o copia aggiuntiva.
+    Un solo lotto di esempi CPU può essere pronto in anticipo. Il tokenizer lavora su un solo lotto alla volta
+    e non attraversa checkpoint o valutazioni. secondi_dati misura l'attesa residua, collazione e copie incluse.
     dopo_passo(passo): chiamato dopo aver scritto il passo nei registri e prima del suo eventuale checkpoint; se solleva
     un'eccezione (InterruzioneSimulata) il tentativo si interrompe lì. Ogni chiamata è un tentativo, registrato in
     tentativi.jsonl (inizio e, se arriva in fondo, fine); passi.jsonl e consumati.tsv si allineano all'ultimo
@@ -886,14 +889,23 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     sondati = 0
     per_microbatch: dict[int, int] = {}  # passo accumulato: numero di microbatch -> passi eseguiti
     opt.zero_grad(set_to_none=True)  # nessun gradiente prima del primo passo (il modello arriva senza)
-    with open(consumed_path, "a", encoding="utf-8") as cons, open(run / "passi.jsonl", "a", encoding="utf-8") as steps_log:
+
+
+    def prepara(nomi):
+        return [dati.esempio(processor, pngs[n], by_name[n]["domanda"], by_name[n]["risposta"], cfg["contratto"])
+                for n in nomi]
+
+    prossimo = None
+    with (open(consumed_path, "a", encoding="utf-8") as cons,
+          open(run / "passi.jsonl", "a", encoding="utf-8") as steps_log,
+          ThreadPoolExecutor(max_workers=1) as cpu):
         for step in range(start, end):
             if profilo is not None:
                 profilo.inizio(step, model, processor, opt)
             t0 = time.time()
             names = batches[step]
-            examples = [dati.esempio(processor, pngs[n], by_name[n]["domanda"], by_name[n]["risposta"], cfg["contratto"])
-                        for n in names]
+            examples = prepara(names) if prossimo is None else prossimo.result()
+            prossimo = None
             if profilo is not None:
                 profilo.fase("lotti")
             if micro is None:  # percorso storico: il lotto intero nell'ordine del piano, un forward e un backward
@@ -905,7 +917,12 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
                           if torch.is_tensor(v)} for p in parti]
                 token = [train_utils.token_supervisionati(b["labels"]) for b in lotti]
                 pesi = train_utils.pesi_accumulo(token)
-            data_seconds = time.time() - t0  # esempi, patch e collate sul processo principale
+            data_seconds = time.time() - t0
+            salva = (step + 1) % cfg["checkpoint_ogni_passi"] == 0 or step + 1 == total or step + 1 in eval_steps
+            if step + 1 < end and not salva:
+                prossimo = cpu.submit(prepara, batches[step + 1])
+            elif step + 1 == end:
+                cpu.shutdown()  # anche la chiusura del lavoratore rientra nel tempo dell'ultimo passo
             if any(p.grad is not None for p in params):  # niente accumulo residuo da un passo precedente
                 raise RuntimeError(f"passo {step}: gradienti presenti prima del primo forward del passo")
             if torch.device(device).type == "cuda":
@@ -1027,7 +1044,7 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
                 profilo.fine()
             if dopo_passo is not None:
                 dopo_passo(step)
-            if (step + 1) % cfg["checkpoint_ogni_passi"] == 0 or step + 1 == total or step + 1 in eval_steps:
+            if salva:
                 salva_checkpoint(run, model, opt, sched, step + 1)
                 if valuta is not None and (step + 1 in eval_steps or step + 1 == total):
                     evaluate(step + 1)
