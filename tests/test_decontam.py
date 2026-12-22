@@ -147,16 +147,17 @@ def test_end_to_end(samples, tmp: Path):
 if __name__ == "__main__":
     test_hash_index()
     test_text_index()
-    if not MMFINE.is_file():
-        check("shard MMFineReason presente", False, str(MMFINE))
-    else:
-        samples = sample_images(300)
-        test_phash(samples)
-        tmp = ROOT / "outputs" / "tmp" / f"test-decontam-{os.environ.get('SLURM_JOB_ID', os.getpid())}"
-        tmp.mkdir(parents=True, exist_ok=True)
-        try:
-            test_end_to_end(samples, tmp)
-        finally:
-            shutil.rmtree(tmp)
+    if os.environ.get("LIMITE_TEST_ASSET") == "1":
+        if not MMFINE.is_file():
+            check("shard MMFineReason presente", False, str(MMFINE))
+        else:
+            samples = sample_images(300)
+            test_phash(samples)
+            tmp = ROOT / "outputs" / "tmp" / f"test-decontam-{os.environ.get('SLURM_JOB_ID', os.getpid())}"
+            tmp.mkdir(parents=True, exist_ok=True)
+            try:
+                test_end_to_end(samples, tmp)
+            finally:
+                shutil.rmtree(tmp)
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

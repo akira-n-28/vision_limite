@@ -22,18 +22,14 @@ finti nei due ordini delle patch, processore finto con la stessa interfaccia di 
 Importa torch: solo in un job CPU o sul portatile."""
 from __future__ import annotations
 
-import io
 import json
 import random
 import sys
-import tarfile
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import torch
-from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -41,18 +37,13 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import pilota1_addestramento as trainer  # noqa: E402
 import pilota1_punteggio as punteggio  # noqa: E402
+from fixture_vl import PAIRS, QUESTION, fake_sets, FakeProcessor, FakeTokenizer, stub_model, config  # noqa: E402
 import test_pilota1_correttore as tcorr  # noqa: E402
-from test_encoder_order import IdVision  # noqa: E402
-from limite_vl import modeling, pilota1_dati as dati, processing  # noqa: E402
-from limite_vl.processing import EOS_ID, IGNORE, IMAGE_PAD_ID, VISION_END_ID, VISION_START_ID, Example  # noqa: E402
+from limite_vl import modeling, pilota1_dati as dati  # noqa: E402
+from limite_vl.processing import EOS_ID, IGNORE, IMAGE_PAD_ID, VISION_END_ID, Example  # noqa: E402
 
 FAILS = []
 CPU = torch.device("cpu")
-VOCAB = 151_680  # copre gli ID visivi e il prefill di Violetto
-PAIRS = 2  # coppie per compito negli insiemi finti
-GOLD = {"quadrant": ("first", "third"), "coords": ("(2, 3)", "(2, 5)"), "intersections": ("0", "2")}
-QUESTION = {"quadrant": "In which quadrant is point L?", "coords": "What are the coordinates of point L?",
-            "intersections": "How many times do the graphs of f and g intersect in the figure?"}
 
 
 def check(name, cond, detail=""):
@@ -67,130 +58,6 @@ def raises(fn, exc=Exception) -> bool:
     except exc:
         return True
     return False
-
-
-# ---------------------------------------------------------------- insiemi finti
-
-def png(h: int, w: int, seed: int) -> bytes:
-    rng = np.random.RandomState(seed)
-    buf = io.BytesIO()
-    Image.fromarray(rng.randint(0, 256, (h, w, 3), dtype=np.uint8)).save(buf, format="PNG")
-    return buf.getvalue()
-
-
-def tar_add(tar, name, data):
-    info = tarfile.TarInfo(name)
-    info.size = len(data)
-    tar.addfile(info, io.BytesIO(data))
-
-
-def fake_sets(root: Path) -> Path:
-    """coppie.jsonl con addestramento, sviluppo e riservato; png/addestramento.tar; manifest.json col campo file. Le
-    righe di sviluppo e riservato hanno solo l'insieme e campi illeggibili: il filtro non deve leggerle."""
-    out = root / "insiemi"
-    (out / "png").mkdir(parents=True)
-    rows, k = [], 0
-    with tarfile.open(out / "png/addestramento.tar", "w") as tar:
-        for task in dati.TASKS:
-            for j in range(PAIRS):
-                pair = f"pilota1-addestramento-{task}-{j:04d}"
-                variants = []
-                for v, answer in zip("ab", GOLD[task]):
-                    h, w = ((64, 96), (96, 64))[k % 2]
-                    data = png(h, w, k)
-                    k += 1
-                    tar_add(tar, f"{pair}-{v}.png", data)
-                    variants.append({"variante": v, "scena": f"{pair}-{v}", "domanda": QUESTION[task], "risposta": answer,
-                                     "png": {"tar": "png/addestramento.tar", "membro": f"{pair}-{v}.png",
-                                             "sha256": dati.sha256_bytes(data), "dimensioni": [w, h]}})
-                rows.append({"coppia": pair, "insieme": "addestramento", "compito": task, "varianti": variants})
-    rows.insert(1, {"insieme": "sviluppo", "varianti": "illeggibile"})
-    rows.append({"insieme": "riservato"})
-    with open(out / "coppie.jsonl", "w") as fh:
-        fh.writelines(json.dumps(r) + "\n" for r in rows)
-    files = [{"file": n, "sha256": dati.sha256_bytes((out / n).read_bytes())} for n in trainer.FILE_INSIEMI]
-    (out / "manifest.json").write_text(json.dumps({"job_id": "prova", "file": files}))
-    return out
-
-
-class FakeTokenizer:
-    def decode(self, ids, skip_special_tokens=False):
-        return " ".join(map(str, ids))
-
-
-class FakeProcessor:
-    """Interfaccia di LimiteVLProcessor.encode: immagine prima della domanda, prefill senza label, risposta + EOS con
-    label; con add_generation_prompt il solo prompt col prefill."""
-
-    def __init__(self, order: str):
-        self.patch_order = order
-        self.tokenizer = FakeTokenizer()
-
-    @staticmethod
-    def text_ids(text: str) -> list[int]:
-        return [1000 + ord(ch) % 200 for ch in text]
-
-    def encode(self, messages, images, max_patches=None, add_generation_prompt=False, prefill=""):
-        p, g = processing.image_to_patches(images[0], max_patches, self.patch_order)
-        user = messages[0]["content"]
-        assert [x["type"] for x in user] == ["image", "text"]
-        prompt = [151644, VISION_START_ID] + [IMAGE_PAD_ID] * processing.image_tokens(g) + [VISION_END_ID]
-        prompt += self.text_ids(user[1]["text"]) + [151645, 151644]
-        pre = prefill if add_generation_prompt else messages[-1].get("prefill", "")
-        pre_ids = [151665, 151666] if pre == "<think></think>" else []
-        if add_generation_prompt:
-            ids, labels = prompt + pre_ids, [IGNORE] * (len(prompt) + len(pre_ids))
-        else:
-            answer = self.text_ids(messages[-1]["content"]) + [EOS_ID]
-            ids, labels = prompt + pre_ids + answer, [IGNORE] * (len(prompt) + len(pre_ids)) + answer
-        return Example(np.asarray(ids, np.int32), np.asarray(labels, np.int32), [p], [g])
-
-
-class StubInner(torch.nn.Module):
-    def __init__(self, hidden: int):
-        super().__init__()
-        self.embed_tokens = torch.nn.Embedding(VOCAB, hidden)
-        self.value_embeds = torch.nn.Embedding(VOCAB, hidden)
-        self.mix = torch.nn.Linear(hidden, hidden)
-
-    def forward(self, input_ids, attention_mask=None, position_ids=None, past_key_values=None, use_cache=False,
-                return_dict=True):
-        x = self.embed_tokens(input_ids) + 0.1 * self.value_embeds(input_ids)
-        steps = torch.arange(1, x.shape[1] + 1, dtype=x.dtype).view(1, -1, 1)
-        h = torch.cumsum(self.mix(x), dim=1) / steps  # ogni posizione vede le precedenti, token immagine compresi
-        h = h * torch.rsqrt(h.pow(2).mean(-1, keepdim=True) + 1e-6)
-        return SimpleNamespace(last_hidden_state=h, past_key_values=None)
-
-
-class StubLM(torch.nn.Module):
-    def __init__(self, hidden: int = 16):
-        super().__init__()
-        self.config = SimpleNamespace(hidden_size=hidden, _attn_implementation="eager")
-        self.model = StubInner(hidden)
-        self.lm_head = torch.nn.Linear(hidden, VOCAB, bias=False)
-
-    def get_input_embeddings(self):
-        return self.model.embed_tokens
-
-    def _softcapped_logits(self, h):
-        return 15.0 * torch.tanh(self.lm_head(h) / 15.0)
-
-
-def stub_model(model_type: str, norm: str = "layernorm"):
-    torch.manual_seed(0)
-    config = modeling.VLConfig(decoder_path="-", vision_path="-", projector_hidden=32, projector_input_norm=norm,
-                               vision_precision="fp32")
-    return modeling.LimiteVLForConditionalGeneration(config, StubLM(), IdVision(model_type, "pixel"))
-
-
-def config(**over) -> dict:
-    cfg = {"formato": trainer.FORMATO_CONFIG, "encoder": "kanana-tiny", "seme": 0, "epoche": 2, "esempi_per_passo": 5,
-           "lr": 1e-3, "warmup_passi": 2, "schedule": "coseno", "betas": [0.9, 0.95], "eps": 1e-8, "weight_decay": 0.0,
-           "grad_clip": 1.0, "contratto": "f1-prefill-vuoto", "risoluzione": "nativa", "vision_precision": "fp32",
-           "projector_input_norm": "layernorm", "checkpoint_ogni_passi": 2, "max_nuovi_token": 8,
-           "generazione_batch": 4, "valuta_sviluppo_alla_fine": True}
-    cfg.update(over)
-    return cfg
 
 
 # ---------------------------------------------------------------- test

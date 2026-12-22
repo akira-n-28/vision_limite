@@ -27,20 +27,18 @@ import sys
 import tempfile
 from pathlib import Path
 
-import numpy as np
 import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from limite_vl import limite_code, modeling  # noqa: E402
+sys.path.insert(0, str(ROOT / "scripts"))
+from fixture_vl import modello, esempio  # noqa: E402
+from limite_vl import modeling  # noqa: E402
 from limite_vl.collator import CODA_NUOVA, CODA_STORICA, CODE, PackedCollator  # noqa: E402
-from limite_vl.processing import (EOS_ID, IGNORE, IMAGE_PAD_ID, VISION_END_ID, VISION_START_ID, Example,  # noqa: E402
-                                  exact_patches, image_to_patches, image_tokens)
+from limite_vl.processing import IGNORE  # noqa: E402
 
 FAILS: list[str] = []
 TOLLERANZA_CE = 1e-5  # float32 su CPU: kernel SDPA con maschera contro causale implicita
-C3_AUX = [{"blocco_vit": 8, "inserimento": 0}, {"blocco_vit": 16, "inserimento": 1}]
-BASE: dict = {}
 
 
 def check(name, cond, detail=""):
@@ -57,81 +55,12 @@ def raises(fn, exc=Exception):
     return False
 
 
-def violetto_piccolo():
-    ml = limite_code.load()
-    from limite_modeling.configuration_limite import LimiteConfig
-
-    n = 48
-    cfg = LimiteConfig(hidden_size=64, intermediate_size=128, num_hidden_layers=n, num_attention_heads=2,
-                       num_key_value_heads=1, head_dim=32, global_layers=list(range(3, n, 4)),
-                       ve_layers=list(range(1, n, 3)), ve_dim=32, ve_stored_heads=1, xsa=True, xsa_layers=list(range(n)),
-                       mudd=True, mudd_at=[24, 47], mudd_taps=3, mudd_inter=8,
-                       mudd_tap_idx={"24": [0, 12, 24], "47": [0, 23, 47]}, mudd_mlp=True, mudd_r_site="resid",
-                       attn_gate_channels=16, sliding_window=1024)
-    cfg._attn_implementation = "sdpa"
-    torch.manual_seed(0)
-    lm = ml.LimiteForCausalLM(cfg)
-    with torch.no_grad():  # MUDD, gate e xSA lontani dai valori iniziali: senza, l'attenzione non porta informazione
-        for name, p in lm.named_parameters():  # fra i token e il controllo negativo non distingue nulla
-            if p.dtype == torch.float32 and ("mudd" in name or "gate" in name or "xsa" in name):
-                p.normal_(0, 0.2)
-        lm.model.mudd.bias.add_(0.4)
-        lm.model.mudd.bias_mlp.add_(0.4)
-    return lm.float().train()
-
-
-def siglip_piccolo():
-    from transformers import Siglip2VisionConfig, Siglip2VisionModel
-
-    vcfg = Siglip2VisionConfig(hidden_size=32, intermediate_size=64, num_hidden_layers=27, num_attention_heads=4,
-                               num_patches=256, patch_size=16, vision_use_head=False)
-    vcfg._attn_implementation = "sdpa"
-    torch.manual_seed(1)
-    return Siglip2VisionModel(vcfg).eval()
-
-
-def componenti():
-    if not BASE:
-        BASE["lm"], BASE["vision"] = violetto_piccolo(), siglip_piccolo()
-    return BASE["lm"], BASE["vision"]
-
-
-def modello(seme=2, perturba=False, **over):
-    """C3 piccolo; over cambia la config (per esempio senza rami, norm o value embeddings diversi)."""
-    lm, vision = componenti()
-    kw = dict(decoder_path="-", vision_path="-", projector_hidden=48, projector_input_norm="layernorm-affine",
-              vision_precision="fp32", vision_feature_block=24, vision_aux=C3_AUX, aux_hidden=40,
-              aux_reinjection="rms", aux_norm_order="post-shuffle")
-    kw.update(over)
-    torch.manual_seed(seme)
-    m = modeling.LimiteVLForConditionalGeneration(modeling.VLConfig(**kw), lm, vision)
-    if perturba:  # ogni tensore dell'adapter diverso dai valori di costruzione
-        g = torch.Generator().manual_seed(seme + 100)
-        with torch.no_grad():
-            for t in m.adapter_state_dict().values():
-                t.add_(0.05 * torch.randn(t.shape, generator=g))
-    return m
-
-
 def adapter(m) -> dict:
     return {k: v.detach().clone() for k, v in m.adapter_state_dict().items()}
 
 
 def uguali(a: dict, b: dict) -> bool:
     return a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
-
-
-def esempio(h, w, seme, testo, risposta) -> Example:
-    rng = np.random.default_rng(seme)
-    from PIL import Image
-
-    img = Image.fromarray(rng.integers(0, 256, (h, w, 3), dtype=np.uint8), "RGB")
-    p, g = image_to_patches(img, exact_patches(h, w), "rows")
-    prompt = [151644, 872, 198, VISION_START_ID] + [IMAGE_PAD_ID] * image_tokens(g) + [VISION_END_ID] + testo \
-        + [151645, 198, 151644, 77091, 198, 151665, 151666]
-    ids = prompt + risposta + [EOS_ID]
-    labels = [IGNORE] * len(prompt) + risposta + [EOS_ID]
-    return Example(np.asarray(ids, np.int32), np.asarray(labels, np.int32), [p], [g])
 
 
 def lotto_immagini():

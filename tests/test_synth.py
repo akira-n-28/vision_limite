@@ -5,11 +5,12 @@ esiti per campione di scripts/synth_semantics_check.py, mirati ai difetti trovat
 coppie polygon per riscalatura, punto segnato lontano dalle misure, tacche -1 senza numero, coordinate lette dalle
 tacche vicine, limiti esatti delle contraddizioni di synth_check.
 
-Le parti che disegnano usano matplotlib e leggono gli shard v3: si eseguono in un job (slurm/tests_cpu.sbatch,
-slurm/synth_semantics_check.sbatch), mai sul frontend."""
+I disegni usano matplotlib. Solo con --asset si leggono gli shard v3, con --estesi si aggiungono i censimenti.
+Sul cluster usare slurm/tests_cpu.sbatch, mai il frontend."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 from collections import Counter
 from copy import deepcopy
@@ -22,6 +23,9 @@ from limite_vl.data import iter_shard  # noqa: E402
 
 V3 = ROOT / "data/shards/synth/v3"
 CHANGED = {"intersections", "shape_type", "label_type"}  # tipi di domanda che cambiano da v3 a v4
+ASSET = os.environ.get("LIMITE_TEST_ASSET") == "1"
+ESTESI = os.environ.get("LIMITE_TEST_ESTESI") == "1"
+N_SCENE = 10000 if ESTESI else 64
 FAILS = []
 
 
@@ -81,15 +85,16 @@ def first(keys, predicate):
 
 
 def test_v3_reproduction():
-    man = json.loads((V3 / "manifest.json").read_text())
-    counts = Counter()
-    for i in range(int(man["args"]["train"])):
-        key, fam = f"synth-{i:07d}", synth.FAMILIES[i % len(synth.FAMILIES)]
-        counts[f"family/{fam}"] += 1
-        for q in synth.questions(synth.make_spec(key, fam, 3)):
-            counts[f"qa/{fam}/{q['type']}"] += 1
-            counts[f"answer/{q['type']}/{q['answer']}"] += 1
-    check("v3: istogrammi delle 60.000 scene identici al manifest del job 29756", counts == Counter(man["counts"]["train"]))
+    if ESTESI:
+        man = json.loads((V3 / "manifest.json").read_text())
+        counts = Counter()
+        for i in range(int(man["args"]["train"])):
+            key, fam = f"synth-{i:07d}", synth.FAMILIES[i % len(synth.FAMILIES)]
+            counts[f"family/{fam}"] += 1
+            for q in synth.questions(synth.make_spec(key, fam, 3)):
+                counts[f"qa/{fam}/{q['type']}"] += 1
+                counts[f"answer/{q['type']}/{q['answer']}"] += 1
+        check("v3: istogrammi delle 60.000 scene identici al manifest del job 29756", counts == Counter(man["counts"]["train"]))
     for k, (key, files) in enumerate(iter_shard(V3 / "train" / "synth-train-00000.tar")):
         if k >= 8:
             break
@@ -160,7 +165,7 @@ def test_intersections():
     # S2 §5: su 10.000 scene v4 ogni domanda posta è confermata dalla verifica indipendente (radici nei tratti
     # disegnati) e dal conteggio numerico sulle spezzate
     bad, asked = [], 0
-    for i in range(10000):
+    for i in range(N_SCENE):
         s = synth.make_spec(f"t-int-{i}", "function", 4)
         q = [x for x in synth.questions(s) if x["type"] == "intersections"]
         if not q:
@@ -171,8 +176,8 @@ def test_intersections():
         numeric = polyline_crossings(*s["curves"], items)
         if why or str(count) != q[0]["answer"] or numeric != count:
             bad.append((s["key"], q[0]["answer"], count, numeric, why))
-    check("v4: su 10.000 scene ogni domanda intersections confermata dalla verifica indipendente e dal conteggio"
-          " numerico sulle spezzate", asked > 3000 and not bad, (asked, bad[:3]))
+    check(f"v4: su {N_SCENE} scene ogni domanda intersections confermata dalla verifica indipendente e dal conteggio"
+          " numerico sulle spezzate", asked > (3000 if ESTESI else 0) and not bad, (asked, bad[:3]))
 
 
 def shape_classes(s: dict) -> set[str]:
@@ -189,7 +194,7 @@ def test_classification():
     # S2 §5: su 10.000 specifiche per famiglia, esattamente un'opzione vera (la più specifica) per ogni domanda di
     # classificazione, con predicati scritti a parte: shape_type sui vertici dei polygon, label_type sui lati delle shapes
     bad = []
-    for i in range(10000):
+    for i in range(N_SCENE):
         for version in (3, 4):
             s = synth.make_spec(f"t-cls-{i}", "polygon", version)
             for q in synth.questions(s):
@@ -203,10 +208,10 @@ def test_classification():
                 ok = status == "ok" if version == 4 else (status == "non_ammissibile" or s["kind"] == "trapezoid")
                 if not ok:
                     bad.append((version, s["kind"], q["q"], status, why))
-    check("shape_type su 10.000 specifiche: v4 una sola risposta vera; v3 aperta con più risposte vere (tranne il"
+    check(f"shape_type su {N_SCENE} specifiche: v4 una sola risposta vera; v3 aperta con più risposte vere (tranne il"
           " trapezio)", not bad, bad[:3])
     bad, asked = [], Counter()
-    for i in range(10000):
+    for i in range(N_SCENE):
         s = synth.make_spec(f"t-lt-{i}", "shapes", 4)
         by_label = {x["label"]: x for x in s["shapes"]}
         for q in synth.questions(s):
@@ -217,7 +222,7 @@ def test_classification():
             asked[q["answer"]] += 1
             if status != "ok" or expected != q["answer"]:
                 bad.append((s["key"], q["q"], q["answer"], status, why))
-    check("label_type su 10.000 specifiche v4: esattamente un'opzione più specifica vera, uguale alla risposta",
+    check(f"label_type su {N_SCENE} specifiche v4: esattamente un'opzione più specifica vera, uguale alla risposta",
           not bad and asked["square"] > 0, (dict(asked), bad[:3]))
     sq = next(s for i in range(400) if (s := synth.make_spec(f"t-sq-{i}", "polygon", 4))["kind"] == "square")
     q = next(q for q in synth.questions(sq) if q["type"] == "shape_type")
@@ -318,7 +323,7 @@ def test_rendered_checks():
     """Con il layout vero: le domande v4 risultano ok, le risposte alterate no, i difetti noti di v3 si vedono."""
     for fam in synth.FAMILIES:
         statuses, mutated = Counter(), Counter()
-        for i in range(40):
+        for i in range(40 if ESTESI else 4):
             spec, _, layout = rendered(f"t-render-{fam}-{i}", fam, 4)
             qs = synth.questions(spec)
             for r in synth_check.check_questions(spec, qs, layout):
@@ -591,7 +596,7 @@ def test_pairs_v4():
 
     sr, sc = load_script("synth_render"), load_script("synth_semantics_check")
     bad, outside, stats = [], [], Counter()
-    for i in range(1, 4 * 60, 4):  # famiglie a rotazione come in synth_render: i % 4 == 1 è polygon
+    for i in range(1, 4 * (60 if ESTESI else 4), 4):  # famiglie a rotazione come in synth_render: i % 4 == 1 è polygon
         (ka, pa, ma), (kb, pb, mb) = sr.scene((f"synth-pair-{i:05d}", "polygon", 4))
         sa, sb = ma["spec"], mb["spec"]
         n, j = len(sa["points"]), sa["shown"][0]
@@ -644,6 +649,8 @@ def test_pairs_v4():
     summary = sc.summarize(sc.pairs_task((0, 4, 4))["counts"])
     check("--pairs: 4 coppie, 8 record contati come generati, conteggi coerenti",
           summary["total"] == {"shard": 0, "generato": 8} and not summary["incoherent"], summary["total"])
+    if not ASSET:
+        return
     records = {}
     for key, files in iter_shard(V3 / "pairs" / "synth-pairs.tar"):
         records[key] = files
@@ -658,7 +665,7 @@ def test_marked_point_v4():
     """Da v4 il punto segnato dei polygon sta su un lato senza misura scritta. Se non ce n'è si toglie, e con lui solo la
     domanda m_side (S2 §2.5). Sul disegno non restano sovrapposizioni fra misure, punti segnati ed etichette."""
     counts, bad = Counter(), []
-    for i in range(1, 4 * 2500, 4):
+    for i in range(1, 4 * (2500 if ESTESI else 64), 4):
         key = f"synth-{i:07d}"
         s3, s4 = synth.make_spec(key, "polygon", 3), synth.make_spec(key, "polygon", 4)
         m3, m4 = s3["m"], s4["m"]
@@ -680,11 +687,12 @@ def test_marked_point_v4():
           not bad, (dict(counts), bad[:3]))
     check("punto segnato v4: scelta deterministica", synth.make_spec("synth-0000005", "polygon", 4)
           == synth.make_spec("synth-0000005", "polygon", 4))
-    check("m_side v4: la domanda resta in più di un terzo delle scene polygon", counts["con punto in v4"] * 3 > counts["scene"],
-          dict(counts))
+    if ESTESI:
+        check("m_side v4: la domanda resta in più di un terzo delle scene polygon", counts["con punto in v4"] * 3 > counts["scene"],
+              dict(counts))
     marked = ("length", "label", "point")
     over, statuses = Counter(), Counter()
-    for i in range(1, 4 * 300, 4):
+    for i in range(1, 4 * (300 if ESTESI else 6), 4):
         spec, _, layout = rendered(f"synth-{i:07d}", "polygon", 4)
         for v in synth_check.renderer_violations(spec, layout):
             if v["kind"] in ("testi_sovrapposti", "testo_su_marcatore") and all(g.split(":")[0] in marked for g in v["gids"]):
@@ -692,7 +700,7 @@ def test_marked_point_v4():
         qs = [q for q in synth.questions(spec) if q["type"] in ("m_side", "side_len")]
         for r in synth_check.check_questions(spec, qs, layout):
             statuses[r["type"] + "/" + r["status"]] += 1
-    check("polygon v4 disegnati (300): nessuna sovrapposizione fra misure, punti segnati e loro etichette", not over, dict(over))
+    check("polygon v4 disegnati: nessuna sovrapposizione fra misure, punti segnati e loro etichette", not over, dict(over))
     check("polygon v4 disegnati: domande m_side e side_len ok", statuses and all(k.endswith("/ok") for k in statuses),
           dict(statuses))
 
@@ -703,7 +711,7 @@ def test_origin_labels_v4():
     origin = {"axis_label:O", "tick_label:x:-1", "tick_label:y:-1"}
     counts, statuses = Counter(), Counter()
     for fam in ("coord", "function"):
-        for i in range(150):
+        for i in range(150 if ESTESI else 8):
             spec, _, layout = rendered(f"t-origin-{fam}-{i}", fam, 4)
             if not spec["ticks"]:
                 continue
@@ -842,7 +850,6 @@ def test_review_bounds():
 def test_candidate():
     """scripts/synth_candidate.py (S2 §2.6): categorie e stati, contratto delle coppie, legami e split, record manomesso,
     e la catena render -> controllo -> candidato su un render piccolo."""
-    import os
     import subprocess
     import tarfile
     import tempfile
@@ -943,7 +950,7 @@ def test_candidate():
 
     with tempfile.TemporaryDirectory(prefix="test_candidate_") as d:
         d = Path(d)
-        env = dict(os.environ, MPLBACKEND="Agg")
+        env = dict(os.environ, MPLBACKEND="Agg", SLURM_JOB_ID=os.environ.get("SLURM_JOB_ID", "test"))
         run = [sys.executable, "-B"]
         steps = [
             [*run, str(ROOT / "scripts/synth_render.py"), "--out", str(d / "v4"), "--train", "12", "--test", "4",
@@ -951,7 +958,9 @@ def test_candidate():
             [*run, str(ROOT / "scripts/synth_semantics_check.py"), "--out", str(d / "check"), "--shards",
              str(d / "v4/*/*.tar"), "--workers", "2"],
             [*run, str(ROOT / "scripts/synth_candidate.py"), "--shards", str(d / "v4"), "--check", str(d / "check"),
-             "--out", str(d / "cand"), "--reference", str(V3 / "manifest.json"), "--workers", "2"]]
+             "--out", str(d / "cand"), "--workers", "2"]]
+        if ASSET:
+            steps[-1].extend(["--reference", str(V3 / "manifest.json")])
         codes = [subprocess.run(cmd, env=env, capture_output=True, text=True) for cmd in steps]
         check("catena render -> controllo -> candidato: tre passi senza errori",
               all(c.returncode == 0 for c in codes), [c.stderr[-800:] for c in codes if c.returncode])
@@ -994,10 +1003,12 @@ def test_candidate():
 
 
 if __name__ == "__main__":
-    test_v3_reproduction()
+    if ASSET:
+        test_v3_reproduction()
     test_intersections()
     test_classification()
-    test_v3_v4_regression()
+    if ESTESI:
+        test_v3_v4_regression()
     test_clipping_generator()
     test_rendered_checks()
     test_clipping_rendered()

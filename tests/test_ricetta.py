@@ -85,13 +85,12 @@ scripts/pilota1_addestramento.py). Controlla:
   escono con 4 senza toccare nulla), SIGKILL del proprietario e rilancio che riprende dal suo checkpoint, SIGKILL durante
   la registrazione (destinazione assente, rilancio che la rifà) e durante il modello (destinazione completa, ripresa dal
   passo 0).
-Importa torch e transformers: sul portatile o in un job CPU (slurm/tests_cpu.sbatch tests/test_ricetta.py). La cartella
+Importa torch e transformers: sul portatile o in un job CPU (slurm/tests_cpu.sbatch --estesi tests/test_ricetta.py). La cartella
 di prova è LIMITE_TEST_DIR se definita (sul cluster il filesystem condiviso, dove passa il lock), altrimenti il /tmp
 del sistema; il log ne riporta il filesystem."""
 from __future__ import annotations
 
 import contextlib
-import copy
 import dataclasses
 import errno
 import io
@@ -114,15 +113,17 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import pilota1_addestramento as trainer  # noqa: E402
 import fixture_vl as FV  # noqa: E402
-import test_f1_ottimizzatore as TO  # noqa: E402
-import test_pilota1_addestramento as tpa  # noqa: E402
+from fixture_vl import (  # noqa: E402
+    raises, riferimento, con, rifiutata, SILENZIO, scrivi,
+    COSTRUITI, CHIAMATE, DOPO_PASSO, modello_finto, interrompi, finti,
+    ambiente, istantanea, senza_tempi, checkpoint_uguali, predizioni, sostituiti,
+)
 from limite_vl import modeling, provenance  # noqa: E402
 from limite_vl import piano as piani  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl import ricetta as ricette  # noqa: E402
 
 FAILS: list[str] = []
-RIFERIMENTO = ROOT / "config/runs/c3-mm1-riferimento-32194.json"
 STORICA = ROOT / "config/runs/f1-architetture-3-C.json"
 # Copie sul Mac dei rapporti del run 32194 e della preparazione di mm-1 (assenti sul cluster: i controlli si saltano).
 RAPPORTI = ROOT.parent / "rapporti"
@@ -152,52 +153,14 @@ ATTESO = {"manifest_mm1": "4f3de5861898a85136b2d2b5fbacb409e7216a26f4f5d243fd5fd
           "sha256_flusso": "19c2d850c6a09e1b01728962ca4e8b1faa2a201430fd3f5c04c3b39968df4ea6",
           "consumati_tsv": "026d2edafacd436dd94c5540059f18ba1d61923a34a75f0bf6b7de0fc05c3476",
           "piano_b8_tsv": "d4654c08d4ba6ad44e249ad03f52e82b01262bcdf83453496238d3e7b382a3ba"}
-SILENZIO = (lambda s: None)
-
-
 def check(name, cond, detail=""):
     print(("ok   " if cond else "FAIL ") + name + (f"  ({detail})" if detail != "" else ""))
     if not cond:
         FAILS.append(name)
 
 
-def raises(fn, exc=Exception, testo: str | None = None) -> bool:
-    try:
-        fn()
-    except exc as e:
-        return testo is None or testo in str(e)
-    return False
-
-
 def senza(d: dict, *chiavi) -> dict:
     return {k: v for k, v in d.items() if k not in chiavi}
-
-
-def riferimento() -> dict:
-    return ricette.carica(RIFERIMENTO)
-
-
-def con(ric: dict, **campi) -> dict:
-    """Copia della ricetta con i campi dati, per percorso puntato (es. piano.esempi_per_passo=8)."""
-    out = copy.deepcopy(ric)
-    for chiave, valore in campi.items():
-        *testa, ultima = chiave.split("__")
-        d = out
-        for k in testa:
-            d = d[k]
-        if valore is KeyError:
-            del d[ultima]
-        else:
-            d[ultima] = valore
-    return out
-
-
-def rifiutata(ric: dict) -> bool:
-    try:
-        trainer.valida_config(ricette.config_trainer(ricette.valida_ricetta(ric)))
-    except ValueError:
-        return True
-    return False
 
 
 # ---------------------------------------------------------------- ricetta di riferimento
@@ -733,127 +696,6 @@ def test_esclusiva(tmp: Path):
 
 # ---------------------------------------------------------------- ingresso ordinario con il collaudo ridotto
 
-def neutre_finte(sets: Path) -> None:
-    """ingressi_neutri.jsonl e neutre.tar dello sviluppo degli insiemi finti (stessi ID, immagini bianche), registrati
-    nel manifest come nel job 31880: l'ingresso li verifica coi pacchetti del pilota (PILOTA_VALUTAZIONE)."""
-    sub = sets / "valutazione/sviluppo"
-    rows = dati.ingressi_valutazione(sub / "ingressi.jsonl")
-    (sub / "ingressi_neutri.jsonl").write_text("".join(json.dumps({**r, "immagine": r["immagine"].replace(
-        "immagini/", "neutre/")}) + "\n" for r in rows))
-    from PIL import Image
-    import io
-
-    with tarfile.open(sub / "neutre.tar", "w") as tar:
-        for r in rows:
-            buf = io.BytesIO()
-            Image.new("RGB", (96, 64), "white").save(buf, format="PNG")
-            tpa.tar_add(tar, r["immagine"].replace("immagini/", "neutre/"), buf.getvalue())
-    manifest = json.loads((sets / "manifest.json").read_text())
-    manifest["file"] += [{"file": f"valutazione/sviluppo/{n}", "sha256": provenance.sha256_file(sub / n)}
-                         for n in ("ingressi_neutri.jsonl", "neutre.tar")]
-    (sets / "manifest.json").write_text(json.dumps(manifest))
-
-
-def scrivi(path: Path, ric: dict) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(ric, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    return path
-
-
-# ---------------------------------------------------------------- modelli finti e addestra osservato
-
-COSTRUITI: list = []  # modelli costruiti da modello_finto
-CHIAMATE: list[dict] = []  # chiamate ad addestra: config, piano, ripresa, cartella
-DOPO_PASSO: dict = {}  # passo -> funzione(passo, cartella), per la prossima chiamata ad addestra
-ORIGINALI = {k: getattr(trainer, k) for k in ("modello_reale", "pesi", "addestra")}
-
-
-def modello_finto(cfg, device, adapter=None, controlla_blocco=True):
-    """Al posto di trainer.modello_reale: Violetto e SigLIP2 piccoli (tests/fixture_vl.py), architettura della
-    config, torre in BF16 con vision_precision "bf16" (come from_pretrained), adapter caricato come nel trainer, poi il
-    modo dei prodotti della config (trainer.applica_prodotti, come modello_reale)."""
-    _, vision0 = FV.componenti()
-    lm, vision = FV.decoder_nuovo(), copy.deepcopy(vision0)
-    if cfg["vision_precision"] == "bf16":
-        vision = vision.to(torch.bfloat16)
-    torch.manual_seed(cfg["seme"])
-    model = modeling.LimiteVLForConditionalGeneration(trainer.vl_config(cfg, "-", "-"), lm, vision).to(device)
-    trainer.controlla_modello(cfg, model)
-    if adapter is not None:
-        model.load_adapter(str(adapter), check_block=controlla_blocco)
-    trainer.applica_prodotti(cfg, model)
-    COSTRUITI.append(model)
-    return model, FV.ProcessoreFinto(model.patch_order), {"finto": True}
-
-
-def pesi_finti(cfg):
-    return [{"modello": m, "sha256": c * 64, "blob": c * 64, "fissato": None, "ok": True}
-            for m, c in (("violetto", "a"), (cfg["encoder"], "b"))]
-
-
-def addestra_osservato(model, processor, scenes, pngs, cfg, run, device, **kw):
-    CHIAMATE.append({"cfg": copy.deepcopy(cfg), "piano": kw.get("piano"), "riprendi": kw.get("riprendi"), "run": run})
-    if DOPO_PASSO:
-        azioni = dict(DOPO_PASSO)
-        DOPO_PASSO.clear()
-        kw["dopo_passo"] = lambda step: azioni[step](step, run) if step in azioni else None
-    return ORIGINALI["addestra"](model, processor, scenes, pngs, cfg, run, device, **kw)
-
-
-def interrompi(step, run):
-    raise trainer.InterruzioneSimulata(f"dopo il passo {step}")
-
-
-@contextlib.contextmanager
-def finti():
-    trainer.modello_reale, trainer.pesi, trainer.addestra = modello_finto, pesi_finti, addestra_osservato
-    try:
-        yield
-    finally:
-        for k, f in ORIGINALI.items():
-            setattr(trainer, k, f)
-        for m in COSTRUITI:
-            m.remove_hooks()
-        COSTRUITI.clear()
-        DOPO_PASSO.clear()
-
-
-def ambiente(tmp: Path) -> dict:
-    """Corpus mm-1 e insiemi finti (50 scene), adapter iniziale C3 piccolo e ricetta di prova: batch 16 in 4 passi,
-    checkpoint ogni 2, valutazione intermedia al passo 2, destinazione ${OUTPUT_ROOT}/runs/prova."""
-    data_root, out_root = tmp / "data", tmp / "outputs"
-    scenes, pngs = FV.scene_finte(50)
-    corpus, sets = FV.mm_finto(data_root, scenes, pngs)
-    neutre_finte(sets)
-    env = {"DATA_ROOT": str(data_root), "OUTPUT_ROOT": str(out_root)}
-    ric = con(riferimento(), modello__pesi_sha256={"violetto": "a" * 64, "siglip2": "b" * 64},
-              corpus={"percorso": "${DATA_ROOT}/mm-1", "manifest_sha256": provenance.sha256_file(corpus / "manifest.json")},
-              valutazione__insiemi={"percorso": "${DATA_ROOT}/insiemi",
-                                    "manifest_sha256": provenance.sha256_file(sets / "manifest.json")},
-              valutazione__valuta_ai_passi=[2], valutazione__intermedie=["pilota-sviluppo"],
-              valutazione__finali=["pilota-sviluppo", "mm-sviluppo"], valutazione__max_nuovi_token=4,
-              addestramento__warmup_passi=2, addestramento__checkpoint_ogni_passi=2,
-              destinazione="${OUTPUT_ROOT}/runs/prova")
-    iniziale = out_root / "iniziale/C"
-    with finti():
-        m0, _, _ = modello_finto(trainer.valida_config(ricette.config_trainer(ric)), "cpu")
-        m0.save_adapter(str(iniziale))
-    ric = con(ric, modello__adapter_iniziale__percorso="${OUTPUT_ROOT}/iniziale/C",
-              modello__adapter_iniziale__sha256=provenance.sha256_file(iniziale / modeling.ADAPTER_WEIGHTS))
-    return {"tmp": tmp, "ric": ric, "env": env, "scenes": scenes, "out_root": out_root,
-            "percorso": scrivi(tmp / "ricette/prova.json", ric), "cfg": trainer.valida_config(ricette.config_trainer(ric)),
-            "atteso": piani.costruisci(scenes, 0, 1, 16), "dest": out_root / "runs/prova"}
-
-
-def istantanea(*cartelle: Path) -> dict[str, str]:
-    """sha256 di ogni file sotto le cartelle (o del file), per controllare che un rifiuto non tocchi nulla."""
-    out = {}
-    for c in cartelle:
-        files = [c] if c.is_file() else sorted(x for x in c.rglob("*") if x.is_file()) if c.exists() else []
-        out.update({str(f): provenance.sha256_file(f) for f in files})
-    return out
-
-
 def test_ingresso(amb: dict):
     tmp, ric, env, percorso, cfg, atteso, dest = (amb[k] for k in ("tmp", "ric", "env", "percorso", "cfg", "atteso", "dest"))
     out_root, scenes = amb["out_root"], amb["scenes"]
@@ -1066,7 +908,7 @@ def test_ingresso(amb: dict):
                 membri = [(m.name, t.extractfile(m).read()) for m in t]
             with tarfile.open(c / "png/addestramento.tar", "w") as t:
                 for i, (nome, byte) in enumerate(membri):
-                    tpa.tar_add(t, nome, tpa.png(64, 96, 999) if i == 0 else byte)
+                    FV.tar_add(t, nome, FV.png(64, 96, 999) if i == 0 else byte)
 
         def manifest_con(c: Path, esito=None, rifai=()) -> None:  # esito cambiato o sha256 dei file rifatti
             m = json.loads((c / "manifest.json").read_text())
@@ -1160,35 +1002,6 @@ def test_ingresso(amb: dict):
 
 
 # ---------------------------------------------------------------- cadenza della diagnostica per tensore
-
-TEMPI = ("ora", "secondi", "secondi_dati", "secondi_ottimizzatore", "tentativo")  # esclusi dai confronti
-
-
-def senza_tempi(righe: list[dict], *altre) -> list[dict]:
-    return [{k: v for k, v in r.items() if k not in TEMPI + altre} for r in righe]
-
-
-def checkpoint_uguali(a: Path, b: Path, extra_b=()) -> tuple[bool, list[str]]:
-    """Stessi checkpoint nei due run salvo quelli aggiuntivi attesi in b. Per ciascuno tensori dell'adapter
-    (torch.equal), vl_config.json e stato.pt (passo, ottimizzatore, schedule) uguali esattamente."""
-    from safetensors.torch import load_file
-
-    nomi = sorted(x.name for x in (a / trainer.CHECKPOINT_DIR).iterdir() if x.is_dir())
-    if sorted([*nomi, *extra_b]) != sorted(x.name for x in (b / trainer.CHECKPOINT_DIR).iterdir() if x.is_dir()):
-        return False, nomi
-    for n in nomi:
-        ca, cb = a / trainer.CHECKPOINT_DIR / n, b / trainer.CHECKPOINT_DIR / n
-        wa, wb = (load_file(str(c / modeling.ADAPTER_WEIGHTS)) for c in (ca, cb))
-        sa, sb = (torch.load(c / "stato.pt", weights_only=True) for c in (ca, cb))
-        if not (set(wa) == set(wb) and all(torch.equal(wa[k], wb[k]) for k in wa) and TO.stati_uguali(sa, sb)
-                and (ca / modeling.ADAPTER_CONFIG).read_bytes() == (cb / modeling.ADAPTER_CONFIG).read_bytes()):
-            return False, [n]
-    return True, nomi
-
-
-def predizioni(run: Path) -> dict[str, bytes]:
-    return {x.name: x.read_bytes() for x in sorted((run / "predizioni").glob("*.jsonl"))}
-
 
 def test_prefisso(amb: dict):
     """Cinque aggiornamenti, checkpoint ogni tre, valutazione al quarto. Riprese da 2, 3 e 4."""
@@ -1613,19 +1426,6 @@ def test_precisione_mista(amb: dict):
                      "projector_input_norm"))
 
 
-@contextlib.contextmanager
-def sostituiti(oggetto, **valori):
-    """Attributi di un modulo sostituiti per la durata del blocco."""
-    prima = {k: getattr(oggetto, k) for k in valori}
-    for k, v in valori.items():
-        setattr(oggetto, k, v)
-    try:
-        yield
-    finally:
-        for k, v in prima.items():
-            setattr(oggetto, k, v)
-
-
 # ---------------------------------------------------------------- predizioni: scrittura atomica e ripresa
 
 def righe_predizioni(preds: list[dict]) -> bytes:
@@ -1835,7 +1635,7 @@ def sostituisci_png(c: Path, rel: str) -> None:
         membri = [(m.name, t.extractfile(m).read()) for m in t]
     with tarfile.open(c / rel, "w") as t:
         for i, (nome, byte) in enumerate(membri):
-            tpa.tar_add(t, nome, tpa.png(64, 96, 4242) if i == 0 else byte)
+            FV.tar_add(t, nome, FV.png(64, 96, 4242) if i == 0 else byte)
     rifai_manifest(c, rel)
 
 
@@ -2285,15 +2085,16 @@ if __name__ == "__main__":
         test_launcher_verifica(tmp / "launcher")
         test_piano_in_addestra()
         test_destinazione(tmp)
-        (tmp / "ingresso").mkdir()
-        amb = ambiente(tmp / "ingresso")
-        test_ingresso(amb)
-        test_prefisso(amb)
-        test_diagnostica(amb)
-        test_precisione_mista(amb)
-        test_scrittura_predizioni(tmp / "predizioni")
-        test_ripresa_predizioni(amb)
-        test_identita_valutazione(amb)
-        test_processi(amb)
+        if os.environ.get("LIMITE_TEST_ESTESI") == "1":
+            (tmp / "ingresso").mkdir()
+            amb = ambiente(tmp / "ingresso")
+            test_ingresso(amb)
+            test_prefisso(amb)
+            test_diagnostica(amb)
+            test_precisione_mista(amb)
+            test_scrittura_predizioni(tmp / "predizioni")
+            test_ripresa_predizioni(amb)
+            test_identita_valutazione(amb)
+            test_processi(amb)
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

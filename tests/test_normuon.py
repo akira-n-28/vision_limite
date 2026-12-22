@@ -8,6 +8,7 @@ train_gpt_medium.py), senza torch.compile.
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -37,6 +38,7 @@ def ref_cautious_update(p, v, wd, lr):
     p.copy_(p - (p * mask * wd * lr) - (v * lr))
 # ------------------------------------------------------------------------------------
 
+ESTESI = os.environ.get("LIMITE_TEST_ESTESI") == "1"
 FAILS = []
 
 
@@ -48,7 +50,7 @@ def check(name, cond, detail=""):
 
 def test_polar_express():
     torch.manual_seed(0)
-    for shape in [(256, 128), (128, 256), (1280, 3328), (3328, 1280)]:
+    for shape in [(256, 128), (128, 256)] + ([(1280, 3328), (3328, 1280)] if ESTESI else []):
         g = torch.randn(shape)
         x = polar_express(g)
         u, s, vh = torch.linalg.svd(g, full_matrices=False)
@@ -61,7 +63,7 @@ def test_polar_express():
 
 def test_matches_upstream():
     torch.manual_seed(1)
-    for shape in [(384, 1280), (3328, 1280)]:
+    for shape in ([(384, 1280), (3328, 1280)] if ESTESI else [(96, 160), (160, 96)]):
         p0 = torch.randn(shape) * 0.02
         g = torch.randn(shape)
         lr, wd, mu, beta2 = 0.0027, 1.2, 0.95, 0.9

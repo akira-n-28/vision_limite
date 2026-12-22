@@ -22,12 +22,13 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts"))
+from fixture_vl import IdVision, ID_BASE  # noqa: E402
 from limite_vl import caricamento, kanana_code, modeling, processing  # noqa: E402
 from limite_vl.collator import PackedCollator  # noqa: E402
 from limite_vl.processing import IGNORE, IMAGE_PAD_ID, MERGE, PATCH_SIZE, Example  # noqa: E402
 
 FAILS = []
-ID_BASE = 1000  # zona lineare della GELU
 GRIDS = ((22, 30), (20, 28), (12, 20))
 
 
@@ -88,33 +89,6 @@ class StubLM(torch.nn.Module):
 
     def get_input_embeddings(self):
         return self.embed
-
-
-class IdVision(torch.nn.Module):
-    """Encoder finto che conserva l'ordine delle patch come un ViT. mode="id": restituisce il numero di ogni patch
-    (numbered_image); mode="pixel": restituisce i pixel della patch (16·16·3, canali in fondo). Legge l'ingresso nel
-    formato che riceve l'encoder vero: SigLIP2 (pixel_values, pixel_attention_mask, spatial_shapes) o Kanana-2
-    (pixel_values in formato canali-fotogrammi-righe-colonne, grid_thw)."""
-
-    def __init__(self, model_type: str, mode: str = "id"):
-        super().__init__()
-        self.mode = mode
-        hidden = 1 if mode == "id" else PATCH_SIZE * PATCH_SIZE * 3
-        self.config = SimpleNamespace(model_type=model_type, hidden_size=hidden, temporal_patch_size=2)
-        self.anchor = torch.nn.Parameter(torch.zeros(1), requires_grad=False)  # dtype per encode_images
-
-    def forward(self, pixel_values, pixel_attention_mask=None, spatial_shapes=None, grid_thw=None):
-        x = pixel_values.float()
-        if grid_thw is not None:  # Kanana-2: (..., 3, T, 16, 16) -> primo fotogramma, canali in fondo
-            b, p, _ = x.shape
-            x = x.view(b, p, 3, self.config.temporal_patch_size, PATCH_SIZE, PATCH_SIZE)[:, :, :, 0]
-            x = x.permute(0, 1, 3, 4, 2).reshape(b, p, -1)
-        u8 = torch.round(x * 127.5 + 127.5)
-        if self.mode == "id":
-            feats = (u8[..., 0] + 256 * u8[..., 1] + ID_BASE).unsqueeze(-1)
-        else:
-            feats = u8
-        return SimpleNamespace(last_hidden_state=feats)
 
 
 def vl_model(vision, vision_path: str = "-") -> modeling.LimiteVLForConditionalGeneration:
@@ -283,20 +257,18 @@ def test_single_batch():
 
 def test_snapshots():
     sig = caricamento.snapshot_encoder("siglip2")
+    check("snapshot SigLIP2 presente", (sig / "config.json").is_file(), str(sig))
     if (sig / "config.json").is_file():
         with torch.device("meta"):
             v = modeling.load_vision_tower(str(sig), torch.float32, weights=False)
         check("SigLIP2 senza pesi: model_type e ordine riga per riga",
               modeling.vision_model_type(str(sig)) == "siglip2" and modeling.PATCH_ORDER[v.config.model_type] == "rows")
 
-    if not os.environ.get("HF_HOME"):
-        print("salto Kanana: HF_HOME non impostata")
-        return
     snaps = {}
     for name, repo in caricamento.KANANA.items():
         path = caricamento.snapshot_encoder(name)
         if not path.is_dir():
-            print(f"salto {name}: snapshot assente")
+            check(f"{name}: snapshot presente", False, str(path))
             continue
         check(f"{name}: configurazione e impronte", kanana_code.verify(path) == repo
               and modeling.vision_model_type(str(path)) == kanana_code.MODEL_TYPE)
@@ -346,7 +318,7 @@ def test_snapshots():
 def test_processor():
     violetto = caricamento.snapshot_violetto()
     if not (violetto / "tokenizer_config.json").is_file():
-        print("salto test_processor: tokenizer di Violetto assente")
+        check("tokenizer di Violetto presente", False, str(violetto))
         return
     proc = processing.LimiteVLProcessor.from_pretrained(str(violetto), patch_order="blocks")
     image = numbered_image(6, 10)
@@ -372,7 +344,8 @@ if __name__ == "__main__":
     test_kanana_patches()
     test_encode_images()
     test_single_batch()
-    test_snapshots()
-    test_processor()
+    if os.environ.get("LIMITE_TEST_ASSET") == "1":
+        test_snapshots()
+        test_processor()
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

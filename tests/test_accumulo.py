@@ -59,8 +59,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import pilota1_addestramento as trainer  # noqa: E402
 import fixture_vl as FV  # noqa: E402
-import test_f1_ottimizzatore as TO  # noqa: E402
-import test_ricetta as TR  # noqa: E402
 from limite_vl import modeling, provenance, train_utils  # noqa: E402
 from limite_vl import piano as piani  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
@@ -69,7 +67,7 @@ from limite_vl.collator import PackedCollator  # noqa: E402
 from limite_vl.processing import IGNORE  # noqa: E402
 
 FAILS: list[str] = []
-SILENZIO = TR.SILENZIO
+SILENZIO = FV.SILENZIO
 # Gruppo S1 del collaudo 32264 (passi 3.500 e 3.501 del run 32194): lunghezze delle 32 sequenze multimodali, microbatch
 # B32A, token supervisionati e pesi registrati in collaudo-32264/collaudo.json (lotti_gruppi.S1).
 S1_LUNGHEZZE = [353, 99, 309, 88, 285, 304, 394, 352, 96, 260, 349, 375, 414, 325, 351, 311, 261, 290, 310, 393, 76, 250,
@@ -108,7 +106,7 @@ def check(name, cond, detail=""):
         FAILS.append(name)
 
 
-raises = TR.raises
+raises = FV.raises
 
 
 def rel(a: torch.Tensor, b: torch.Tensor) -> float:
@@ -193,22 +191,22 @@ def test_logica():
 # ---------------------------------------------------------------- validazione e identità
 
 def test_validazione():
-    rif = TR.riferimento()
-    b32 = TR.con(rif, piano__esempi_per_passo=32)
+    rif = FV.riferimento()
+    b32 = FV.con(rif, piano__esempi_per_passo=32)
 
     def cfg_di(ric):
         return trainer.valida_config(ricette.config_trainer(ricette.valida_ricetta(ric)))
 
-    ok16 = TR.con(b32, addestramento__esempi_per_microbatch=16)
+    ok16 = FV.con(b32, addestramento__esempi_per_microbatch=16)
     c16 = cfg_di(ok16)
     check("validazione: 32/16 e 32/8 ammessi; nella config il campo compare in fondo, dopo la coda",
           list(c16)[-1] == "esempi_per_microbatch" and c16["esempi_per_microbatch"] == 16
           and trainer.esempi_per_microbatch(c16) == 16
-          and cfg_di(TR.con(b32, addestramento__esempi_per_microbatch=8))["esempi_per_microbatch"] == 8)
+          and cfg_di(FV.con(b32, addestramento__esempi_per_microbatch=8))["esempi_per_microbatch"] == 8)
     cattivi = (32, 33, 12, 0, -16, True, 16.0, "16", None)
     check("validazione: capacità uguale al batch, maggiore, non divisore, nulla, negativa, booleana, decimale, stringa o "
           "null rifiutate dalla ricetta",
-          all(TR.rifiutata(TR.con(b32, addestramento__esempi_per_microbatch=v)) for v in cattivi))
+          all(FV.rifiutata(FV.con(b32, addestramento__esempi_per_microbatch=v)) for v in cattivi))
     base = cfg_di(b32)
     check("validazione: valida_config rifiuta gli stessi valori e il campo fuori da limite-vl-f1/7",
           all(raises(lambda v=v: trainer.valida_config({**base, "esempi_per_microbatch": v}), ValueError)
@@ -239,18 +237,18 @@ def scene_token_diversi(n: int):
 def config_diretta(mista: bool, micro: int | None, batch: int = 8, **campi) -> dict:
     """Config del trainer dalla ricetta di riferimento: batch `batch`, checkpoint a ogni passo, warmup 2, nessuna
     valutazione, diagnostica a ogni passo; precisione mista o storica; campo del microbatch se dato."""
-    ric = TR.con(TR.riferimento(), piano__esempi_per_passo=batch, addestramento__checkpoint_ogni_passi=1,
+    ric = FV.con(FV.riferimento(), piano__esempi_per_passo=batch, addestramento__checkpoint_ogni_passi=1,
                  addestramento__warmup_passi=2, valutazione__valuta_ai_passi=[], valutazione__intermedie=[],
                  valutazione__finali=[], valutazione__insiemi=None, valutazione__max_nuovi_token=4, **campi)
     if mista:
-        ric = TR.con(ric, modello__vision_precision="bf16", modello__prodotti_proiettori="bf16")
+        ric = FV.con(ric, modello__vision_precision="bf16", modello__prodotti_proiettori="bf16")
     if micro is not None:
-        ric = TR.con(ric, addestramento__esempi_per_microbatch=micro)
+        ric = FV.con(ric, addestramento__esempi_per_microbatch=micro)
     return trainer.valida_config(ricette.config_trainer(ricette.valida_ricetta(ric)))
 
 
 def modello(cfg):
-    m, proc, _ = TR.modello_finto(cfg, "cpu")
+    m, proc, _ = FV.modello_finto(cfg, "cpu")
     return m, proc
 
 
@@ -266,7 +264,7 @@ def da_stesso_stato(tmp: Path, nome: str, cfg_f: dict, cfg_a: dict, scenes, pngs
     (lotto fisico) e A con cfg_a (accumulato). Gradienti catturati dal clipping del trainer, prima del clipping."""
     pref = tmp / f"{nome}-prefisso"
     pref.mkdir()
-    with TR.finti():
+    with FV.finti():
         m, proc = modello(cfg_f)
         trainer.addestra(m, proc, scenes, pngs, cfg_f, pref, "cpu", log=SILENZIO, max_passi=passo, piano=pn)
     out = {}
@@ -281,7 +279,7 @@ def da_stesso_stato(tmp: Path, nome: str, cfg_f: dict, cfg_a: dict, scenes, pngs
             catturati.append([p.grad.detach().clone() for p in params])
             return originale(params, max_norm, *a, **k)
 
-        with TR.finti(), TR.sostituiti(torch.nn.utils, clip_grad_norm_=spia):
+        with FV.finti(), FV.sostituiti(torch.nn.utils, clip_grad_norm_=spia):
             m, proc = modello(cfg)
             res = trainer.addestra(m, proc, scenes, pngs, cfg, run, "cpu", log=SILENZIO, riprendi=True, max_passi=1,
                                    piano=pn)
@@ -300,7 +298,7 @@ def ripeti_passo(cfg: dict, run: Path, passo: int, totale: int, grad: dict) -> d
     sched.step() una volta. Pesi e stati dopo il passo, e i nomi dei tensori nell'ordine dello stato di ciascun
     ottimizzatore (per confrontare lo stato tensore per tensore)."""
     d = run / trainer.CHECKPOINT_DIR / f"passo-{passo:06d}"
-    with TR.finti():
+    with FV.finti():
         m, _ = modello(cfg)
         m.load_adapter(str(d))
         m.set_trainable("f1")
@@ -349,7 +347,7 @@ def varianti(cfg: dict, run: Path, passo: int, scenes, pngs, pn, parti, pesi: li
     """Dal checkpoint `passo`, sullo stesso modello in modalità di training (proiettori in train, encoder in eval), come in
     addestra: loss e gradiente del lotto fisico, dei lotti spostati (SPOSTAMENTI, stesso gradiente in aritmetica esatta),
     della somma dei backward di w_i · loss_i sui microbatch di `parti` (il passo accumulato) e della media al 50%."""
-    with TR.finti():
+    with FV.finti():
         m, proc = modello(cfg)
         m.load_adapter(str(run / trainer.CHECKPOINT_DIR / f"passo-{passo:06d}"))
         m.set_trainable("f1")
@@ -458,8 +456,8 @@ def test_equivalenza(tmp: Path):
         check(f"equivalenza {tag}: il checkpoint dopo il passo è un solo clipping, opt.step() e sched.step() col "
               "gradiente catturato, bit per bit (pesi, NorMuon, AdamW e schedule), nel passo accumulato e nel fisico",
               all(all(torch.equal(rip[k]["w"][n], X["w1"][n]) for n in nomi)
-                  and TO.stati_uguali(rip[k]["ottimizzatore"], X["s1"]["ottimizzatore"])
-                  and TO.stati_uguali(rip[k]["schedule"], X["s1"]["schedule"]) for k, X in (("A", A), ("F", F))))
+                  and FV.stati_uguali(rip[k]["ottimizzatore"], X["s1"]["ottimizzatore"])
+                  and FV.stati_uguali(rip[k]["schedule"], X["s1"]["schedule"]) for k, X in (("A", A), ("F", F))))
         # riferimenti: lotti spostati e gradiente fisico perturbato di ±2^-23 per elemento
         gen = torch.Generator().manual_seed(0)
         perturbato = {n: g * (1 + 2.0 ** -23 * (torch.randint(0, 2, g.shape, generator=gen) * 2 - 1))
@@ -526,7 +524,7 @@ def test_equivalenza(tmp: Path):
               and all(int(x["step"]) == passo + 1 for o in A["s1"]["ottimizzatore"]["composto"].values()
                       for x in o["state"].values()), {k: mR[k]["stati"] for k in rif})
         check(f"equivalenza {tag}: schedule identica (passo {passo + 1}) e stessi learning rate nel passo",
-              TO.stati_uguali(A["s1"]["schedule"], F["s1"]["schedule"])
+              FV.stati_uguali(A["s1"]["schedule"], F["s1"]["schedule"])
               and A["riga"]["lr_tensori"] == F["riga"]["lr_tensori"]
               and all(x["last_epoch"] == passo + 1 for x in A["s1"]["schedule"]["composto"].values()))
         check(f"equivalenza {tag}: stessi esempi e token supervisionati del lotto, meno posizioni elaborate (padding "
@@ -555,7 +553,7 @@ def test_equivalenza(tmp: Path):
               and Af["riga"]["microbatch"][0]["peso"] == 1.0 and Af["riga"]["loss"] == Ff["riga"]["loss"]
               and all(torch.equal(Af["grad"][n], Ff["grad"][n]) for n in Ff["nomi"])
               and all(torch.equal(Af["w1"][n], Ff["w1"][n]) for n in Ff["w1"])
-              and TO.stati_uguali(Af["s1"], Ff["s1"]) and Af["res"]["completo"] and Ff["res"]["completo"],
+              and FV.stati_uguali(Af["s1"], Ff["s1"]) and Af["res"]["completo"] and Ff["res"]["completo"],
               Af["riga"]["microbatch"])
 
 
@@ -565,15 +563,15 @@ RISULTATI: dict = {}  # misure di test_equivalenza, in LIMITE_TEST_DIR/equivalen
 # ---------------------------------------------------------------- ingresso ordinario, lotti finali, interruzione
 
 def ambiente_n(tmp: Path, n: int) -> dict:
-    """Come test_ricetta.ambiente, con n scene dai token volutamente diversi (scene_token_diversi) e la ricetta B32A di
+    """Come fixture_vl.ambiente, con n scene dai token volutamente diversi (scene_token_diversi) e la ricetta B32A di
     prova: batch effettivo 32 in microbatch da 16, precisione mista, coda storica, checkpoint a ogni passo, warmup 2,
     valutazione intermedia (pilota-sviluppo) al passo 1 e finale."""
     data_root, out_root = tmp / "data", tmp / "outputs"
     scenes, pngs = scene_token_diversi(n)
     corpus, sets = FV.mm_finto(data_root, scenes, pngs)
-    TR.neutre_finte(sets)
+    FV.neutre_finte(sets)
     env = {"DATA_ROOT": str(data_root), "OUTPUT_ROOT": str(out_root)}
-    ric = TR.con(TR.riferimento(), modello__pesi_sha256={"violetto": "a" * 64, "siglip2": "b" * 64},
+    ric = FV.con(FV.riferimento(), modello__pesi_sha256={"violetto": "a" * 64, "siglip2": "b" * 64},
                  corpus={"percorso": "${DATA_ROOT}/mm-1",
                          "manifest_sha256": provenance.sha256_file(corpus / "manifest.json")},
                  valutazione__insiemi={"percorso": "${DATA_ROOT}/insiemi",
@@ -585,12 +583,12 @@ def ambiente_n(tmp: Path, n: int) -> dict:
                  addestramento__warmup_passi=2, addestramento__checkpoint_ogni_passi=1,
                  destinazione="${OUTPUT_ROOT}/runs/b32a")
     iniziale = out_root / "iniziale/C"
-    with TR.finti():  # pesi iniziali salvati con l'encoder FP32, come quelli del run reale (differenza ammessa)
-        fp32 = TR.con(ric, modello__vision_precision="fp32", modello__prodotti_proiettori="fp32",
+    with FV.finti():  # pesi iniziali salvati con l'encoder FP32, come quelli del run reale (differenza ammessa)
+        fp32 = FV.con(ric, modello__vision_precision="fp32", modello__prodotti_proiettori="fp32",
                       addestramento__esempi_per_microbatch=KeyError, piano__esempi_per_passo=16)
-        m0, _, _ = TR.modello_finto(trainer.valida_config(ricette.config_trainer(fp32)), "cpu")
+        m0, _, _ = FV.modello_finto(trainer.valida_config(ricette.config_trainer(fp32)), "cpu")
         m0.save_adapter(str(iniziale))
-    ric = TR.con(ric, modello__adapter_iniziale__percorso="${OUTPUT_ROOT}/iniziale/C",
+    ric = FV.con(ric, modello__adapter_iniziale__percorso="${OUTPUT_ROOT}/iniziale/C",
                  modello__adapter_iniziale__sha256=provenance.sha256_file(iniziale / modeling.ADAPTER_WEIGHTS))
     return {"tmp": tmp, "ric": ric, "env": env, "scenes": scenes, "pngs": pngs, "out_root": out_root}
 
@@ -599,9 +597,9 @@ def esegui(amb: dict, nome: str, ric: dict, job: str, interrompi_al_forward: int
     """L'avvio ordinario (esegui_ricetta, come slurm/train.sbatch) della ricetta con destinazione runs/<nome>. Con
     interrompi_al_forward = k, un hook sul modello solleva InterruzioneSimulata al k-esimo forward di training (non
     quelli della generazione) e registra se in quel momento ci sono gradienti accumulati (INTERRUZIONI)."""
-    r = TR.con(ric, destinazione=f"${{OUTPUT_ROOT}}/runs/{nome}")
-    path = TR.scrivi(amb["tmp"] / f"ricette/{nome}.json", r)
-    originale = TR.modello_finto  # il modello piccolo che TR.finti() mette al posto di quello reale
+    r = FV.con(ric, destinazione=f"${{OUTPUT_ROOT}}/runs/{nome}")
+    path = FV.scrivi(amb["tmp"] / f"ricette/{nome}.json", r)
+    originale = FV.modello_finto  # il modello piccolo che FV.finti() mette al posto di quello reale
 
     def con_hook(cfg, device, adapter=None, controlla_blocco=True):
         m, proc, info = originale(cfg, device, adapter, controlla_blocco)
@@ -618,7 +616,7 @@ def esegui(amb: dict, nome: str, ric: dict, job: str, interrompi_al_forward: int
         m.register_forward_pre_hook(hook, with_kwargs=True)
         return m, proc, info
 
-    with TR.finti():
+    with FV.finti():
         if interrompi_al_forward is not None:
             trainer.modello_reale = con_hook
         codice = trainer.esegui_ricetta(path, job, env=amb["env"], device="cpu", log=SILENZIO)
@@ -716,29 +714,29 @@ def test_ingresso(tmp: Path):
           (codice, esito.get("errore"), esito.get("addestramento", {}).get("microbatch")))
     cont = controlla_run(amb, dest, "ingresso 32/16, 70 scene", [32, 32, 6], [[16, 16], [16, 16], [6]])
     # stessa ricetta senza il campo: percorso storico, nessuna chiave nuova, stessa loss del primo passo (stessi pesi)
-    codice_s, dest_s = esegui(amb, "storico", TR.con(ric, addestramento__esempi_per_microbatch=KeyError), "s1")
+    codice_s, dest_s = esegui(amb, "storico", FV.con(ric, addestramento__esempi_per_microbatch=KeyError), "s1")
     rs = dati.leggi_jsonl(dest_s / "passi.jsonl")
     es = json.loads((dest_s / "esito-s1.json").read_text())
     check("ingresso senza campo: percorso storico a un forward per passo (nessuna chiave microbatch in passi.jsonl ed "
           "esito, manifest con esempi_per_microbatch null); primo passo con la stessa loss del lotto accumulato",
           codice_s == 0 and es["esito"] == "conforme" and "microbatch" not in es["addestramento"]
           and all("microbatch" not in r and "token_supervisionati" not in r for r in rs)
-          and json.loads((dest_s / f"manifest-s1.json").read_text())["microbatch"]["esempi_per_microbatch"] is None
+          and json.loads((dest_s / "manifest-s1.json").read_text())["microbatch"]["esempi_per_microbatch"] is None
           and abs(rs[0]["loss"] - cont["righe"][0]["loss"]) <= TOLLERANZA_LOSS_INGRESSO * rs[0]["loss"]
           and [r["token_con_label"] for r in rs] == [r["token_con_label"] for r in cont["righe"]]
           and all(a["token_totali"] >= b["token_totali"] for a, b in zip(rs, cont["righe"])),
           (rs[0]["loss"], cont["righe"][0]["loss"]))
     def rifiuta(r: dict, nome: str) -> bool:  # preparazione dell'avvio contro una destinazione registrata
-        path = TR.scrivi(amb["tmp"] / f"ricette/rifiuto-{nome}.json", TR.con(r, destinazione=f"${{OUTPUT_ROOT}}/runs/{nome}"))
-        with TR.finti():
-            return TR.raises(lambda: trainer.prepara_ricetta(path, env=amb["env"], log=SILENZIO), ValueError,
+        path = FV.scrivi(amb["tmp"] / f"ricette/rifiuto-{nome}.json", FV.con(r, destinazione=f"${{OUTPUT_ROOT}}/runs/{nome}"))
+        with FV.finti():
+            return FV.raises(lambda: trainer.prepara_ricetta(path, env=amb["env"], log=SILENZIO), ValueError,
                              "ricetta diversa")
 
-    prima = TR.istantanea(dest, dest_s)
+    prima = FV.istantanea(dest, dest_s)
     check("ingresso: la destinazione registrata senza campo non si riprende con la ricetta che lo dichiara, e quella "
           "registrata col campo non si riprende senza; destinazioni intatte",
-          rifiuta(ric, "storico") and rifiuta(TR.con(ric, addestramento__esempi_per_microbatch=KeyError), "continuo")
-          and TR.istantanea(dest, dest_s) == prima)
+          rifiuta(ric, "storico") and rifiuta(FV.con(ric, addestramento__esempi_per_microbatch=KeyError), "continuo")
+          and FV.istantanea(dest, dest_s) == prima)
     # interruzione fra i due microbatch del passo 1: forward 1-2 nel passo 0, 3 e 4 nel passo 1 -> stop prima del 4
     codice_i, dest_i = esegui(amb, "interrotto", ric, "i1", interrompi_al_forward=4)
     righe_i = dati.leggi_jsonl(dest_i / "passi.jsonl")
@@ -764,12 +762,12 @@ def test_ingresso(tmp: Path):
           and [(e["evento"], e.get("passo_iniziale")) for e in tent] == [("inizio", 0), ("inizio", 1), ("fine", None)]
           and any(v.get("gia_presenti") and v["passo"] == 1 for v in esito_r.get("valutazioni", [])),
           [(e["evento"], e.get("passo_iniziale")) for e in tent])
-    ok, nomi = TR.checkpoint_uguali(dest_i, dest)
+    ok, nomi = FV.checkpoint_uguali(dest_i, dest)
     check("ripresa dopo l'interruzione: uguale esattamente al run continuo (checkpoint con adapter, NorMuon, AdamW e "
           "schedule, loss e microbatch di passi.jsonl, consumati.tsv, predizioni)",
-          ok and TR.senza_tempi(dati.leggi_jsonl(dest_i / "passi.jsonl")) == TR.senza_tempi(cont["righe"])
+          ok and FV.senza_tempi(dati.leggi_jsonl(dest_i / "passi.jsonl")) == FV.senza_tempi(cont["righe"])
           and (dest_i / "consumati.tsv").read_bytes() == (dest / "consumati.tsv").read_bytes()
-          and TR.predizioni(dest_i) == TR.predizioni(dest), nomi)
+          and FV.predizioni(dest_i) == FV.predizioni(dest), nomi)
     controlla_run(amb, dest_i, "ripresa", [32, 32, 6], [[16, 16], [16, 16], [6]])
     # 50 scene: lotto finale di 18 = 16 corti + 2
     amb50 = ambiente_n(tmp / "c50", 50)
@@ -809,7 +807,7 @@ def test_loss(tmp: Path):
             raise AssertionError(f"chiamata {altra} con {nome} selezionata")
 
         funzioni = {nome: osserva, altra: vietata}
-        with TR.finti(), TR.sostituiti(trainer, collate=maschera), TR.sostituiti(train_utils, **funzioni):
+        with FV.finti(), FV.sostituiti(trainer, collate=maschera), FV.sostituiti(train_utils, **funzioni):
             m, proc = modello(cfg)
             with m.language_model.model.register_forward_hook(lambda *_: forward.append(1)):
                 trainer.addestra(m, proc, scene, png, cfg, run, "cpu", log=SILENZIO)
@@ -832,7 +830,7 @@ def test_loss(tmp: Path):
 def test_ripresa_loss(tmp: Path):
     """Trainer ordinario, precisione storica, un forward per lotto. Rifiuto a checkpoint esistente."""
     amb = ambiente_n(tmp, 18)
-    ric = TR.con(amb["ric"], modello__vision_precision="fp32", modello__prodotti_proiettori="fp32",
+    ric = FV.con(amb["ric"], modello__vision_precision="fp32", modello__prodotti_proiettori="fp32",
                  piano__esempi_per_passo=12, addestramento__esempi_per_microbatch=KeyError,
                  addestramento__loss="supervised_chunked_ce")
     codice, continuo = esegui(amb, "continuo", ric, "101")
@@ -843,16 +841,16 @@ def test_ripresa_loss(tmp: Path):
           and trainer.ultimo_checkpoint(dest).name == "passo-000001"
           and trainer.carica_config(dest / "config.json")["loss"] == "supervised_chunked_ce"
           and json.loads((dest / "ricetta.json").read_text())["addestramento"]["loss"] == "supervised_chunked_ce")
-    prima = TR.istantanea(dest)
-    diversa = TR.con(ric, addestramento__loss="chunked_ce")
+    prima = FV.istantanea(dest)
+    diversa = FV.con(ric, addestramento__loss="chunked_ce")
     check("ripresa supervisionata, loss storica respinta prima di modificare checkpoint e registri",
           raises(lambda: esegui(amb, "ripresa", diversa, "103"), ValueError, "addestramento.loss")
-          and TR.istantanea(dest) == prima)
+          and FV.istantanea(dest) == prima)
     codice, _ = esegui(amb, "ripresa", ric, "104")
-    passi = [TR.senza_tempi(dati.leggi_jsonl(run / "passi.jsonl")) for run in (dest, continuo)]
+    passi = [FV.senza_tempi(dati.leggi_jsonl(run / "passi.jsonl")) for run in (dest, continuo)]
     check("supervised_chunked_ce, ripresa identica al continuo per passi, checkpoint, consumi e predizioni",
           codice == 0 and json.loads((dest / "esito-104.json").read_text())["addestramento"]["passo_iniziale"] == 1
-          and TR.checkpoint_uguali(dest, continuo)[0] and TR.predizioni(dest) == TR.predizioni(continuo)
+          and FV.checkpoint_uguali(dest, continuo)[0] and FV.predizioni(dest) == FV.predizioni(continuo)
           and (dest / "consumati.tsv").read_bytes() == (continuo / "consumati.tsv").read_bytes()
           and passi[0] == passi[1])
 
@@ -866,7 +864,8 @@ TEST = {"test_logica": lambda tmp: test_logica(), "test_validazione": lambda tmp
         "test_ingresso": lambda tmp: test_ingresso(tmp / "ingresso")}
 
 if __name__ == "__main__":
-    scelti = sys.argv[1:] or list(TEST)  # nomi dei test da eseguire; senza argomenti tutti, in quest'ordine
+    scelti = sys.argv[1:] or (list(TEST) if os.environ.get("LIMITE_TEST_ESTESI") == "1"
+                              else ["test_logica", "test_validazione"])
     ignoti = [t for t in scelti if t not in TEST]
     if ignoti:
         sys.exit(f"test sconosciuti {ignoti}; disponibili {list(TEST)}")

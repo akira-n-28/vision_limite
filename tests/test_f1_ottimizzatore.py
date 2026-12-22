@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Test CPU dell'ottimizzatore nel trainer F1 (scripts/pilota1_addestramento.py, formato limite-vl-f1/2) con i modelli
-e gli insiemi finti di tests/test_pilota1_addestramento.py. Controlla:
+e gli insiemi finti di tests/fixture_vl.py. Controlla:
 - config limite-vl-f1/2: blocchi ottimizzatore e inizializzazione con tutte e sole le chiavi, valori ammessi;
 - gruppi per nome: AdamW su tutti e cinque i tensori; NorMuon solo su projector.fc1.weight e projector.fc2.weight e
   AdamW su bias e vision_token_embeds; ogni tensore esattamente una volta; nomi sconosciuti, tensori 1D e ripetizioni
@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -32,23 +31,13 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import pilota1_addestramento as trainer  # noqa: E402
-import test_pilota1_addestramento as tpa  # noqa: E402
+from fixture_vl import stati_uguali  # noqa: E402
+import fixture_vl as FV  # noqa: E402
 from limite_vl import f1_dati, modeling, pilota1_dati as dati  # noqa: E402
 
 FAILS: list[str] = []
 CPU = torch.device("cpu")
 MATRICI = ["projector.fc1.weight", "projector.fc2.weight"]
-
-
-def stati_uguali(a, b) -> bool:
-    """Uguaglianza esatta di stati annidati (ottimizzatore, schedule): tensori con torch.equal, il resto con ==."""
-    if isinstance(a, torch.Tensor):
-        return isinstance(b, torch.Tensor) and torch.equal(a, b)
-    if isinstance(a, dict):
-        return isinstance(b, dict) and set(a) == set(b) and all(stati_uguali(a[k], b[k]) for k in a)
-    if isinstance(a, (list, tuple)):
-        return isinstance(b, (list, tuple)) and len(a) == len(b) and all(stati_uguali(x, y) for x, y in zip(a, b))
-    return type(a) is type(b) and a == b
 
 
 def check(name, cond, detail=""):
@@ -66,7 +55,7 @@ def raises(fn, exc=Exception) -> bool:
 
 
 def config_f1_2(tipo: str = "adamw", **over) -> dict:
-    base = {k: v for k, v in tpa.config().items() if k != "valuta_sviluppo_alla_fine"}
+    base = {k: v for k, v in FV.config().items() if k != "valuta_sviluppo_alla_fine"}
     cfg = {**base, "formato": trainer.FORMATO_F1_2, "epoche": 2, "esempi_per_passo": 5, "warmup_passi": 2,
            "checkpoint_ogni_passi": 2, "valuta_ai_passi": [], "valutazioni_intermedie": [], "valutazioni_finali": [],
            "ottimizzatore": {"tipo": "adamw"}, "inizializzazione": {"adapter_sha256": "0" * 64, "origine": "prova"}}
@@ -79,7 +68,7 @@ def config_f1_2(tipo: str = "adamw", **over) -> dict:
 
 
 def modello():
-    m = tpa.stub_model("siglip2_vision_model")
+    m = FV.stub_model("siglip2_vision_model")
     m.set_trainable("f1")
     return m
 
@@ -109,8 +98,8 @@ def test_config():
     check("config f1/2 con blocchi mancanti, chiavi in più o valori non ammessi rifiutata",
           all(raises(lambda c=c: trainer.valida_config(c), ValueError) for c in bad))
     check("config dei formati precedenti invariata (senza ottimizzatore né inizializzazione)",
-          trainer.valida_config(tpa.config()) == tpa.config()
-          and raises(lambda: trainer.valida_config({**tpa.config(), "ottimizzatore": {"tipo": "adamw"}}), ValueError))
+          trainer.valida_config(FV.config()) == FV.config()
+          and raises(lambda: trainer.valida_config({**FV.config(), "ottimizzatore": {"tipo": "adamw"}}), ValueError))
 
 
 def test_gruppi():
@@ -119,7 +108,7 @@ def test_gruppi():
     names = [n for n, _ in tr]
     a = trainer.gruppi_ottimizzatore(config_f1_2("adamw"), tr)
     b = trainer.gruppi_ottimizzatore(config_f1_2("normuon"), tr)
-    old = trainer.gruppi_ottimizzatore(tpa.config(), tr)
+    old = trainer.gruppi_ottimizzatore(FV.config(), tr)
     check("gruppi: cinque tensori addestrabili, ciascuno una volta", sorted(names) == sorted(
         ["vision_token_embeds", "projector.fc1.weight", "projector.fc1.bias", "projector.fc2.weight", "projector.fc2.bias"])
           and sorted(a) == sorted(names) == sorted(b), names)
@@ -155,7 +144,7 @@ def test_gruppi():
 
 
 def test_rami(scenes, pngs, tmp: Path) -> dict:
-    proc = tpa.FakeProcessor("rows")
+    proc = FV.FakeProcessor("rows")
     runs = {}
     for tipo in ("adamw", "normuon"):
         cfg = config_f1_2(tipo)
@@ -193,7 +182,7 @@ def test_rami(scenes, pngs, tmp: Path) -> dict:
 
 
 def test_ripresa(scenes, pngs, tmp: Path, ref: dict):
-    proc = tpa.FakeProcessor("rows")
+    proc = FV.FakeProcessor("rows")
     cfg = config_f1_2("normuon")
     run = tmp / "normuon-interrotto"
     run.mkdir()
@@ -222,7 +211,7 @@ def test_ripresa(scenes, pngs, tmp: Path, ref: dict):
 
 
 def test_inizializzazione(scenes, pngs, tmp: Path, src_run: Path):
-    proc = tpa.FakeProcessor("rows")
+    proc = FV.FakeProcessor("rows")
     src = trainer.ultimo_checkpoint(src_run)
     sha = hashlib.sha256((src / modeling.ADAPTER_WEIGHTS).read_bytes()).hexdigest()
     cfg = config_f1_2("normuon", inizializzazione={"adapter_sha256": sha, "origine": "run finto"})
@@ -301,8 +290,8 @@ def test_cadenza():
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as dd:
         tmp = Path(dd)
-        sets = tpa.fake_sets(tmp)
-        scenes, _ = dati.scene_addestramento(sets / "coppie.jsonl", coppie_per_compito=tpa.PAIRS)
+        sets = FV.fake_sets(tmp)
+        scenes, _ = dati.scene_addestramento(sets / "coppie.jsonl", coppie_per_compito=FV.PAIRS)
         pngs = dati.carica_png(sets / "png/addestramento.tar", scenes)
         test_config()
         test_cadenza()

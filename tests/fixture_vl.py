@@ -1,23 +1,28 @@
 """Modelli ridotti, dati sintetici e verifiche comuni su CPU. Ogni suite raccoglie gli errori col proprio check."""
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
 import json
 import tarfile
 from contextlib import ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 import torch
+from PIL import Image
 
 import pilota1_addestramento as trainer
-import test_pilota1_addestramento as tpa
+from limite_vl import piano as piani, ricetta as ricette
 from limite_vl import f1_dati, limite_code, modeling, processing, provenance
 from limite_vl import pilota1_dati as dati
 from limite_vl.generation import left_pad
-from limite_vl.processing import EOS_ID, IGNORE, IMAGE_PAD_ID, VISION_END_ID, VISION_START_ID, Example
+from limite_vl.processing import (EOS_ID, IGNORE, IMAGE_PAD_ID, PATCH_SIZE, VISION_END_ID, VISION_START_ID,
+                                  Example, exact_patches, image_to_patches, image_tokens)
 
 # Casi di prova A–F delle serie 1 e 2, indipendenti dalle configurazioni registrate.
 # variante -> (blocco del principale, rami ausiliari (blocco, inserimento))
@@ -32,7 +37,14 @@ VARIANTI = {
 SITI_MUDD = {24: (0, 12, 24), 47: (0, 23, 47)}
 
 BASE: dict = {}
-raises = tpa.raises
+
+
+def raises(fn, exc=Exception, testo: str | None = None) -> bool:
+    try:
+        fn()
+    except exc as e:
+        return testo is None or testo in str(e)
+    return False
 
 
 def uguali(a, b) -> bool:
@@ -60,7 +72,7 @@ def encoder_intero(vision, ingressi):
         torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = flags
 
 
-def violetto_piccolo():
+def violetto_piccolo(*, fp32_train=False):
     ml = limite_code.load()
     from limite_modeling.configuration_limite import LimiteConfig
 
@@ -80,7 +92,7 @@ def violetto_piccolo():
                 p.normal_(0, 0.2)
         lm.model.mudd.bias.add_(0.4)
         lm.model.mudd.bias_mlp.add_(0.4)
-    return lm.to(torch.bfloat16).eval()
+    return lm.float().train() if fp32_train else lm.to(torch.bfloat16).eval()
 
 
 def siglip_piccolo():
@@ -99,6 +111,42 @@ def componenti():
         BASE["lm"], BASE["vision"] = violetto_piccolo(), siglip_piccolo()
         BASE["lm_intatto"] = copy.deepcopy(BASE["lm"])  # prima di qualsiasi hook
     return BASE["lm"], BASE["vision"]
+
+
+C3_AUX = [{"blocco_vit": 8, "inserimento": 0}, {"blocco_vit": 16, "inserimento": 1}]
+BASE_FP32: dict = {}
+
+
+def modello(seme=2, perturba=False, **over):
+    """C3 piccolo; over cambia la config (per esempio senza rami, norm o value embeddings diversi)."""
+    if not BASE_FP32:
+        BASE_FP32["lm"], BASE_FP32["vision"] = violetto_piccolo(fp32_train=True), siglip_piccolo()
+    lm, vision = BASE_FP32["lm"], BASE_FP32["vision"]
+    kw = dict(decoder_path="-", vision_path="-", projector_hidden=48, projector_input_norm="layernorm-affine",
+              vision_precision="fp32", vision_feature_block=24, vision_aux=C3_AUX, aux_hidden=40,
+              aux_reinjection="rms", aux_norm_order="post-shuffle")
+    kw.update(over)
+    torch.manual_seed(seme)
+    m = modeling.LimiteVLForConditionalGeneration(modeling.VLConfig(**kw), lm, vision)
+    if perturba:  # ogni tensore dell'adapter diverso dai valori di costruzione
+        g = torch.Generator().manual_seed(seme + 100)
+        with torch.no_grad():
+            for t in m.adapter_state_dict().values():
+                t.add_(0.05 * torch.randn(t.shape, generator=g))
+    return m
+
+
+def esempio(h, w, seme, testo, risposta) -> Example:
+    rng = np.random.default_rng(seme)
+    from PIL import Image
+
+    img = Image.fromarray(rng.integers(0, 256, (h, w, 3), dtype=np.uint8), "RGB")
+    p, g = image_to_patches(img, exact_patches(h, w), "rows")
+    prompt = [151644, 872, 198, VISION_START_ID] + [IMAGE_PAD_ID] * image_tokens(g) + [VISION_END_ID] + testo \
+        + [151645, 198, 151644, 77091, 198, 151665, 151666]
+    ids = prompt + risposta + [EOS_ID]
+    labels = [IGNORE] * len(prompt) + risposta + [EOS_ID]
+    return Example(np.asarray(ids, np.int32), np.asarray(labels, np.int32), [p], [g])
 
 
 def decoder_nuovo():
@@ -137,7 +185,162 @@ def adapter_attivo(model):
 
 # ---------------------------------------------------------------- esempi
 
-png = tpa.png
+ID_BASE = 1000  # zona lineare della GELU
+VOCAB = 151_680  # copre gli ID visivi e il prefill di Violetto
+class IdVision(torch.nn.Module):
+    """Encoder finto che conserva l'ordine delle patch come un ViT. mode="id": restituisce il numero di ogni patch
+    (numbered_image); mode="pixel": restituisce i pixel della patch (16·16·3, canali in fondo). Legge l'ingresso nel
+    formato che riceve l'encoder vero: SigLIP2 (pixel_values, pixel_attention_mask, spatial_shapes) o Kanana-2
+    (pixel_values in formato canali-fotogrammi-righe-colonne, grid_thw)."""
+
+    def __init__(self, model_type: str, mode: str = "id"):
+        super().__init__()
+        self.mode = mode
+        hidden = 1 if mode == "id" else PATCH_SIZE * PATCH_SIZE * 3
+        self.config = SimpleNamespace(model_type=model_type, hidden_size=hidden, temporal_patch_size=2)
+        self.anchor = torch.nn.Parameter(torch.zeros(1), requires_grad=False)  # dtype per encode_images
+
+    def forward(self, pixel_values, pixel_attention_mask=None, spatial_shapes=None, grid_thw=None):
+        x = pixel_values.float()
+        if grid_thw is not None:  # Kanana-2: (..., 3, T, 16, 16) -> primo fotogramma, canali in fondo
+            b, p, _ = x.shape
+            x = x.view(b, p, 3, self.config.temporal_patch_size, PATCH_SIZE, PATCH_SIZE)[:, :, :, 0]
+            x = x.permute(0, 1, 3, 4, 2).reshape(b, p, -1)
+        u8 = torch.round(x * 127.5 + 127.5)
+        if self.mode == "id":
+            feats = (u8[..., 0] + 256 * u8[..., 1] + ID_BASE).unsqueeze(-1)
+        else:
+            feats = u8
+        return SimpleNamespace(last_hidden_state=feats)
+
+
+class StubInner(torch.nn.Module):
+    def __init__(self, hidden: int):
+        super().__init__()
+        self.embed_tokens = torch.nn.Embedding(VOCAB, hidden)
+        self.value_embeds = torch.nn.Embedding(VOCAB, hidden)
+        self.mix = torch.nn.Linear(hidden, hidden)
+
+    def forward(self, input_ids, attention_mask=None, position_ids=None, past_key_values=None, use_cache=False,
+                return_dict=True):
+        x = self.embed_tokens(input_ids) + 0.1 * self.value_embeds(input_ids)
+        steps = torch.arange(1, x.shape[1] + 1, dtype=x.dtype).view(1, -1, 1)
+        h = torch.cumsum(self.mix(x), dim=1) / steps  # ogni posizione vede le precedenti, token immagine compresi
+        h = h * torch.rsqrt(h.pow(2).mean(-1, keepdim=True) + 1e-6)
+        return SimpleNamespace(last_hidden_state=h, past_key_values=None)
+
+
+class StubLM(torch.nn.Module):
+    def __init__(self, hidden: int = 16):
+        super().__init__()
+        self.config = SimpleNamespace(hidden_size=hidden, _attn_implementation="eager")
+        self.model = StubInner(hidden)
+        self.lm_head = torch.nn.Linear(hidden, VOCAB, bias=False)
+
+    def get_input_embeddings(self):
+        return self.model.embed_tokens
+
+    def _softcapped_logits(self, h):
+        return 15.0 * torch.tanh(self.lm_head(h) / 15.0)
+
+
+def stub_model(model_type: str, norm: str = "layernorm"):
+    torch.manual_seed(0)
+    config = modeling.VLConfig(decoder_path="-", vision_path="-", projector_hidden=32, projector_input_norm=norm,
+                               vision_precision="fp32")
+    return modeling.LimiteVLForConditionalGeneration(config, StubLM(), IdVision(model_type, "pixel"))
+
+
+def config(**over) -> dict:
+    cfg = {"formato": trainer.FORMATO_CONFIG, "encoder": "kanana-tiny", "seme": 0, "epoche": 2, "esempi_per_passo": 5,
+           "lr": 1e-3, "warmup_passi": 2, "schedule": "coseno", "betas": [0.9, 0.95], "eps": 1e-8, "weight_decay": 0.0,
+           "grad_clip": 1.0, "contratto": "f1-prefill-vuoto", "risoluzione": "nativa", "vision_precision": "fp32",
+           "projector_input_norm": "layernorm", "checkpoint_ogni_passi": 2, "max_nuovi_token": 8,
+           "generazione_batch": 4, "valuta_sviluppo_alla_fine": True}
+    cfg.update(over)
+    return cfg
+
+
+PAIRS = 2  # coppie per compito negli insiemi finti
+GOLD = {"quadrant": ("first", "third"), "coords": ("(2, 3)", "(2, 5)"), "intersections": ("0", "2")}
+QUESTION = {"quadrant": "In which quadrant is point L?", "coords": "What are the coordinates of point L?",
+            "intersections": "How many times do the graphs of f and g intersect in the figure?"}
+
+
+def png(h: int, w: int, seed: int) -> bytes:
+    rng = np.random.RandomState(seed)
+    buf = io.BytesIO()
+    Image.fromarray(rng.randint(0, 256, (h, w, 3), dtype=np.uint8)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def tar_add(tar, name, data):
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    tar.addfile(info, io.BytesIO(data))
+
+
+def fake_sets(root: Path) -> Path:
+    """coppie.jsonl con addestramento, sviluppo e riservato; png/addestramento.tar; manifest.json col campo file. Le
+    righe di sviluppo e riservato hanno solo l'insieme e campi illeggibili: il filtro non deve leggerle."""
+    out = root / "insiemi"
+    (out / "png").mkdir(parents=True)
+    rows, k = [], 0
+    with tarfile.open(out / "png/addestramento.tar", "w") as tar:
+        for task in dati.TASKS:
+            for j in range(PAIRS):
+                pair = f"pilota1-addestramento-{task}-{j:04d}"
+                variants = []
+                for v, answer in zip("ab", GOLD[task]):
+                    h, w = ((64, 96), (96, 64))[k % 2]
+                    data = png(h, w, k)
+                    k += 1
+                    tar_add(tar, f"{pair}-{v}.png", data)
+                    variants.append({"variante": v, "scena": f"{pair}-{v}", "domanda": QUESTION[task], "risposta": answer,
+                                     "png": {"tar": "png/addestramento.tar", "membro": f"{pair}-{v}.png",
+                                             "sha256": dati.sha256_bytes(data), "dimensioni": [w, h]}})
+                rows.append({"coppia": pair, "insieme": "addestramento", "compito": task, "varianti": variants})
+    rows.insert(1, {"insieme": "sviluppo", "varianti": "illeggibile"})
+    rows.append({"insieme": "riservato"})
+    with open(out / "coppie.jsonl", "w") as fh:
+        fh.writelines(json.dumps(r) + "\n" for r in rows)
+    files = [{"file": n, "sha256": dati.sha256_bytes((out / n).read_bytes())} for n in trainer.FILE_INSIEMI]
+    (out / "manifest.json").write_text(json.dumps({"job_id": "prova", "file": files}))
+    return out
+
+
+class FakeTokenizer:
+    def decode(self, ids, skip_special_tokens=False):
+        return " ".join(map(str, ids))
+
+
+class FakeProcessor:
+    """Interfaccia di LimiteVLProcessor.encode: immagine prima della domanda, prefill senza label, risposta + EOS con
+    label; con add_generation_prompt il solo prompt col prefill."""
+
+    def __init__(self, order: str):
+        self.patch_order = order
+        self.tokenizer = FakeTokenizer()
+
+    @staticmethod
+    def text_ids(text: str) -> list[int]:
+        return [1000 + ord(ch) % 200 for ch in text]
+
+    def encode(self, messages, images, max_patches=None, add_generation_prompt=False, prefill=""):
+        p, g = processing.image_to_patches(images[0], max_patches, self.patch_order)
+        user = messages[0]["content"]
+        assert [x["type"] for x in user] == ["image", "text"]
+        prompt = [151644, VISION_START_ID] + [IMAGE_PAD_ID] * processing.image_tokens(g) + [VISION_END_ID]
+        prompt += self.text_ids(user[1]["text"]) + [151645, 151644]
+        pre = prefill if add_generation_prompt else messages[-1].get("prefill", "")
+        pre_ids = [151665, 151666] if pre == "<think></think>" else []
+        if add_generation_prompt:
+            ids, labels = prompt + pre_ids, [IGNORE] * (len(prompt) + len(pre_ids))
+        else:
+            answer = self.text_ids(messages[-1]["content"]) + [EOS_ID]
+            ids, labels = prompt + pre_ids + answer, [IGNORE] * (len(prompt) + len(pre_ids)) + answer
+        return Example(np.asarray(ids, np.int32), np.asarray(labels, np.int32), [p], [g])
+
 CONTRATTO = "f1-prefill-vuoto"
 
 
@@ -146,7 +349,7 @@ class ProcessoreFinto:
 
     def __init__(self, order: str = "rows"):
         self.patch_order = order
-        self.tokenizer = tpa.FakeTokenizer()
+        self.tokenizer = FakeTokenizer()
 
     def encode(self, messages, images, max_patches=None, add_generation_prompt=False, prefill=""):
         user = messages[0]["content"]
@@ -159,7 +362,7 @@ class ProcessoreFinto:
                 ids += [VISION_START_ID] + [IMAGE_PAD_ID] * processing.image_tokens(pats[k][1]) + [VISION_END_ID]
                 k += 1
             else:
-                ids += tpa.FakeProcessor.text_ids(x["text"])
+                ids += FakeProcessor.text_ids(x["text"])
         assert k == len(pats)
         ids += [151645, 151644]
         pre = prefill if add_generation_prompt else messages[-1].get("prefill", "")
@@ -167,7 +370,7 @@ class ProcessoreFinto:
             ids += [151665, 151666]
         labels = [IGNORE] * len(ids)
         if not add_generation_prompt:
-            answer = tpa.FakeProcessor.text_ids(messages[-1]["content"]) + [EOS_ID]
+            answer = FakeProcessor.text_ids(messages[-1]["content"]) + [EOS_ID]
             ids += answer
             labels += answer
         return Example(np.asarray(ids, np.int32), np.asarray(labels, np.int32), [p for p, _ in pats], [g for _, g in pats])
@@ -459,7 +662,7 @@ def mm_finto(root: Path, scenes, pngs) -> tuple[Path, Path]:
             for i, data in enumerate(immagini):
                 rid = f"{prefisso}{i:03d}"
                 membro = f"immagini/{rid}.png"
-                tpa.tar_add(tar, membro, data)
+                tar_add(tar, membro, data)
                 fh.write(json.dumps({"id": rid, "immagine": membro, "domanda": domanda}) + "\n")
         return ingressi, archivio
 
@@ -467,7 +670,7 @@ def mm_finto(root: Path, scenes, pngs) -> tuple[Path, Path]:
     (out / "png").mkdir(parents=True)
     with tarfile.open(out / "png/addestramento.tar", "w") as tar:
         for s in scenes:
-            tpa.tar_add(tar, s["membro"], pngs[s["scena"]])
+            tar_add(tar, s["membro"], pngs[s["scena"]])
     with open(out / "selezione.jsonl", "w") as fh:
         fh.writelines(json.dumps(s) + "\n" for s in scenes)
     mm = sviluppo(out, "mm-sviluppo", "MM", "What is shown?",
@@ -478,9 +681,216 @@ def mm_finto(root: Path, scenes, pngs) -> tuple[Path, Path]:
                 "ordine": {"seme": 0, "epoche": 1, "esempi_per_passo": 16, "sha256_flusso": f1_dati.flusso_sha256(scenes, 0, 1)}}
     (out / "manifest.json").write_text(json.dumps(manifest))
 
-    sets = tpa.fake_sets(root)
-    pilota = sviluppo(sets, "pilota-sviluppo", "S", tpa.QUESTION["quadrant"], (png(64, 96, 2000 + i) for i in range(10)))
+    sets = fake_sets(root)
+    pilota = sviluppo(sets, "pilota-sviluppo", "S", QUESTION["quadrant"], (png(64, 96, 2000 + i) for i in range(10)))
     manifest = json.loads((sets / "manifest.json").read_text())
     manifest["file"] += [{"file": f, "sha256": provenance.sha256_file(sets / f)} for f in pilota]
     (sets / "manifest.json").write_text(json.dumps(manifest))
     return out, sets
+
+
+# Ricette, interruzione e confronto dei checkpoint su CPU
+
+def stati_uguali(a, b) -> bool:
+    """Uguaglianza esatta di stati annidati (ottimizzatore, schedule): tensori con torch.equal, il resto con ==."""
+    if isinstance(a, torch.Tensor):
+        return isinstance(b, torch.Tensor) and torch.equal(a, b)
+    if isinstance(a, dict):
+        return isinstance(b, dict) and set(a) == set(b) and all(stati_uguali(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)):
+        return isinstance(b, (list, tuple)) and len(a) == len(b) and all(stati_uguali(x, y) for x, y in zip(a, b))
+    return type(a) is type(b) and a == b
+
+
+RIFERIMENTO = Path(__file__).resolve().parents[1] / "config/runs/c3-mm1-riferimento-32194.json"
+SILENZIO = (lambda s: None)
+
+
+def riferimento() -> dict:
+    return ricette.carica(RIFERIMENTO)
+
+
+def con(ric: dict, **campi) -> dict:
+    """Copia della ricetta con i campi dati, per percorso puntato (es. piano.esempi_per_passo=8)."""
+    out = copy.deepcopy(ric)
+    for chiave, valore in campi.items():
+        *testa, ultima = chiave.split("__")
+        d = out
+        for k in testa:
+            d = d[k]
+        if valore is KeyError:
+            del d[ultima]
+        else:
+            d[ultima] = valore
+    return out
+
+
+def rifiutata(ric: dict) -> bool:
+    try:
+        trainer.valida_config(ricette.config_trainer(ricette.valida_ricetta(ric)))
+    except ValueError:
+        return True
+    return False
+
+
+def neutre_finte(sets: Path) -> None:
+    """ingressi_neutri.jsonl e neutre.tar dello sviluppo degli insiemi finti (stessi ID, immagini bianche), registrati
+    nel manifest come nel job 31880: l'ingresso li verifica coi pacchetti del pilota (PILOTA_VALUTAZIONE)."""
+    sub = sets / "valutazione/sviluppo"
+    rows = dati.ingressi_valutazione(sub / "ingressi.jsonl")
+    (sub / "ingressi_neutri.jsonl").write_text("".join(json.dumps({**r, "immagine": r["immagine"].replace(
+        "immagini/", "neutre/")}) + "\n" for r in rows))
+    from PIL import Image
+    import io
+
+    with tarfile.open(sub / "neutre.tar", "w") as tar:
+        for r in rows:
+            buf = io.BytesIO()
+            Image.new("RGB", (96, 64), "white").save(buf, format="PNG")
+            tar_add(tar, r["immagine"].replace("immagini/", "neutre/"), buf.getvalue())
+    manifest = json.loads((sets / "manifest.json").read_text())
+    manifest["file"] += [{"file": f"valutazione/sviluppo/{n}", "sha256": provenance.sha256_file(sub / n)}
+                         for n in ("ingressi_neutri.jsonl", "neutre.tar")]
+    (sets / "manifest.json").write_text(json.dumps(manifest))
+
+
+def scrivi(path: Path, ric: dict) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(ric, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return path
+
+
+# ---------------------------------------------------------------- modelli finti e addestra osservato
+
+COSTRUITI: list = []  # modelli costruiti da modello_finto
+CHIAMATE: list[dict] = []  # chiamate ad addestra: config, piano, ripresa, cartella
+DOPO_PASSO: dict = {}  # passo -> funzione(passo, cartella), per la prossima chiamata ad addestra
+ORIGINALI = {k: getattr(trainer, k) for k in ("modello_reale", "pesi", "addestra")}
+
+
+def modello_finto(cfg, device, adapter=None, controlla_blocco=True):
+    """Al posto di trainer.modello_reale: Violetto e SigLIP2 piccoli (tests/fixture_vl.py), architettura della
+    config, torre in BF16 con vision_precision "bf16" (come from_pretrained), adapter caricato come nel trainer, poi il
+    modo dei prodotti della config (trainer.applica_prodotti, come modello_reale)."""
+    _, vision0 = componenti()
+    lm, vision = decoder_nuovo(), copy.deepcopy(vision0)
+    if cfg["vision_precision"] == "bf16":
+        vision = vision.to(torch.bfloat16)
+    torch.manual_seed(cfg["seme"])
+    model = modeling.LimiteVLForConditionalGeneration(trainer.vl_config(cfg, "-", "-"), lm, vision).to(device)
+    trainer.controlla_modello(cfg, model)
+    if adapter is not None:
+        model.load_adapter(str(adapter), check_block=controlla_blocco)
+    trainer.applica_prodotti(cfg, model)
+    COSTRUITI.append(model)
+    return model, ProcessoreFinto(model.patch_order), {"finto": True}
+
+
+def pesi_finti(cfg):
+    return [{"modello": m, "sha256": c * 64, "blob": c * 64, "fissato": None, "ok": True}
+            for m, c in (("violetto", "a"), (cfg["encoder"], "b"))]
+
+
+def addestra_osservato(model, processor, scenes, pngs, cfg, run, device, **kw):
+    CHIAMATE.append({"cfg": copy.deepcopy(cfg), "piano": kw.get("piano"), "riprendi": kw.get("riprendi"), "run": run})
+    if DOPO_PASSO:
+        azioni = dict(DOPO_PASSO)
+        DOPO_PASSO.clear()
+        kw["dopo_passo"] = lambda step: azioni[step](step, run) if step in azioni else None
+    return ORIGINALI["addestra"](model, processor, scenes, pngs, cfg, run, device, **kw)
+
+
+def interrompi(step, run):
+    raise trainer.InterruzioneSimulata(f"dopo il passo {step}")
+
+
+@contextlib.contextmanager
+def finti():
+    trainer.modello_reale, trainer.pesi, trainer.addestra = modello_finto, pesi_finti, addestra_osservato
+    try:
+        yield
+    finally:
+        for k, f in ORIGINALI.items():
+            setattr(trainer, k, f)
+        for m in COSTRUITI:
+            m.remove_hooks()
+        COSTRUITI.clear()
+        DOPO_PASSO.clear()
+
+
+def ambiente(tmp: Path) -> dict:
+    """Corpus mm-1 e insiemi finti (50 scene), adapter iniziale C3 piccolo e ricetta di prova: batch 16 in 4 passi,
+    checkpoint ogni 2, valutazione intermedia al passo 2, destinazione ${OUTPUT_ROOT}/runs/prova."""
+    data_root, out_root = tmp / "data", tmp / "outputs"
+    scenes, pngs = scene_finte(50)
+    corpus, sets = mm_finto(data_root, scenes, pngs)
+    neutre_finte(sets)
+    env = {"DATA_ROOT": str(data_root), "OUTPUT_ROOT": str(out_root)}
+    ric = con(riferimento(), modello__pesi_sha256={"violetto": "a" * 64, "siglip2": "b" * 64},
+              corpus={"percorso": "${DATA_ROOT}/mm-1", "manifest_sha256": provenance.sha256_file(corpus / "manifest.json")},
+              valutazione__insiemi={"percorso": "${DATA_ROOT}/insiemi",
+                                    "manifest_sha256": provenance.sha256_file(sets / "manifest.json")},
+              valutazione__valuta_ai_passi=[2], valutazione__intermedie=["pilota-sviluppo"],
+              valutazione__finali=["pilota-sviluppo", "mm-sviluppo"], valutazione__max_nuovi_token=4,
+              addestramento__warmup_passi=2, addestramento__checkpoint_ogni_passi=2,
+              destinazione="${OUTPUT_ROOT}/runs/prova")
+    iniziale = out_root / "iniziale/C"
+    with finti():
+        m0, _, _ = modello_finto(trainer.valida_config(ricette.config_trainer(ric)), "cpu")
+        m0.save_adapter(str(iniziale))
+    ric = con(ric, modello__adapter_iniziale__percorso="${OUTPUT_ROOT}/iniziale/C",
+              modello__adapter_iniziale__sha256=provenance.sha256_file(iniziale / modeling.ADAPTER_WEIGHTS))
+    return {"tmp": tmp, "ric": ric, "env": env, "scenes": scenes, "out_root": out_root,
+            "percorso": scrivi(tmp / "ricette/prova.json", ric), "cfg": trainer.valida_config(ricette.config_trainer(ric)),
+            "atteso": piani.costruisci(scenes, 0, 1, 16), "dest": out_root / "runs/prova"}
+
+
+def istantanea(*cartelle: Path) -> dict[str, str]:
+    """sha256 di ogni file sotto le cartelle (o del file), per controllare che un rifiuto non tocchi nulla."""
+    out = {}
+    for c in cartelle:
+        files = [c] if c.is_file() else sorted(x for x in c.rglob("*") if x.is_file()) if c.exists() else []
+        out.update({str(f): provenance.sha256_file(f) for f in files})
+    return out
+
+
+TEMPI = ("ora", "secondi", "secondi_dati", "secondi_ottimizzatore", "tentativo")  # esclusi dai confronti
+
+
+def senza_tempi(righe: list[dict], *altre) -> list[dict]:
+    return [{k: v for k, v in r.items() if k not in TEMPI + altre} for r in righe]
+
+
+def checkpoint_uguali(a: Path, b: Path, extra_b=()) -> tuple[bool, list[str]]:
+    """Stessi checkpoint nei due run salvo quelli aggiuntivi attesi in b. Per ciascuno tensori dell'adapter
+    (torch.equal), vl_config.json e stato.pt (passo, ottimizzatore, schedule) uguali esattamente."""
+    from safetensors.torch import load_file
+
+    nomi = sorted(x.name for x in (a / trainer.CHECKPOINT_DIR).iterdir() if x.is_dir())
+    if sorted([*nomi, *extra_b]) != sorted(x.name for x in (b / trainer.CHECKPOINT_DIR).iterdir() if x.is_dir()):
+        return False, nomi
+    for n in nomi:
+        ca, cb = a / trainer.CHECKPOINT_DIR / n, b / trainer.CHECKPOINT_DIR / n
+        wa, wb = (load_file(str(c / modeling.ADAPTER_WEIGHTS)) for c in (ca, cb))
+        sa, sb = (torch.load(c / "stato.pt", weights_only=True) for c in (ca, cb))
+        if not (set(wa) == set(wb) and all(torch.equal(wa[k], wb[k]) for k in wa) and stati_uguali(sa, sb)
+                and (ca / modeling.ADAPTER_CONFIG).read_bytes() == (cb / modeling.ADAPTER_CONFIG).read_bytes()):
+            return False, [n]
+    return True, nomi
+
+
+def predizioni(run: Path) -> dict[str, bytes]:
+    return {x.name: x.read_bytes() for x in sorted((run / "predizioni").glob("*.jsonl"))}
+
+
+@contextlib.contextmanager
+def sostituiti(oggetto, **valori):
+    """Attributi di un modulo sostituiti per la durata del blocco."""
+    prima = {k: getattr(oggetto, k) for k in valori}
+    for k, v in valori.items():
+        setattr(oggetto, k, v)
+    try:
+        yield
+    finally:
+        for k, v in prima.items():
+            setattr(oggetto, k, v)

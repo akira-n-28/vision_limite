@@ -5,7 +5,7 @@ un'epoca, ordine riproducibile col seed). Di integrazione, col processor di Viol
 reali di MAVIS, UniMER e MMFineReason: costruzione degli esempi, dimensioni delle immagini e patch, richieste, prefill
 e token supervisionati; uno shard assente è un controllo fallito. I controlli del flusso misto ritirato (pesi 3:1,
 buffer, micro-batch, determinismo e ripresa di MixedRowStream) si leggono alla revisione d3fe696. Da eseguire in
-slurm/tests_cpu.sbatch."""
+slurm/tests_cpu.sbatch --asset tests/test_f1_data.py per includere gli originali."""
 from __future__ import annotations
 
 import io
@@ -231,9 +231,12 @@ if __name__ == "__main__":
     finally:
         shutil.rmtree(tmp)
     # di integrazione: processor di Violetto e shard reali
-    processor = LimiteVLProcessor.from_pretrained(str(VIOLETTO))
-    test_mavis_example(processor)
-    test_unimer_example(processor)
-    test_stem_caption_example(processor)
+    if os.environ.get("LIMITE_TEST_ASSET") == "1":
+        if not (VIOLETTO / "tokenizer_config.json").is_file():
+            raise FileNotFoundError(f"tokenizer di Violetto assente in {VIOLETTO}")
+        processor = LimiteVLProcessor.from_pretrained(str(VIOLETTO))
+        test_mavis_example(processor)
+        test_unimer_example(processor)
+        test_stem_caption_example(processor)
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

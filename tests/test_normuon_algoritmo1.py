@@ -29,6 +29,7 @@ import argparse
 import json
 import math
 import platform
+import os
 import sys
 from pathlib import Path
 
@@ -255,7 +256,8 @@ def main() -> int:
     res["coefficienti"] = descrizione_coefficienti()
     print(f"info coefficienti: {res['coefficienti']}")
     res["scenari"] = [scenario(*s, seme=100 + i) for i, s in enumerate(SCENARI)]
-    res["asse_forme_reali"] = asse_forme_reali()
+    if os.environ.get("LIMITE_TEST_ESTESI") == "1":
+        res["asse_forme_reali"] = asse_forme_reali()
     res["sensibilita"] = sensibilita()
     res["falliti"] = FAILS
     if args.out:

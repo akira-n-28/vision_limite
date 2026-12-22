@@ -25,8 +25,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import fixture_vl as FV  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import test_f1_ottimizzatore as tfo  # noqa: E402
-from test_pilota1_addestramento import StubLM  # noqa: E402
-from test_encoder_order import IdVision  # noqa: E402
+from fixture_vl import StubLM, IdVision  # noqa: E402
 from limite_vl import inizializzazione, modeling, processing, provenance  # noqa: E402
 from limite_vl.processing import EOS_ID, IGNORE, IMAGE_PAD_ID, VISION_END_ID, VISION_START_ID, Example  # noqa: E402
 

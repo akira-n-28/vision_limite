@@ -46,7 +46,6 @@ sys.path.insert(0, str(ROOT / "tests"))
 import algebra_grafico as S  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import fixture_vl as FV  # noqa: E402
-import test_ricetta as TR  # noqa: E402
 from limite_vl import caricamento, kanana_code, limite_code, modeling, processing, provenance  # noqa: E402
 from limite_vl import riferimento_c3 as R  # noqa: E402
 from limite_vl import ricetta as ricette  # noqa: E402
@@ -327,12 +326,12 @@ def test_costruisci(home: Path, sha: dict[str, str]):
 def test_inizializza(tmp: Path, home: Path, sha: dict[str, str]):
     from safetensors.torch import load_file
 
-    base = TR.con(TR.riferimento(), nome="prova", modello__pesi_sha256=sha, modello__adapter_iniziale={"seme": 0},
+    base = FV.con(FV.riferimento(), nome="prova", modello__pesi_sha256=sha, modello__adapter_iniziale={"seme": 0},
                   addestramento__ottimizzatore__normuon__tensori=KeyError)
 
     def genera(caso, **campi):
         env = {"OUTPUT_ROOT": str(tmp / caso)}
-        src = TR.scrivi(tmp / caso / "input.json", TR.con(base, **campi))
+        src = FV.scrivi(tmp / caso / "input.json", FV.con(base, **campi))
         rng = torch.get_rng_state()
         percorso = trainer.inizializza(src, env)
         ric, cfg, digest = trainer.carica_ricetta(percorso)
@@ -357,7 +356,7 @@ def test_inizializza(tmp: Path, home: Path, sha: dict[str, str]):
         return stato, ini["sha256"]
 
     with ambiente_hf(home):
-        prima = TR.istantanea(home)
+        prima = FV.istantanea(home)
         c, digest = genera("c3")
         torch.rand(127)
         bis, digest_bis = genera("bis")
@@ -386,7 +385,7 @@ def test_inizializza(tmp: Path, home: Path, sha: dict[str, str]):
         rows = embed[[modeling.VISION_START_ID, modeling.VISION_END_ID]].float()
         attesi = torch.randn(rows.shape, generator=torch.Generator().manual_seed(1)) * rows.square().mean().sqrt()
         check("seme 0: delimitatori casuali dalla scala delle due righe di Violetto, snapshot intatti",
-              torch.equal(c["vision_token_embeds"], attesi) and not torch.equal(attesi, rows) and TR.istantanea(home) == prima)
+              torch.equal(c["vision_token_embeds"], attesi) and not torch.equal(attesi, rows) and FV.istantanea(home) == prima)
         for b in (8, 16):
             g = torch.Generator().manual_seed(2026120300 + b)
             w, bias = (c[f"aux_projectors.{b}.fc1.{k}"] for k in ("weight", "bias"))
@@ -394,10 +393,10 @@ def test_inizializza(tmp: Path, home: Path, sha: dict[str, str]):
             check(f"seme 0: prima matrice e bias del blocco {b} secondo la regola del §18",
                   all(torch.equal(t, torch.empty_like(t).uniform_(-limite, limite, generator=g)) for t in (w, bias)))
         env = {"OUTPUT_ROOT": str(tmp / "c3")}
-        salvati = TR.istantanea(tmp / "c3")
+        salvati = FV.istantanea(tmp / "c3")
         check("seconda pubblicazione rifiutata, file invariati",
               raises(lambda: trainer.inizializza(tmp / "c3/input.json", env), FileExistsError)
-              and TR.istantanea(tmp / "c3") == salvati)
+              and FV.istantanea(tmp / "c3") == salvati)
         check("NorMuon incoerente: rifiuto senza pubblicazione",
               raises(lambda: genera("invalida", addestramento__ottimizzatore__normuon__tensori=["projector.fc1.weight"]),
                      ValueError, "normuon_sulle_matrici") and not (tmp / "invalida/iniziali/prova").exists())
@@ -405,14 +404,14 @@ def test_inizializza(tmp: Path, home: Path, sha: dict[str, str]):
 
 @contextlib.contextmanager
 def addestra_osservata(entrate: list):
-    """Solo addestra osservata (TR.addestra_osservato), con i tensori addestrabili registrati all'ingresso; modello_reale
+    """Solo addestra osservata (FV.addestra_osservato), con i tensori addestrabili registrati all'ingresso; modello_reale
     e pesi restano quelli del trainer."""
     originale = trainer.addestra
 
     def osserva(model, processor, scenes, pngs, cfg, run, device, **kw):
         entrate.append({"adapter": FV.adapter_cpu(model), "decoder": stato(model.language_model), "modello": model,
                         "riprendi": kw.get("riprendi")})
-        return TR.addestra_osservato(model, processor, scenes, pngs, cfg, run, device, **kw)
+        return FV.addestra_osservato(model, processor, scenes, pngs, cfg, run, device, **kw)
 
     trainer.addestra = osserva
     try:
@@ -421,20 +420,20 @@ def addestra_osservata(entrate: list):
         trainer.addestra = originale
         for e in entrate:
             e.pop("modello").remove_hooks()
-        TR.DOPO_PASSO.clear()
+        FV.DOPO_PASSO.clear()
 
 
 def test_ingresso_ricetta(tmp: Path, home: Path, sha: dict[str, str]):
     from safetensors.torch import load_file
 
-    amb = TR.ambiente(tmp / "ingresso")
+    amb = FV.ambiente(tmp / "ingresso")
     env, out_root = amb["env"], amb["out_root"]
-    prep = TR.con(amb["ric"], modello__pesi_sha256=dict(sha), destinazione="${OUTPUT_ROOT}/runs/reale",
+    prep = FV.con(amb["ric"], modello__pesi_sha256=dict(sha), destinazione="${OUTPUT_ROOT}/runs/reale",
                   modello__adapter_iniziale={"seme": 0})
     entrate: list[dict] = []
     with ambiente_hf(home), addestra_osservata(entrate):
         PROCESSORI.clear()
-        percorso = trainer.inizializza(TR.scrivi(tmp / "ricette/reale.json", prep), env)
+        percorso = trainer.inizializza(FV.scrivi(tmp / "ricette/reale.json", prep), env)
         iniziale = percorso.parent
         ric = ricette.carica(percorso)
         cv = trainer.esegui_ricetta(percorso, "v-reale", verifica=True, out=tmp / "verifiche/v-reale", env=env, log=SILENZIO)
@@ -442,8 +441,8 @@ def test_ingresso_ricetta(tmp: Path, home: Path, sha: dict[str, str]):
         check("ricetta, verifica CPU coi pesi reali dei modelli ridotti: conforme, nessun modello costruito",
               cv == 0 and ver["esito"] == "conforme" and ver["pesi_ricetta"]["uguali_alla_ricetta"] and not entrate
               and not PROCESSORI, ver.get("errore"))
-        sbagliata = TR.scrivi(tmp / "ricette/pesi-diversi.json",
-                              TR.con(ric, modello__pesi_sha256={**sha, "violetto": "c" * 64}))
+        sbagliata = FV.scrivi(tmp / "ricette/pesi-diversi.json",
+                              FV.con(ric, modello__pesi_sha256={**sha, "violetto": "c" * 64}))
         cs = trainer.esegui_ricetta(sbagliata, "v-pesi", verifica=True, out=tmp / "verifiche/v-pesi", env=env, log=SILENZIO)
         check("ricetta: pesi di Violetto diversi dalla ricetta rifiutati", cs != 0, cs)
         c1 = trainer.esegui_ricetta(percorso, "r1", env=env, device="cpu", log=SILENZIO)
@@ -469,14 +468,14 @@ def test_ingresso_ricetta(tmp: Path, home: Path, sha: dict[str, str]):
         check("ricetta: processore del percorso comune (tokenizer di Violetto, ordine rows)",
               PROCESSORI == [(str(caricamento.snapshot_violetto()), "rows")], PROCESSORI)
         # interruzione dopo il checkpoint del passo 2 e ripresa: adapter del checkpoint con controlla_blocco=True
-        rip = TR.scrivi(tmp / "ricette/ripresa.json", TR.con(ric, destinazione="${OUTPUT_ROOT}/runs/ripresa"))
+        rip = FV.scrivi(tmp / "ricette/ripresa.json", FV.con(ric, destinazione="${OUTPUT_ROOT}/runs/ripresa"))
         n0 = len(entrate)
-        TR.DOPO_PASSO[3] = TR.interrompi
+        FV.DOPO_PASSO[3] = FV.interrompi
         c2a = trainer.esegui_ricetta(rip, "p1", env=env, device="cpu", log=SILENZIO)
         c2b = trainer.esegui_ricetta(rip, "p2", env=env, device="cpu", log=SILENZIO)
         dr = out_root / "runs/ripresa"
         er = json.loads((dr / "esito-p2.json").read_text())
-        ok_ck, nomi = TR.checkpoint_uguali(dr, dest)
+        ok_ck, nomi = FV.checkpoint_uguali(dr, dest)
         from limite_vl import pilota1_dati as dati
 
         pa, pb = dati.leggi_jsonl(dr / "passi.jsonl"), dati.leggi_jsonl(dest / "passi.jsonl")
@@ -603,7 +602,8 @@ if __name__ == "__main__":
         test_snapshot(tmp, home)
         test_costruisci(home, sha)
         test_inizializza(tmp / "inizializza", home, sha)
-        test_ingresso_ricetta(tmp, home, sha)
+        if os.environ.get("LIMITE_TEST_ESTESI") == "1":
+            test_ingresso_ricetta(tmp, home, sha)
         test_riferimento(tmp, home)
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

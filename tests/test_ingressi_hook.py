@@ -31,7 +31,8 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
-import test_adapter_tf32_coda as T  # noqa: E402  componenti piccoli di C3 (Violetto e SigLIP2)
+sys.path.insert(0, str(ROOT / "scripts"))
+import fixture_vl as T  # noqa: E402  componenti piccoli di C3 (Violetto e SigLIP2)
 from limite_vl import generation, processing  # noqa: E402
 from limite_vl.collator import PackedCollator  # noqa: E402
 from limite_vl.processing import (EOS_ID, IGNORE, IMAGE_PAD_ID, PATCH_DIM, VISION_END_ID, VISION_START_ID,  # noqa: E402
@@ -412,8 +413,10 @@ def test_processore():
 if __name__ == "__main__":
     for name, fn in (("contratto sulla CPU", test_contratto_cpu), ("collator e left_pad", test_collator_e_left_pad),
                      ("tensori diretti al modello", test_tensori_modello), ("hook", test_hook),
-                     ("decoder condiviso", test_decoder_condiviso), ("processore", test_processore)):
+                     ("decoder condiviso", test_decoder_condiviso)):
         print(f"--- {name}")
         fn()
+    if os.environ.get("LIMITE_TEST_ASSET") == "1":
+        test_processore()
     print(f"\n{'FALLITI: ' + ', '.join(FAILS) if FAILS else 'tutti i controlli superati'}")
     sys.exit(1 if FAILS else 0)

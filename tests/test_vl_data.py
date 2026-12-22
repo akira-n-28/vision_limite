@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import random
+import os
 import sys
 from pathlib import Path
 
@@ -253,15 +254,16 @@ if __name__ == "__main__":
     test_patches_match_siglip2()
     test_alpha_on_white()
     test_collator()
-    violetto = caricamento.snapshot_violetto()
-    if violetto.is_dir():
-        processor = LimiteVLProcessor.from_pretrained(str(violetto))
-        test_encode_single_turn(processor)
-        test_encode_multi_turn(processor)
-        test_prefill(processor)
-        test_rejects(processor)
-        test_generation_prompt(processor)
-    else:
-        check("tokenizer di Violetto presente", False, str(violetto))
+    if os.environ.get("LIMITE_TEST_ASSET") == "1":
+        violetto = caricamento.snapshot_violetto()
+        if violetto.is_dir():
+            processor = LimiteVLProcessor.from_pretrained(str(violetto))
+            test_encode_single_turn(processor)
+            test_encode_multi_turn(processor)
+            test_prefill(processor)
+            test_rejects(processor)
+            test_generation_prompt(processor)
+        else:
+            check("tokenizer di Violetto presente", False, str(violetto))
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

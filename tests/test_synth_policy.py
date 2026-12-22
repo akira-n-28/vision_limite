@@ -26,6 +26,7 @@ import hashlib
 import io
 import json
 import shutil
+import os
 import sys
 import tarfile
 import tempfile
@@ -67,8 +68,11 @@ def raises(fn, exc=mf.ManifestError) -> bool:
 # ---------------------------------------------------------------- generatore
 
 def test_old_versions() -> None:
+    """Con --asset riproduce gli shard registrati, --estesi aggiunge il censimento v5 in main."""
     check("generatore: la versione di default resta 4 e v5 è fra le versioni esplicite",
           synth.GENERATOR_VERSION == 4 and synth.VERSIONS == (3, 4, 5))
+    if os.environ.get("LIMITE_TEST_ASSET") != "1":
+        return
     for folder, version, tar, n in ((V4, 4, "train/synth-train-00000.tar", 400), (V4, 4, "test/synth-test.tar", 60),
                                     (V3, 3, "train/synth-train-00000.tar", 200)):
         same, total = 0, 0
@@ -503,7 +507,8 @@ def test_policy_and_tools() -> None:
 
 def main() -> None:
     test_old_versions()
-    test_v5_generator()
+    if os.environ.get("LIMITE_TEST_ESTESI") == "1":
+        test_v5_generator()
     test_pick()
     test_v5_rendered()
     tmp = Path(tempfile.mkdtemp(prefix="synth_policy_"))
