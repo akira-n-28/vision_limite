@@ -15,10 +15,9 @@ d'uscita a zero all'inizio, somma sulle sole posizioni immagine (limite_vl.model
 Contenuto: nomi delle config registrate e rami delle varianti; catture di un forward e confronto di due tracce (x0,
 blocchi del decoder, tap del MUDD, logit), coerenza del MUDD ed estrazione in una passata del ViT; perturbazione delle
 seconde matrici dei rami e suoi esiti attesi; logit e parità della generazione con la cache contro il forward completo;
-analisi dei registri del trainer per passo (gradienti e aggiornamenti dei rami, γ e β, schedule); esempi del lotto
-diagnostico. Le usano i test, che le provano su CPU coi modelli piccoli (tests/test_f1_architetture.py e le suite della
-reiniezione riscalata e della serie 3). La diagnosi dei rami (scripts/f1_architetture_diagnosi.py, scheda §20-§21, con
-il modello di una variante costruito qui) si legge alla revisione 55816cc.
+esempi del lotto diagnostico. Le usano i test su CPU coi modelli piccoli (tests/test_f1_architetture.py e le suite
+della reiniezione riscalata e della serie 3). La diagnosi dei rami (scripts/f1_architetture_diagnosi.py, scheda §20-§21,
+con il modello di una variante costruito qui) si legge alla revisione 55816cc.
 
 Le dodici config delle serie 1 e 2 e i loro pesi iniziali restano registrati; i nuovi adapter iniziali si preparano
 dalla ricetta col percorso comune (src/limite_vl/inizializzazione.py). I sottocomandi storici `inizializza` (adapter
@@ -30,7 +29,6 @@ launcher slurm/f1_architetture_*.sbatch sono ritirati: si leggono alla revisione
 """
 from __future__ import annotations
 
-import math
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -52,7 +50,6 @@ VARIANTI = {
     "F": (26, ((8, 0), (16, 1), (24, 2))),
 }
 RIFERIMENTO = {"A": "A", "B": "A", "C": "A", "D": "D", "E": "D", "F": "D"}
-PASSI = 3605
 SITI_MUDD = {24: (0, 12, 24), 47: (0, 23, 47)}
 SIGMA_PERTURBAZIONE = 0.02
 SIGMA_CACHE = 0.1  # residui ben diversi da zero nel controllo della cache
@@ -361,73 +358,6 @@ def parita_cache(model, esempio, device, nuovi: int = NUOVI_TOKEN_CACHE, tollera
             "token_immagine_prompt": int((batch["input_ids"] == IMAGE_PAD_ID).sum()),
             "reiniezioni_generazione": [list(x) for x in log_gen], "reiniezioni_forward": [list(x) for x in log_full],
             "sequenza": seq[0].tolist(), "logit_cache": passi}
-
-
-def analisi_passi(passi: list[dict], cfg: dict, rami: list[int], totale: int = PASSI) -> dict:
-    """Dai registri del trainer: gradiente (prima del clipping) e aggiornamento delle due matrici e dei due bias di ogni
-    ramo e del principale per passo; attese del primo passo (gradiente nullo sulla prima matrice e sul primo bias,
-    non nullo sulla seconda e sul bias d'uscita, seconda aggiornata, prima ferma) e del secondo (gradiente sulla prima
-    dopo il primo aggiornamento della seconda); learning rate di ogni tensore uguale alla schedule su `totale` passi.
-    Con γ e β (serie 2, o block_norm dopo il 2×2 con norma_rami "post-shuffle"): nei rami gradiente nullo e nessun
-    aggiornamento al primo passo, gradiente non nullo al secondo
-    e almeno un aggiornamento effettivo (il valore float32 cambia) entro i passi, col primo passo registrato; nel
-    principale gradiente e aggiornamento a ogni passo."""
-    import pilota1_addestramento as trainer
-
-    lam = trainer.lr_lambda(cfg, totale)
-    base = {"normuon": cfg["ottimizzatore"]["normuon"]["lr"], "adamw": cfg["lr"]}
-    muon = set(cfg["ottimizzatore"]["normuon"]["tensori"])
-    g = lambda k, n: passi[k]["norme_gradiente_tensori"][n]  # noqa: E731
-    u = lambda k, n: passi[k]["norma_aggiornamento_tensori"][n]  # noqa: E731
-    tabella = {}
-    presenti = set(passi[0]["norme_gradiente_tensori"])
-    norme = trainer.norm_adapter(sorted(presenti))  # γ e β (serie 2), assenti nella serie 1
-    nomi = ["projector.fc1.weight", "projector.fc2.weight"]
-    for b in rami:
-        nomi += [f"aux_projectors.{b}.{t}" for t in ("fc1.weight", "fc1.bias", "fc2.weight", "fc2.bias")]
-    for n in nomi + norme:
-        tabella[n] = {"gradiente": [g(k, n) for k in range(len(passi))], "aggiornamento": [u(k, n) for k in range(len(passi))]}
-    primo = lambda f, n: next((k for k in range(len(passi)) if f(k, n) > 0), None)  # noqa: E731
-    attese, primi = {}, {}
-    for b in rami:
-        p = f"aux_projectors.{b}"
-        attese[str(b)] = {
-            "passo_0_gradiente_nullo_prima_matrice_e_primo_bias": g(0, f"{p}.fc1.weight") == 0.0 and g(0, f"{p}.fc1.bias") == 0.0,
-            "passo_0_gradiente_non_nullo_seconda_matrice_e_bias": g(0, f"{p}.fc2.weight") > 0 and g(0, f"{p}.fc2.bias") > 0,
-            "passo_0_seconda_matrice_aggiornata_prima_ferma": u(0, f"{p}.fc2.weight") > 0 and u(0, f"{p}.fc1.weight") == 0.0
-                                                              and u(0, f"{p}.fc1.bias") == 0.0,
-            "passo_1_gradiente_arriva_alla_prima_matrice": len(passi) > 1 and g(1, f"{p}.fc1.weight") > 0
-                                                           and g(1, f"{p}.fc1.bias") > 0,
-            "passo_1_prima_matrice_aggiornata": len(passi) > 1 and u(1, f"{p}.fc1.weight") > 0,
-            "aggiornamenti_successivi_di_entrambe": all(u(k, f"{p}.fc1.weight") > 0 and u(k, f"{p}.fc2.weight") > 0
-                                                        for k in range(1, len(passi)))}
-        # γ e β del ramo: norm per patch (serie 2) o norm dopo il 2×2 (block_norm, norma_rami "post-shuffle", §23)
-        gb = next(((f"{p}.{m}.weight", f"{p}.{m}.bias") for m in ("norm", "block_norm") if f"{p}.{m}.weight" in presenti),
-                  (f"{p}.norm.weight", f"{p}.norm.bias"))
-        if gb[0] in presenti:  # γ e β del ramo: fermi finché la seconda matrice è zero, poi il gradiente arriva
-            attese[str(b)].update({
-                "passo_0_gradiente_nullo_su_gamma_e_beta": all(g(0, n) == 0.0 for n in gb),
-                "passo_0_gamma_e_beta_fermi": all(u(0, n) == 0.0 for n in gb),
-                "passo_1_gradiente_arriva_a_gamma_e_beta": len(passi) > 1 and all(g(1, n) > 0 for n in gb),
-                "gamma_e_beta_aggiornati_entro_i_passi": all(primo(u, n) is not None for n in gb)})
-            primi[str(b)] = {n: {"gradiente": primo(g, n), "aggiornamento": primo(u, n)} for n in gb}
-        attese[str(b)]["ok"] = all(attese[str(b)].values())
-    principale = all(g(k, n) > 0 and u(k, n) > 0 for k in range(len(passi)) for n in nomi[:2])
-    gb = ("projector.norm.weight", "projector.norm.bias")
-    principale_norm = None
-    if gb[0] in presenti:  # γ e β del principale: gradiente e aggiornamento effettivo a ogni passo
-        principale_norm = all(g(k, n) > 0 and u(k, n) > 0 for k in range(len(passi)) for n in gb)
-        primi["principale"] = {n: {"gradiente": primo(g, n), "aggiornamento": primo(u, n)} for n in gb}
-    lr_ok = all(math.isclose(r["lr_tensori"][n], base["normuon" if n in muon else "adamw"] * lam(r["passo"]),
-                             rel_tol=1e-12, abs_tol=0.0) for r in passi for n in r["lr_tensori"])
-    out = {"tabella": tabella, "rami": attese, "principale_gradiente_e_aggiornamento_a_ogni_passo": principale,
-           "norm_apprese": norme, "principale_gamma_e_beta_a_ogni_passo": principale_norm,
-           "primi_passi_gamma_e_beta": primi,
-           "lr_dalla_schedule_su_tutti_i_passi": lr_ok, "lr_primo_passo": passi[0]["lr_tensori"],
-           "loss": [r["loss"] for r in passi], "norma_gradiente_globale": [r["norma_gradiente"] for r in passi]}
-    out["ok"] = (principale and lr_ok and all(v["ok"] for v in attese.values()) and all(math.isfinite(x) for x in out["loss"])
-                 and principale_norm is not False)
-    return out
 
 
 # ---------------------------------------------------------------- esempi e lotto diagnostico

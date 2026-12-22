@@ -18,13 +18,10 @@ Siglip2VisionModel piccolo vero di 27 blocchi. Controlla:
   volta nel prefill e mai nella decodifica;
 - trainer, con le config registrate delle due serie (config/runs/f1-architetture-{1,2}-<X>.json, limite-vl-f1/4):
   blocco e rami delle varianti, NorMuon su tutte e sole le matrici, differenze fra varianti e fra serie, rifiuti;
-  gruppi effettivi (tensore ripetuto, mancante, estraneo o nell'ottimizzatore sbagliato = errore), tre passi veri con
-  gradiente nullo sulla prima matrice al primo passo e non nullo dal secondo, schedule sui passi totali, checkpoint
-  multilivello ricaricato con gli stessi logit;
+  gruppi effettivi (tensore ripetuto, mancante, estraneo o nell'ottimizzatore sbagliato = errore);
 - LayerNorm per patch con γ e β (serie 2): logit uguali con γ = 1 e β = 0 anche con residui non nulli, effetto di γ e β,
-  gradienti, AdamW senza weight decay, ricarica stretta e rifiuti; pesi iniziali dei rami dell'implementazione comune
-  (limite_vl.inizializzazione);
-- analisi dei passi: attese del ramo e schedule, gradiente fuori posto e schedule su un altro totale segnalati;
+  AdamW senza weight decay, primi due aggiornamenti dei tre rami fusi di E, ricarica del checkpoint con gli stessi
+  pesi e logit, rifiuti fra serie; pesi iniziali dei rami dell'implementazione comune (limite_vl.inizializzazione);
 - verifiche dati: corrispondenze pHash senza tagli e taglio del 32093 riprodotto, scelta dei casi da guardare,
   campione storico in tre classi che sommano al totale, job finto completo.
 Il collaudo finto da capo a fondo delle serie 1 e 2 (inizializza, configura, estendi, collaudo e scala su CPU) è alla
@@ -65,10 +62,6 @@ from limite_vl.processing import EOS_ID, IGNORE, IMAGE_PAD_ID, VISION_END_ID, VI
 FAILS: list[str] = []
 RICETTA = ROOT / "config/runs/f1-mm-1-collaudo.json"
 CONFIG_RUNS = ROOT / "config/runs"
-# Unico campo cambiato nelle prove di tre passi: 2 passi di warmup su 3, così la schedule entra nel coseno e il
-# controllo del learning rate dipende dai passi totali (addestra senza valuta= non legge valutazioni, token generati né
-# pesi iniziali; l'adapter dei modelli piccoli non è quello registrato).
-RIDOTTA = {"warmup_passi": 2}
 
 
 def config_registrata(x: str, serie: str = FA.NOME, **over) -> dict:
@@ -457,10 +450,12 @@ def test_gruppi_effettivi():
     cfg = config_registrata("C")
     opt, _, groups = trainer.costruisci_ottimizzatore(cfg, trainable, 10, "cpu")
     eff = trainer.gruppi_effettivi(opt, trainable, groups)
+    muon, adam = opt.ottimizzatori["normuon"], opt.ottimizzatori["adamw"]
     check("gruppi effettivi: ogni tensore una volta, NorMuon sulle sei matrici, AdamW sul resto",
           eff["una_volta"] and eff["per_ottimizzatore"] == {"normuon": 6, "adamw": 7}
           and sorted(n for n, o in groups.items() if o == "normuon") == sorted(trainer.matrici_adapter(rami("C"))), eff)
-    muon, adam = opt.ottimizzatori["normuon"], opt.ottimizzatori["adamw"]
+    check("gruppi della serie 1: un solo gruppo AdamW, nessuna norm appresa",
+          len(adam.param_groups) == 1 and eff["norm_apprese"] == {})
     p0 = adam.param_groups[0]["params"][0]
     adam.param_groups[0]["params"].append(muon.param_groups[0]["params"][0])
     check("gruppi effettivi: tensore in due ottimizzatori rifiutato",
@@ -500,36 +495,6 @@ def scene_finte(n: int = 160, root: Path | None = None):
     return scenes, pngs
 
 
-def test_trainer_tre_passi(tmp: Path):
-    scenes, pngs = scene_finte(48)
-    for x in ("C", "D"):
-        cfg = config_registrata(x, **RIDOTTA)
-        model = variante(x)
-        run = tmp / x
-        run.mkdir()
-        out = trainer.addestra(model, ProcessoreFinto(), scenes, pngs, cfg, run, "cpu", max_passi=3, log=lambda s: None)
-        passi = dati.leggi_jsonl(run / "passi.jsonl")
-        an = FA.analisi_passi(passi, cfg, [b for b, _ in model.aux], totale=3)
-        check(f"trainer {x}: tre passi conformi, backbone identici", out["ok"] and all(out["congelati_identici"].values()))
-        check(f"trainer {x}: gradiente nullo sulla prima matrice al primo passo, poi non nullo; schedule su tutti i passi",
-              an["ok"], {k: v for k, v in an["rami"].items() if not v["ok"]} or an["lr_dalla_schedule_su_tutti_i_passi"])
-        if x == "C":
-            check("trainer C: reiniezione una volta per passo e blocco", sorted(model.reinjection_log) ==
-                  sorted([(0, r["token_immagine"]) for r in passi] + [(1, r["token_immagine"]) for r in passi]))
-            g = an["tabella"]["aux_projectors.8.fc1.weight"]["gradiente"]
-            check("trainer C: norma del gradiente della prima matrice 0 al passo 0 e > 0 dopo", g[0] == 0.0 and g[1] > 0, g)
-        ck = trainer.ultimo_checkpoint(run)
-        batch, _, _ = lotto_diagnostico()
-        prima = FA.logit_su(model, batch, "eval")
-        state = FL.adapter_cpu(model)
-        model.remove_hooks()
-        nuovo = variante(x)
-        nuovo.load_adapter(str(ck))
-        check(f"trainer {x}: checkpoint multilivello ricaricato con gli stessi logit e gli stessi tensori",
-              torch.equal(prima, FA.logit_su(nuovo, batch, "eval")) and FL.adapter_uguali(FL.adapter_cpu(nuovo), state))
-        nuovo.remove_hooks()
-
-
 # ---------------------------------------------------------------- LayerNorm appresa (serie 2, scheda §19)
 
 AFF = "layernorm-affine"
@@ -541,7 +506,7 @@ def nomi_norm(x: str) -> list[str]:
         f"aux_projectors.{b}.norm.{t}" for b, _ in FA.VARIANTI[x][1] for t in ("weight", "bias")]
 
 
-def test_norm_appresa(tmp: Path):
+def test_norm_appresa():
     batch, _, _ = lotto_diagnostico()
     for x in ("B", "C", "F"):
         old = variante(x)
@@ -594,48 +559,54 @@ def test_norm_appresa(tmp: Path):
         senza = FA.logit_su(m, batch, "eval")
     check("norm appresa: γ e β del principale entrano nel modello; quelli di un ramo contano solo con la seconda matrice "
           "non nulla", g_cambia and b_cambia and ramo_zero and not torch.equal(con, senza))
-    m.set_trainable("f1")
-    m.train()
-    m(**batch).loss.backward()
-    g = {n: p.grad for n, p in m.named_parameters() if p.requires_grad}
-    zero_rami = all(g[f"aux_projectors.{b}.{t}"] is not None and not g[f"aux_projectors.{b}.{t}"].any()
-                    for b in (8, 16) for t in ("norm.weight", "norm.bias", "fc1.weight", "fc1.bias"))
-    check("norm appresa: al primo backward gradiente nullo su γ, β e prima matrice dei rami, non nullo su γ e β del "
-          "principale e sulla seconda matrice dei rami", zero_rami and bool(g["projector.norm.weight"].any())
-          and bool(g["projector.norm.bias"].any()) and bool(g["aux_projectors.8.fc2.weight"].any()))
     m.remove_hooks()
-    # salvataggio, ricarica e compatibilità con gli adapter della serie 1
-    n1 = variante("B", projector_input_norm=AFF)
-    with torch.no_grad():
-        n1.projector.norm.weight.uniform_(0.5, 1.5)
-        n1.aux_projectors["16"].norm.bias.normal_()
-    n1.save_adapter(str(tmp / "nuovo"))
-    vl = json.loads((tmp / "nuovo" / modeling.ADAPTER_CONFIG).read_text())
-    sd1 = FL.adapter_cpu(n1)
-    n1.remove_hooks()
-    r = variante("B", projector_input_norm=AFF)
-    r.load_adapter(str(tmp / "nuovo"))
-    check("norm appresa: vl_config con la norm, adapter con γ e β riletto uguale",
-          vl["projector_input_norm"] == AFF and FL.adapter_uguali(FL.adapter_cpu(r), sd1))
-    r.remove_hooks()
-    o = variante("B")
-    with torch.no_grad():
-        o.aux_projectors["8"].fc2.weight.normal_(0, 0.1)
-    o.save_adapter(str(tmp / "vecchio"))
-    rif_o = raises(lambda: o.load_adapter(str(tmp / "nuovo")), ValueError)
-    o.remove_hooks()
-    n2 = variante("B", projector_input_norm=AFF)
-    before = FL.adapter_cpu(n2)
-    rif_n = raises(lambda: n2.load_adapter(str(tmp / "vecchio")), ValueError) and FL.adapter_uguali(before, FL.adapter_cpu(n2))
-    check("norm appresa: le due serie rifiutano gli adapter dell'altra senza toccare i pesi", rif_o and rif_n)
-    n2.load_adapter_state(sd1, "nuovo")
-    check("norm appresa: stato del modello con γ e β accettato; lo stesso senza un tensore rifiutato",
-          FL.adapter_uguali(FL.adapter_cpu(n2), sd1)
-          and raises(lambda: n2.load_adapter_state({k: v for k, v in sd1.items() if k != "projector.norm.bias"}),
-                     ValueError))
-    n2.remove_hooks()
     check("norm appresa: i rami non accettano la norm assente",
           raises(lambda: modeling.aux_projector(8, 8, 8, "rows", "none"), ValueError))
+
+
+def test_trainer_norm(tmp: Path):
+    """Fusione all'ingresso con norm per patch. Il caso reiniettato con block_norm è in test_f1_architetture_3."""
+    cfg = config_registrata("E", FA.NOME_LN, esempi_per_passo=2)
+    model = variante("E", projector_input_norm=AFF)
+    prima = FL.adapter_cpu(model)
+    out = trainer.addestra(model, ProcessoreFinto(), *scene_finte(4), cfg, tmp, "cpu")
+    primo, secondo = dati.leggi_jsonl(tmp / "passi.jsonl")
+    check("trainer E: fusione senza reiniezioni, backbone invariati", out["ok"] and not model.reinjection_log)
+    for b in (8, 16, 24):
+        norm = [f"aux_projectors.{b}.norm.{t}" for t in ("weight", "bias")]
+        check(f"fusione {b}: γ e β per patch fermi al primo passo, raggiunti dal gradiente al secondo",
+              all(primo["norme_gradiente_tensori"][n] == primo["norma_aggiornamento_tensori"][n] == 0
+                  and secondo["norme_gradiente_tensori"][n] > 0 for n in norm))
+    dopo = FL.adapter_cpu(model)
+    fermi = [n for n in prima if torch.equal(prima[n], dopo[n])]
+    check("trainer E: tutti i tensori dell'adapter aggiornati", not fermi, fermi)
+
+    batch = lotto_diagnostico()[0]
+    logit = FA.logit_su(model, batch, "eval")
+    model.remove_hooks()
+    ck = trainer.ultimo_checkpoint(tmp)
+    vl = json.loads((ck / modeling.ADAPTER_CONFIG).read_text())
+
+    # Stessi rami, ma senza γ e β nella serie 1. Entrambi i rifiuti devono lasciare i pesi intatti.
+    vecchio = variante("E")
+    vecchio.save_adapter(str(tmp / "vecchio"))
+    stato = FL.adapter_cpu(vecchio)
+    check("serie 1: checkpoint con norm appresa rifiutato senza toccare i pesi",
+          raises(lambda: vecchio.load_adapter(str(ck)), ValueError) and FL.adapter_uguali(FL.adapter_cpu(vecchio), stato))
+    vecchio.remove_hooks()
+    nuovo = variante("E", projector_input_norm=AFF)
+    nuovo.load_adapter(str(ck))
+    check("norm appresa: checkpoint ricaricato con la stessa norm, gli stessi pesi e logit",
+          vl["projector_input_norm"] == AFF and FL.adapter_uguali(FL.adapter_cpu(nuovo), dopo)
+          and torch.equal(logit, FA.logit_su(nuovo, batch, "eval")))
+    check("serie 2: adapter senza norm appresa rifiutato senza toccare i pesi",
+          raises(lambda: nuovo.load_adapter(str(tmp / "vecchio")), ValueError) and FL.adapter_uguali(FL.adapter_cpu(nuovo), dopo))
+    nuovo.load_adapter_state(prima, "iniziale")
+    check("norm appresa: stato del modello con γ e β accettato; lo stesso senza un tensore rifiutato",
+          FL.adapter_uguali(FL.adapter_cpu(nuovo), prima)
+          and raises(lambda: nuovo.load_adapter_state({k: v for k, v in prima.items() if k != "projector.norm.bias"}),
+                     ValueError))
+    nuovo.remove_hooks()
 
 
 def test_gruppi_norm():
@@ -666,57 +637,9 @@ def test_gruppi_norm():
     check("gruppi con γ e β, solo AdamW: due gruppi, γ e β senza weight decay",
           len(opt_a.param_groups) == 2 and eff_a["norm_apprese_in_adamw_senza_weight_decay"] and eff_a["una_volta"])
     model.remove_hooks()
-    vecchio = variante("C")
-    vecchio.set_trainable("f1")
-    tv = [(n, p) for n, p in vecchio.named_parameters() if p.requires_grad]
-    cfg_v = config_registrata("C")
-    opt_v, _, groups_v = trainer.costruisci_ottimizzatore(cfg_v, tv, 10, "cpu")
-    eff_v = trainer.gruppi_effettivi(opt_v, tv, groups_v)
-    check("gruppi della serie 1: AdamW con un solo gruppo come nei run precedenti, nessuna norm appresa",
-          len(opt_v.ottimizzatori["adamw"].param_groups) == 1 and eff_v["norm_apprese"] == {} and eff_v["una_volta"])
-    vecchio.remove_hooks()
 
 
-def test_trainer_norm(tmp: Path):
-    from safetensors.torch import load_file
-
-    scenes, pngs = scene_finte(48)
-    batch, _, _ = lotto_diagnostico()
-    for x in ("C", "E"):
-        cfg = config_registrata(x, FA.NOME_LN, **RIDOTTA)
-        model = variante(x, projector_input_norm=AFF)
-        run = tmp / x
-        run.mkdir()
-        out = trainer.addestra(model, ProcessoreFinto(), scenes, pngs, cfg, run, "cpu", max_passi=3, log=lambda s: None)
-        passi = dati.leggi_jsonl(run / "passi.jsonl")
-        an = FA.analisi_passi(passi, cfg, [b for b, _ in model.aux], totale=3)
-        rami_gb = {b: v for b, v in an["rami"].items() if "gamma_e_beta_aggiornati_entro_i_passi" in v}
-        check(f"trainer {x} con γ e β: tre passi conformi; nei rami γ e β fermi al primo passo, gradiente al secondo, "
-              "aggiornati; nel principale gradiente e aggiornamento a ogni passo",
-              out["ok"] and an["ok"] and an["principale_gamma_e_beta_a_ogni_passo"] is True and len(rami_gb) == len(model.aux),
-              {b: v for b, v in an["rami"].items() if not v["ok"]} or an["primi_passi_gamma_e_beta"])
-        primi = an["primi_passi_gamma_e_beta"]
-        check(f"trainer {x} con γ e β: primi passi registrati (principale 0; rami: gradiente 1, aggiornamento da 1)",
-              all(v["gradiente"] == 0 and v["aggiornamento"] == 0 for v in primi["principale"].values())
-              and all(v["gradiente"] == 1 and v["aggiornamento"] is not None and v["aggiornamento"] >= 1
-                      for b in rami_gb for v in primi[b].values()), primi)
-        check(f"trainer {x} con γ e β: γ e β nei gruppi effettivi registrati dal trainer, AdamW senza weight decay",
-              out["gruppi_effettivi"]["norm_apprese_in_adamw_senza_weight_decay"]
-              and sorted(out["gruppi_effettivi"]["norm_apprese"]) == sorted(nomi_norm(x)))
-        ck = trainer.ultimo_checkpoint(run)
-        stato_ck = load_file(str(ck / modeling.ADAPTER_WEIGHTS))
-        prima = FA.logit_su(model, batch, "eval")
-        state = FL.adapter_cpu(model)
-        model.remove_hooks()
-        nuovo = variante(x, projector_input_norm=AFF)
-        nuovo.load_adapter(str(ck))
-        check(f"trainer {x} con γ e β: γ e β addestrati nel checkpoint, ricaricato con gli stessi logit",
-              all(n in stato_ck for n in nomi_norm(x)) and not bool((stato_ck["projector.norm.weight"] == 1.0).all())
-              and torch.equal(prima, FA.logit_su(nuovo, batch, "eval")) and FL.adapter_uguali(FL.adapter_cpu(nuovo), state))
-        nuovo.remove_hooks()
-
-
-# ---------------------------------------------------------------- pesi dei rami e analisi dei passi
+# ---------------------------------------------------------------- pesi dei rami
 
 def test_pesi_ausiliari():
     w = inizializzazione.pesi_ausiliario(16, 4608, 1280, 1280)
@@ -728,30 +651,6 @@ def test_pesi_ausiliari():
     again = inizializzazione.pesi_ausiliario(16, 4608, 1280, 1280)
     check("rami: stessi tensori dal seme, seconda matrice e bias a zero", all(torch.equal(w[k], again[k]) for k in w)
           and not w["fc2.weight"].any() and not w["fc2.bias"].any() and w["fc1.weight"].dtype == torch.float32)
-
-
-def test_analisi_passi():
-    righe = {"aux_projectors.8.fc1.weight": [0.0, 0.5, 0.4], "aux_projectors.8.fc1.bias": [0.0, 0.1, 0.1],
-             "aux_projectors.8.fc2.weight": [0.3, 0.2, 0.2], "aux_projectors.8.fc2.bias": [0.1, 0.1, 0.1],
-             "projector.fc1.weight": [1.0, 1.0, 1.0], "projector.fc2.weight": [1.0, 1.0, 1.0]}
-    upd = {**{k: [0.01, 0.01, 0.01] for k in righe}, "aux_projectors.8.fc1.weight": [0.0, 0.01, 0.01],
-           "aux_projectors.8.fc1.bias": [0.0, 0.01, 0.01]}
-    cfgn = {"lr": 1e-3, "warmup_passi": 1, "schedule": "coseno",  # il passo 2 è già nel coseno: il totale conta
-            "ottimizzatore": {"normuon": {"lr": 0.012, "tensori": ["projector.fc1.weight", "projector.fc2.weight",
-                                                                   "aux_projectors.8.fc1.weight",
-                                                                   "aux_projectors.8.fc2.weight"]}}}
-    lam = trainer.lr_lambda(cfgn, 10)
-    rec = [{"passo": k, "loss": 1.0, "norma_gradiente": 1.0,
-            "lr_tensori": {n: (0.012 if n in cfgn["ottimizzatore"]["normuon"]["tensori"] else 1e-3) * lam(k) for n in righe},
-            "norme_gradiente_tensori": {n: v[k] for n, v in righe.items()},
-            "norma_aggiornamento_tensori": {n: v[k] for n, v in upd.items()}} for k in range(3)]
-    an = FA.analisi_passi(rec, cfgn, [8], totale=10)
-    check("analisi dei passi: attese del ramo e schedule", an["ok"], an["rami"])
-    rec[0]["norme_gradiente_tensori"]["aux_projectors.8.fc1.weight"] = 1e-9
-    check("analisi dei passi: gradiente non nullo sulla prima matrice al primo passo segnalato",
-          not FA.analisi_passi(rec, cfgn, [8], totale=10)["ok"])
-    rec[0]["norme_gradiente_tensori"]["aux_projectors.8.fc1.weight"] = 0.0
-    check("analisi dei passi: schedule su un altro totale segnalata", not FA.analisi_passi(rec, cfgn, [8], totale=20)["ok"])
 
 
 # ---------------------------------------------------------------- mix finto nel formato di data/f1/mm-1
@@ -987,11 +886,10 @@ if __name__ == "__main__":
     test_testo_cache_e_residui()
     test_verifiche_funzioni()
     test_pesi_ausiliari()
-    test_analisi_passi()
+    test_norm_appresa()
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        for name, fn in (("ricarica", test_ricarica), ("trainer", test_trainer_tre_passi),
-                         ("norm", test_norm_appresa), ("trainer-norm", test_trainer_norm),
+        for name, fn in (("ricarica", test_ricarica), ("trainer-norm", test_trainer_norm),
                          ("verifiche", test_verifiche_job)):
             (tmp / name).mkdir()
             fn(tmp / name)

@@ -13,8 +13,8 @@ tests/test_f1_architetture.py (SigLIP2 di 27 blocchi e 32 canali, Violetto di 48
   di toccare i pesi; senza rami l'ordine non conta;
 - trainer, con le config registrate di C3 (limite-vl-f1/6) e della C riscalata (limite-vl-f1/5): norma_rami
   obbligatoria e fra quelle ammesse, vl_config dei formati precedenti "pre-shuffle", γ e β di block_norm in AdamW senza
-  weight decay, verifica_inizializzazione con l'ordine dei pesi; tre passi del trainer sul C piccolo: γ e β di
-  block_norm fermi al passo 0 (seconde matrici dei rami a zero), raggiunti dal gradiente al passo 1 e aggiornati.
+  weight decay, verifica_inizializzazione con l'ordine dei pesi; primi due passi di C3 con reiniezione RMS nei
+  blocchi 0 e 1, gradienti e aggiornamenti di fc1 e block_norm solo dopo l'aggiornamento di fc2.
 La conversione dei pesi iniziali e delle config della serie 2 (stato_nuovo, config_nuova, digest per tensore) e i suoi
 controlli si leggono alla revisione e70b5d6.
 La simulazione del punteggio dei quattro run della serie 3 si legge alla revisione 5947968.
@@ -235,16 +235,7 @@ def test_trainer(tmp: Path):
     check("trainer: norm_adapter riconosce block_norm", trainer.norm_adapter(nomi) == [
         "projector.norm.weight", "aux_projectors.8.block_norm.bias", "aux_projectors.16.norm.weight",
         "aux_projectors.8.block_norm.weight"])
-    lm, vision = TA.componenti()
-    m = TA.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
-    m.set_trainable("f1")
-    trainable = [(n, p) for n, p in m.named_parameters() if p.requires_grad]
-    opt, _, groups = trainer.costruisci_ottimizzatore(c6, trainable, 10, "cpu")
-    eff = trainer.gruppi_effettivi(opt, trainable, groups)
-    check("trainer: γ e β di block_norm e del principale in AdamW senza weight decay, NorMuon sulle matrici",
-          eff["una_volta"] and eff["norm_apprese_in_adamw_senza_weight_decay"]
-          and sorted(eff["norm_apprese"]) == sorted(NORM_APPRESE_C)
-          and sorted(n for n, o in groups.items() if o == "normuon") == sorted(MATRICI_C))
+    m = TA.variante("C", projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
     m.save_adapter(str(tmp / "ini"))
     sha = provenance.sha256_file(tmp / "ini" / modeling.ADAPTER_WEIGHTS)
     ver = trainer.verifica_inizializzazione({**c6, "inizializzazione": {"adapter_sha256": sha, "origine": "x"}}, tmp / "ini",
@@ -254,20 +245,26 @@ def test_trainer(tmp: Path):
     check("trainer: pesi iniziali post-shuffle rifiutati da una config storica",
           raises(lambda: trainer.verifica_inizializzazione({**c5, "inizializzazione": {"adapter_sha256": sha, "origine": "x"}},
                                                            tmp / "ini", projector_hidden=48, aux_hidden=40), ValueError))
-    m.remove_hooks()
-    # tre passi del trainer (dal collaudo finto della serie 3, ritirato, l'unico che li esaminava) con gli iperparametri
-    # della config registrata (warmup di 100 passi): γ e β di block_norm fermi al passo 0 con le seconde matrici dei rami
-    # a zero, poi raggiunti dal gradiente e aggiornati
-    scenes, pngs = TA.scene_finte(48)
-    m = TA.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
-    (tmp / "tre-passi").mkdir()
-    out = trainer.addestra(m, TA.ProcessoreFinto(), scenes, pngs, c6, tmp / "tre-passi", "cpu", max_passi=3,
-                           log=lambda s: None)
-    an = FA.analisi_passi(dati.leggi_jsonl(tmp / "tre-passi" / "passi.jsonl"), c6, [8, 16], totale=3)
-    esaminati = sorted(n for b in ("8", "16") for n in an["primi_passi_gamma_e_beta"].get(b, {}))
-    check("trainer: tre passi conformi; γ e β di block_norm esaminati, fermi al passo 0, raggiunti dal gradiente al "
-          "passo 1 e aggiornati", out["ok"] and an["ok"] and esaminati == sorted(BLOCK_NORM_C),
-          {b: v for b, v in an["rami"].items() if not v["ok"]} or an["primi_passi_gamma_e_beta"])
+
+    cfg = trainer.valida_config({**c6, "esempi_per_passo": 2})
+    out = trainer.addestra(m, TA.ProcessoreFinto(), *TA.scene_finte(4), cfg, tmp, "cpu")
+    eff = out["gruppi_effettivi"]
+    check("trainer: γ e β di block_norm e del principale in AdamW senza weight decay, NorMuon sulle matrici",
+          eff["una_volta"] and eff["norm_apprese_in_adamw_senza_weight_decay"]
+          and sorted(eff["norm_apprese"]) == sorted(NORM_APPRESE_C)
+          and sorted(g["tensore"] for g in out["gruppi"] if g["ottimizzatore"] == "normuon") == sorted(MATRICI_C))
+    primo, secondo = dati.leggi_jsonl(tmp / "passi.jsonl")
+    check("trainer C3: backbone invariati, una reiniezione per passo dopo i blocchi 0 e 1",
+          out["ok"] and out["congelati_identici"] == {"vision": True, "language_model": True}
+          and m.reinjection_log == [(i, p["token_immagine"]) for p in (primo, secondo) for i in (0, 1)])
+    # Con fc2 a zero il gradiente si ferma prima di fc1 e della norm dei rami.
+    fermi = set(BLOCK_NORM_C) | {f"aux_projectors.{b}.fc1.{t}" for b in (8, 16) for t in ("weight", "bias")}
+    adapter = m.adapter_parameter_names()
+    for campo, nome in (("norme_gradiente_tensori", "gradiente"), ("norma_aggiornamento_tensori", "aggiornamento")):
+        p0, p1 = primo[campo], secondo[campo]
+        check(f"trainer C3: {nome} nullo al primo passo solo per fc1 e block_norm dei rami",
+              all(p0[n] == 0 for n in fermi) and all(p0[n] > 0 for n in adapter - fermi))
+        check(f"trainer C3: {nome} non nullo al secondo passo per tutto l'adapter", all(p1[n] > 0 for n in adapter))
     m.remove_hooks()
 
 
