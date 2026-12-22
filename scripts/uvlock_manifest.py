@@ -7,8 +7,8 @@ Per ogni pacchetto sceglie una sola wheel compatibile (cp312 > abi3 > py3-none-a
 I pacchetti senza wheel compatibile (sorgenti git, solo sdist) vengono elencati a parte:
 vanno compilati in un job SLURM o sostituiti.
 
-    scripts/uvlock_manifest.py path/uv.lock --wheelhouse /home/prignano/vision_limite/wheels \\
-        --out downloads/manifests/p1-wheels.tsv
+    scripts/uvlock_manifest.py path/uv.lock --wheelhouse /home/lebone/vision_limite/wheels \\
+        --out downloads/manifests/wheels.tsv
 """
 from __future__ import annotations
 

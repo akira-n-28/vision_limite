@@ -34,7 +34,8 @@ case $ENV_NAME in
          ENV_LINK=$VENVS_DIR/evals-current; BUILD_PREFIX=evals-build ;;
   *) echo "ENV_NAME sconosciuto: $ENV_NAME (main|evals)" >&2; exit 2 ;;
 esac
-LOGS="$DATA_ROOT/logs"
+STATE_DIR=$(/usr/bin/python3 -I "$HERE/download_paths.py" stato)
+LOGS="$STATE_DIR/logs"
 BASE_PYTHON=${BASE_PYTHON:-$(command -v python3.12 || echo /usr/bin/python3)}
 
 [[ $(hostname -s) == lagrangectl || -n ${SETUP_ENV_ANY_HOST:-} ]] \
@@ -52,12 +53,10 @@ submit() {  # script [env assignments...]
 
 wheels_missing() {
   [[ -f $WHEEL_MANIFEST ]] || { echo "?"; return; }
-  # La colonna dest registra dove la wheel fu scaricata, anche nella radice storica (/home/prignano/...):
-  # conta il file con lo stesso nome nel wheelhouse attuale, senza toccare il percorso registrato.
-  awk -F'\t' '!/^#/ && NF >= 3 { print $2 "\t" $3 }' "$WHEEL_MANIFEST" | {
+  /usr/bin/python3 -I "$HERE/download_paths.py" manifest "$WHEEL_MANIFEST" | {
     n=0
-    while IFS=$'\t' read -r dest size; do
-      whl="$WHEELHOUSE/${dest##*/}"
+    while IFS=$'\t' read -r _url whl size _rest; do
+      [[ ${whl%/*} == "$WHEELHOUSE" && $whl == *.whl ]] || { echo "wheel estranea: $whl" >&2; exit 2; }
       if [[ ! -f $whl ]] || { [[ $size != "-" ]] && [[ $(stat -c %s -- "$whl") != "$size" ]]; }; then n=$((n + 1)); fi
     done
     echo "$n"
@@ -68,31 +67,33 @@ cmd_status() {
   local CMD="scripts/setup_env.sh"; [[ $ENV_NAME == main ]] || CMD="ENV_NAME=$ENV_NAME $CMD"
   local next=""
   if [[ -x $UV ]]; then echo "uv:        $("$UV" --version)"; else echo "uv:        assente (tarball $([[ -f $UV_TARBALL ]] && echo presente || echo assente))"; fi
-  [[ -x $UV ]] || next=${next:-"scripts/setup_env.sh uv"}
+  [[ -x $UV ]] || next=${next:-"$CMD uv"}
   if [[ -f $LOCK_DIR/pyproject.toml ]]; then
     echo "pyproject: $LOCK_DIR/pyproject.toml"
   else
-    echo "pyproject: assente -> scegliere il caso in env/README.md (dipende dal driver, vedi job di sonda)"
-    next=${next:-"creare env/pyproject.toml dal template giusto (chiedere all'utente)"}
+    echo "pyproject: manca $LOCK_DIR/pyproject.toml"
+    next=${next:-"ripristinare $LOCK_DIR/pyproject.toml da Git"}
   fi
-  if [[ -f $LOCK_DIR/uv.lock && $LOCK_DIR/uv.lock -nt $LOCK_DIR/pyproject.toml ]]; then
-    echo "uv.lock:   aggiornato"
+  if [[ -f $LOCK_DIR/uv.lock ]]; then
+    echo "uv.lock:   presente"
   else
     echo "uv.lock:   da generare"
-    next=${next:-"$CMD lock"}
+    next=${next:-"verificare il lock registrato in $LOCK_DIR prima di $CMD lock"}
   fi
   local miss; miss=$(wheels_missing)
   echo "wheel:     mancanti $miss (manifest: $WHEEL_MANIFEST)"
-  local pidf="$DATA_ROOT/.fetch_manifest.pid"
+  local pidf="$STATE_DIR/.fetch_manifest.pid"
   if [[ -f $pidf ]] && kill -0 "$(cat "$pidf")" 2> /dev/null; then
     echo "download:  in corso (PID $(cat "$pidf")); ultimo log: $(ls -t "$LOGS"/fetch-*.log 2> /dev/null | sed -n 1p)"
     next=${next:-"attendere la fine dei download (tail sul log)"}
+  elif [[ $miss == "?" ]]; then
+    next=${next:-"SKIP_RESOLVE=1 $CMD lock"}
   elif [[ $miss != 0 ]]; then
     next=${next:-"$CMD wheels"}
   fi
   echo "ambiente:  $ENV_NAME ($LOCK_DIR)"
   echo "venv:      $(readlink "$ENV_LINK" 2> /dev/null || echo "nessun link $ENV_LINK"); build presenti: $(find "$VENVS_DIR" -maxdepth 1 -name "${BUILD_PREFIX}-*" -printf '%f ' 2> /dev/null)"
-  [[ -L $ENV_LINK ]] || next=${next:-"ENV_NAME=$ENV_NAME scripts/setup_env.sh install, poi leggere il log e con l'ok dell'utente: ln -sfn ${BUILD_PREFIX}-<jobid> $ENV_LINK"}
+  [[ -x $ENV_LINK/bin/python ]] || next=${next:-"$CMD install, poi verificare il log prima di adottare il build"}
   echo "job:       $(squeue -u "$USER" -h -o '%i %j %T' 2> /dev/null | tr '\n' ';')"
   echo "PROSSIMO PASSO: ${next:-ambiente pronto}"
 }
@@ -101,20 +102,20 @@ cmd_uv() {
   [[ -x $UV ]] && { echo "uv già presente: $("$UV" --version)"; return; }
   "$HERE/fetch.sh" "$UV_URL" "$UV_TARBALL"
   "$HERE/fetch.sh" "$UV_URL.sha256" "$UV_TARBALL.sha256"
-  submit extract_tools.sbatch
+  submit env_install.sbatch ENV_MODE=uv ENV_NAME="$ENV_NAME"
 }
 
 cmd_lock() {
   [[ -x $UV ]] || { echo "manca uv: scripts/setup_env.sh uv" >&2; exit 1; }
-  [[ -f $LOCK_DIR/pyproject.toml ]] || { echo "manca env/pyproject.toml (vedi env/README.md)" >&2; exit 1; }
+  [[ -f $LOCK_DIR/pyproject.toml ]] || { echo "manca $LOCK_DIR/pyproject.toml (vedi env/README.md)" >&2; exit 1; }
   # Un download alla volta, nessuna build di sorgenti, nessun Python scaricato da uv.
   export UV_CONCURRENT_DOWNLOADS=1 UV_CONCURRENT_BUILDS=1 UV_CONCURRENT_INSTALLS=1
   export UV_PYTHON_DOWNLOADS=never UV_NO_PROGRESS=1 UV_CACHE_DIR="$CACHE_ROOT/uv"
   export RAYON_NUM_THREADS=1 TOKIO_WORKER_THREADS=1 MALLOC_ARENA_MAX=1
   unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE
   if [[ -n ${SKIP_RESOLVE:-} ]]; then
-    [[ -f $LOCK_DIR/uv.lock ]] || { echo "SKIP_RESOLVE impostato ma manca env/uv.lock" >&2; exit 1; }
-    echo "uso env/uv.lock esistente senza risolvere"
+    [[ -f $LOCK_DIR/uv.lock ]] || { echo "SKIP_RESOLVE impostato ma manca $LOCK_DIR/uv.lock" >&2; exit 1; }
+    echo "uso $LOCK_DIR/uv.lock esistente senza risolvere"
   elif ! "$HERE/guarded_run.sh" uv-lock -- "$UV" lock --directory "$LOCK_DIR" --no-build --python "$BASE_PYTHON"; then
     cat >&2 << 'EOF'
 uv lock non è riuscito: vedere il messaggio sopra e download-log.tsv.
@@ -132,6 +133,7 @@ EOF
 
 cmd_wheels() {
   [[ -f $WHEEL_MANIFEST ]] || { echo "manca il manifest: scripts/setup_env.sh lock" >&2; exit 1; }
+  wheels_missing > /dev/null  # valida le destinazioni prima del trasferimento
   local log; log="$LOGS/fetch-wheels-${ENV_NAME}-$(date +%Y%m%d-%H%M%S).log"
   nohup setsid "$HERE/fetch_manifest.sh" "$WHEEL_MANIFEST" > "$log" 2>&1 < /dev/null &
   echo "download avviato in background, log: $log"
@@ -140,7 +142,7 @@ cmd_wheels() {
 cmd_install() {
   local miss; miss=$(wheels_missing)
   [[ $miss == 0 ]] || { echo "mancano ancora $miss wheel" >&2; exit 1; }
-  submit env_install.sbatch LOCK_DIR="$LOCK_DIR" BASE_PYTHON="$BASE_PYTHON" ENV_NAME="$ENV_NAME"
+  submit env_install.sbatch ENV_MODE=install LOCK_DIR="$LOCK_DIR" BASE_PYTHON="$BASE_PYTHON" ENV_NAME="$ENV_NAME"
 }
 
 case ${1:-status} in

@@ -16,6 +16,9 @@ import os
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # anche con python -I
+from download_paths import righe  # noqa: E402
+
 CHUNK = 8 * 1024 * 1024
 
 
@@ -39,17 +42,16 @@ def main() -> None:
         sys.exit("verify_manifest.py va eseguito in un job SLURM")
 
     bad = 0
-    seen: set[str] = set()
+    seen: dict[str, tuple[str, str]] = {}
     with open(args.report, "w") as out:
         out.write("status\tdest\tsize\texpected\tlabel\n")
         for manifest in args.manifests:
-            for line in Path(manifest).read_text().splitlines():
-                if not line.strip() or line.startswith("#"):
-                    continue
-                _url, dest, size_s, expected, label = line.split("\t")[:5]
+            for _url, dest, size_s, expected, label in righe(Path(manifest)):
                 if dest in seen:
+                    if seen[dest] != (size_s, expected):
+                        sys.exit(f"dimensioni o digest discordanti per {dest}")
                     continue
-                seen.add(dest)
+                seen[dest] = (size_s, expected)
                 p = Path(dest)
                 if not p.is_file():
                     status = "missing"

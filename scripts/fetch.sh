@@ -30,8 +30,8 @@ readonly POLL_SECONDS=2
 readonly HEADROOM_BYTES=$((1024 * 1024 * 1024))
 
 # Configurazione (su Lagrange lasciare i default).
-ALLOWED_ROOT="${FETCH_ALLOWED_ROOT:-/home/prignano/vision_limite/}"
-STATE_DIR="${FETCH_STATE_DIR:-/home/prignano/vision_limite/data}"
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+STATE_DIR="$(/usr/bin/python3 -I "$HERE/download_paths.py" stato)"
 LOCK_FILE="${STATE_DIR}/.fetch.lock"
 LOG_FILE="${STATE_DIR}/download-log.tsv"
 MEMINFO="${FETCH_MEMINFO:-/proc/meminfo}"   # solo per i test: non cambiare su Lagrange
@@ -40,7 +40,7 @@ die() { local code=$1; shift; echo "fetch.sh: $*" >&2; exit "$code"; }
 
 [[ $# -ge 2 && $# -le 3 ]] || die 2 "uso: fetch.sh URL DEST [EXPECTED_SIZE_BYTES]"
 URL=$1
-DEST=$2
+DEST=$(/usr/bin/python3 -I "$HERE/download_paths.py" dest "$2") || exit 32
 EXPECTED=${3:-}
 
 [[ $URL == https://* ]] || die 2 "solo URL https"
@@ -52,8 +52,7 @@ case "$DEST" in
 esac
 DEST_DIR=$(dirname -- "$DEST")
 mkdir -p -- "$STATE_DIR"
-[[ "$(realpath -m -- "$DEST_DIR")/" == "${ALLOWED_ROOT%/}/"* ]] \
-  || die 32 "DEST fuori da ${ALLOWED_ROOT}: $DEST"
+[[ ! -L $DEST.part ]] || die 32 "link vietato: $DEST.part"
 mkdir -p -- "$DEST_DIR"
 PART="${DEST}.part"
 

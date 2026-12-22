@@ -7,6 +7,8 @@ set -euo pipefail
 GROUP=$1
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(dirname -- "$HERE")
+[[ $GROUP =~ ^[[:alnum:]][[:alnum:]_-]*$ ]] || { echo "gruppo non valido" >&2; exit 2; }
+source "$ROOT/config/paths.env"
 OUT="$HERE/manifests/$GROUP.tsv"
 mkdir -p -- "$HERE/manifests"
 : > "$OUT"

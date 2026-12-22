@@ -16,15 +16,33 @@ import re
 import sys
 from pathlib import Path
 
-STATE_DIR = Path(os.environ.get("FETCH_STATE_DIR", "/home/prignano/vision_limite/data"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # anche con python -I
+from download_paths import destinazione, stato  # noqa: E402
+
+STATE_DIR = stato()
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 def link_one(spec_path: Path) -> int:
     spec = json.loads(spec_path.read_text())
-    repo_dir = Path(spec["cache_repo"])
+    repo_dir = destinazione(spec["cache_repo"])
+    atteso = f'{spec["type"]}s--{spec["repo"].replace("/", "--")}'
+    if repo_dir.name != atteso or repo_dir.parent.name != "hub":
+        raise ValueError(f"cache incoerente con lo snapshot: {repo_dir}")
     commit = spec["commit"]
-    snap = repo_dir / "snapshots" / commit
+    if not SHA_RE.fullmatch(commit):
+        raise ValueError(f"revisione non valida: {commit}")
+    snap = destinazione(str(repo_dir / "snapshots" / commit))
+    req = spec.get("requested_revision", "")
+    if req and not SHA_RE.fullmatch(req):
+        ref = destinazione(f"{repo_dir}/refs/{req}", repo_dir / "refs")
+    for rel, meta in spec["files"].items():
+        if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", meta["etag"]):
+            raise ValueError(f"etag non valido: {rel}")
+        destinazione(str(repo_dir / "blobs" / meta["etag"]))
+        if not rel or str(Path(rel)) != rel or Path(rel).is_absolute() or ".." in Path(rel).parts or rel == ".":
+            raise ValueError(f"percorso non valido: {rel}")
+        destinazione(str((snap / rel).parent))
     missing = 0
     for rel, meta in sorted(spec["files"].items()):
         blob = repo_dir / "blobs" / meta["etag"]
@@ -44,9 +62,7 @@ def link_one(spec_path: Path) -> int:
             missing += 1
             continue
         link.symlink_to(target)
-    req = spec.get("requested_revision", "")
-    if req and not SHA_RE.match(req):
-        ref = repo_dir / "refs" / req
+    if req and not SHA_RE.fullmatch(req):
         ref.parent.mkdir(parents=True, exist_ok=True)
         ref.write_text(commit)
     status = "completo" if missing == 0 else f"{missing} file mancanti"

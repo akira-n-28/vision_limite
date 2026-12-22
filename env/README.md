@@ -1,43 +1,23 @@
-# Ambiente Python del progetto
+# Ambienti offline su Lagrange
 
-Il venv viene creato in `/home/prignano/vision_limite/venvs/build-<jobid>` con `scripts/setup_env.sh`
-(vedi la sezione "Ambiente" di `CLAUDE.md`). Qui si sceglie solo **cosa** installare.
+Il progetto vive in `/home/lebone/vision_limite`. Usare i file registrati del rispettivo ambiente e i percorsi di `config/paths.env`. I template CUDA sono riferimenti storici. Non sostituire i lock per ripristinare un ambiente.
 
-Il `uv.lock` ufficiale di `limite-violetto` fissa torch 2.11.0+cu130 e vLLM 0.26.0 con extra
-`cu13`: serve un driver NVIDIA 580 o superiore. Su `lagrange0` il driver osservato era
-570.211.01 (CUDA 12.8). Il job `slurm/f0_gpu_probe.sbatch` dice quale caso vale.
+| ENV_NAME | Uso | Progetto e lock | Manifest in downloads/manifests | Build e link in venvs |
+| --- | --- | --- | --- | --- |
+| main (default) | Training e serving con torch, vLLM e plugin Violetto | env | wheels.tsv | build-<jobid>, current |
+| evals | Client della valutazione testuale senza torch o vLLM | env-evals | wheels-evals.tsv | evals-build-<jobid>, evals-current |
 
-## Caso A — driver ≥ 580
-
-```bash
-cp env/pyproject.cu13.template.toml env/pyproject.toml
-cp third_party/limite-violetto/uv.lock env/uv.lock   # parte dalle versioni verificate da Paradigma
-scripts/setup_env.sh lock
-```
-
-## Caso B — driver 570 (CUDA 12.8)
-
-1. Controllare sulla pagina delle release GitHub di vLLM che esista una wheel CUDA 12
-   (`+cu128` o `+cu129`) della versione scelta e quale torch richiede; il plugin Limite
-   non rifiuta altre versioni di vLLM, ma la combinazione verificata da Paradigma è la 0.26.0.
-2. `cp env/pyproject.cu12.template.toml env/pyproject.toml` e correggere versioni e URL.
-3. `scripts/setup_env.sh lock`. Se una libreria CUDA 12.9 non parte sul driver 570 al primo
-   test GPU, tornare a build cu128 oppure chiedere agli amministratori l'aggiornamento del
-   driver. Non forzare librerie con `LD_LIBRARY_PATH`.
-
-## Se `uv lock` viene fermato dal guardiano
-
-La risoluzione completa usa circa 116-127 MiB di RSS, vicino al limite di 128 MiB della guida.
-Se `guarded_run.sh` la ferma, generare il lock sul portatile:
+Sul frontend seguire le regole in [CLAUDE.md](../CLAUDE.md). Eseguire un passo alla volta, attendere il completamento e controllare il log prima del successivo. Per il client anteporre `ENV_NAME=evals` a ogni comando.
 
 ```bash
-cd env && uv lock --no-build && git add uv.lock && git commit -m "env: lock"
+scripts/setup_env.sh status
+scripts/setup_env.sh uv
+SKIP_RESOLVE=1 scripts/setup_env.sh lock
+scripts/setup_env.sh wheels
+scripts/setup_env.sh install
 ```
 
-poi, sul cluster, dopo `git pull`: `SKIP_RESOLVE=1 scripts/setup_env.sh lock`.
-
-## Dipendenze di training già nei template
-
-pillow, numpy, pyarrow, safetensors, webdataset, imagehash (decontaminazione), matplotlib e
-sympy (generatore procedurale), math-verify (valutazione), tqdm, hatchling (per installare
-offline il plugin Limite).
+- Se uv manca, il passo `uv` usa il kit per il tarball e il file SHA-256. Il job CPU `env_install.sbatch` con `ENV_MODE=uv` verifica il digest prima di estrarre. Non richiede ancora lock o wheel. Con entrambi i file già disponibili si può inviare direttamente quel job con `ENV_MODE=uv sbatch slurm/env_install.sbatch`.
+- `SKIP_RESOLVE=1` genera il manifest delle wheel dal lock esistente. Una nuova risoluzione, quando autorizzata, passa solo per `scripts/setup_env.sh lock` sotto `guarded_run.sh`. Rispettare gli arresti per memoria.
+- `wheels` avvia i trasferimenti in serie. Per verificare gli hash dei file usare `sbatch slurm/verify_hashes.sbatch downloads/manifests/wheels.tsv` o il manifest evals corrispondente.
+- `install` invia il job CPU offline. La build è nuova e i link restano invariati. Prima di adottarla controllare log, freeze, import e autorizzazione. Il collaudo delle librerie CUDA richiede un job GPU separato.

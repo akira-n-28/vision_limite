@@ -10,7 +10,7 @@
 # Uso:  scripts/guarded_run.sh ETICHETTA -- comando [argomenti...]
 # Esempio:
 #   UV_CONCURRENT_DOWNLOADS=1 scripts/guarded_run.sh uv-lock -- \
-#       /home/prignano/vision_limite/tools/uv lock --directory env --no-build
+#       /home/lebone/vision_limite/tools/uv lock --directory env --no-build
 #
 # Non usarlo per lavoro di calcolo: compilazioni, estrazioni, installazioni e import
 # numerici restano nei job SLURM. Serve solo per trasferimenti piccoli e controllati.
@@ -22,7 +22,8 @@ readonly MAX_RSS_KB=$((128 * 1024))      # 128 MiB
 readonly RATE_BPS=$((10 * 1024 * 1024))  # 10 MiB/s
 readonly POLL_SECONDS=2
 
-STATE_DIR="${FETCH_STATE_DIR:-/home/prignano/vision_limite/data}"
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+STATE_DIR="$(/usr/bin/python3 -I "$HERE/download_paths.py" stato)"
 LOCK_FILE="${STATE_DIR}/.fetch.lock"
 LOG_FILE="${STATE_DIR}/download-log.tsv"
 MEMINFO="${FETCH_MEMINFO:-/proc/meminfo}"   # solo per i test

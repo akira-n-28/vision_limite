@@ -2,7 +2,8 @@
 # Costruisce l'ambiente Python OFFLINE da wheel già scaricate. Job solo CPU.
 #
 # Input (variabili d'ambiente al momento di sbatch, oppure default):
-#   LOCK_DIR   cartella con pyproject.toml + uv.lock da installare (default: env/ del repo)
+#   ENV_MODE   uv (solo verifica ed estrazione, senza lock o wheel) | install (default)
+#   LOCK_DIR   cartella con pyproject.toml + uv.lock (default env/ o env-evals/)
 #   UV_TARBALL tarball di uv scaricato con fetch.sh (default: $TOOLS_DIR/uv-x86_64-unknown-linux-gnu.tar.gz)
 #   BASE_PYTHON interprete 3.12 del nodo (default: /usr/bin/python3)
 #   ENV_NAME   main (training e serving, default) | evals (client del valutatore, senza torch né vLLM)
@@ -27,12 +28,47 @@ cd "$PROJECT_ROOT"
 source slurm/prologue.sh
 lagrange_prologue cpu
 
-LOCK_DIR=${LOCK_DIR:-$PROJECT_ROOT/env}
-TOOLS=$TOOLS_DIR
-UV_TARBALL=${UV_TARBALL:-$TOOLS/uv-x86_64-unknown-linux-gnu.tar.gz}
-BASE_PYTHON=${BASE_PYTHON:-$(command -v python3.12 || echo /usr/bin/python3)}
 ENV_NAME=${ENV_NAME:-main}
-EXPORT_EXTRA=()
+case "$ENV_NAME" in
+  main)  LOCK_DIR=${LOCK_DIR:-$PROJECT_ROOT/env} ;;
+  evals) LOCK_DIR=${LOCK_DIR:-$PROJECT_ROOT/env-evals} ;;
+  *) echo "ENV_NAME sconosciuto: $ENV_NAME (main|evals)" >&2; exit 2 ;;
+esac
+ENV_MODE=${ENV_MODE:-install}
+[[ $ENV_MODE == uv || $ENV_MODE == install ]] || { echo "ENV_MODE non valido" >&2; exit 2; }
+export UV_OFFLINE=1 UV_NO_PROGRESS=1 UV_CACHE_DIR="$CACHE_ROOT/uv"
+UV="$TOOLS_DIR/uv"
+if [[ ! -x $UV ]]; then
+  UV_TARBALL=${UV_TARBALL:-$TOOLS_DIR/uv-x86_64-unknown-linux-gnu.tar.gz}
+  UV_TARBALL=$(/usr/bin/python3 -I scripts/download_paths.py dest "$UV_TARBALL")
+  if [[ ! -f $UV_TARBALL || ! -f $UV_TARBALL.sha256 || -L $UV_TARBALL.sha256 ]]; then
+    echo "manca il tarball di uv o il suo SHA-256: $UV_TARBALL" >&2
+    ledger_note failed "uv: tarball o digest assente"
+    exit 1
+  fi
+  want=$(awk 'NF { print $1 }' "$UV_TARBALL.sha256")
+  got=$(sha256sum "$UV_TARBALL" | awk '{print $1}')
+  if [[ ! $want =~ ^[0-9a-f]{64}$ || $want != "$got" ]]; then
+    echo "SHA-256 del tarball di uv non corrisponde" >&2
+    ledger_note failed "uv sha256"
+    exit 1
+  fi
+  dir="$TOOLS_DIR/extract-$SLURM_JOB_ID"
+  mkdir "$dir"
+  tar -xzf "$UV_TARBALL" -C "$dir"
+  bin=$(find "$dir" -name uv -type f -print -quit)
+  [[ -n $bin ]] || { ledger_note failed "uv assente nel tarball"; exit 1; }
+  install -m 755 "$bin" "$dir/uv.new"
+  mv -f "$dir/uv.new" "$UV"
+fi
+"$UV" --version
+if [[ $ENV_MODE == uv ]]; then
+  ledger_note ok "uv in $UV"
+  exit 0
+fi
+LOCK_DIR=$(/usr/bin/python3 -I scripts/download_paths.py dest "$LOCK_DIR")
+BASE_PYTHON=${BASE_PYTHON:-$(command -v python3.12 || echo /usr/bin/python3)}
+EXPORT_ARGS=(--frozen --offline --no-emit-project --no-dev)
 case $ENV_NAME in
   main)
     PREFIX=build
@@ -44,18 +80,16 @@ case $ENV_NAME in
     # forzata a quella dei metadati statici nel lock (env-evals/pyproject.toml).
     LOCAL_PKGS=("$PROJECT_ROOT/third_party/verifiers" "$EVALS_SRC/packages/limite-evals-core"
                 "$EVALS_SRC/packages/olmo-hybrid-vllm-plugin" "$EVALS_SRC")
-    EXPORT_EXTRA=(--no-emit-package verifiers)
+    EXPORT_ARGS+=(--no-emit-package verifiers)
     verifiers_version=$(awk '$0 == "name = \"verifiers\"" { getline; gsub(/"/, "", $3); print $3; exit }' "$LOCK_DIR/uv.lock")
     [[ -n $verifiers_version ]] || { echo "versione di verifiers non trovata in $LOCK_DIR/uv.lock" >&2; exit 1; }
     export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_VERIFIERS=$verifiers_version ;;
-  *) echo "ENV_NAME sconosciuto: $ENV_NAME (main|evals)" >&2; exit 2 ;;
 esac
 for pkg in "${LOCAL_PKGS[@]}"; do
   test -f "$pkg/pyproject.toml" || { echo "pacchetto locale mancante: $pkg" >&2; exit 1; }
 done
 mkdir -p "$VENVS_DIR"
 NEW_ENV="$VENVS_DIR/${PREFIX}-${SLURM_JOB_ID}"
-export UV_OFFLINE=1 UV_NO_PROGRESS=1 UV_CACHE_DIR="$CACHE_ROOT/uv"
 
 test -f "$LOCK_DIR/uv.lock" || { echo "manca $LOCK_DIR/uv.lock" >&2; exit 1; }
 test -d "$WHEELHOUSE" || { echo "manca $WHEELHOUSE" >&2; exit 1; }
@@ -63,19 +97,9 @@ test -d "$WHEELHOUSE" || { echo "manca $WHEELHOUSE" >&2; exit 1; }
 [[ $("$BASE_PYTHON" -I -c 'import sys; print(sys.version_info[:2] == (3, 12))') == True ]] \
   || { echo "serve Python 3.12 come BASE_PYTHON" >&2; exit 1; }
 
-UV="$TOOLS/uv"
-if [[ ! -x $UV ]]; then
-  test -f "$UV_TARBALL" || { echo "manca uv: scaricare $UV_TARBALL con fetch.sh" >&2; exit 1; }
-  mkdir -p "$TOOLS/extract-$SLURM_JOB_ID"
-  tar -xzf "$UV_TARBALL" -C "$TOOLS/extract-$SLURM_JOB_ID"
-  install -m 755 "$(find "$TOOLS/extract-$SLURM_JOB_ID" -name uv -type f -print -quit)" "$UV"
-fi
-"$UV" --version
-
 reqs="$OUTPUT_ROOT/env/requirements-${SLURM_JOB_ID}.txt"
 mkdir -p "$OUTPUT_ROOT/env"
-(cd "$LOCK_DIR" && "$UV" export --frozen --offline --no-emit-project --no-dev \
-    "${EXPORT_EXTRA[@]}" --format requirements-txt -o "$reqs")
+(cd "$LOCK_DIR" && "$UV" export "${EXPORT_ARGS[@]}" --format requirements-txt -o "$reqs")
 # Sorgenti URL (es. la wheel di vLLM nel caso B): il job è offline, quindi le punto alla copia
 # già scaricata nel wheelhouse; l'hash del lock (--hash) resta e viene verificato da uv.
 url_re='^([A-Za-z0-9._-]+) @ https://[^ ]+/([^/ ]+\.whl)(.*)$'

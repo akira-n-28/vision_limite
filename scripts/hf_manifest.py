@@ -31,10 +31,13 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # anche con python -I
+from download_paths import ROOT, destinazione, stato  # noqa: E402
+
 API = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 MIN_START_KB = 1024 * 1024  # 1 GiB, come fetch.sh
-STATE_DIR = Path(os.environ.get("FETCH_STATE_DIR", "/home/prignano/vision_limite/data"))
-DEFAULT_HF_HOME = os.environ.get("HF_HOME", "/home/prignano/vision_limite/hf")
+STATE_DIR = stato()
+DEFAULT_HF_HOME = os.environ.get("HF_HOME") or str(ROOT / "hf")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -83,6 +86,8 @@ def main() -> None:
     ap.add_argument("--append", action="store_true", help="aggiunge righe a un manifest esistente")
     args = ap.parse_args()
 
+    hf_home = destinazione(args.hf_home)
+    out = destinazione(args.out if Path(args.out).is_absolute() else f"{Path.cwd()}/{args.out}", ROOT)
     kind = f"{args.type}s"
     repo_q = urllib.parse.quote(args.repo, safe="/")
     rev_q = urllib.parse.quote(args.revision, safe="")
@@ -96,6 +101,8 @@ def main() -> None:
 
         info, _ = get_json(f"{API}/api/{kind}/{repo_q}/revision/{rev_q}")
         commit = info["sha"]
+        if not SHA_RE.fullmatch(commit):
+            sys.exit("commit dello snapshot non valido")
         if SHA_RE.match(args.revision) and commit != args.revision:
             sys.exit(f"revisione risolta {commit} diversa da quella richiesta {args.revision}")
 
@@ -106,7 +113,7 @@ def main() -> None:
             entries.extend(page)  # type: ignore[arg-type]
 
     org_name = args.repo.replace("/", "--")
-    cache_repo = Path(args.hf_home) / "hub" / f"{kind}--{org_name}"
+    cache_repo = destinazione(str(hf_home / "hub" / f"{kind}--{org_name}"))
     prefix = "" if args.type == "model" else "datasets/"
 
     files = []
@@ -123,12 +130,14 @@ def main() -> None:
             etag, size, digest = lfs["oid"], int(lfs["size"]), f"sha256:{lfs['oid']}"
         else:
             etag, size, digest = e["oid"], int(e["size"]), f"gitsha1:{e['oid']}"
+        if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", etag):
+            sys.exit(f"etag non valido per {path}")
+        destinazione(str(cache_repo / "blobs" / etag))
         files.append((path, etag, size, digest))
 
     if not files:
         sys.exit("nessun file corrisponde ai filtri")
 
-    out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "a" if args.append else "w") as fh:
         if not args.append or out.stat().st_size == 0:
@@ -139,7 +148,7 @@ def main() -> None:
             fh.write(f"{url}\t{dest}\t{size}\t{digest}\t{args.repo}@{commit[:8]}:{path}\n")
 
     # Specifica dello snapshot, usata da link_hf_snapshot.py dopo il download.
-    spec_dir = STATE_DIR / "snapshot-specs"
+    spec_dir = destinazione(str(STATE_DIR / "snapshot-specs"), ROOT)
     spec_dir.mkdir(parents=True, exist_ok=True)
     spec_path = spec_dir / f"{kind}--{org_name}@{commit}.json"
     previous = json.loads(spec_path.read_text())["files"] if spec_path.exists() else {}
