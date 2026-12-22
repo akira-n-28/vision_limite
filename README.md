@@ -65,6 +65,8 @@ La stessa revisione conserva i comandi storici F1c, F2 e replay, i launcher del 
 
 Il vecchio trainer a shard `scripts/train_f1.py`, con config piatte a `sources`, ripresa e checkpoint propri, è ritirato insieme agli strumenti che ne importavano le funzioni: `check_train_config`, `check_vision_padding`, `check_vision_precision`, `stream_stats`, `eval_f1_val`, `eval_f1_formulas` e `f1_error_gen`. Si leggono alla revisione `a2f4e4c`, per esempio con `git show a2f4e4c:scripts/train_f1.py`.
 
+L’audit di `mm-1` (§18.4, job 32109 e 32111) si recupera con `git show 5d5fc54:scripts/f1_mm_verifiche.py` e `git show 5d5fc54:slurm/f1_mm_verifiche_cpu.sbatch`. La [decontaminazione comune](src/limite_vl/decontam.py) resta in uso nella preparazione dei corpus.
+
 Il collaudo degli ingressi del job 31876 (§§4–5) si recupera con `git show ab54f82:scripts/pilota1_encoder_cpu.py` e `git show ab54f82:slurm/pilota1_encoder_cpu.sbatch`. I [test degli encoder](tests/test_encoder_order.py) verificano l’ordine delle patch e le coordinate posizionali.
 
 Il primo minibatch del pilota (§10, job 31878) si recupera con `git show 99f361a:scripts/pilota1_minibatch.py`. La stessa revisione conserva `slurm/pilota1_minibatch.sbatch` e `tests/test_pilota1_minibatch.py`. T1 e il campione multimodale usano lo [snapshot comune di Violetto](src/limite_vl/caricamento.py).

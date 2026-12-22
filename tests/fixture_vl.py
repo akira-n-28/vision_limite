@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-import gzip
 import json
 import tarfile
 from contextlib import ExitStack, contextmanager
@@ -451,8 +450,19 @@ def scene_finte(n: int):
 
 
 def mm_finto(root: Path, scenes, pngs) -> tuple[Path, Path]:
-    """Cartella nel formato di data/f1/mm-1: selezione, tar, ordine, esempi-mm, pacchetti (mm-sviluppo,
-    mm-sviluppo-stile-nuovo, supplemento-32090, f1-addestramento-campione) e manifest; insiemi finti con lo sviluppo."""
+    """Corpus ridotto per ricetta e accumulo, con ordine nel manifest e pacchetti di sviluppo MM e pilota."""
+
+    def sviluppo(cartella, nome, prefisso, domanda, immagini):
+        ingressi, archivio = f1_dati.file_pacchetto(nome)
+        (cartella / ingressi).parent.mkdir(parents=True)
+        with (cartella / ingressi).open("w") as fh, tarfile.open(cartella / archivio, "w") as tar:
+            for i, data in enumerate(immagini):
+                rid = f"{prefisso}{i:03d}"
+                membro = f"immagini/{rid}.png"
+                tpa.tar_add(tar, membro, data)
+                fh.write(json.dumps({"id": rid, "immagine": membro, "domanda": domanda}) + "\n")
+        return ingressi, archivio
+
     out = root / "mm-1"
     (out / "png").mkdir(parents=True)
     with tarfile.open(out / "png/addestramento.tar", "w") as tar:
@@ -460,66 +470,17 @@ def mm_finto(root: Path, scenes, pngs) -> tuple[Path, Path]:
             tpa.tar_add(tar, s["membro"], pngs[s["scena"]])
     with open(out / "selezione.jsonl", "w") as fh:
         fh.writelines(json.dumps(s) + "\n" for s in scenes)
-    batches = dati.lotti(dati.ordine(scenes, 0, 1), 16)
-    with open(out / "ordine.tsv", "w") as fh:
-        fh.write("passo\tposizione\tscena\tsha256_png\n")
-        for i, b in enumerate(batches):
-            for j, n in enumerate(b):
-                fh.write(f"{i}\t{j}\t{n}\t{next(s['sha256'] for s in scenes if s['scena'] == n)}\n")
-    esempi = []
-    from limite_vl import decontam as D
-
-    for s in scenes:
-        if s["origine"] == "mm-1":
-            esempi.append({"scena": s["scena"], "origine": "mm-1", "istanza": s["scena"], "famiglia": s["famiglia"],
-                           "split": "addestramento", "condizione": "addestramento", "sha256": s["sha256"],
-                           "pixel_sha256": D.hash_image_bytes(pngs[s["scena"]])[1]})
-    pacchetti = {"mm-sviluppo": ("sviluppo-stili-noti", 6), "mm-sviluppo-stile-nuovo": ("sviluppo-stile-nuovo", 4),
-                 "supplemento-32090": (None, 5), "f1-addestramento-campione": (None, 6)}
-    files = ["selezione.jsonl", "png/addestramento.tar", "ordine.tsv", "esempi-mm.jsonl.gz"]
-    for nome, (cond, n) in pacchetti.items():
-        d = out / "valutazione" / nome
-        d.mkdir(parents=True)
-        rows = []
-        with tarfile.open(d / "immagini.tar", "w") as tar:
-            for i in range(n):
-                if nome == "f1-addestramento-campione":
-                    s = scenes[i * 3]  # stessa immagine; la riga 0 con un'altra domanda, la 5 assente
-                    data = pngs[s["scena"]] if i < 5 else png(64, 64, 9000 + i)
-                    dom = s["domanda"] if i else "Another question?"
-                else:
-                    data = png(*((64, 96), (128, 160))[i % 2], 7000 + 100 * len(nome) + i)
-                    dom = "What is shown?"
-                rid = f"{nome[:2].upper()}{i:03d}"
-                tpa.tar_add(tar, f"immagini/{rid}.png", data)
-                rows.append({"id": rid, "immagine": f"immagini/{rid}.png", "domanda": dom})
-                if cond:
-                    esempi.append({"scena": f"{nome}-{i}", "origine": "mm-1", "istanza": f"{nome}-{i}",
-                                   "famiglia": ("grafici", "formule", "pagine")[i % 3], "split": "sviluppo",
-                                   "condizione": cond, "sha256": dati.sha256_bytes(data),
-                                   "pixel_sha256": D.hash_image_bytes(data)[1]})
-        (d / "ingressi.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-        files += [f"valutazione/{nome}/ingressi.jsonl", f"valutazione/{nome}/immagini.tar"]
-    with gzip.open(out / "esempi-mm.jsonl.gz", "wt") as fh:
-        fh.writelines(json.dumps(e) + "\n" for e in esempi)
+    mm = sviluppo(out, "mm-sviluppo", "MM", "What is shown?",
+                  (png(*((64, 96), (128, 160))[i % 2], 8100 + i) for i in range(6)))
+    files = ["selezione.jsonl", "png/addestramento.tar", *mm]
     manifest = {"esito": "conforme", "job_id": "prova",
                 "file": [{"file": f, "sha256": provenance.sha256_file(out / f)} for f in files],
-                "ordine": {"seme": 0, "epoche": 1, "esempi_per_passo": 16, "sha256_flusso": f1_dati.flusso_sha256(scenes, 0, 1)},
-                "ingressi": {"pannello": {"index_sha256": "da-sostituire"}},
-                "decontaminazione": {"evidenze_phash_negli_esempi": []}}
+                "ordine": {"seme": 0, "epoche": 1, "esempi_per_passo": 16, "sha256_flusso": f1_dati.flusso_sha256(scenes, 0, 1)}}
     (out / "manifest.json").write_text(json.dumps(manifest))
 
     sets = tpa.fake_sets(root)
-    sub = sets / "valutazione/sviluppo"
-    sub.mkdir(parents=True)
-    rows = [{"id": f"S{i:03d}", "immagine": f"immagini/S{i:03d}.png", "domanda": tpa.QUESTION["quadrant"]}
-            for i in range(10)]
-    (sub / "ingressi.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    with tarfile.open(sub / "immagini.tar", "w") as tar:
-        for i, r in enumerate(rows):
-            tpa.tar_add(tar, r["immagine"], png(64, 96, 2000 + i))
+    pilota = sviluppo(sets, "pilota-sviluppo", "S", tpa.QUESTION["quadrant"], (png(64, 96, 2000 + i) for i in range(10)))
     manifest = json.loads((sets / "manifest.json").read_text())
-    manifest["file"] += [{"file": f"valutazione/sviluppo/{nome}", "sha256": provenance.sha256_file(sub / nome)}
-                         for nome in ("ingressi.jsonl", "immagini.tar")]
+    manifest["file"] += [{"file": f, "sha256": provenance.sha256_file(sets / f)} for f in pilota]
     (sets / "manifest.json").write_text(json.dumps(manifest))
     return out, sets

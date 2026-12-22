@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test CPU delle sei architetture F1 (docs/SCHEDA_PILOTA_1.md §18) e delle verifiche dati sul mix multimodale, con un
+"""Test CPU delle sei architetture F1 (docs/SCHEDA_PILOTA_1.md §18), con un
 Violetto piccolo vero (codice di third_party/limite-modeling verificato da limite_code: 48 blocchi, MUDD ai siti 24 e
 47 coi tap {24: [0, 12, 24], 47: [0, 23, 47]}, MUDD r-way, xSA, value embeddings, pesi casuali in bf16) e un
 Siglip2VisionModel piccolo vero di 27 blocchi. Controlla:
@@ -21,24 +21,19 @@ Siglip2VisionModel piccolo vero di 27 blocchi. Controlla:
   gruppi effettivi (tensore ripetuto, mancante, estraneo o nell'ottimizzatore sbagliato = errore);
 - LayerNorm per patch con γ e β (serie 2): logit uguali con γ = 1 e β = 0 anche con residui non nulli, effetto di γ e β,
   AdamW senza weight decay, primi due aggiornamenti dei tre rami fusi di E, ricarica del checkpoint con gli stessi
-  pesi e logit, rifiuti fra serie; pesi iniziali dei rami dell'implementazione comune (limite_vl.inizializzazione);
-- verifiche dati: corrispondenze pHash senza tagli e taglio del 32093 riprodotto, scelta dei casi da guardare,
-  campione storico in tre classi che sommano al totale, job finto completo.
+  pesi e logit, rifiuti fra serie; pesi iniziali dei rami dell'implementazione comune (limite_vl.inizializzazione).
 Il collaudo finto da capo a fondo delle serie 1 e 2 (inizializza, configura, estendi, collaudo e scala su CPU) è alla
 revisione 5410c38; il collaudo GPU, coi controlli delle sue funzioni di tempo, stima e latenza, alla revisione 3a7b6b1.
 I controlli della preparazione storica (config_variante ed estendi_stato) si leggono alla revisione 8fff3c1.
 Importa torch e transformers: in un job CPU o sul portatile."""
 from __future__ import annotations
 
-import gzip
-import io
 import json
 import math
 import os
 import shutil
 import sys
 import tempfile
-from argparse import Namespace
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
@@ -49,10 +44,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
-import f1_mm_verifiche as MV  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import fixture_vl as FV  # noqa: E402
-from limite_vl import inizializzazione, modeling, provenance  # noqa: E402
+from limite_vl import inizializzazione, modeling  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl.processing import IMAGE_PAD_ID  # noqa: E402
 
@@ -560,161 +554,6 @@ def test_pesi_ausiliari():
           and not w["fc2.weight"].any() and not w["fc2.bias"].any() and w["fc1.weight"].dtype == torch.float32)
 
 
-# ---------------------------------------------------------------- verifiche dati
-
-def pannello_finto(voci: list[tuple[str, str, int | None]]) -> list[dict]:
-    return [{"benchmark": b, "item": it, "pos": 0, "phash": None if h is None else f"{h:016x}",
-             "pixel_sha256": None} for b, it, h in voci]
-
-
-def test_verifiche_funzioni():
-    h = 0x0F0F_0F0F_0F0F_0F0F
-    voci = pannello_finto([("mathvista", "a:1", h ^ 0b1), ("dynamath", "b:2", h ^ 0b11), ("mathvista", "c:3", h ^ 0b111),
-                           ("mathvista", "d:4", h ^ 0b1111), ("ocrbench", "e:5", h ^ 0b11111), ("x", "f:6", None)])
-    pan = MV.Pannello(voci)
-    imgs = [{"split": "addestramento", "famiglia": "formule", "scena": "s1", "sha256": "A" * 64, "phash": h},
-            {"split": "mm-sviluppo", "famiglia": "grafici", "scena": "s2", "sha256": "B" * 64, "phash": ~h & (2 ** 64 - 1)}]
-    righe = MV.corrispondenze(imgs, pan)
-    check("pHash: tutte le voci entro 4 senza taglio (4 su 5, la quinta a 5), voci senza pHash escluse",
-          len(righe) == 4 and [r["distanza"] for r in righe] == [1, 2, 3, 4] and [r["rango"] for r in righe] == [0, 1, 2, 3])
-    tagliate = MV.taglio_32093(righe)
-    check("pHash: taglio del 32093 = primi tre vicini", len(tagliate) == 3 and ("A" * 64, "mathvista/d:4", 4) not in tagliate)
-    man = [{"sha256_png": "A" * 64, "voce": "mathvista/a:1", "distanza": 1}]
-    conf = MV.confronta_manifest(righe, man)
-    check("pHash: righe del manifest dentro il taglio riprodotto, una oltre il terzo vicino",
-          conf["manifest_contenuto"] and conf["oltre_il_terzo_vicino"] == 1 and conf["corrispondenze_senza_taglio"] == 4)
-    fuori = MV.confronta_manifest(righe, [{"sha256_png": "A" * 64, "voce": "mathvista/d:4", "distanza": 4}])
-    check("pHash: una riga del manifest fuori dal taglio si vede", not fuori["manifest_contenuto"])
-    rp = MV.riepilogo(righe, imgs, "split")
-    check("pHash: riepilogo per split con immagini controllate, uniche e corrispondenze",
-          rp == {"addestramento": {"immagini_controllate": 1, "immagini_con_corrispondenze": 1, "corrispondenze": 4},
-                 "mm-sviluppo": {"immagini_controllate": 1, "immagini_con_corrispondenze": 0, "corrispondenze": 0}}, rp)
-    pb = MV.per_benchmark(righe, "split")
-    check("pHash: per split e benchmark", pb["addestramento"]["mathvista"] == {"corrispondenze": 3, "immagini_uniche": 1,
-                                                                               "voci_uniche": 3}, pb)
-    many = [{**righe[0], "sha256": f"{i:064d}", "distanza": 4 if i else 2, "split": ("a", "b")[i % 2],
-             "benchmark": ("m", "d", "o")[i % 3], "famiglia": "f", "scena": f"s{i}", "voce": f"v{i}"} for i in range(40)]
-    scelte = MV.scegli_da_guardare(many, vicini=3, strati=4, sempre=[("s7", "v7")])
-    motivi = [r["motivo"] for r in scelte]
-    check("da guardare: la più vicina (unica alla distanza minima), una per strato fino al limite, il termine di confronto",
-          motivi[0] == "più vicina" and scelte[0]["distanza"] == 2 and sum(m.startswith("strato") for m in motivi) == 4
-          and motivi.count("termine di confronto (esito noto)") <= 1 and len({id(r) for r in scelte}) == len(scelte))
-    scelte2 = MV.scegli_da_guardare([dict(r) for r in many], vicini=3, strati=4)
-    check("da guardare: scelta riproducibile col seme", [r["scena"] for r in scelte2] == [r["scena"] for r in scelte[:len(scelte2)]])
-    data_a, data_b, data_c = FV.png(32, 32, 1), FV.png(32, 32, 2), FV.png(32, 32, 3)
-    training = [{"sha256": dati.sha256_bytes(data_a), "domanda": "Q1?", "origine": "pilota1-31880", "compito": "coord/quadrant"},
-                {"sha256": dati.sha256_bytes(data_b), "domanda": "Q2?", "origine": "elenco-ampio-1", "compito": "coord/elenco"}]
-    righe_c = [{"id": "1", "immagine": "a", "domanda": "Q1?"}, {"id": "2", "immagine": "b", "domanda": "Q9?"},
-               {"id": "3", "immagine": "c", "domanda": "Q1?"}]
-    classi, conti = MV.classifica_campione(righe_c, {"a": data_a, "b": data_b, "c": data_c}, training)
-    check("campione storico: tre classi che sommano al totale", [c["classe"] for c in classi] == list(MV.CLASSI)
-          and sum(conti.values()) == 3 and all(v == 1 for v in conti.values()), conti)
-    from PIL import Image
-
-    buf = io.BytesIO()
-    Image.open(io.BytesIO(data_c)).save(buf, format="PNG", compress_level=1)
-    altro = buf.getvalue()
-    pix = [{**training[0], "pixel_sha256": MV.hash_immagine(altro)[1]}]
-    classi2, _ = MV.classifica_campione([{"id": "3", "immagine": "c", "domanda": "Q1?"}], {"c": data_c}, pix)
-    check("campione storico: stessa immagine con byte diversi ritrovata dai pixel",
-          altro != data_c and classi2[0]["classe"] == MV.CLASSI[0] and classi2[0]["solo_pixel"])
-
-
-def test_verifiche_job(tmp: Path):
-    scenes, pngs = FV.scene_finte(40)
-    data, _ = FV.mm_finto(tmp, scenes, pngs)
-    ex = [json.loads(x) for x in gzip.open(data / "esempi-mm.jsonl.gz", "rt")]
-    nostra = next(e for e in ex if e["split"] == "addestramento")
-    h = MV.hash_immagine(pngs[nostra["scena"]])[0]
-    dev = next(e for e in ex if e["condizione"] == "sviluppo-stile-nuovo")
-    tar_dev = MV.membri_tar(data / "valutazione/mm-sviluppo-stile-nuovo/immagini.tar")
-    data_dev = next(d for d in tar_dev.values() if dati.sha256_bytes(d) == dev["sha256"])
-    h_dev = MV.hash_immagine(data_dev)[0]
-    voci = pannello_finto([("mathvista", "m:1", h ^ 0b11), ("dynamath", "d:2", h ^ 0b1), ("mathvista", "m:3", h ^ 0b1111),
-                           ("dynamath", "d:4", h ^ 0b111), ("ocrbench", "o:5", h_dev ^ 0b1)])
-    voci.append({**voci[1], "pos": 1, "phash": f"{~h & (2 ** 64 - 1):016x}"})  # seconda immagine di d:2, lontana
-    pannello = tmp / "pannello"
-    pannello.mkdir()
-    (pannello / "index.json").write_text(json.dumps({"convenzione_immagini": "rgb-su-bianco/1", "items": voci}))
-    man = json.loads((data / "manifest.json").read_text())
-    man["ingressi"]["pannello"]["index_sha256"] = provenance.sha256_file(pannello / "index.json")
-    man["decontaminazione"]["evidenze_phash_negli_esempi"] = [
-        {"sha256_png": nostra["sha256"], "voce": "dynamath/d:2", "distanza": 1}]
-    (data / "manifest.json").write_text(json.dumps(man))
-    salvati = (MV.RIGHE_MANIFEST, MV.PNG_DISTINTI_MANIFEST, MV.RIGHE_CAMPIONE, MV.F11)
-    try:
-        MV.RIGHE_MANIFEST, MV.PNG_DISTINTI_MANIFEST, MV.RIGHE_CAMPIONE = 1, 1, 6
-        MV.F11 = {**MV.F11, "scena": nostra["scena"], "voce": "dynamath/d:2", "distanza": 1}
-
-        chieste = []
-
-        def risolvi(items):  # immagini dei benchmark finte, una per voce
-            chieste.extend(items)
-            return [FV.png(48, 48, 300 + i) for i, _ in enumerate(items)], []
-
-        out = tmp / "verifiche"
-        code = MV.esegui(Namespace(dati=data, pannello=pannello, out=out, workers=1), risolvi=risolvi)
-        rep = json.loads((out / "verifiche.json").read_text())
-        check("verifiche finte: conformi, mix intatto", code == 0 and rep["esito"] == "conforme" and rep["controlli"]["mix_intatto"],
-              {k: v for k, v in rep["controlli"].items() if not v})
-        mm = rep["phash"]["esempi_mm_e_campione_32078"]
-        check("verifiche finte: cinque corrispondenze senza taglio (quattro su un PNG di training, una nello stile nuovo)",
-              mm["corrispondenze"] == 5 and mm["immagini_con_corrispondenze"] == 2
-              and mm["per_split"]["addestramento"]["corrispondenze"] == 4
-              and mm["per_split"]["mm-sviluppo-stile-nuovo"]["corrispondenze"] == 1, mm["per_split"])
-        cf = rep["phash"]["confronto_col_32093"]
-        check("verifiche finte: taglio riprodotto a tre vicini e quarta corrispondenza oltre il taglio",
-              cf["taglio_riprodotto"] == 4 and cf["oltre_il_terzo_vicino"] == 1 and cf["manifest_contenuto"], cf)
-        cs = rep["campione_storico"]
-        check("verifiche finte: campione storico 4 + 1 + 1 = 6",
-              cs["conteggi"] == {MV.CLASSI[0]: 4, MV.CLASSI[1]: 1, MV.CLASSI[2]: 1} and cs["totale"] == 6, cs["conteggi"])
-        visti = json.loads((out / "phash" / "da_guardare.json").read_text())["casi"]
-        check("verifiche finte: fogli da guardare scritti, senza testi dei benchmark",
-              visti and all((out / "phash" / "fogli" / v["foglio"]).is_file() for v in visti)
-              and all(set(v) >= {"voce", "distanza", "motivo"} for v in visti))
-        tsv = (out / "phash" / "corrispondenze.tsv").read_text().splitlines()
-        check("verifiche finte: corrispondenze.tsv con tutte le righe", len(tsv) == 1 + 5)
-        d2 = sorted(it["pos"] for it in chieste if (it["benchmark"], it["item"]) == ("dynamath", "d:2"))
-        check("verifiche finte: chieste tutte le posizioni di un elemento con più immagini (d:2, sempre fra i casi)",
-              d2 == [0, 1], d2)
-
-        # fogli extra: la corrispondenza d:2 (pos 0) del PNG di training, con l'immagine del benchmark uguale a quella
-        # del mix (pHash nell'indice ricalcolato da quei byte: distanza 0, pixel identici)
-        voci_x = [dict(v) for v in voci]
-        voci_x[1]["phash"] = f"{h:016x}"
-        pannello_x = tmp / "pannello-extra"
-        pannello_x.mkdir()
-        (pannello_x / "index.json").write_text(json.dumps({"convenzione_immagini": "rgb-su-bianco/1", "items": voci_x}))
-        campi = tsv[0].split("\t")
-        righe_tsv = [dict(zip(campi, x.split("\t"))) for x in tsv[1:]]
-        riga = next(r for r in righe_tsv if r["voce"] == "dynamath/d:2" and r["split"] == "addestramento")
-        riga["distanza"] = "0"
-        extra_tsv = tmp / "corrispondenze-extra.tsv"
-        extra_tsv.write_text("\t".join(campi) + "\n" + "\t".join(riga[c] for c in campi) + "\n")
-
-        def risolvi_x(items):
-            return [pngs[nostra["scena"]] if (it["item"], it["pos"]) == ("d:2", 0) else FV.png(48, 48, 7) for it in items], []
-
-        out_x = tmp / "extra"
-        args_x = Namespace(dati=data, pannello=pannello_x, out=out_x, workers=1, extra_da=extra_tsv,
-                           caso=[[nostra["scena"], "dynamath/d:2", "0"]])
-        code_x = MV.esegui_extra(args_x, risolvi=risolvi_x)
-        rx = json.loads((out_x / "extra.json").read_text())
-        check("verifiche finte, fogli extra: conformi, distanza 0 ricalcolata, pixel identici, foglio scritto",
-              code_x == 0 and rx["esito"] == "conforme" and rx["casi"][0]["distanza_ricalcolata"] == 0
-              and rx["casi"][0]["pixel_identici"] and (out_x / "foglio-extra.png").is_file(),
-              {k: v for k, v in rx["controlli"].items() if not v})
-        try:
-            MV.esegui_extra(Namespace(**{**vars(args_x), "out": tmp / "extra-2", "caso": [["assente", "dynamath/d:2", "0"]]}),
-                            risolvi=risolvi_x)
-            assente = False
-        except ValueError:
-            assente = True
-        check("verifiche finte, fogli extra: un caso assente dalle corrispondenze è un errore", assente)
-    finally:
-        MV.RIGHE_MANIFEST, MV.PNG_DISTINTI_MANIFEST, MV.RIGHE_CAMPIONE, MV.F11 = salvati
-
-
 if __name__ == "__main__":
     os.environ.setdefault("OMP_NUM_THREADS", "4")
     test_aux_spec()
@@ -724,13 +563,11 @@ if __name__ == "__main__":
     test_gruppi_norm()
     test_passo_zero_e_mudd()
     test_testo_cache_e_residui()
-    test_verifiche_funzioni()
     test_pesi_ausiliari()
     test_norm_appresa()
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        for name, fn in (("ricarica", test_ricarica), ("trainer-norm", test_trainer_norm),
-                         ("verifiche", test_verifiche_job)):
+        for name, fn in (("ricarica", test_ricarica), ("trainer-norm", test_trainer_norm)):
             (tmp / name).mkdir()
             fn(tmp / name)
     print("\nfalliti:", FAILS or "nessuno")
