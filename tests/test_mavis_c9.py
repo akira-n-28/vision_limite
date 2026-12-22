@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Test CPU di C9 per MAVIS-Geometry (src/limite_vl/mavis_c9.py, scripts/mavis_c9.py; S2 §§3, 5). Solo in un job
-(slurm/tests_cpu.sbatch o slurm/mavis_c9.sbatch): usa git e processi.
+(slurm/tests_cpu.sbatch), con processi locali.
 
 Le aspettative sono scritte a mano per ogni caso, senza chiamare la funzione che genera la risposta:
 - valori: esatto, visualizzato previsto e risposta di lettura separati; 3/2 = 1.5, 44/3 ≠ 14.67; l'esatto non si
@@ -9,7 +9,7 @@ Le aspettative sono scritte a mano per ogni caso, senza chiamare la funzione che
   ignota, mai trattata come falsa) o contraddittorie; uguaglianze apparenti dovute all'arrotondamento; settori;
 - controllo indipendente: accetta ogni domanda emessa e trova risposte, opzioni, ordine, testo e fatti alterati;
 - riproducibilità, posizione della risposta, compatibilità con i manifest correnti (costruzione storica predefinita,
-  f1_mavis.py identico a 68daf5a, decisione allegata senza la costruzione per i record storici, loader che rifiuta pool
+  domande e digest pre-C9 e C9, decisione allegata senza la costruzione per i record storici, loader che rifiuta pool
   e costruzioni non coerenti);
 - derivazione di un candidato C9 da un manifest costruito su shard fittizi, con un testo del pannello in comune che
   manda il gruppo in quarantena, verifica che trova le alterazioni, lettura col reader (stream.make_sources) che dà gli
@@ -26,7 +26,6 @@ import hashlib
 import io
 import json
 import shutil
-import subprocess
 import sys
 import tempfile
 from collections import Counter
@@ -375,10 +374,8 @@ def files_for(key, cap, gen, adm: dict | None) -> dict:
 
 
 def test_compatibility() -> None:
-    old = subprocess.run(["git", "-C", str(ROOT), "show", "68daf5a:src/limite_vl/f1_mavis.py"], capture_output=True,
-                         check=True).stdout
-    check("compatibilità: f1_mavis.py (costruzione storica) identico al commit 68daf5a revisionato per C7",
-          old == (ROOT / "src/limite_vl/f1_mavis.py").read_bytes())
+
+
     rec = {"split": "train", "stato": "ammesso", "qa": [{"tipo": "side_len", "sha256": "0" * 64}],
            "descrizione_sha256": "1" * 64, "compiti": [{"compito": "describe", "stato": "ammesso"}]}
     _, _, extra_old = mf._record_tasks("k", rec, None, Counter())
@@ -393,6 +390,16 @@ def test_compatibility() -> None:
     pool = c9.questions(key, truth, gen)[0]
     h_sha = mf.qa_list_sha256((q["type"], mf.qa_item_sha256(q)) for q in hist)
     c_sha = mf.qa_list_sha256((q["type"], mf.qa_item_sha256(q)) for q in pool)
+    check("d0-9323: lati, angolo e forma pre-C9 e C9 con ordine e digest noti",
+          [(q["q"], q["answer"]) for q in hist[:3]] == [
+              ("What is the length of AB?", "3"), ("What is the length of AD?", "5"),
+              ("What is the measure of angle BAD?", "90°")]
+          and hist[3]["q"] == "What type of shape is ABCD?" and hist[3]["answer"] == "rectangle"
+          and pool[3]["q"] == "Which of these describes quadrilateral ABCD: square, rhombus or rectangle?"
+          and pool[3]["answer"] == "rectangle"
+          and h_sha == "df70cd508f0a3e819d0be9c00c1c75047992d55ed9f52ca64cf08378f69ef03f"
+          and c_sha == "c4849f4f1b07e89389d56825d57f809c79cbc8ee9608dcd40fc8b5ecfedf2c51"
+          and mf.sha256_text(describe(key, truth)[1]) == "8550a551aa64158da04eb493b69cd69a6bf25ad64f117f3e672ef2cdcfc5d676")
     base = {"compiti_ammessi": ["count_points", "describe", "side_len"], "compiti_bloccati": ["shape_type"],
             "descrizione_sha256": mf.sha256_text(describe(key, truth)[1])}
 

@@ -19,11 +19,11 @@ Controlla:
   (shape_type in quarantena), provenienze di MathVerse, candidati storici solo diagnostici;
 - regole testuali esplicite (panel-decontam/2): la frequenza nella sorgente non decide nulla. Un problema specifico del
   benchmark ripetuto in più di 25 record, senza corrispondenze visive, resta candidato, anche con duplicati e varianti
-  nello stesso gruppo; lo stesso test fallisce col filtro di f163a81 (letto da git). L'enumerazione delle lettere dei
+  nello stesso gruppo. L'enumerazione delle lettere dei
   punti è ignorata solo nella descrizione del loader (riga `Points:`, testo legato al manifest), non negli altri campi;
   una corrispondenza coperta accanto a una specifica lascia il record candidato; propagazione al gruppo con stati
   precedenti e compiti conservati;
-- riesame di una versione decisa col filtro precedente (candidato-2 costruito dal codice di f163a81 sul fixture): solo
+- riesame di una versione decisa col filtro precedente (candidato-2 con esiti espliciti): solo
   JSON letti, versione nuova derivata dal genitore senza riammissioni, catena verificata (il verificatore della
   costruzione non si applica a una versione derivata), versioni o descrizioni alterate rifiutate;
 - arresti e incompatibilità: sha256 del manifest o dell'indice diversi da quelli attesi, indice nella convenzione storica,
@@ -38,11 +38,9 @@ import json
 import os
 import random
 import shutil
-import subprocess
 import sys
 import tarfile
 import tempfile
-import types
 import zipfile
 from pathlib import Path
 
@@ -71,7 +69,6 @@ DONE = []
 LONG2 = "p+q+r+s+t+u+v+w+x+y+z"  # 21 token visibili, solo in OCRBench
 ARRAY2 = "\\begin{array}{l}a+b+c+d+e+f+g+h+i+j+k\\\\z\\end{array}"  # prima riga = formula lunga di UniMER-Test
 HME = "Handwritten Mathematical Expression Recognition"
-OLD_COMMIT = "f163a81"  # panel_decontam.py col filtro di frequenza (panel-decontam/1, mavis-geometry-candidato-2)
 # un problema specifico di un benchmark, ripetuto nelle domande di 27 record MAVIS del fixture (più di 25)
 SPECIFIC = ("Two equal squares ABCD and EFGH overlap so that the shaded region has area equal to 1. What is the area "
             "of the square ABCD?")
@@ -240,29 +237,6 @@ def failing(result: dict) -> set[str]:
     return {c["controllo"] for c in result["controlli"] if not c["esito"]}
 
 
-def old_module():
-    """scripts/panel_decontam.py di OLD_COMMIT (filtro di frequenza), letto da git e caricato come modulo
-    `panel_decontam_v1`: i processi del pool lo ritrovano col fork."""
-    if "panel_decontam_v1" in sys.modules:
-        return sys.modules["panel_decontam_v1"]
-    src = subprocess.run(["git", "-C", str(ROOT), "show", f"{OLD_COMMIT}:scripts/panel_decontam.py"], check=True,
-                         capture_output=True, text=True).stdout
-    mod = types.ModuleType("panel_decontam_v1")
-    mod.__file__ = str(ROOT / "scripts" / "panel_decontam.py")
-    sys.modules["panel_decontam_v1"] = mod
-    exec(compile(src, f"{OLD_COMMIT}:scripts/panel_decontam.py", "exec"), mod.__dict__)
-    return mod
-
-
-def attempt_any(fn, args) -> tuple[object, str]:
-    """Come attempt, anche per le eccezioni del modulo di OLD_COMMIT."""
-    old = old_module()
-    try:
-        return fn(args), ""
-    except (pd.Failed, old.Failed, um.Problem, pd.mr.Problem) as exc:
-        return None, str(exc) or "rifiutato"
-
-
 def text_detail(field: str, grams: list[str], element: str = "mathvision/test:753") -> dict:
     return {"tipo": "testo", "campo": field, "ngram": grams[0], "ngram_tutti": list(grams), "elemento": element,
             "benchmark": element.split("/")[0], "posizione": None}
@@ -371,19 +345,12 @@ def test_decisions():
     check("problema specifico ripetuto in più di 25 record, senza corrispondenze visive, con duplicati e varianti nello "
           "stesso gruppo: resta candidato e il gruppo va in quarantena (filtro corretto)",
           repeated_problem_stays_candidate(lambda rows: {pd.ident(r): o(r, "mavis") for r in rows}))
-    old = old_module()
 
-    def old_filter(rows):
-        rito = old.rito_of(old.source_ngrams(rows))
-        return {pd.ident(r): old.record_outcome(r, "mavis", rito) for r in rows}
-
-    check(f"regressione: lo stesso test fallisce col filtro di {OLD_COMMIT} (frequenza nella sorgente)",
-          not repeated_problem_stays_candidate(old_filter))
     rows = [text_row(f"k{n:02d}", [specific]) for n in range(30)]
-    check("regola storica (solo per riverificare candidato-2): ricalcolata dalle righe come in "
-          f"{OLD_COMMIT}, e come copertura riproduce i suoi esiti",
-          pd.frequency_rule_v1(rows) == old.rito_of(old.source_ngrams(rows)) == frozenset(SPECIFIC_GRAMS)
-          and all(o(r, "mavis", pd.frequency_coverage_v1(r, pd.frequency_rule_v1(rows))) == "nessuna_corrispondenza"
+    frequenti = pd.frequency_rule_v1(rows)
+    check("regola storica di candidato-2: il filtro di frequenza nasconde il problema ripetuto",
+          frequenti == frozenset(SPECIFIC_GRAMS)
+          and all(o(r, "mavis", pd.frequency_coverage_v1(r, frequenti)) == "nessuna_corrispondenza"
                   for r in rows))
     check("motivi del riesame: uno per una transizione più grave e uno per una meno grave, nessuno senza cambio",
           pd.transition_reason("nessuna_corrispondenza", "candidato") == pd.REASON_RIESAME["piu_grave"]
@@ -943,28 +910,64 @@ def mavis_new_rules(tmp: Path, fx: dict, v1: dict) -> None:
 
 
 def mavis_riesame(tmp: Path, fx: dict) -> None:
-    """Riesame di un candidato-2 costruito sul fixture dal codice di OLD_COMMIT (filtro di frequenza)."""
-    old = old_module()
+    """Il genitore usa solo le corrispondenze grezze. Stati ed esiti sono attese della fixture."""
     a = fx["args"]
     common = ["--manifest", a.out, "--manifest-sha256", fx["msha"], "--index", fx["index"], "--index-sha256", fx["isha"]]
-    scan1 = tmp / "scan-v1"
-    argv = ["scan", "mavis", *common, "--out", scan1, "--workers", 2, "--mathverse", *fx["mathverse"]]
-    summary, why = attempt_any(old.cmd_scan, old.parser().parse_args([str(x) for x in argv]))
-    check(f"riesame, preparazione: scansione col codice di {OLD_COMMIT} (panel-decontam-scan/1, senza testi della regola)",
-          summary is not None and summary["schema"] == "panel-decontam-scan/1", why)
-    if summary is None:
-        return
-    v2dir = tmp / "manifest-2-v1"
-    argv = ["manifest", "mavis", *common, "--panel", fx["panel"], "--scan", scan1, "--new", v2dir, "--report",
-            tmp / "verifica-2-v1", "--summary", tmp / "riepilogo-2-v1.json", "--version", "2", "--evidence", a.evidence]
-    code, why = attempt_any(old.cmd_manifest, old.parser().parse_args([str(x) for x in argv]))
-    check(f"riesame, preparazione: candidato-2 costruito e verificato col filtro di {OLD_COMMIT}", code == 0, why)
-    if code != 0:
-        return
+
+    def senza_testi(rows):
+        for r in rows:
+            r.pop("testi_delle_regole", None)
+
+    scan1 = rewrite_scan(tmp / "scan", tmp / "scan-v1", senza_testi)
+    summary = scan1 / "summary.json"
+    summary.write_text(json.dumps({**json.loads(summary.read_text()), "schema": "panel-decontam-scan/1"}))
+    rows = scan_rows(scan1)
+    scan_ref = pd.file_entry(scan1 / "records.jsonl.gz")
+    identici = {"d0-90001", "d0-9323"}
+    candidati = {"d0-91006", "d0-97002", "d2-90010", "d3-97000", "d3-97003"}
+
+    def precedente(r):
+        k = r["record"]
+        row = rows["train", k]
+        esito, cause = "nessuna_corrispondenza", []
+        if k in identici:
+            esito, cause = "corrispondenza_confermata", ["train/d0-90001", "train/d0-9323"]
+            r["stato"] = "escluso"
+        elif k in candidati:
+            esito, cause = "candidato", ["train/" + k]
+            r["stato"] = "quarantena"
+        if cause:
+            r["motivo"].append(pd.REASON["mavis"][esito])
+            for t in r["compiti"]:
+                t["stato"] = r["stato"]
+        r["evidenze"].append({"controllo": "decontaminazione_pannello", "versione": "panel-decontam/1",
+                               "esito": esito, "esito_gruppo": esito, "cause_nel_gruppo": cause, "rif": scan_ref,
+                               "corrispondenze": row["corrispondenze"], "corrispondenze_nella_scansione": len(row["dettagli"]),
+                               "testo_di_rito": int(k in identici or k in SPECIFIC_ONLY)})
+
+    v2dir = altered_manifest(a.out, tmp / "manifest-2-v1", "mavis", precedente)
+    meta = json.loads((v2dir / "manifest.json").read_text())
+    origine = mf.load(a.out)
+    ref = {"percorso": pd.rel(a.out), "versione": origine.meta["versione"], "manifest_sha256": fx["msha"],
+           "records_sha256": origine.meta["records"]["sha256"]}
+    meta.update(versione=2, precedente=ref, decontaminazione={
+        "controllo": "decontaminazione_pannello", "versione": "panel-decontam/1",
+        "testo_di_rito": {"ngram": SPECIFIC_GRAMS, "max_df_sorgente": 25},
+        "scansione": {"records": scan_ref, "summary": pd.file_entry(summary)},
+        "indice": pd.file_entry(fx["index"] / "index.json"),
+        "pannello": {"elements": pd.file_entry(fx["panel"] / "elements.jsonl.gz"),
+                     "summary": pd.file_entry(fx["panel"] / "summary.json")}})
+    meta["split"]["ereditato_da"] = ref
+    recs = list(by_key(mf.load(v2dir)).values())
+    for name, ks in pd.derived_keys("mavis", recs).items():
+        path = v2dir / "keys" / name
+        path.write_text("".join(k + "\n" for k in sorted(ks)))
+        meta["derivati"]["keys/" + name] = {**pd.file_entry(path), "righe": len(ks)}
+    (v2dir / "manifest.json").write_text(json.dumps(meta))
     m2 = mf.load(v2dir)
     old2 = by_key(m2)
     s2 = {k: rec["stato"] for k, rec in old2.items()}
-    check(f"regressione: col filtro di {OLD_COMMIT} il problema ripetuto in 27 record non è candidato e i suoi record "
+    check("regressione: col filtro di frequenza il problema ripetuto in 27 record non è candidato e i suoi record "
           "restano ammessi (il test del problema ripetuto fallisce); l'enumerazione, in soli 3 record, è candidata",
           all(last(old2[k])["esito"] == "nessuna_corrispondenza" for k in SPECIFIC_ONLY
               if k not in ("d0-91006", "d3-97003"))  # pHash; enumerazione nella descrizione
