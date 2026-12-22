@@ -783,11 +783,14 @@ def controlla_piano(pn: piani.Piano, cfg: dict, scenes: list[dict]) -> None:
 
 def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: dict, run: Path, device,
              log=print, riprendi: bool = False, max_passi: int | None = None, dopo_passo=None,
-             tentativo_id: str | None = None, valuta=None, piano: piani.Piano | None = None) -> dict:
+             tentativo_id: str | None = None, valuta=None, piano: piani.Piano | None = None,
+             profilo=None) -> dict:
     """Training sulle scene date (già filtrate all'addestramento). max_passi limita i passi aggiuntivi del tentativo.
     piano: il piano di consumo verificato e registrato dall'ingresso della ricetta (limite_vl.piano), consumato così
     com'è; senza piano (comandi storici) si costruisce dalla config con lo stesso costruttore (ordine e lotti). Il
     risultato registra l'identità del piano consumato e, a fine run, che consumati.tsv sia il suo flusso.
+    profilo: osservatore opzionale di profilazione. Prima del reset può leggere i picchi della preparazione.
+    Senza osservatore nessun evento, sincronizzazione o copia aggiuntiva.
     dopo_passo(passo): chiamato dopo aver scritto il passo nei registri e prima del suo eventuale checkpoint; se solleva
     un'eccezione (InterruzioneSimulata) il tentativo si interrompe lì. Ogni chiamata è un tentativo, registrato in
     tentativi.jsonl (inizio e, se arriva in fondo, fine); passi.jsonl e consumati.tsv si allineano all'ultimo
@@ -885,10 +888,14 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     opt.zero_grad(set_to_none=True)  # nessun gradiente prima del primo passo (il modello arriva senza)
     with open(consumed_path, "a", encoding="utf-8") as cons, open(run / "passi.jsonl", "a", encoding="utf-8") as steps_log:
         for step in range(start, end):
+            if profilo is not None:
+                profilo.inizio(step, model, processor, opt)
             t0 = time.time()
             names = batches[step]
             examples = [dati.esempio(processor, pngs[n], by_name[n]["domanda"], by_name[n]["risposta"], cfg["contratto"])
                         for n in names]
+            if profilo is not None:
+                profilo.fase("lotti")
             if micro is None:  # percorso storico: il lotto intero nell'ordine del piano, un forward e un backward
                 parti = None
                 lotti = [{k: v.to(device) for k, v in collate(examples, coda).items() if torch.is_tensor(v)}]
@@ -902,11 +909,15 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
             if any(p.grad is not None for p in params):  # niente accumulo residuo da un passo precedente
                 raise RuntimeError(f"passo {step}: gradienti presenti prima del primo forward del passo")
             if torch.device(device).type == "cuda":
+                if profilo is not None:
+                    profilo.picco_dati()
                 torch.cuda.reset_peak_memory_stats(device)
             perdite = []
             visti_passo: dict[str, int] = {}
             for i, batch in enumerate(lotti):
                 dove = f"passo {step}" + ("" if parti is None else f", microbatch {i}")
+                if profilo is not None:
+                    profilo.fase("forward")
                 with sonda_prodotti(model) if mista else contextlib.nullcontext() as visti:
                     loss = model(**batch, loss_fn=loss_fn).loss
                 if mista:  # modo dei prodotti visto da ogni fc1 e fc2 nel forward (il backward lo segue)
@@ -914,12 +925,18 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
                         raise RuntimeError(f"{dove}: prodotti dei proiettori {visti}, attesi {modo!r}")
                     for k, v in visti.items():
                         visti_passo[k] = visti_passo.get(k, 0) + v
+                if profilo is not None:
+                    profilo.fase("controllo_loss")
                 if not torch.isfinite(loss.detach()):
                     raise FloatingPointError(f"{dove}: loss non finita")
                 # backward prima del forward successivo: le attivazioni del microbatch si liberano qui
+                if profilo is not None:
+                    profilo.fase("backward")
                 (loss if parti is None else loss * pesi[i]).backward()
                 perdite.append(loss.detach())
                 del loss
+            if profilo is not None:
+                profilo.fase("scalari_grad")
             if mista:
                 sondati += 1
             if parti is None:
@@ -935,17 +952,27 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
             if torch.device(device).type == "cuda":
                 torch.cuda.synchronize(device)
             t_opt = time.time()
+            if profilo is not None:
+                profilo.fase("clipping")
             norm = torch.nn.utils.clip_grad_norm_(params, cfg["grad_clip"])
+            if profilo is not None:
+                profilo.fase("controllo_norma_lr")
             if not torch.isfinite(norm):
                 raise FloatingPointError(f"passo {step}: gradiente non finito")
             lrs = lr_per_tensore(opt, trainable)
             lr = next(lrs[n] for n, _ in trainable if groups[n] == "adamw") if "adamw" in groups.values() else None
             # copia dei pesi prima di opt.step() solo ai passi misurati: negli altri nessun clone dei parametri
+            if profilo is not None:
+                profilo.fase("copia_diagnostica")
             before = [p.detach().clone() for _, p in trainable] if misura else None
+            if profilo is not None:
+                profilo.fase("ottimizzatori")
             opt.step()
             if torch.device(device).type == "cuda":
                 torch.cuda.synchronize(device)
             opt_seconds = time.time() - t_opt
+            if profilo is not None:
+                profilo.fase("aggiornamento_diagnostica")
             if misura:  # aggiornamento misurato dopo il passo, una sola copia verso la CPU
                 with torch.no_grad():
                     upd_w = torch.stack([torch.linalg.vector_norm((p.detach() - b).float())
@@ -961,13 +988,19 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
                 misurati += 1
             else:  # misure assenti: null, mai zero
                 aggiornamento = dict.fromkeys(CHIAVI_DIAGNOSTICA[1:])
+            if profilo is not None:
+                profilo.fase("schedule_zero_grad")
             sched.step()
             opt.zero_grad(set_to_none=True)
+            if profilo is not None:
+                profilo.fase("registro_consumi")
             cons.writelines(f"{step}\t{n}\n" for n in names)
             cons.flush()
             if torch.device(device).type == "cuda":
                 torch.cuda.synchronize(device)
             # esempi e token dell'intero lotto (somme sui microbatch; token_totali: posizioni elaborate, padding compreso)
+            if profilo is not None:
+                profilo.fase("scalari_registro")
             rec = {"passo": step, "tentativo": attempt, "ora": ora(), "esempi": len(names), "loss": loss_passo,
                    "lr": lr, "lr_tensori": lrs, "norma_gradiente": float(norm), "norme_gradiente_tensori": tensor_norms,
                    **aggiornamento, "secondi_ottimizzatore": round(opt_seconds, 4),
@@ -986,8 +1019,12 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
                 rec["memoria_picco_byte"] = torch.cuda.max_memory_allocated(device)
                 rec["memoria_riservata_picco_byte"] = torch.cuda.max_memory_reserved(device)
             step_seconds += rec["secondi"]
+            if profilo is not None:
+                profilo.fase("registro_passi")
             steps_log.write(json.dumps(rec) + "\n")
             steps_log.flush()
+            if profilo is not None:
+                profilo.fine()
             if dopo_passo is not None:
                 dopo_passo(step)
             if (step + 1) % cfg["checkpoint_ogni_passi"] == 0 or step + 1 == total or step + 1 in eval_steps:
@@ -1502,7 +1539,7 @@ def verifica_ricetta(path: Path, job: str, out: Path, riferimento: Path | None =
 
 def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | None = None,
                    riferimento: Path | None = None, criterio: str | None = None, env=None, device=None,
-                   log=stampa, fino_al_passo: int | None = None) -> int:
+                   log=stampa, fino_al_passo: int | None = None, profilo=None) -> int:
     """Ingresso unico del training (`ricetta RICETTA`) e sua verifica CPU (`--verifica`, verifica_ricetta).
 
     Avvio ordinario: ricetta validata; dispositivo CUDA (o `device`); esclusiva della destinazione (ricette.esclusiva),
@@ -1537,11 +1574,11 @@ def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | Non
         except ricette.DestinazioneOccupata as exc:
             print(f"DESTINAZIONE OCCUPATA: {exc}", file=sys.stderr, flush=True)
             return USCITA_OCCUPATA
-        return _addestra_ricetta(path, job, caricata, lock, env, device, log, t0, fino_al_passo)
+        return _addestra_ricetta(path, job, caricata, lock, env, device, log, t0, fino_al_passo, profilo)
 
 
 def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, device, log, t0: float,
-                      fino_al_passo: int | None) -> int:
+                      fino_al_passo: int | None, profilo=None) -> int:
     """Corpo dell'avvio ordinario di esegui_ricetta, con l'esclusiva della destinazione già presa."""
     prep = prepara_ricetta(path, env, log, caricata=caricata)
     ric, cfg, paths, pn = prep["ricetta"], prep["cfg"], prep["percorsi"], prep["piano"]
@@ -1592,7 +1629,7 @@ def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, de
         valuta = valutatore(model, processor, cfg, dest, paths["corpus"], paths["insiemi"], len(pn.lotti), device,
                             esito, log=log, manifest=prep["manifest"])
         a = addestra(model, processor, prep["scene"], prep["png"], cfg, dest, device, log=log, riprendi=not nuova,
-                     valuta=valuta, piano=pn, max_passi=max_passi)
+                     valuta=valuta, piano=pn, max_passi=max_passi, profilo=profilo)
         esito["addestramento"] = a
         if a["passo_iniziale"] == 0:
             a["inizializzazione_verificata"] = a["impronta_addestrabili_iniziale"] == report["inizializzazione"]["impronta_tensori"]
