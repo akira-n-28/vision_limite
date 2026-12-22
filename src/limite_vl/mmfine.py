@@ -1,16 +1,6 @@
-"""MMFineReason (OpenDataArena/MMFineReason-1.8M): chiavi dei campioni e lettura dei problemi dai parquet.
-
-La chiave `<split>-<sorgente>-<id>` è la stessa negli shard (scripts/shard_parquet.py) e nella generazione
-di F2 (scripts/f2_generate.py), così le soluzioni si possono unire alle immagini più tardi. Gli id si ripetono
-fra sorgenti (job 29460), per questo la sorgente fa parte della chiave.
-
-La lettura per la generazione usa solo le colonne di testo (niente immagini) e procede in due passate:
-prima chiave, sorgente, pass_rate e presenza dei campi (leggero anche su un milione di righe), poi il testo
-completo solo dei problemi scelti.
-"""
+"""Identità e lettura di MMFineReason. Gli ID si ripetono fra sorgenti, la chiave include split e fonte."""
 from __future__ import annotations
 
-import hashlib
 import re
 from pathlib import Path
 
@@ -49,25 +39,6 @@ def scan_problems(paths: list[Path]) -> list[dict]:
                             "qwen4b_pass_rate": rates[row], "file": str(path), "row": row})
         del table
     return out
-
-
-def rank(key: str, seed: int) -> int:
-    return int.from_bytes(hashlib.blake2b(f"{seed}/{key}".encode(), digest_size=8).digest(), "little")
-
-
-def choose(problems: list[dict], n: int, easy_frac: float, seed: int, exclude: set[str] = frozenset(),
-           exclude_sources: set[str] = frozenset()) -> list[dict]:
-    """n problemi: easy_frac fra quelli che Qwen3-VL-4B risolve sempre (pass_rate 1.0), il resto fra gli altri,
-    in ordine pseudo-casuale fissato dal seed; se una fascia non basta, si completa con l'altra. Salta le chiavi
-    di `exclude` e i problemi delle sorgenti (colonna `source`) di `exclude_sources`."""
-    pool = [p for p in problems if p["key"] not in exclude and p["source_dataset"] not in exclude_sources]
-    easy = sorted((p for p in pool if p["qwen4b_pass_rate"] == 1.0), key=lambda p: rank(p["key"], seed))
-    hard = sorted((p for p in pool if p["qwen4b_pass_rate"] != 1.0), key=lambda p: rank(p["key"], seed))
-    n_easy = min(len(easy), round(n * easy_frac))
-    n_hard = min(len(hard), n - n_easy)
-    n_easy = min(len(easy), n - n_hard)
-    chosen = easy[:n_easy] + hard[:n_hard]
-    return sorted(chosen, key=lambda p: (p["file"], p["row"]))
 
 
 def load_texts(chosen: list[dict]) -> list[dict]:

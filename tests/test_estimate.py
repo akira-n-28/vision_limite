@@ -8,9 +8,9 @@ Coprono:
 - casi limite: k = n, censimento, N = n = 1, k = 0 contro la scansione diretta, valori di S2 §2.8, monotonia,
   convergenza a Clopper-Pearson per N grande;
 - Clopper-Pearson: k = n, k = 0 contro 1 - alpha^(1/n), probabilità esatta al limite (per eccesso, entro 2^-40),
-  confronto con stem_audit.clopper_pearson (storico, in sola lettura), copertura esatta su una griglia di p;
+  copertura esatta su una griglia di p;
 - input non validi;
-- controesempio di S4 §4 con copertura esatta: col campione di gruppi clustered_rate (storico, in sola lettura) copre la
+- controesempio di S4 §4 con copertura esatta: col campione di gruppi il limite per QA indipendenti copre la
   quota di QA nel 30% dei casi, la stima della quota di QA da quel campione è rifiutata, il disegno a QA uniformi
   copre almeno al 95%, e dallo stesso campione di gruppi si stima la quota di gruppi;
 - Bonferroni: senza correzione la copertura simultanea di due strati costruiti apposta scende sotto 0.95, con alpha/2
@@ -28,7 +28,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from limite_vl import estimate as est  # noqa: E402
-from limite_vl import stem_audit  # noqa: E402  (storico congelato: solo per i confronti di S4 §4)
 
 FAILS = []
 ALPHAS = (Fraction(1, 20), Fraction(1, 5), Fraction(1, 2))
@@ -161,10 +160,6 @@ def test_clopper_pearson():
                 bad.append((n, k))
     check("Clopper-Pearson: al limite P(X <= k) esatta <= alpha, poco sotto (2^-40) > alpha, per n <= 30", not bad,
           str(bad[:5]))
-    pairs = sorted({(n, k) for n in (1, 5, 30, 300) for k in (0, 1, n // 2, n - 1) if k < n})
-    diff = max(abs(est.clopper_pearson_upper(n, k) - stem_audit.clopper_pearson(k, n, conf=0.90)[1]) for n, k in pairs)
-    check("Clopper-Pearson: uguale a stem_audit.clopper_pearson (storico, bilaterale al 90%) entro 1e-9", diff < 1e-9,
-          f"{diff:.1e}")
     low = Fraction(1)
     for n in (1, 2, 3, 5, 10, 25):
         bounds = [Fraction(est.clopper_pearson_upper(n, x)) for x in range(n + 1)]
@@ -214,16 +209,15 @@ def test_counterexample():
     N_qa, D_qa = groups - 1 + bad_size, bad_size
     rate = Fraction(D_qa, N_qa)
     p_in = Fraction(math.comb(groups - 1, n - 1), math.comb(groups, n))  # il gruppo errato è estratto
-    without = stem_audit.clustered_rate([(0, 1)] * n, conf=0.90)
-    with_bad = stem_audit.clustered_rate([(0, 1)] * (n - 1) + [(bad_size, bad_size)], conf=0.90)
-    two_sided = stem_audit.clustered_rate([(0, 1)] * n)
-    cov = p_in * (with_bad["ci"][1] >= rate) + (1 - p_in) * (without["ci"][1] >= rate)
-    check("controesempio di S4 §4: col campione di 300 gruppi clustered_rate copre la quota di QA errate (50.03%) nel "
-          "30% dei casi, calcolo esatto",
-          p_in == Fraction(3, 10) and cov == Fraction(3, 10) and abs(without["ci"][1] - 0.0099) < 1e-4
-          and abs(two_sided["ci"][1] - 0.0122) < 1e-4,
-          f"copertura {float(cov)}; senza il gruppo errato limite {without['ci'][1]:.4f}, bilaterale "
-          f"{two_sided['ci'][1]:.4f}, deff {without['deff']}")
+    # Se si applica erroneamente il limite per QA indipendenti, in assenza del
+    # gruppo grande si osservano 0 errori su n. Se presente, già la frequenza
+    # osservata supera quella reale. I due eventi esauriscono il campione.
+    without = 1 - 0.05 ** (1 / n)
+    with_bad = Fraction(bad_size, n - 1 + bad_size)
+    cov = p_in * (with_bad >= rate) + (1 - p_in) * (without >= rate)
+    check("S4 §4: il limite per QA applicato a un campione di gruppi copre solo nel 30% dei casi",
+          with_bad > rate > without and p_in == cov == Fraction(3, 10)
+          and abs(without - 0.0099) < 1e-4, str(cov))
     pop = "controesempio-S4"
     by_groups = est.Design(pop, "unico", "gruppo", est.UNIFORM, groups, n)
     why = refusal(est.estimate, est.Claim("correttezza", "quota_qa_errate", pop, "unico", N_qa), by_groups,

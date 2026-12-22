@@ -376,7 +376,7 @@ def synth_qa_sample(key: str, files: dict[str, bytes]) -> Sample:
 
 
 def f2_solution_sample(key: str, files: dict[str, bytes]) -> Sample:
-    """F2 (scripts/f2_build.py): immagine STEM + domanda con l'istruzione del valutatore; target la soluzione
+    """Shard storici F2: immagine STEM + domanda con l'istruzione del valutatore; target la soluzione
     di Violetto generata con il ponte testuale (`<think>...</think>` e risposta con \\boxed{}), senza prefill. Negli shard
     del gate (f2-build/2) il testo deve avere ancora il text_sha256 certificato."""
     from .f2 import training_question
@@ -399,9 +399,7 @@ def f2_solution_sample(key: str, files: dict[str, bytes]) -> Sample:
 
 
 def text_replay_sample(key: str, files: dict[str, bytes]) -> Sample:
-    """Replay testuale di F2 (scripts/replay_select.py): problema di testo con l'istruzione del valutatore, già
-    composto come nella generazione (limite_vl.replay.replay_prompt); target la soluzione di Violetto
-    (`<think>...</think>` e risposta con \\boxed{}), senza prefill e senza immagine."""
+    """Legge prompt e soluzione già registrati, senza immagine né prefill."""
     meta = json.loads(files["json"])
     return Sample([{"role": "user", "content": meta["prompt"]}, {"role": "assistant", "content": meta["solution"]}], None)
 

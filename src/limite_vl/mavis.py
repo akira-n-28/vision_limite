@@ -1,4 +1,4 @@
-"""MAVIS-Geometry come dati di F2 esatti per costruzione: domanda, risposta e ponte testuale per Violetto.
+"""MAVIS-Geometry. Controlli geometrici sulle descrizioni e sulle richieste, senza certificare i pixel.
 
 La didascalia di MAVIS è generata dal motore che disegna la figura (tutte le misure citate sono disegnate in
 caption.jpg), ma due formule sono letteralmente false (mavis_caption_survey.py, job 29799, su 199.050 didascalie):
@@ -29,7 +29,6 @@ _ORDINAL = re.compile(r"\b(?:firstly|secondly|thirdly|fourthly|fifthly|sixthly),
 _CONNECTOR = re.compile(r"^[A-Z][a-z']*(?: [a-z']+){0,3}, (?=[A-Z])")
 _DIGIT = re.compile(r"\d")
 _DIAMETER = re.compile(r"semicircle with diameter (?P<side>[A-Z]{2})\b")
-_MC_LETTERS = "ABCD"
 
 
 def sentences(caption: str) -> list[str]:
@@ -112,7 +111,7 @@ def arc_ask(ask: str, diameters: list[str]) -> tuple[str, bool]:
 
 
 def structure_question(bridged_caption: str, question: str) -> tuple[str, dict]:
-    """Domanda F2: le frasi senza cifre della didascalia riscritta (tipi di forma e costruzioni, nessuna misura), poi
+    """Domanda geometrica: le frasi senza cifre della didascalia riscritta (tipi di forma e costruzioni, nessuna misura), poi
     l'ultima frase della domanda vision_dominant (la richiesta, con arc_ask). Conteggi {"structure", "ask_digits",
     "connector", "arc"}."""
     struct = [s for s in sentences(bridged_caption) if not _DIGIT.search(s)]
@@ -122,30 +121,3 @@ def structure_question(bridged_caption: str, question: str) -> tuple[str, dict]:
     ask, arc = arc_ask(question_sentences(question)[-1], [m["side"] for s in struct for m in _DIAMETER.finditer(s)])
     return " ".join(struct + [ask]), {"structure": len(struct), "ask_digits": bool(_DIGIT.search(ask)), "connector": connector,
                                       "arc": arc}
-
-
-def mc_question(question: str, choices: list[str]) -> tuple[str, str]:
-    """Domanda con le opzioni A-D (stesso formato dell'audit STEM) e lettere valide."""
-    letters = _MC_LETTERS[:len(choices)]
-    return question.strip() + "\n" + "\n".join(f"{l}. {c}" for l, c in zip(letters, choices)), letters
-
-
-def f2_problem(meta: dict) -> dict | None:
-    """Problema F2 da un JSON dello shard caption: domanda con la struttura della figura e la richiesta di
-    vision_dominant (structure_question: le misure vanno lette dalla figura), risposta (lettera e contenuto
-    dell'opzione), ponte esatto. None se la didascalia non si riscrive tutta, se la richiesta contiene cifre o se chiede
-    l'arco di un semicerchio e la risposta non contiene π."""
-    te = meta["text_en"]
-    choices, ai = meta.get("choices"), meta.get("answer_index")
-    if not choices or not isinstance(ai, int) or not 0 <= ai < len(choices):
-        return None
-    caption, counts = bridge_caption(te["caption"], te["diagram_generation"])
-    if counts["failed"]:
-        return None
-    text, qc = structure_question(caption, te["vision_dominant_question"])
-    if qc["ask_digits"] or (qc["arc"] and "π" not in str(choices[ai])):
-        return None
-    question, letters = mc_question(text, [str(c) for c in choices])
-    return {"key": f"mavis-{meta['id']}", "depth": meta["depth"], "question": question, "answer_letter": letters[ai],
-            "answer_text": str(choices[ai]), "caption": caption, "rewritten": counts["rewritten"],
-            "structure": qc["structure"], "question_vd": te["vision_dominant_question"], "cot": te.get("CoT_reasoning", "")}
