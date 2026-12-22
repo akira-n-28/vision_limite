@@ -78,6 +78,12 @@ def leggi_predizioni(path: Path, decodifica: bool = True) -> tuple[dict, list[di
     return {"file": str(path), "sha256": hashlib.sha256(dati).hexdigest()}, righe_jsonl(dati) if decodifica else None
 
 
+def file_punteggio(path: Path) -> tuple[dict, list[dict]]:
+    """Identità nel formato delle CLI da file, sia per le chiavi sia per le predizioni."""
+    info, rows = leggi_predizioni(path)
+    return {"percorso": info["file"], "sha256": info["sha256"]}, rows
+
+
 def predizioni_per_passo(run: Path) -> dict[int, dict[str, Path]]:
     out: dict[int, dict[str, Path]] = defaultdict(dict)
     for f in sorted((run / "predizioni").glob("*-passo-*.jsonl")):

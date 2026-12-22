@@ -1110,19 +1110,21 @@ def pacchetto_diagnostico(cartella: Path) -> tuple[list[dict], dict[str, bytes],
     """Righe e immagini di un pacchetto diagnostico <madre>/<condizione>/, con gli sha256 di <madre>/manifest.json
     (campo pacchetti) e il suo esito conforme."""
     manifest_path = cartella.parent / "manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest, sha = f1_dati.leggi_manifest(cartella.parent)
     if manifest.get("esito") != "conforme":
         raise ValueError(f"{manifest_path}: esito {manifest.get('esito')!r}")
     recorded = manifest["pacchetti"][cartella.name]
-    out = {"manifest": str(manifest_path), "manifest_sha256": provenance.sha256_file(manifest_path),
+    out = {"manifest": str(manifest_path), "manifest_sha256": sha,
            "job_preparazione": manifest.get("job_id"), "condizione": cartella.name, "file": {}}
+    letti = {}
     for name in ("ingressi.jsonl", "immagini.tar"):
-        digest = provenance.sha256_file(cartella / name)
+        letti[name] = (cartella / name).read_bytes()
+        digest = hashlib.sha256(letti[name]).hexdigest()
         if recorded.get(name) != digest:
             raise ValueError(f"{cartella / name}: sha256 {digest[:16]} diverso dal manifest")
         out["file"][f"{cartella.name}/{name}"] = digest
-    rows = dati.ingressi_valutazione(cartella / "ingressi.jsonl")
-    images = dati.immagini_tar(cartella / "immagini.tar", {r["immagine"] for r in rows})
+    rows = dati.ingressi_valutazione(cartella / "ingressi.jsonl", letti["ingressi.jsonl"])
+    images = dati.immagini_tar(cartella / "immagini.tar", {r["immagine"] for r in rows}, letti["immagini.tar"])
     return rows, images, out
 
 

@@ -16,25 +16,22 @@ Scrive --out (JSON nuovo). Solo libreria standard.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from limite_vl.f1_valutazione import file_punteggio  # noqa: E402
 from limite_vl import mm_punteggio, provenance  # noqa: E402
-
-
-def leggi(path: Path) -> list[dict]:
-    return [json.loads(x) for x in Path(path).read_text(encoding="utf-8").splitlines() if x.strip()]
 
 
 def valuta_file(pacchetto: str, chiave: Path, predizioni: Path) -> dict:
     key_file = chiave / pacchetto / "chiave.jsonl"
-    out = mm_punteggio.punteggio(pacchetto, leggi(key_file), leggi(predizioni))
-    out["file"] = {"chiave": {"percorso": str(key_file), "sha256": provenance.sha256_file(key_file)},
-                   "predizioni": {"percorso": str(predizioni), "sha256": provenance.sha256_file(predizioni)}}
+    k, attesi = file_punteggio(key_file)
+    p, preds = file_punteggio(predizioni)
+    out = mm_punteggio.punteggio(pacchetto, attesi, preds)
+    out["file"] = {"chiave": k, "predizioni": p}
     return out
 
 

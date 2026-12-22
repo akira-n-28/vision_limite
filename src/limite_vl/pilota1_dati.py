@@ -146,11 +146,11 @@ def coppia_segnalata(row: dict, soglia_gradi: float = SOGLIA_GRADI, soglia_px: f
 
 
 def coppie_segnalate(coppie: Path, insieme: str, soglia_gradi: float = SOGLIA_GRADI,
-                     soglia_px: float = SOGLIA_PX) -> set[str]:
+                     soglia_px: float = SOGLIA_PX, *, letti: bytes | None = None) -> set[str]:
     """Coppie segnalate di un insieme: si leggono solo le righe di quell'insieme e di intersections, dopo aver letto i
     due campi (al punteggio, dopo l'inferenza)."""
     out = set()
-    with open(coppie, encoding="utf-8") as fh:
+    with (open(coppie, encoding="utf-8") if letti is None else io.BytesIO(letti)) as fh:
         for line in fh:
             if not line.strip():
                 continue

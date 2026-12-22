@@ -20,7 +20,7 @@ in un job CPU sul cluster.
 from __future__ import annotations
 
 import argparse
-import json
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from limite_vl import pilota1_correttore as corr  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
+from limite_vl.f1_valutazione import file_punteggio  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 
 
@@ -48,14 +49,15 @@ def qualita_uscite(result: dict, preds: list[dict]) -> dict:
 
 
 def punteggio(chiave: Path, predizioni: Path, insieme: str, coppie: Path | None = None) -> dict:
-    righe_chiave = dati.leggi_jsonl(chiave)
+    k, righe_chiave = file_punteggio(chiave)
     attesi = corr.attesi_da_chiave(righe_chiave, insieme)
     escluse = corr.escluse_da_chiave(righe_chiave, insieme)
     groups = None
     if coppie is not None:
-        flagged = dati.coppie_segnalate(coppie, insieme)
+        raw = coppie.read_bytes()
+        flagged = dati.coppie_segnalate(coppie, insieme, letti=raw)
         groups = {"segnalate": flagged}
-    preds_tutte = dati.leggi_jsonl(predizioni)
+    p_file, preds_tutte = file_punteggio(predizioni)
     preds = [p for p in preds_tutte if p.get("id") not in escluse]  # coppie escluse: fuori dal punteggio cieco
     result = corr.metriche_esecuzione(attesi, preds, insieme, sottogruppi=groups)
     result["escluse"] = {"coppie": sorted(set(escluse.values())), "id": len(escluse),
@@ -65,9 +67,8 @@ def punteggio(chiave: Path, predizioni: Path, insieme: str, coppie: Path | None 
         result["segnalate"] = {"coppie": sorted(flagged), "numero": len(flagged),
                                "attese_dal_job_31880": dati.SEGNALATE_ATTESE.get(insieme),
                                "regola": f"angolo < {dati.SOGLIA_GRADI}° o distanza < {dati.SOGLIA_PX} px in una variante",
-                               "coppie_jsonl_sha256": provenance.sha256_file(coppie)}
-    result["file"] = {"chiave": {"percorso": str(chiave), "sha256": provenance.sha256_file(chiave)},
-                      "predizioni": {"percorso": str(predizioni), "sha256": provenance.sha256_file(predizioni)}}
+                               "coppie_jsonl_sha256": hashlib.sha256(raw).hexdigest()}
+    result["file"] = {"chiave": k, "predizioni": p_file}
     return result
 
 

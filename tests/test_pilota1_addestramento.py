@@ -516,7 +516,20 @@ def test_scoring(tmp: Path):
     kp.write_text("".join(json.dumps(r) + "\n" for r in key))
     pp = tmp / "pred-gold.jsonl"
     dati.scrivi_predizioni(pp, [{"id": r["id"], "testo": r["risposta"]} for r in key])
-    res = punteggio.punteggio(kp, pp, "sviluppo")
+    from unittest.mock import patch
+
+    coppie = tmp / "coppie-vuote.jsonl"
+    coppie.write_text("")
+    aperti = []
+    apertura = Path.open
+
+    def conta(path, *args, **kw):
+        aperti.append(path)
+        return apertura(path, *args, **kw)
+
+    with patch.object(Path, "open", conta):
+        res = punteggio.punteggio(kp, pp, "sviluppo", coppie)
+    check("punteggio: una lettura per file", sorted(aperti) == sorted([kp, pp, coppie]))
     check("punteggio dopo l'inferenza: risposte gold → 150/150 per compito, completa",
           res["completa"] and all(m["coppie_corrette"] == 150 for m in res["per_compito"].values())
           and res["file"]["chiave"]["sha256"])
