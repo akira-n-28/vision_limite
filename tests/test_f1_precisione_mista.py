@@ -44,7 +44,7 @@ from limite_vl.collator import CODA_NUOVA, CODA_STORICA  # noqa: E402
 
 FAILS: list[str] = []
 POST = modeling.AUX_NORM_ORDER_DEFAULT
-SEME_PASSO = 20261206  # torch.manual_seed prima di ogni forward, come nei confronti del §25 (f1_efficienza)
+SEME_PASSO = 20261206  # torch.manual_seed prima di ogni forward
 
 
 def check(name: str, ok: bool, detail=None) -> None:
@@ -61,6 +61,7 @@ def raises(fn, exc) -> bool:
     return False
 
 
+@torch.no_grad()
 def rel(x, ref) -> float:
     return float((x.double() - ref.double()).norm() / ref.double().norm())
 
@@ -153,12 +154,11 @@ def gelu_float64(x):
     return 0.5 * x * (1 + torch.erf(x / math.sqrt(2)))
 
 
-def riferimento_float64(p, feat, shapes, fattori_bf16: bool):
-    """Uscita di un proiettore calcolata in float64 dalle formule (FV.ingresso_fc1_float64, prodotti e bias, GELU con erf).
-    Con fattori_bf16 i fattori di ogni prodotto si arrotondano a bf16 partendo dai valori float64: le decisioni di
-    arrotondamento possono differire da quelle del modello sui suoi valori float32 (scarti_stadi le prende dal modello)."""
+def riferimento_float64(p, feat, shapes):
+    """Uscita del proiettore senza arrotondare i fattori a BF16."""
     x = FV.ingresso_fc1_float64(p, feat, shapes)
-    return prodotto_float64(gelu_float64(prodotto_float64(x, p.fc1, fattori_bf16)), p.fc2, fattori_bf16)
+    h = gelu_float64(prodotto_float64(x, p.fc1, fattori_bf16=False))
+    return prodotto_float64(h, p.fc2, fattori_bf16=False)
 
 
 def aggancia_stadi(p, cat: dict) -> list:
@@ -167,16 +167,16 @@ def aggancia_stadi(p, cat: dict) -> list:
             for n, m in (("fc1", p.fc1), ("fc2", p.fc2))]
 
 
-def scarti_stadi(p, feat, shapes, cat: dict, fattori_bf16: bool) -> dict:
+def scarti_stadi(p, feat, shapes, cat: dict) -> dict:
     """Scarti relativi di ogni stadio del proiettore contro il float64, ciascuno dal proprio ingresso effettivo dello
     stesso forward (aggancia_stadi): ingresso di fc1 contro FV.ingresso_fc1_float64 dalle feature; uscita di fc1 e di fc2
-    contro prodotto_float64 dei loro ingressi effettivi (arrotondati a bf16 dal valore float32 del modello con
-    fattori_bf16); ingresso di fc2 contro gelu_float64 dell'uscita effettiva di fc1."""
+    contro prodotto_float64 dei loro ingressi effettivi arrotondati a bf16 dal valore
+    float32 del modello. Ingresso di fc2 contro gelu_float64 dell'uscita effettiva di fc1."""
     (x1, y1), (x2, y2) = cat["fc1"], cat["fc2"]
     return {"ingresso_fc1": rel(x1, FV.ingresso_fc1_float64(p, feat, shapes)),
-            "uscita_fc1": rel(y1, prodotto_float64(x1, p.fc1, fattori_bf16)),
+            "uscita_fc1": rel(y1, prodotto_float64(x1, p.fc1, fattori_bf16=True)),
             "gelu": rel(x2, gelu_float64(y1)),
-            "uscita_fc2": rel(y2, prodotto_float64(x2, p.fc2, fattori_bf16))}
+            "uscita_fc2": rel(y2, prodotto_float64(x2, p.fc2, fattori_bf16=True))}
 
 
 def test_proiettori():
@@ -188,7 +188,7 @@ def test_proiettori():
         norm = "norm per patch" if p.norm is not None else "norm del blocco"
         cat: dict = {}
         with torch.no_grad():
-            esatto = riferimento_float64(p, feat, shapes, False)
+            esatto = riferimento_float64(p, feat, shapes)
             p.fc1.matmul = p.fc2.matmul = "fp32"
             y32 = p(feat, shapes)
             p.fc1.matmul = p.fc2.matmul = "bf16"
@@ -198,7 +198,7 @@ def test_proiettori():
             finally:
                 for h in hooks:
                     h.remove()
-        e32, d, s = rel(y32, esatto), rel(y16, esatto), scarti_stadi(p, feat, shapes, cat, True)
+        e32, d, s = rel(y32, esatto), rel(y16, esatto), scarti_stadi(p, feat, shapes, cat)
         print(f"     stadi {k}, prodotti bf16: " + ", ".join(f"{n} {v:.3g}" for n, v in s.items())
               + f"; dal calcolo esatto {d:.6g}; prodotti fp32 dal float64 {e32:.3g}")
         check(f"proiettore {k} ({norm}), prodotti fp32: uscita float32 = riferimento float64 entro 1e-6",
