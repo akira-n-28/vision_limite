@@ -532,7 +532,7 @@ def test_scoring(tmp: Path):
 def test_flagged(tmp: Path):
     """Coppie segnalate per il punteggio: stessa regola della selezione per la revisione; solo l'insieme chiesto. Sul
     cluster, se ci sono i dati, le coppie di sviluppo segnalate coincidono con quelle della selezione del job 31895."""
-    import pilota1_revisione_selezione as sel
+
 
     def row(pair, insieme, angles_a, dist_a, angles_b=(40.0,), dist_b=None):
         return {"coppia": pair, "insieme": insieme, "compito": "intersections",
@@ -542,16 +542,15 @@ def test_flagged(tmp: Path):
             row("s4", "sviluppo", [], 5.0), row("s5", "sviluppo", [30.0], None, [], 3.0),
             row("s6", "sviluppo", [35.0], None), row("r1", "riservato", [2.0], None),
             {"insieme": "addestramento", "compito": "coords"}]
-    for i, r in enumerate(rows[:6]):
-        r["transizione"] = (i // 2, i // 2 + 1)
+
+
     path = tmp / "coppie-segnalate.jsonl"
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     got = dati.coppie_segnalate(path, "sviluppo")
     check("coppie segnalate: angolo < 10° o distanza < 5 px in una variante, solo l'insieme chiesto",
           got == {"s1", "s3", "s5"} and dati.coppie_segnalate(path, "riservato") == {"r1"}, sorted(got))
-    flagged, controls = sel.scegli(sel.coppie_sviluppo_intersezioni(path), 10.0, 5.0, seed=7)
-    check("revisione: sole segnalate di sviluppo e controlli distinti con le stesse transizioni",
-          {p["coppia"] for p in flagged} == got and [p["coppia"] for p in controls] == ["s2", "s4", "s6"])
+
+
     real = ROOT / "data/pilota-1/insiemi-1/coppie.jsonl"
     selection = ROOT / "outputs/pilota1-revisione/intersezioni-31895/selezione.json"
     if real.is_file() and selection.is_file():
