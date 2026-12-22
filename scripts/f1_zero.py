@@ -292,9 +292,9 @@ def pacchetto_elenco(items: list[dict], out: Path, keydir: Path) -> tuple[dict, 
             "controlli": problems or "superati"}, problems
 
 
-def copia_lettere_sviluppo(cont: Path, cont_key: Path, out: Path, keydir: Path) -> tuple[dict, list[str]]:
+def copia_lettere_sviluppo(cont: Path, cont_key: Path, out: Path, keydir: Path, verificati: dict) -> tuple[dict, list[str]]:
     names = list(f1_dati.file_pacchetto("lettere-sviluppo"))
-    src = f1_dati.verifica_file(cont, names)
+    src = {**verificati, "file": {n: verificati["file"][n] for n in names}}
     problems, keys = [], {}
     for n in names:
         (out / n).parent.mkdir(parents=True, exist_ok=True)
@@ -359,9 +359,10 @@ def cmd_prepara(args) -> int:
         sys.exit("--chiave deve stare fuori da --out")
     problems: list[str] = []
     log = lambda s: print(f"[{time.time() - t0:.0f} s] {s}", flush=True)  # noqa: E731
-    ingressi = {"insiemi": fc.verifica_manifest_file(args.insiemi, ["coppie.jsonl", "png/addestramento.tar"]),
-                "f1": f1_dati.verifica_file(args.f1, ["selezione.jsonl", "png/addestramento.tar",
-                                                      *f1_dati.file_pacchetto("f1-sviluppo")]),
+    f1 = fc.verifica_proiettore(args.f1)
+    nomi = ("selezione.jsonl", "png/addestramento.tar", *f1_dati.file_pacchetto("f1-sviluppo"))
+    ingressi = {"insiemi": fc.verifica_insiemi(args.insiemi),
+                "f1": {**f1, "file": {n: f1["file"][n] for n in nomi}},
                 "continuazione": f1_dati.verifica_file(args.continuazione, ["lettere-addestramento.jsonl",
                                                                             "png/addestramento.tar",
                                                                             *f1_dati.file_pacchetto("lettere-sviluppo")]),
@@ -442,8 +443,9 @@ def cmd_prepara(args) -> int:
             fh.write(json.dumps(c, ensure_ascii=False, sort_keys=True) + "\n")
     packs, pp = {}, []
     packs["elenco-sviluppo"], p1 = pacchetto_elenco(dev_items, args.out, args.chiave)
-    packs["copie_f1"], p2 = fc.copia_pacchetti_f1(args.f1, args.f1_chiave, args.out, args.chiave)
-    packs["lettere-sviluppo"], p3 = copia_lettere_sviluppo(args.continuazione, args.continuazione_chiave, args.out, args.chiave)
+    packs["copie_f1"], p2 = fc.copia_pacchetti_f1(args.f1, args.f1_chiave, args.out, args.chiave, f1)
+    packs["lettere-sviluppo"], p3 = copia_lettere_sviluppo(
+        args.continuazione, args.continuazione_chiave, args.out, args.chiave, ingressi["continuazione"])
     problems += p1 + p2 + p3
     reread, reread_counts = f1_dati.scene_selezione(args.out / "selezione.jsonl")
     ordine = {**ORDINE, "passi": len(batches), "esempi": len(rows),

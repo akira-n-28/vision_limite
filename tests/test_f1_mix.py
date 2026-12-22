@@ -23,6 +23,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts"), str(ROOT / "tests")]
+import f1_continuazione as continuazione  # noqa: E402
 import f1_mix as prep  # noqa: E402  (scripts/f1_mix.py)
 import synth_qa_policy as policy  # noqa: E402
 from synth_manifest import gzip_lines  # noqa: E402
@@ -231,14 +232,16 @@ def fake_pilota(root: Path) -> tuple[Path, Path, dict]:
         for n, d in imgs.items():
             prep.tar_add(tar, n, d)
     (key / "sviluppo/chiave.jsonl").write_text("".join(json.dumps(r) + "\n" for r in krows))
-    manifest_pilota(ins)
+    manifest_pilota(ins, key)
     return ins, key, imgs
 
 
-def manifest_pilota(ins: Path):
+def manifest_pilota(ins: Path, key: Path):
     files = [{"file": n, "sha256": sha((ins / n).read_bytes())}
              for n in ("coppie.jsonl", *f1_dati.file_pacchetto("pilota-sviluppo"))]
-    (ins / "manifest.json").write_text(json.dumps({"file": files}))
+    rel = "sviluppo/chiave.jsonl"
+    chiavi = [{"file": rel, "sha256": sha((key / rel).read_bytes())}]
+    (ins / "manifest.json").write_text(json.dumps({"file": files, "file_chiave": chiavi}))
 
 
 def test_prepara(tmp: Path):
@@ -246,9 +249,21 @@ def test_prepara(tmp: Path):
     ins, key, imgs = fake_pilota(tmp)
     args = argparse.Namespace(manifest=tmp, insiemi=ins, chiave_pilota=key, out=tmp / "f1out", chiave=tmp / "f1key",
                               campione_addestramento=2, campione_sviluppo=1)
+    path = key / "sviluppo/chiave.jsonl"
+    originale = path.read_bytes()
+    path.write_bytes(originale.replace(b'"first"', b'"third"', 1))
+    check("rifiutata la sola risposta alterata nella chiave del pilota", raises(lambda: prep.cmd_prepara(args)))
+    path.write_bytes(originale)
+    manifest = ins / "manifest.json"
+    registrato = manifest.read_bytes()
+    manifest.write_text(json.dumps({**json.loads(registrato), "file_chiave": []}))
+    check("rifiutata la chiave del pilota non registrata", raises(lambda: prep.cmd_prepara(args)))
+    manifest.write_bytes(registrato)
     rc = prep.cmd_prepara(args)
     m = json.loads((tmp / "f1out/manifest.json").read_text())
     check("preparazione: esito conforme", rc == 0 and m["esito"] == "conforme", m["problemi"])
+    check("provenienza: impronta della chiave di sviluppo verificata",
+          m["ingressi"]["chiave_pilota_sviluppo_sha256"] == sha(originale))
     scenes, counts = f1_dati.scene_selezione(tmp / "f1out/selezione.jsonl")
     train = {r["record"]: r for r in recs if r["split"] == "train" and r["stato"] == "ammesso"}
     check("train: solo record ammessi, una scena per gruppo e conteggi per compito del manifest",
@@ -271,7 +286,15 @@ def test_prepara(tmp: Path):
     check("preparazione: PNG nel tar con gli sha256", len(dati.carica_png(tmp / "f1out/png/addestramento.tar", scenes)) == len(scenes))
     names = ["selezione.jsonl", "png/addestramento.tar"] + [f for p in m["pacchetti"] for f in f1_dati.file_pacchetto(p)]
     check("preparazione: sha256 dei file nel manifest", len(f1_dati.verifica_file(args.out, names)["file"]) == 10)
-    packs = {n: prep.leggi_pacchetto(n, args.out, args.chiave) for n in m["pacchetti"]}
+    verificati = continuazione.verifica_proiettore(args.out)
+    check("proiettore-1 conforme accettato", set(verificati["file"]) == set(names))
+    manifest = args.out / "manifest.json"
+    registrato = manifest.read_bytes()
+    manifest.write_text(json.dumps({**m, "esito": "non conforme"}))
+    check("proiettore-1 non conforme con digest intatti rifiutato",
+          raises(lambda: continuazione.verifica_proiettore(args.out)))
+    manifest.write_bytes(registrato)
+    packs = {n: prep.leggi_pacchetto(n, args.out, (args.chiave / n / "chiave.jsonl").read_bytes()) for n in m["pacchetti"]}
     for nome, (rows, keys, images) in packs.items():
         check(f"{nome}: ingressi ciechi in ordine, domande e PNG verificati contro le chiavi",
               len(rows) == len(keys) == len(images) == m["pacchetti"][nome]["immagini"] > 0
@@ -297,7 +320,7 @@ def test_prepara(tmp: Path):
                            ("digest", [{**dev_key[0], "sha256": "errato"}, *dev_key[1:]])):
         path.write_text("".join(json.dumps(k) + "\n" for k in altered))
         check(f"pacchetto rifiutato dopo modifica di {label} nella chiave",
-              raises(lambda: prep.leggi_pacchetto("f1-sviluppo", args.out, args.chiave)))
+              raises(lambda: prep.leggi_pacchetto("f1-sviluppo", args.out, path.read_bytes())))
     # Togli una chiave e aggiorna il digest: la sola verifica dei byte non basta.
     keys = tmp / "keys/train.txt"
     original = keys.read_text()
@@ -315,7 +338,7 @@ def test_prepara(tmp: Path):
     coppie[0]["varianti"][0]["istanza_sha256"] = pilota1.instance_digest(synth.make_spec("synth-0000000", "coord", 4))
     coppie[3]["varianti"][0]["png"]["sha256"] = sha(png(20))
     (ins / "coppie.jsonl").write_text("".join(json.dumps(r) + "\n" for r in coppie))
-    manifest_pilota(ins)
+    manifest_pilota(ins, key)
     args.out, args.chiave = tmp / "out3", tmp / "key3"
     rc = prep.cmd_prepara(args)
     sep = json.loads((args.out / "manifest.json").read_text())["controlli"]["separazione"]

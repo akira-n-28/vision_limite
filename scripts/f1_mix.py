@@ -160,11 +160,11 @@ def pacchetto_cieco(nome: str, rows: list[dict], out: Path, keydir: Path) -> dic
     return {"immagini": len(key), "per_compito": dict(sorted(Counter(r["compito"] for r in rows).items()))}
 
 
-def leggi_pacchetto(nome: str, out: Path, keydir: Path):
+def leggi_pacchetto(nome: str, out: Path, chiave: bytes):
     """Ingressi ciechi e PNG nell'ordine della chiave, anche per le immagini scambiate."""
     root = out / "valutazione" / nome
     rows = dati.ingressi_valutazione(root / "ingressi.jsonl")
-    key = dati.leggi_jsonl(keydir / nome / "chiave.jsonl")
+    key = [json.loads(x) for x in chiave.decode("utf-8").splitlines() if x.strip()]
     if rows != [{f: k[f] for f in cieco.VISIBLE_FIELDS} for k in key]:
         raise ValueError(f"{nome}: ID, ordine, immagini o domande diversi dalla chiave")
     images = dati.immagini_tar(root / "immagini.tar", {r["immagine"] for r in rows})
@@ -177,7 +177,7 @@ def leggi_pacchetto(nome: str, out: Path, keydir: Path):
 
 def sottopacchetto(nome: str, madre: str, scene: set[str], out: Path, keydir: Path) -> dict:
     """Pacchetto con un sottoinsieme delle righe di un altro, con gli stessi ID, immagini e chiave."""
-    rows, key, images = leggi_pacchetto(madre, out, keydir)
+    rows, key, images = leggi_pacchetto(madre, out, (keydir / madre / "chiave.jsonl").read_bytes())
     keep = [(r, k) for r, k in zip(rows, key) if k["scena"] in scene]
     root, kroot = out / "valutazione" / nome, keydir / nome
     root.mkdir(parents=True)
@@ -191,7 +191,7 @@ def sottopacchetto(nome: str, madre: str, scene: set[str], out: Path, keydir: Pa
     return {"immagini": len(keep), "madre": madre, "per_compito": dict(sorted(Counter(k["compito"] for _, k in keep).items()))}
 
 
-def pacchetto_scambiato(insiemi: Path, chiave_pilota: Path, out: Path, keydir: Path) -> dict:
+def pacchetto_scambiato(insiemi: Path, chiave_pilota: bytes, out: Path, keydir: Path) -> dict:
     """Sviluppo del pilota con, per ogni ID, l'immagine dell'altra variante della stessa coppia: stessi ID, domande e
     nomi delle immagini del pacchetto del pilota. La chiave aggiunge la risposta dell'immagine mostrata."""
     rows, key, images = leggi_pacchetto("sviluppo", insiemi, chiave_pilota)
@@ -237,6 +237,17 @@ def cmd_prepara(args) -> int:
     insiemi = f1_dati.leggi_manifest(args.insiemi)
     f1_dati.sha256_registrati(args.insiemi, insiemi, ["coppie.jsonl", *f1_dati.file_pacchetto("pilota-sviluppo")],
                               "degli insiemi")
+    rel = "sviluppo/chiave.jsonl"
+    registrate = {f["file"]: f["sha256"] for f in insiemi[0].get("file_chiave", [])}
+    if rel not in registrate:
+        raise ValueError(f"{rel}: chiave non registrata nel manifest degli insiemi")
+    path = args.chiave_pilota / rel
+    if "riservato" in path.resolve().parts:
+        raise ValueError("la chiave del riservato non si apre")
+    chiave = path.read_bytes()
+    chiave_sha256 = sha(chiave)
+    if chiave_sha256 != registrate[rel]:
+        raise ValueError(f"{rel}: sha256 diverso dal manifest degli insiemi")
     policy = man.meta.get("politica_domande", {})
     checks["politica_function_exists_esclusa"] = "function/exists" in policy.get("compiti_bloccati", {})
     checks["derivati_keys"] = verifica_derivati(man, args.manifest)
@@ -316,10 +327,10 @@ def cmd_prepara(args) -> int:
                                              args.campione_sviluppo, f1_mix.SEME + "/campione-sviluppo")
     packs["f1-sviluppo-campione"] = sottopacchetto("f1-sviluppo-campione", "f1-sviluppo", {s["record"] for s in sample_dev},
                                                    args.out, args.chiave)
-    packs["pilota-sviluppo-scambiate"] = pacchetto_scambiato(args.insiemi, args.chiave_pilota, args.out, args.chiave)
+    packs["pilota-sviluppo-scambiate"] = pacchetto_scambiato(args.insiemi, chiave, args.out, args.chiave)
     for nome in packs:
         if nome != "f1-sviluppo":  # già riletto e verificato da sottopacchetto
-            leggi_pacchetto(nome, args.out, args.chiave)
+            leggi_pacchetto(nome, args.out, (args.chiave / nome / "chiave.jsonl").read_bytes())
     counts = {
         "record_ammessi": {s: len(recs[s]) for s in recs}, "un_record_per_gruppo": dedup,
         "selezione": info,
@@ -341,7 +352,7 @@ def cmd_prepara(args) -> int:
                            "campione_sviluppo_per_compito": args.campione_sviluppo},
                 "ingressi": {"manifest": str(args.manifest), "manifest_sha256": man.manifest_sha256,
                              "insiemi_manifest_sha256": insiemi[1],
-                             "chiave_pilota_sviluppo_sha256": provenance.sha256_file(args.chiave_pilota / "sviluppo" / "chiave.jsonl")},
+                             "chiave_pilota_sviluppo_sha256": chiave_sha256},
                 "filtro_reader": adm_info, "conteggi": counts, "pacchetti": packs, "controlli": checks,
                 "separazione_informativa": sep_info,
                 "file": [{"file": str(p.relative_to(args.out)), "sha256": provenance.sha256_file(p), "byte": p.stat().st_size}

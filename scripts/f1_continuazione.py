@@ -59,6 +59,7 @@ BASE = "lettere1"
 TAR_MTIME = 1764460800
 SEME_AMPIO = "f1-continuazione-1/ampio"
 PACCHETTI_F1_COPIATI = ("f1-addestramento-campione", "f1-sviluppo", "f1-sviluppo-campione", "pilota-sviluppo-scambiate")
+FILE_PACCHETTI_F1 = tuple(f for p in PACCHETTI_F1_COPIATI for f in f1_dati.file_pacchetto(p))
 ORDINE = {"seme": 0, "epoche": 1, "esempi_per_passo": 16}
 ATTESI = {"pilota1-31880": 3600, "lettere-1": 1200, "f1-proiettore-1": 3200}
 
@@ -91,17 +92,16 @@ def impronte_insiemi(insiemi: Path) -> tuple[dict[str, set[str]], dict[str, set[
     return dict(inst), dict(pngs)
 
 
-def verifica_manifest_file(cartella: Path, nomi) -> dict:
-    """sha256 dei file indicati uguali al campo file del manifest.json della cartella."""
-    man = json.loads((cartella / "manifest.json").read_text(encoding="utf-8"))
-    rec = {f["file"]: f["sha256"] for f in man["file"]}
-    out = {}
-    for n in nomi:
-        d = provenance.sha256_file(cartella / n)
-        if rec.get(n) != d:
-            raise ValueError(f"{cartella / n}: sha256 {d[:16]} diverso dal manifest")
-        out[n] = d
-    return {"manifest_sha256": provenance.sha256_file(cartella / "manifest.json"), "job": man.get("job_id"), "file": out}
+def verifica_insiemi(insiemi: Path) -> dict:
+    """Gli insiemi del pilota richiedono gli sha256 registrati, senza vincoli sull'esito."""
+    man = f1_dati.leggi_manifest(insiemi)
+    files = f1_dati.sha256_registrati(insiemi, man, ["coppie.jsonl", "png/addestramento.tar"], "degli insiemi")
+    return {"manifest_sha256": man[1], "job": man[0].get("job_id"), "file": files}
+
+
+def verifica_proiettore(f1: Path) -> dict:
+    """Verifica insieme la selezione e tutti i pacchetti da copiare, prima di preparare il nuovo corpus."""
+    return f1_dati.verifica_file(f1, ["selezione.jsonl", "png/addestramento.tar", *FILE_PACCHETTI_F1])
 
 
 # ---------------------------------------------------------------- coppie con le lettere
@@ -396,12 +396,12 @@ def pacchetto_lettere(records: list[dict], pngs: dict[str, bytes], out: Path, ke
             "controlli": problems or "superati"}, problems
 
 
-def copia_pacchetti_f1(f1: Path, f1key: Path, out: Path, keydir: Path) -> tuple[dict, list[str]]:
+def copia_pacchetti_f1(f1: Path, f1key: Path, out: Path, keydir: Path, verificati: dict) -> tuple[dict, list[str]]:
     """Copia byte per byte dei pacchetti F1 e delle loro chiavi, con gli sha256 del manifest F1 prima e dopo."""
-    names = [f for p in PACCHETTI_F1_COPIATI for f in f1_dati.file_pacchetto(p)]
-    src = verifica_manifest_file(f1, names)
+    src = {"manifest_sha256": verificati["manifest_sha256"], "job": verificati["job_preparazione"],
+           "file": {n: verificati["file"][n] for n in FILE_PACCHETTI_F1}}
     problems, out_info = [], {}
-    for n in names:
+    for n in FILE_PACCHETTI_F1:
         dest = out / n
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(f1 / n, dest)
@@ -415,8 +415,8 @@ def copia_pacchetti_f1(f1: Path, f1key: Path, out: Path, keydir: Path) -> tuple[
             d = keydir / p / fname
             d.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(s, d)
-            out_info[f"{p}/{fname}"] = {"sha256": provenance.sha256_file(d), "uguale_alla_sorgente":
-                                        provenance.sha256_file(d) == provenance.sha256_file(s)}
+            digest = provenance.sha256_file(d)
+            out_info[f"{p}/{fname}"] = {"sha256": digest, "uguale_alla_sorgente": digest == provenance.sha256_file(s)}
             if not out_info[f"{p}/{fname}"]["uguale_alla_sorgente"]:
                 problems.append(f"copia della chiave {p}/{fname} diversa")
     return {"sorgente": src, "chiavi": out_info, "pacchetti": list(PACCHETTI_F1_COPIATI)}, problems
@@ -436,8 +436,10 @@ def cmd_prepara(args) -> int:
     if args.chiave.resolve().is_relative_to(args.out.resolve()):
         sys.exit("--chiave deve stare fuori da --out")
     problems: list[str] = []
-    ingressi = {"insiemi": verifica_manifest_file(args.insiemi, ["coppie.jsonl", "png/addestramento.tar"]),
-                "f1": verifica_manifest_file(args.f1, ["selezione.jsonl", "png/addestramento.tar"]),
+    f1 = verifica_proiettore(args.f1)
+    ingressi = {"insiemi": verifica_insiemi(args.insiemi),
+                "f1": {"manifest_sha256": f1["manifest_sha256"], "job": f1["job_preparazione"],
+                       "file": {n: f1["file"][n] for n in ("selezione.jsonl", "png/addestramento.tar")}},
                 "chiave_pilota_sviluppo_sha256": provenance.sha256_file(args.chiave_pilota / "sviluppo" / "chiave.jsonl")}
     # esclusioni
     corpus, corpus_info = base.corpus_instances(args.corpus)
@@ -517,7 +519,7 @@ def cmd_prepara(args) -> int:
     packs, pack_problems = {}, []
     packs["lettere-sviluppo"], pp = pacchetto_lettere(records, let_pngs, args.out, args.chiave)
     pack_problems += pp
-    packs["copie_f1"], pp = copia_pacchetti_f1(args.f1, args.f1_chiave, args.out, args.chiave)
+    packs["copie_f1"], pp = copia_pacchetti_f1(args.f1, args.f1_chiave, args.out, args.chiave, f1)
     pack_problems += pp
     problems += pack_problems
     reread, reread_counts = f1_dati.scene_selezione(args.out / "selezione.jsonl")
