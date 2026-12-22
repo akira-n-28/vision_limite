@@ -253,18 +253,12 @@ def test_trainer(tmp: Path):
           eff["una_volta"] and eff["norm_apprese_in_adamw_senza_weight_decay"]
           and sorted(eff["norm_apprese"]) == sorted(NORM_APPRESE_C)
           and sorted(g["tensore"] for g in out["gruppi"] if g["ottimizzatore"] == "normuon") == sorted(MATRICI_C))
-    primo, secondo = dati.leggi_jsonl(tmp / "passi.jsonl")
+    passi = dati.leggi_jsonl(tmp / "passi.jsonl")
     check("trainer C3: backbone invariati, una reiniezione per passo dopo i blocchi 0 e 1",
           out["ok"] and out["congelati_identici"] == {"vision": True, "language_model": True}
-          and m.reinjection_log == [(i, p["token_immagine"]) for p in (primo, secondo) for i in (0, 1)])
-    # Con fc2 a zero il gradiente si ferma prima di fc1 e della norm dei rami.
+          and m.reinjection_log == [(i, p["token_immagine"]) for p in passi for i in (0, 1)])
     fermi = set(BLOCK_NORM_C) | {f"aux_projectors.{b}.fc1.{t}" for b in (8, 16) for t in ("weight", "bias")}
-    adapter = m.adapter_parameter_names()
-    for campo, nome in (("norme_gradiente_tensori", "gradiente"), ("norma_aggiornamento_tensori", "aggiornamento")):
-        p0, p1 = primo[campo], secondo[campo]
-        check(f"trainer C3: {nome} nullo al primo passo solo per fc1 e block_norm dei rami",
-              all(p0[n] == 0 for n in fermi) and all(p0[n] > 0 for n in adapter - fermi))
-        check(f"trainer C3: {nome} non nullo al secondo passo per tutto l'adapter", all(p1[n] > 0 for n in adapter))
+    TA.controlla_primi_passi(check, "C3", m.adapter_parameter_names(), fermi, passi)
     m.remove_hooks()
 
 

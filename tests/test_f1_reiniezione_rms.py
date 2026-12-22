@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Test CPU della reiniezione riscalata in C e F (VLConfig.aux_reinjection "rms", scripts/f1_reiniezione_rms.py,
-docs/SCHEDA_PILOTA_1.md §21), coi modelli piccoli veri di tests/test_f1_architetture.py (Violetto di 48 blocchi con MUDD
-ai siti 24 e 47, SigLIP2 di 27 blocchi). Controlla:
+"""Test CPU della reiniezione riscalata in C e F (VLConfig.aux_reinjection "rms", docs/SCHEDA_PILOTA_1.md §21),
+coi modelli piccoli veri di tests/test_f1_architetture.py (Violetto di 48 blocchi con MUDD ai siti 24 e 47, SigLIP2 di
+27 blocchi). Controlla:
 - formula (modeling.reinjection_sum): h + sqrt(mean(h²)) · r lungo i canali, una scala per token, un solo
   arrotondamento al dtype dello stato, r = 0 lascia h uguale bit per bit, somma diretta invariata, modalità ignota =
   errore; gradienti: ∂/∂h identità (scala fermata), ∂/∂r = scala, anche con lo stato in bf16;
@@ -32,6 +32,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import torch
 
@@ -41,7 +42,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import f1_architetture as FA  # noqa: E402
 import f1_livello as FL  # noqa: E402
-import f1_reiniezione_rms as R  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import test_f1_architetture as TA  # noqa: E402
 from limite_vl import modeling  # noqa: E402
@@ -61,10 +61,6 @@ def check(name, cond, detail=""):
 raises = FL.raises
 
 
-def scala(h):
-    return h.float().pow(2).mean(dim=-1, keepdim=True).sqrt()
-
-
 # ---------------------------------------------------------------- formula
 
 def test_formula():
@@ -75,15 +71,15 @@ def test_formula():
     s64 = (h.double() ** 2).mean(-1, keepdim=True).sqrt()
     check("formula: h + sqrt(mean(h²)) · r in float32, uguale al calcolo indipendente in float64 entro 1e-6",
           torch.allclose(out.double(), h.double() + s64 * r.double(), rtol=1e-6, atol=0))
+    scala = TA.scala_rms(h)
     check("formula: bit per bit uguale a h + scala · r con la scala per token lungo i canali",
-          torch.equal(out, h + scala(h) * r) and scala(h).shape == (5, 1)
-          and len(set(scala(h).flatten().tolist())) == 5)
+          torch.equal(out, h + scala * r) and scala.shape == (5, 1) and len(set(scala.flatten().tolist())) == 5)
     check("formula: la somma diretta resta h + r", torch.equal(modeling.reinjection_sum(h, r, "diretta"), h + r)
           and torch.equal(modeling.reinjection_sum(h, r), h + r))
     hb = h.to(torch.bfloat16)
     ob = modeling.reinjection_sum(hb, r, "rms")
     check("formula: stato bf16, un solo arrotondamento al dtype dello stato",
-          ob.dtype == torch.bfloat16 and torch.equal(ob, (hb.float() + scala(hb) * r).to(torch.bfloat16)))
+          ob.dtype == torch.bfloat16 and torch.equal(ob, (hb.float() + TA.scala_rms(hb) * r).to(torch.bfloat16)))
     z = torch.zeros_like(r)
     check("formula: r = 0 lascia h uguale bit per bit (bf16 e float32, entrambe le modalità)",
           all(torch.equal(modeling.reinjection_sum(t, z, m), t) for t in (h, hb) for m in ("rms", "diretta")))
@@ -93,11 +89,11 @@ def test_formula():
     r1 = (torch.randn(4, 8) * 0.1).requires_grad_()
     g = torch.randn(4, 8)
     modeling.reinjection_sum(h1, r1, "rms").backward(g)
-    s1 = scala(h1.detach())
+    s1 = TA.scala_rms(h1.detach())
     check("gradienti: ∂/∂h = identità (scala fermata), ∂/∂r = scala · g", torch.equal(h1.grad, g)
           and torch.equal(r1.grad, s1 * g))
     h2 = h1.detach().clone().requires_grad_()
-    (h2 + scala(h2) * r1.detach()).backward(g)
+    (h2 + TA.scala_rms(h2) * r1.detach()).backward(g)
     check("gradienti: senza fermare la scala il gradiente di h sarebbe diverso (il controllo discrimina)",
           not torch.allclose(h2.grad, g))
     hb1 = (torch.randn(4, 8) * 30).to(torch.bfloat16).requires_grad_()
@@ -105,7 +101,7 @@ def test_formula():
     gb = torch.randn(4, 8).to(torch.bfloat16)
     modeling.reinjection_sum(hb1, rb1, "rms").backward(gb)
     check("gradienti: stato bf16, ∂/∂h = g e ∂/∂r = scala · g", torch.equal(hb1.grad, gb)
-          and torch.equal(rb1.grad, scala(hb1.detach()) * gb.float()))
+          and torch.equal(rb1.grad, TA.scala_rms(hb1.detach()) * gb.float()))
 
 
 # ---------------------------------------------------------------- modello
@@ -119,8 +115,8 @@ def rami_di(model):
 
 
 def test_modello():
-    lm, vision = TA.componenti()
-    diag, ex1, ex2 = TA.lotto_diagnostico()
+    lm, _ = TA.componenti()
+    diag = TA.lotto_diagnostico()[0]
     proc = TA.ProcessoreFinto()
     testo = {"input_ids": torch.as_tensor(FA.esempio_testo(proc, "What is 2 + 3?", "f1-prefill-vuoto").input_ids,
                                           dtype=torch.long)[None]}
@@ -133,9 +129,11 @@ def test_modello():
         md = variante(x)
         tr_d = FA.cattura(md, diag, "eval")
         train_d = FA.logit_su(md, diag, "train")
-        with FA.perturbato(md, rami_di(md)):
-            f_d = R.verifica_formula(md, diag)
+        rein = [d for _, d in FA.VARIANTI[x][1]]
+        attesi = {d: True for d in rein}
+        with FA.perturbato(md, rami_di(md)), TA.reiniezioni(md, diag, "diretta") as diretta:
             pert_d = FA.logit_su(md, diag, "eval")
+        check(f"formula {x}: somma diretta nelle sole posizioni immagine", diretta == attesi, diretta)
         md.remove_hooks()
         mr = variante(x, "rms")
         check(f"modello {x}: stessi tensori dell'adapter della somma diretta (la modalità non consuma il generatore)",
@@ -148,38 +146,24 @@ def test_modello():
               and all(d["uguali"] for site in conf["mudd"].values() for d in site.values()))
         check(f"passo zero {x}: logit in addestramento uguali bit per bit", FL.uguali(FA.logit_su(mr, diag, "train"), train_d))
         with FA.perturbato(mr, rami_di(mr)):
-            f_r = R.verifica_formula(mr, diag)
-            pert_r = FA.logit_su(mr, diag, "eval")
-        rein = sorted(str(d) for _, d in mr.aux)
-        check(f"formula {x}: stato scritto = bf16(h + rms(h) · r) nelle posizioni immagine, invariato fuori, con griglia "
-              "rettangolare, padding e due immagini", f_r["ok"] and sorted(f_r["blocchi"]) == rein
-              and all(b["posizioni"] == int((diag["input_ids"] == IMAGE_PAD_ID).sum()) for b in f_r["blocchi"].values()),
-              {k: {kk: v[kk] for kk in ("stato_scritto_uguale_alla_formula", "fuori_dalle_immagini_invariato")}
-               for k, v in f_r["blocchi"].items()})
-        check(f"formula {x}: diversa dalla somma diretta degli stessi residui; la somma diretta passa la sua prova",
-              all(b["diverso_dalla_somma_diretta"] for b in f_r["blocchi"].values()) and f_d["ok"]
-              and not any(b["diverso_dalla_somma_diretta"] for b in f_d["blocchi"].values()))
-        check(f"formula {x}: aggiornamento riscalato più grande del ramo grezzo (stato con RMS > 1) e quota misurata",
-              all(b["rms_aggiornamento"] > b["rms_ramo"] and b["quota_scritta"] is not None for b in f_r["blocchi"].values()),
-              {k: (round(v["rms_stato"], 3), round(v["rms_ramo"], 4), round(v["rms_aggiornamento"], 4))
-               for k, v in f_r["blocchi"].items()})
-        check(f"formula {x}: con residui non nulli le due modalità danno logit diversi", not FL.uguali(pert_r, pert_d))
-        # manomissione: l'hook somma in modo diretto anche con la modalità rms
-        originale = modeling.reinjection_sum
-        try:
-            modeling.reinjection_sum = lambda h, r, mode="diretta": originale(h, r, "diretta")
-            with FA.perturbato(mr, rami_di(mr)):
-                f_m = R.verifica_formula(mr, diag)
-        finally:
-            modeling.reinjection_sum = originale
-        check(f"formula {x}: una somma diretta al posto della riscalata non passa la prova", not f_m["ok"])
+            with TA.reiniezioni(mr, diag, "rms") as rms:
+                pert_r = FA.logit_su(mr, diag, "eval")
+            check(f"formula {x}: somma RMS nelle sole posizioni immagine, distinta dalla diretta", rms == attesi, rms)
+            check(f"formula {x}: con residui non nulli le due modalità danno logit diversi", not FL.uguali(pert_r, pert_d))
+            # Stessi residui, ma l'hook del modello applica la somma diretta.
+            originale = modeling.reinjection_sum
+            with patch.object(modeling, "reinjection_sum", lambda h, r, mode="diretta": originale(h, r, "diretta")):
+                with TA.reiniezioni(mr, diag, "rms") as errata, torch.no_grad():
+                    mr(**{k: v for k, v in diag.items() if k != "labels"})
+            check(f"formula {x}: somma diretta al posto della RMS rilevata in ogni blocco",
+                  errata == {d: False for d in rein}, errata)
         check(f"solo testo {x}: logit uguali a Violetto", FL.uguali(FA.logit_su(mr, testo, "eval"), violetto_testo))
         with FA.perturbato(mr, rami_di(mr), sigma=FA.SIGMA_CACHE):
             p = FA.parita_cache(mr, prompt, "cpu")
         n_img = p["token_immagine_prompt"]
         check(f"cache {x}: generazione con la cache contro forward completo con residui non nulli, una reiniezione nel "
               "prefill per blocco", p["entro_tolleranza"] and p["token_uguali_salvo_quasi_pareggi"] and all(
-                  sorted(str(r[0]) for r in p[k]) == rein and all(r[1] == n_img for r in p[k])
+                  sorted(r[0] for r in p[k]) == rein and all(r[1] == n_img for r in p[k])
                   for k in ("reiniezioni_generazione", "reiniezioni_forward")), {"diff_max": p["diff_max"]})
         mr.remove_hooks()
 
@@ -210,7 +194,7 @@ def gradienti_seconda_matrice(model, batch, blocco: int, dest: int) -> dict:
             h.remove()
     img = batch["input_ids"] == IMAGE_PAD_ID
     g = cap["g_dopo"][img].float()
-    s = scala(cap["h"][img]) if model.config.aux_reinjection == "rms" else torch.ones(g.shape[0], 1)
+    s = TA.scala_rms(cap["h"][img]) if model.config.aux_reinjection == "rms" else torch.ones(g.shape[0], 1)
     return {"grad": fc2.weight.grad.detach().clone(), "attesa": (s * g).t() @ cap["a"],
             "prima_uguale_dopo": bool(torch.equal(cap["g_prima"], cap["g_dopo"])),
             "fc1": model.aux_projectors[str(blocco)].fc1.weight.grad}

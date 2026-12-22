@@ -38,9 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
-import f1_architetture_3 as FA3  # noqa: E402
 import f1_efficienza as FE  # noqa: E402
-import f1_reiniezione_rms as RR  # noqa: E402
 import test_f1_architetture as TA  # noqa: E402
 import test_f1_precisione_mista as TPM  # noqa: E402
 from limite_vl import f1_efficienza as F  # noqa: E402
@@ -268,7 +266,9 @@ def test_percorso(mf, mb, mp, lotto: dict):
     cat = {}
     for k, m, dt, pbf16 in (("FP32", mf, torch.float32, False), ("BF16", mb, torch.bfloat16, False),
                             ("BF16-PBF16", mp, torch.bfloat16, True)):
-        cat[k] = c = percorso(m, lotto)
+        with TA.reiniezioni(m, lotto, "rms") as esiti:
+            cat[k] = c = percorso(m, lotto)
+        check(f"{k}: reiniezione RMS e residui float32 nei blocchi 0 e 1", esiti == {0: True, 1: True}, esiti)
         dec = {}
         for q in m.language_model.parameters():
             dec[q.dtype] = dec.get(q.dtype, 0) + q.numel()
@@ -331,10 +331,6 @@ def test_percorso(mf, mb, mp, lotto: dict):
     check("BF16: encode_visual = proiettori(feature bf16 → float32), uscite float32",
           torch.equal(f16, atteso) and f16.dtype == torch.float32 and sorted(r16) == sorted(atteso_r)
           and all(torch.equal(r16[d], atteso_r[d]) and r16[d].dtype == torch.float32 for d in r16))
-    for k, m in (("PF32", mb), ("PBF16", mp)):
-        rr = RR.verifica_formula(m, lotto)
-        check(f"{k}: reiniezione rms in float32, residui float32", rr["ok"] and rr["modalita"] == "rms"
-              and FA3.dtype_residui(m, lotto) == {0: "torch.float32", 1: "torch.float32"})
 
 
 # ---------------------------------------------------------------- loss sulle posizioni supervisionate

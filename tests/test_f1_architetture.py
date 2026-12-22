@@ -41,6 +41,8 @@ import sys
 import tarfile
 import tempfile
 from argparse import Namespace
+from contextlib import ExitStack, contextmanager
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -195,6 +197,42 @@ def lotto_diagnostico():
     ex2 = FA.esempio_due_immagini(proc, png(32, 64, 2), png(64, 64, 3), "Two?", "ok", "f1-prefill-vuoto")
     batch = trainer.collate([ex1, ex2])
     return {k: v for k, v in batch.items() if torch.is_tensor(v)}, ex1, ex2
+
+
+def scala_rms(h):
+    return h.float().square().mean(dim=-1, keepdim=True).sqrt()
+
+
+@contextmanager
+def reiniezioni(model, batch, modo):
+    """Confronta l'intero stato di ogni blocco con la somma attesa sulle sole posizioni immagine.
+    Il lotto di prova deve distinguere le due formule anche dopo l'arrotondamento."""
+    img = batch["input_ids"] == IMAGE_PAD_ID
+    righe, colonne = img.nonzero(as_tuple=True)
+    attesi, esiti = {}, {}
+
+    def prima(d, m, a, o):
+        (rows, cols), r = model._armed[d]  # prima che l'hook del modello consumi il residuo
+        h = o[0][img].float()
+        if r.dtype != torch.float32 or r.shape != h.shape or not torch.equal(rows, righe) or not torch.equal(cols, colonne):
+            return
+        diretta = (h + r).to(o[0].dtype)
+        rms = (h + scala_rms(h) * r).to(o[0].dtype)
+        if not torch.equal(rms, diretta):
+            attesi[d] = o[0].clone()
+            attesi[d][img] = rms if modo == "rms" else diretta
+
+    def dopo(d, m, a, o):
+        esiti[d] = (model.config.aux_reinjection == modo and d in attesi
+                    and o[0].dtype == attesi[d].dtype and torch.equal(o[0], attesi[d]))
+
+    with ExitStack() as hooks:
+        for _, d in model.aux:
+            if d != "ingresso":
+                layer = model.language_model.model.layers[d]
+                hooks.enter_context(layer.register_forward_hook(partial(prima, d), prepend=True))
+                hooks.enter_context(layer.register_forward_hook(partial(dopo, d)))
+        yield esiti
 
 
 # ---------------------------------------------------------------- aux_spec e modello
@@ -564,22 +602,28 @@ def test_norm_appresa():
           raises(lambda: modeling.aux_projector(8, 8, 8, "rows", "none"), ValueError))
 
 
+def controlla_primi_passi(check, caso, adapter, fermi, passi):
+    """Con fc2 a zero restano fermi solo fc1 e la norm dei rami. Usa il check della suite chiamante."""
+    primo, secondo = passi
+    for campo, nome in (("norme_gradiente_tensori", "gradiente"), ("norma_aggiornamento_tensori", "aggiornamento")):
+        for i, (passo, zeri) in enumerate(((primo, fermi), (secondo, set()))):
+            valori = passo[campo]
+            errati = [n for n in zeri if valori.get(n) != 0]
+            errati += [n for n in adapter - zeri if valori.get(n) is None or not valori[n] > 0]
+            check(f"trainer {caso}: {nome} atteso per ogni tensore al passo {i}", not errati, sorted(errati) or "")
+
+
 def test_trainer_norm(tmp: Path):
     """Fusione all'ingresso con norm per patch. Il caso reiniettato con block_norm è in test_f1_architetture_3."""
     cfg = config_registrata("E", FA.NOME_LN, esempi_per_passo=2)
     model = variante("E", projector_input_norm=AFF)
     prima = FL.adapter_cpu(model)
     out = trainer.addestra(model, ProcessoreFinto(), *scene_finte(4), cfg, tmp, "cpu")
-    primo, secondo = dati.leggi_jsonl(tmp / "passi.jsonl")
-    check("trainer E: fusione senza reiniezioni, backbone invariati", out["ok"] and not model.reinjection_log)
-    for b in (8, 16, 24):
-        norm = [f"aux_projectors.{b}.norm.{t}" for t in ("weight", "bias")]
-        check(f"fusione {b}: γ e β per patch fermi al primo passo, raggiunti dal gradiente al secondo",
-              all(primo["norme_gradiente_tensori"][n] == primo["norma_aggiornamento_tensori"][n] == 0
-                  and secondo["norme_gradiente_tensori"][n] > 0 for n in norm))
+    check("trainer E: fusione senza reiniezioni, backbone invariati",
+          out["ok"] and not model.reinjection_log and out["congelati_identici"] == {"vision": True, "language_model": True})
+    fermi = {f"aux_projectors.{b}.{m}.{t}" for b in (8, 16, 24) for m in ("fc1", "norm") for t in ("weight", "bias")}
+    controlla_primi_passi(check, "E", model.adapter_parameter_names(), fermi, dati.leggi_jsonl(tmp / "passi.jsonl"))
     dopo = FL.adapter_cpu(model)
-    fermi = [n for n in prima if torch.equal(prima[n], dopo[n])]
-    check("trainer E: tutti i tensori dell'adapter aggiornati", not fermi, fermi)
 
     batch = lotto_diagnostico()[0]
     logit = FA.logit_su(model, batch, "eval")
