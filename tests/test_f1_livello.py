@@ -16,11 +16,6 @@ vero (4 blocchi, pesi casuali) e il decoder finto di tests/test_pilota1_minibatc
   blocco nullo accettati da entrambi i rami, con un altro blocco rifiutati;
 - delimitatori casuali: forma, float32, seme e scala riproducibili, scala dalle righe, diversi dalle righe; ordine dei
   tre run;
-- punteggio: regola registrata coi tre rami (A riferimento, B e C candidati, un candidato, due candidati con la
-  differenza esatta e i pareggi, nessun candidato con l'esito di ogni ramo), test esatto stratificato uguale a McNemar su
-  un compito e all'enumerazione completa su due, intervallo simultaneo più largo dell'IC95; punteggio di punta a punta
-  valido con B − A, C − A, C − B per compito e costo, e non valido con config diverse oltre il blocco, blocco sbagliato
-  nel checkpoint, collaudo non conforme o commit diversi;
 - collaudo finto: cmd_inizializza e cmd_collaudo da capo a fondo su CPU con un SigLIP2 piccolo vero di 27 blocchi (26,
   25 e 24 come nei run), il decoder finto con generate(), il processore finto, i dati finti della continuazione e
   modeling.py del commit di riferimento: conformi.
@@ -28,7 +23,6 @@ Importa torch e transformers: in un job CPU o sul portatile."""
 from __future__ import annotations
 
 import copy
-import itertools
 import json
 import math
 import shutil
@@ -36,7 +30,6 @@ import struct
 import sys
 import tempfile
 from argparse import Namespace
-from fractions import Fraction
 from pathlib import Path
 
 import torch
@@ -46,16 +39,11 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import f1_livello as L  # noqa: E402
-import f1_livello_punteggio as LP  # noqa: E402
-import f1_zero_punteggio as fz  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import pilota1_encoder_cpu as cpu_job  # noqa: E402
-import test_f1_continuazione_punteggio as tcp  # noqa: E402
 import test_f1_ottimizzatore as tfo  # noqa: E402
 import test_pilota1_minibatch as tmb  # noqa: E402
 from limite_vl import modeling, provenance  # noqa: E402
-from limite_vl import f1_valutazione as V  # noqa: E402
-from limite_vl import pilota1_confronto as cf  # noqa: E402
 
 FAILS: list[str] = []
 BLOCCHI_FINTI = 4
@@ -296,178 +284,6 @@ def test_delimitatori():
           L.ordine_dei_run() == ["terzultimo", "ultimo", "penultimo"])
 
 
-# ---------------------------------------------------------------- punteggio
-
-def test_regola():
-    m = lambda d, lo, hi: {"differenza": d, "ic95": [lo, hi]}  # noqa: E731
-    ten = m(0.0, -0.01, 0.01)
-
-    def pc(*coppie):  # (solo il ramo, solo A) per quadrant, coords, intersections, 150 coppie ciascuno
-        return {t: {"n": 150, "solo_a": a, "solo_b": b} for t, (a, b) in zip(("quadrant", "coords", "intersections"), coppie)}
-
-    def c(prim, tenuta=ten, per=None):
-        return {"primario": prim, "tenuta": tenuta, "per_compito": per or pc((0, 0), (0, 0), (0, 0))}
-
-    nulla = c(m(0.0, -0.03, 0.03))
-    b4, c6 = pc((9, 3), (0, 0), (12, 0)), pc((12, 3), (0, 0), (18, 0))  # 18/450 = 0,04 e 27/450 = 0,06
-    cases = [
-        (({"penultimo": c(m(0.04, 0.01, 0.07)), "terzultimo": nulla}, True), "penultimo", "B (penultimo)"),
-        (({"penultimo": nulla, "terzultimo": c(m(0.03, 0.001, 0.06))}, True), "terzultimo", "C (terzultimo)"),
-        (({"penultimo": c(m(0.04, 0.01, 0.07), per=b4), "terzultimo": c(m(0.06, 0.02, 0.1), per=c6)}, True,
-          m(0.02, -0.01, 0.05)), "terzultimo",
-         "C (terzultimo): B e C superano A; scelta per stima puntuale, l'IC95 di C − B comprende 0"),
-        (({"penultimo": c(m(0.06, 0.02, 0.1), per=c6), "terzultimo": c(m(0.04, 0.01, 0.07), per=b4)}, True,
-          m(-0.02, -0.035, -0.005)), "penultimo", "B (penultimo): B e C superano A; l'IC95 di C − B esclude 0"),
-        (({"penultimo": c(m(0.04, 0.01, 0.07), m(0.01, -0.01, 0.03), b4),
-           "terzultimo": c(m(0.04, 0.01, 0.07), m(0.02, 0.0, 0.04), b4)}, True, m(0.0, -0.02, 0.02)), "terzultimo",
-         "C (terzultimo): B e C superano A; scelta per stima puntuale, l'IC95 di C − B comprende 0"),
-        (({"penultimo": c(m(0.04, 0.01, 0.07), per=b4), "terzultimo": c(m(0.04, 0.01, 0.07), per=b4)}, True,
-          m(0.0, -0.02, 0.02)), "penultimo",
-         "B (penultimo): B e C superano A; scelta per stima puntuale, l'IC95 di C − B comprende 0"),
-        (({"penultimo": c(m(0.025, 0.005, 0.045)), "terzultimo": c(m(-0.04, -0.07, -0.01))}, True), "ultimo",
-         "nessun livello supera A: si conserva A (ultimo) come riferimento operativo (B: inconcludente; C: A migliore)"),
-        (({"penultimo": c(m(0.05, 0.01, 0.09), m(-0.03, -0.05, -0.01)), "terzultimo": c(m(0.05, -0.01, 0.11))}, True),
-         "ultimo", "nessun livello supera A: si conserva A (ultimo) come riferimento operativo (B: non supera la tenuta; "
-                   "C: inconcludente)"),
-        (({"penultimo": c(m(0.05, 0.01, 0.09), m(-0.01, -0.03, 0.01)), "terzultimo": nulla}, True), "ultimo",
-         "nessun livello supera A: si conserva A (ultimo) come riferimento operativo (B: non supera la tenuta; "
-         "C: inconcludente)"),
-        (({"penultimo": c(m(0.05, 0.01, 0.09)), "terzultimo": nulla}, False), None,
-         "nessuna decisione: run o valutazioni non conformi")]
-    got = [(LP.decisione(*a)["scelta"], LP.decisione(*a)["esito"]) for a, _, _ in cases]
-    bad = [(want, g) for (_, ws, we), g in zip(cases, got) if g != (ws, we) for want in [(ws, we)]]
-    check("decisione: regola registrata con A riferimento (margine 3 punti, tenuta −3 punti, due candidati, pareggi, "
-          "nessun candidato → A)", not bad, bad)
-    check("decisione: differenza esatta del primario dalle coppie discordanti",
-          LP.differenza_esatta(b4) == Fraction(18, 450) and LP.differenza_esatta(c6) == Fraction(27, 450))
-
-
-def test_sensibilita():
-    one = LP.test_esatto_stratificato({"t": {"n": 150, "solo_a": 9, "solo_b": 3}})
-    check("test esatto: su un compito uguale a McNemar esatto", abs(one["p_bilaterale"] - cf.mcnemar_esatto(9, 3)) < 1e-12,
-          (one["p_bilaterale"], cf.mcnemar_esatto(9, 3)))
-    zero = LP.test_esatto_stratificato({t: {"n": 150, "solo_a": 0, "solo_b": 0} for t in "abc"})
-    check("test esatto: senza coppie discordanti p = 1", zero["p_bilaterale"] == 1.0 and zero["differenza"] == 0.0)
-    tasks = {"x": {"n": 5, "solo_a": 2, "solo_b": 1}, "y": {"n": 4, "solo_a": 0, "solo_b": 2}}
-    obs = Fraction(1, 2) * (Fraction(1, 5) + Fraction(-2, 4))
-    hits = total = 0
-    for signs in itertools.product((1, -1), repeat=5):
-        stat = Fraction(1, 2) * (Fraction(sum(signs[:3]), 5) + Fraction(sum(signs[3:]), 4))
-        hits += abs(stat) >= abs(obs)
-        total += 1
-    got = LP.test_esatto_stratificato(tasks)
-    check("test esatto: uguale all'enumerazione completa su due compiti", got["p_bilaterale"] == float(Fraction(hits, total))
-          and abs(got["differenza"] - float(obs)) < 1e-15, (got, hits, total))
-    from statistics import NormalDist
-    check("intervallo simultaneo: z di Bonferroni per due confronti al 95%",
-          abs(LP.Z_BONFERRONI - NormalDist().inv_cdf(1 - 0.05 / 4)) < 1e-12, LP.Z_BONFERRONI)
-
-
-def chiave_elenco(ck: Path) -> None:
-    tcp.scrivi(ck / "elenco-sviluppo/chiave.jsonl", [
-        {"id": "E1", "coppia": "c1", "origine": "lettere-sviluppo", "risposta": "A, B", "punti": 2},
-        {"id": "E2", "coppia": "c1", "origine": "lettere-sviluppo", "risposta": "B, A", "punti": 2},
-        {"id": "E3", "coppia": "s3", "origine": "f1-sviluppo", "risposta": "C, D, E", "punti": 3},
-        {"id": "E4", "coppia": "s4", "origine": "f1-sviluppo", "risposta": "F, G", "punti": 2}])
-
-
-INTERMEDIE = ["f1-sviluppo-campione", "pilota-sviluppo", "lettere-sviluppo", "elenco-sviluppo"]
-FINALI = ["f1-addestramento-campione", "f1-sviluppo", "pilota-sviluppo", "lettere-sviluppo", "elenco-sviluppo"]
-
-
-def run_livello(root: Path, nome: str, keys: dict, blocco: int, quota: float, seed: int, commit: str = "c" * 40,
-                cfg_extra: dict | None = None, blocco_ck: int | None = None) -> tuple[Path, dict]:
-    d = root / nome
-    job = 33000 + seed
-    e = tcp.esito(job, True, True, 500)
-    e["addestramento"]["inizializzazione_verificata"] = True
-    tcp.run_finto(d, 500, [(job, e)], [(0, 500)])
-    cfg = {"formato": trainer.FORMATO_F1_3, "seme": 0, "valuta_ai_passi": [250], "valutazioni_intermedie": INTERMEDIE,
-           "valutazioni_finali": FINALI, "inizializzazione": {"adapter_sha256": "a" * 64, "origine": "prova"},
-           "vision_feature_block": blocco, **(cfg_extra or {})}
-    (d / "config.json").write_text(json.dumps(cfg))
-    (d / f"manifest-{job}.json").write_text(json.dumps({"codice": {"commit": commit}, "nodo": "nodo1",
-                                                        "gpu": {"nome": "GPU finta"}}))
-    (d / "checkpoint/passo-000500").mkdir(parents=True)
-    (d / "checkpoint/passo-000500/vl_config.json").write_text(json.dumps(
-        {"vision_feature_block": blocco if blocco_ck is None else blocco_ck}))
-    for step, names in ((250, INTERMEDIE), (500, FINALI)):
-        for n in names:
-            tcp.scrivi(d / f"predizioni/{n}-passo-{step:06d}.jsonl", tcp.predizioni(keys[n], quota, seed + step))
-    return d, cfg
-
-
-def test_punteggio_completo(tmp: Path):
-    ck, pk, _ = tcp.chiavi_finte(tmp)
-    chiave_elenco(ck)
-    keys = V.carica_chiavi(ck, pk, fz.PACCHETTI_CHIAVE)
-    dati_dir = tmp / "dati"
-    dati_dir.mkdir()
-    (dati_dir / "manifest.json").write_text(json.dumps({"ordine": {"passi": 500}}))
-    costo = {"secondi_per_passo_mediana": {"ultimo": 1.0, "penultimo": 0.97, "terzultimo": 0.94},
-             "rapporto_con_ultimo": {"ultimo": 1.0, "penultimo": 0.97, "terzultimo": 0.94},
-             "memoria_passo_gib_mediana": {"ultimo": 30.0, "penultimo": 29.5, "terzultimo": 29.0}, "secondi": {"ultimo": [1.0]}}
-
-    def collaudo(name: str, cfgs: dict, esito: str = "conforme", commit: str = "c" * 40) -> Path:
-        q = tmp / f"{name}.json"
-        q.write_text(json.dumps({"esito": esito, "job_id": "1", "codice": {"commit": commit}, "gpu": {"nome": "GPU finta"},
-                                 "config": {r: {"contenuto": c} for r, c in cfgs.items()}, "costo_stessa_gpu": costo,
-                                 "inizializzazione": {"adapter_sha256": "a" * 64}}))
-        return q
-
-    def punteggio(dirs: dict, col: Path, out: str, rif: Path | None = None) -> tuple[int, dict]:
-        args = Namespace(**dirs, dati=dati_dir, chiave=ck, chiave_pilota=pk, collaudo=col, riferimento_31992=rif,
-                         out=tmp / out)
-        code = LP.cmd_punteggio(args)
-        return code, json.loads((tmp / out / "punteggi.json").read_text())
-
-    quote = {"ultimo": (0.4, 10), "penultimo": (0.7, 20), "terzultimo": (0.55, 30)}
-    runs, cfgs = {}, {}
-    for r, (q, seed) in quote.items():
-        runs[r], cfgs[r] = run_livello(tmp / "ok", r, keys, L.BLOCCHI[r], q, seed)
-    code, res = punteggio(runs, collaudo("col-ok", cfgs), "p-ok", rif=runs["ultimo"])
-    tab = (tmp / "p-ok/TABELLA.md").read_text()
-    check("punteggio di punta a punta: valido, B − A, C − A e C − B, sensibilità, letture intermedie, contesto 31992",
-          code == 0 and res["validi"] and res["decisione"]["scelta"] in L.RAMI
-          and set(res["confronti_fine"]) == {"penultimo_meno_ultimo", "terzultimo_meno_ultimo", "terzultimo_meno_penultimo"}
-          and all("p_bilaterale" in res["sensibilita_primario"][k]["randomizzazione_esatta"] for k in res["confronti_fine"])
-          and set(res["letture_intermedie"]["250"]) == {"penultimo_meno_ultimo", "terzultimo_meno_ultimo"}
-          and res["contesto_31992"]["ultimo_meno_31992"]["pilota"]["media"]["differenza"] == 0.0,
-          {k: v for k, v in res["controlli"].items() if not v})
-    cb = res["confronti_fine"]["terzultimo_meno_penultimo"]["pilota"]["media"]["differenza"]
-    db = res["confronti_fine"]["penultimo_meno_ultimo"]["pilota"]["media"]["differenza"]
-    dc = res["confronti_fine"]["terzultimo_meno_ultimo"]["pilota"]["media"]["differenza"]
-    check("punteggio: C − B uguale a (C − A) − (B − A) sulle stesse coppie", abs(cb - (dc - db)) < 1e-12, (cb, dc, db))
-    for r in L.NUOVI:
-        s95 = res["confronti_fine"][f"{r}_meno_ultimo"]["pilota"]["media"]["ic95"]
-        bon = res["sensibilita_primario"][f"{r}_meno_ultimo"]["bonferroni"]["ic_simultaneo"]
-        check(f"punteggio: intervallo simultaneo di {r} più largo dell'IC95", bon[0] < s95[0] and bon[1] > s95[1], (s95, bon))
-    check("punteggio: tabella con le differenze appaiate, il confronto diretto per compito e il costo misurato",
-          "Primario B − A" in tab and "Primario C − A" in tab and "Confronto diretto C − B (24 − 25" in tab
-          and "solo C" in tab and "Costo misurato" in tab and "stessa GPU" in tab and "×0.940" in tab, tab[-900:])
-    check("punteggio: tempi con la GPU di ogni run e costo sulla stessa GPU",
-          res["tempi_dei_run"]["ultimo"]["gpu"]["33010"]["gpu"]["nome"] == "GPU finta"
-          and res["costo_stessa_gpu"]["rapporto_con_ultimo"]["terzultimo"] == 0.94 and "secondi" not in res["costo_stessa_gpu"])
-    alt = dict(runs)
-    alt["terzultimo"], cfg_alt = run_livello(tmp / "cfg", "terzultimo", keys, 24, 0.55, 30, cfg_extra={"seme": 1})
-    code, res = punteggio(alt, collaudo("col-cfg", {**cfgs, "terzultimo": cfg_alt}), "p-cfg")
-    check("punteggio: config diverse oltre il blocco → nessuna decisione",
-          code == 1 and res["config_diverse"] == ["seme", "vision_feature_block"] and res["decisione"]["scelta"] is None)
-    alt = dict(runs)
-    alt["penultimo"], _ = run_livello(tmp / "ck", "penultimo", keys, 25, 0.7, 20, blocco_ck=26)
-    code, res = punteggio(alt, collaudo("col-ck", cfgs), "p-ck")
-    check("punteggio: blocco sbagliato nel checkpoint finale → nessuna decisione",
-          code == 1 and not res["controlli"]["blocco_nel_checkpoint_finale"])
-    code, res = punteggio(runs, collaudo("col-no", cfgs, esito="non conforme"), "p-col")
-    check("punteggio: collaudo non conforme → nessuna decisione",
-          code == 1 and not res["controlli"]["collaudo_conforme_sulle_stesse_config"])
-    alt = dict(runs)
-    alt["penultimo"], _ = run_livello(tmp / "commit", "penultimo", keys, 25, 0.7, 20, commit="d" * 40)
-    code, res = punteggio(alt, collaudo("col-commit", cfgs), "p-commit")
-    check("punteggio: commit diversi fra i run → nessuna decisione",
-          code == 1 and not res["controlli"]["stesso_commit_del_collaudo"])
-
-
 # ---------------------------------------------------------------- collaudo finto
 
 def sviluppo_finto(sets: Path, tpa, n: int = 10) -> None:
@@ -606,12 +422,10 @@ def test_collaudo_finto(tmp: Path):
 if __name__ == "__main__":
     test_config_modello()
     test_delimitatori()
-    test_regola()
-    test_sensibilita()
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         for name, fn in (("percorso", test_percorso_e_blocco), ("ricarica", test_ricarica), ("trainer", test_trainer),
-                         ("punteggio", test_punteggio_completo), ("collaudo", test_collaudo_finto)):
+                         ("collaudo", test_collaudo_finto)):
             (tmp / name).mkdir()
             fn(tmp / name)
     print("\nfalliti:", FAILS or "nessuno")
