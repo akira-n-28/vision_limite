@@ -57,9 +57,13 @@ def main() -> int:
         ok &= check(f"non è un indice isolato: {f!r}", lone_index(f) is None, lone_index(f))
     # normalizzazione: stessi pixel, stessi token visibili
     for a, b in ((r"\ensuremath{\delta}", r"\delta"), (r"\protect\phi", r"\phi"), ("h_{}", "h"), (r"\textsf{R}", "R"),
-                 (r"x^{ }+1", "x+1")):
+                 (r"x^{ }+1", "x+1"), (r"{\cal L}^{x}", r"\mathcal{L}^x"), (r"a\ge b", r"a\geq b")):
         ok &= check(f"stessi token visibili: {a!r} e {b!r}", visible_tokens(a) == visible_tokens(b),
                     (visible_tokens(a), visible_tokens(b)))
+    ok &= check("apice", visible_tokens(r"x^{\prime}") == visible_tokens("x'") == ["x", "'"])
+    ok &= check("dimensione delle parentesi",
+                visible_tokens(r"\left(a\right)") == visible_tokens(r"\big(a\big)") == ["(", "a", ")"])
+    ok &= check("array e spazi", visible_tokens(r"\begin{array}{rl}a&=b\,.\end{array}") == ["a", "=", "b", "."])
     ok &= check("token visibili diversi: \\lambda e \\bar{\\lambda}", visible_tokens(r"\lambda") != visible_tokens(r"\bar{\lambda}"))
     # quarta versione (job 30046): graffe codificate, accenti maiuscoli, indici isolati fra graffe
     for label, expected in (("^Ḋ74Ḍ", ("74", ["graffe_codificate", "indice_isolato"])),

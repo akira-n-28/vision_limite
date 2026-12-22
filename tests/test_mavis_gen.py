@@ -1,5 +1,5 @@
-"""Confronto fra diagram_generation e didascalia di MAVIS (limite_vl.mavis_gen): coppie vere senza segnalazioni (falsi
-allarmi) e alterazioni note trovate tutte (test di mutazione). Solo libreria standard."""
+"""Estrazione dei fatti dalle didascalie MAVIS (limite_vl.facts) e confronto con diagram_generation
+(limite_vl.mavis_gen) su coppie vere e alterazioni note. Solo libreria standard."""
 from __future__ import annotations
 
 import re
@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from limite_vl.facts import mavis_facts  # noqa: E402
 from limite_vl.mavis_gen import compare, figures, measures  # noqa: E402
 
 # coppie vere dallo shard caption 00003 (job 29798): didascalia e diagram_generation come nei dati
@@ -66,6 +67,26 @@ def cats(caption, generation):
 
 def main() -> int:
     ok = True
+    # Fatti dalla sola didascalia, usati dalle domande e dal conteggio di F1c
+    f = mavis_facts("ABCED is a rectangle, but the side CD is extended into an equilateral triangle outside. "
+                    "Besides, ECF takes on a sector shape. Angle BAD has a measure of 90 degrees. "
+                    "Angle FCE is measured at 60 degrees. Side AB is 4 units long. Side AD measures 7 units in length. "
+                    "The segment EC spans 4 units.")
+    ok &= check("figure e prolungamento", f["shape"] == {
+        "ABCDE": "rectangle", "ext:CD": "equilateral triangle", "CEF": "sector"}, f["shape"])
+    ok &= check("ordine delle figure", f["shape_order"] == ["ABCDE", "ext:CD", "CEF"], f["shape_order"])
+    ok &= check("angoli per vertice ed estremi", f["angle"] == {"A|BD": "90", "C|EF": "60"}, f["angle"])
+    ok &= check("lati per estremi", f["side"] == {"AB": "4", "AD": "7", "CE": "4"}, f["side"])
+    ok &= check("nomi nella didascalia", f["display"] == {
+        "shape:ABCDE": "ABCED", "shape:ext:CD": "CD", "shape:CEF": "ECF", "angle:A|BD": "BAD", "angle:C|EF": "FCE",
+        "side:AB": "AB", "side:AD": "AD", "side:CE": "EC"}, f["display"])
+    f = mavis_facts("ABCD is a square. The distance between points A and B is 80. Triangle EFG is isosceles. "
+                    "FCG is geometrically a sector. The measure of angle GCF is 60°. The length of side EC is 10*√(3)/3.")
+    ok &= check("forma prima del nome e formulazioni alternative",
+                f["shape"] == {"ABCD": "square", "EFG": "triangle", "CFG": "sector"} and f["angle"] == {"C|FG": "60"}
+                and f["side"] == {"AB": "80", "CE": "10√3/3"}, f)
+    ok &= check("misure come scritte", f["raw"] == {"side:AB": "80", "angle:C|FG": "60", "side:CE": "10*√(3)/3"}, f["raw"])
+
     # falsi allarmi: nessuna segnalazione sulle coppie vere
     for key, (cap, gen) in REAL.items():
         r = compare(cap, gen)

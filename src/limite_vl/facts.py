@@ -1,10 +1,10 @@
-"""Fatti delle didascalie di MAVIS-Geometry estratti dal testo con regole (analisi degli errori di F1, domande di F1c).
+"""Fatti delle didascalie di MAVIS-Geometry per le domande e il conteggio delle figure di F1c.
 
 Le didascalie di MAVIS sono generate da modelli di frase: figure ("ABCD is a square", "the side CD is extended into
 an equilateral triangle", "Triangle EFG is isosceles"), angoli ("Angle BAD has a measure of 90 degrees") e lati
 ("Side AB is 4 units long", "The distance between points A and B is 80"). `mavis_facts` li riduce a chiavi
-canoniche (lettere ordinate; per gli angoli vertice|estremi) con il tipo o il valore normalizzato, così due testi
-si confrontano a meno della formulazione; tiene anche il nome e il valore come sono scritti, per le domande.
+canoniche (lettere ordinate, per gli angoli vertice|estremi) con il tipo o il valore normalizzato.
+Per le domande conserva anche il nome e il valore come sono scritti.
 """
 from __future__ import annotations
 
@@ -75,15 +75,3 @@ def mavis_facts(text: str) -> dict:
             facts["display"][f"side:{key}"] = two[0]
             facts["raw"][f"side:{key}"] = raw_values[0]
     return facts
-
-
-def compare_facts(ref: dict, gen: dict) -> dict:
-    out = {}
-    for kind in ("shape", "angle", "side"):
-        r, g = ref[kind], gen[kind]
-        out[kind] = {"ok": sum(k in g and g[k] == v for k, v in r.items()),
-                     "wrong": sum(k in g and g[k] != v for k, v in r.items()),
-                     "missing": sum(k not in g for k in r), "extra": sum(k not in r for k in g),
-                     "ref": len(r), "gen": len(g)}
-    out["shape_hits"] = [k in gen["shape"] and gen["shape"][k] == ref["shape"][k] for k in ref["shape_order"]]
-    return out
