@@ -1,126 +1,71 @@
-# Limite-VL · C3
+# Limite-VL
 
-Limite-VL studia quanto un’interfaccia visiva addestrabile permetta a Violetto 1B di leggere e confrontare figure matematiche, grafici, formule e pagine. In C3 l’encoder SigLIP2 SO400M NaFlex e Violetto restano congelati. Il proiettore principale legge il blocco visivo 24. Due proiettori ausiliari leggono i blocchi 8 e 16 e reiniettano le feature dopo i primi due blocchi del decoder. C3 è l'architettura di riferimento attuale; la scelta definitiva resta aperta, e un'architettura nuova riusa trainer, ricette JSON, launcher e valutazione comune.
+Quanto aiuta l’immagine Violetto 1B nella matematica, e a quale costo? Il riferimento di correttezza è **C3 su mm-1, job 32194, passo 3.605**. SigLIP2 SO400M NaFlex e Violetto restano congelati. Il proiettore principale legge il blocco visivo 24. I rami dai blocchi 8 e 16 reiniettano le informazioni dopo il primo e il secondo blocco del decoder. Architettura definitiva e training principale restano aperti. Il confronto delle due loss si è chiuso al passo 2.000.
 
-## Dove iniziare
+Per un run usa un solo [JSON](config/runs/README.md). Il [manifest del corpus](scripts/f1_mm.py) identifica i dati, il [piano](src/limite_vl/piano.py) ne fissa ordine e lotti, la [ricetta](src/limite_vl/ricetta.py) li collega al modello e al training. Le varianti supportate condividono [caricamento](src/limite_vl/caricamento.py), [trainer](scripts/pilota1_addestramento.py), valutazione e launcher.
 
-| Per lavorare su | Riferimenti |
+## Dati e ambiente
+
+Gli esempi si riferiscono a job autorizzati su Lagrange. Segui [le regole del cluster](CLAUDE.md) e la [guida all’ambiente](env/README.md). Dalla radice del progetto carica `source config/paths.env`. Snapshot, shard e checkpoint sono locali al cluster. I programmi di calcolo girano nei job offline.
+
+Riusa il corpus verificato. Per prepararlo servono gli originali, i manifest di ammissione e cartelle di uscita nuove. Attendi e controlla ogni esito prima di passare allo stadio dipendente.
+
+| Stadio | Comando CPU |
 | --- | --- |
-| Modello e ingresso visivo | [Modello](src/limite_vl/modeling.py), [preparazione delle immagini](src/limite_vl/processing.py), [collator](src/limite_vl/collator.py), [caricamento di C3 e del processore](src/limite_vl/caricamento.py) comune a trainer e inferenza, [riferimento C3 delle valutazioni](src/limite_vl/riferimento_c3.py) (32194, passo 3.605) |
-| Training C3 | Ingresso unico: `sbatch slurm/train.sbatch config/runs/<run>.json`, con la [ricetta](src/limite_vl/ricetta.py) del run, il [piano di consumo](src/limite_vl/piano.py) e la verifica CPU [`slurm/train_verifica_cpu.sbatch`](slurm/train_verifica_cpu.sbatch); [ricetta di riferimento del run 32194](config/runs/c3-mm1-riferimento-32194.json) per il [trainer](scripts/pilota1_addestramento.py). Storico: [config registrata del 32194](config/runs/f1-architetture-3-C.json); il launcher della serie 3, variante `C`, è ritirato dalla punta del ramo: `git show 8f8a87e:slurm/f1_architetture_3_run.sbatch` |
-| Dati e valutazione | [Preparazione del mix](scripts/f1_mm.py), [supplemento esterno](scripts/supplemento_indipendente.py), [specifiche dei dati](docs/specs/README.md), pilota di [algebra dal grafico](scripts/algebra_grafico.py) con [generatore](src/limite_vl/algebra_grafico.py) e [correttore](src/limite_vl/algebra_grafico_correttore.py). [Valutazione di un run](src/limite_vl/valutazione_run.py) con `sbatch slurm/evaluate.sbatch <run> …` ([ingresso](scripts/f1_punteggio.py)) e [valutazione comune delle predizioni di un passo](src/limite_vl/f1_valutazione.py), indipendenti dall'architettura: chiavi, completezza, punteggi dei pacchetti, primario e supplemento, contributo dell'immagine, una lettura per file. |
-| Risultati e decisioni | [Scheda del pilota](docs/SCHEDA_PILOTA_1.md), §§23–28 per C3, e [registro dei job](runs/ledger.tsv) per risalire al run e agli artefatti |
-| Ambiente e controlli | [Ambiente Python](env/README.md), [percorsi su Lagrange](config/paths.env), [test](tests), [launcher dei test mirati](slurm/tests_cpu.sbatch) |
+| Sviluppo del pilota, da escludere dagli insiemi | `sbatch slurm/pilota1_sviluppo.sbatch` |
+| Insiemi e chiave separata | `sbatch slurm/pilota1_insiemi.sbatch` |
+| proiettore-1 da synth-v4-candidato-3 e insiemi | `sbatch slurm/f1_preparazione_cpu.sbatch` |
+| continuazione-1 da proiettore-1 | `sbatch slurm/f1_mix_cpu.sbatch continuazione-1` |
+| zero-1 da proiettore-1 e continuazione-1 | `sbatch slurm/f1_mix_cpu.sbatch zero-1` |
+| Campione MM | `sbatch slurm/campioni_cpu.sbatch campione` |
+| Verifica del supplemento già revisionato | `sbatch slurm/campioni_cpu.sbatch supplemento "$DATA_ROOT/supplemento-indipendente/753af13"` |
+| mm-1 da zero-1, campione MM e supplemento | `sbatch slurm/f1_mm_prep_cpu.sbatch` |
 
-Un training nuovo parte da una ricetta `limite-vl-ricetta/1`, un JSON per run con modello e adapter iniziale, corpus, piano di consumo, addestramento, valutazioni e destinazione sotto `outputs/runs/`; batch e seme si cambiano nella sola ricetta. La verifica CPU attraversa gli stessi controlli e lo stesso piano dell'avvio e si ferma prima di CUDA. Il launcher del 32194 documenta ambiente, dati e adapter iniziale del run storico; con il sottocomando `addestra --config` che invocava, si legge alla revisione eseguita dal job, `8f8a87e`, ed è rimasto invariato fino a `e295126`. Gli snapshot, gli shard e i checkpoint utilizzati dai job si trovano su Lagrange. Per replicare una misura storica, la scheda e il registro indicano la revisione del codice effettivamente eseguita.
+L’ultimo launcher legge esplicitamente le uscite **32078 e 32090**, i PNG del supplemento, gli insiemi, il pannello v3 e OCRBench. I nuovi job scrivono in cartelle proprie. Controlla percorsi e impronte prima di usare un corpus.
 
-### Preparare un adapter iniziale su CPU
+## Inizializzazione, verifica e ripresa
 
-Per riusare un adapter verificato basta la ricetta con `percorso`, `sha256` e `origine`. Il riferimento 32194 continua a usare il file del job 32191. Per un esperimento nuovo, ad esempio, copia [la ricetta di riferimento](config/runs/c3-mm1-riferimento-32194.json) in `config/runs/prova.json`, imposta `nome` a `prova`, aggiorna `scopo`, scegli `${OUTPUT_ROOT}/runs/prova` come `destinazione` e `nuova` come `addestramento.coda`. Sostituisci tutto il valore di `modello.adapter_iniziale` con
-
-```json
-{"seme": 0}
-```
-
-In questa fase puoi omettere `addestramento.ottimizzatore.normuon.tensori`. Il comando ricava le matrici dal principale e dai rami, oppure controlla l'elenco se presente. Con gli snapshot locali in `HF_HOME` e `OUTPUT_ROOT` assoluto, dalla radice del progetto esegui
-
-```sh
-python scripts/pilota1_addestramento.py inizializza config/runs/prova.json
-```
-
-Il comando stampa il percorso di `ricetta.json`, pronta per il trainer. La pubblica in `$OUTPUT_ROOT/iniziali/prova/` con `vl_adapter.safetensors`, `vl_config.json` e `inizializzazione.json` (semi, scala, impronte e revisione). La cartella deve essere nuova. Per cambiare l'ordine dei dati riusa questa ricetta con un altro `piano.seme` e una nuova destinazione.
-
-[L'inizializzazione](src/limite_vl/inizializzazione.py) usa il seme `s` (intero da 0 a 2³⁰−1) per il principale, `s+1` per i delimitatori gaussiani alla scala RMS delle due righe di Violetto e `(20261203+s)×100+k` per la prima matrice e il bias del ramo visivo `k`. La seconda proiezione dei rami parte a zero, le norm affini da γ = 1 e β = 0. Anche con `s=0` si generano nuovi pesi, senza garanzia di identità byte per byte col 32191.
-
-Su Lagrange carica `config/paths.env` e prepara i pesi con il [launcher CPU](slurm/train_inizializza_cpu.sbatch). Attendi la fine del job e usa la ricetta definitiva indicata nel log per la verifica CPU. Avvia il training solo dopo una verifica conforme.
+La [ricetta di riferimento](config/runs/c3-mm1-riferimento-32194.json) identifica l’adapter del 32191 con `percorso`, `sha256` e `origine`. Con un adapter identificato passa direttamente alla verifica. Per inizializzare nuovi pesi, l’esempio presuppone una ricetta approvata `config/runs/prova.json`, con nome `prova`, destinazione `${OUTPUT_ROOT}/runs/prova` e solo `{"seme": 0}` in `modello.adapter_iniziale`. Il seme da solo non ricrea i pesi storici.
 
 ```sh
 sbatch slurm/train_inizializza_cpu.sbatch config/runs/prova.json
-sbatch slurm/train_verifica_cpu.sbatch "$OUTPUT_ROOT/iniziali/prova/ricetta.json"
-sbatch slurm/train.sbatch "$OUTPUT_ROOT/iniziali/prova/ricetta.json"
+# A inizializzazione riuscita, usa la ricetta definitiva indicata nel log.
+ricetta="$OUTPUT_ROOT/iniziali/prova/ricetta.json"
+sbatch slurm/train_verifica_cpu.sbatch "$ricetta"
+# Dopo la verifica conforme
+sbatch slurm/train.sbatch "$ricetta"
 ```
 
-### Valutare un run
+La verifica CPU controlla anche il piano e si ferma prima di CUDA. Per **riprendere**, ripeti `sbatch slurm/train.sbatch "$ricetta"` a job fermo. Il trainer confronta ricetta, config, piano e coppie consumate fino al checkpoint. Un altro scrittore attivo causa l’uscita 4. Una modifica del piano o del training richiede una nuova destinazione.
 
-Un run concluso si valuta in un job CPU, con le chiavi aperte solo lì:
+## Inferenza e valutazione
+
+Per predizioni cieche, questa è la riga da usare **dentro un launcher GPU** dopo il prologo. Il checkpoint predefinito è l’ultimo. Usa `--checkpoint NOME` per sceglierlo, `--solo-id FILE` per un sottoinsieme e `--neutre` per immagini bianche di uguale risoluzione.
 
 ```sh
-sbatch slurm/evaluate.sbatch "$OUTPUT_ROOT/runs/<run>" --chiave "$DATA_ROOT/f1/mm-1-chiave" \
+srun "$RUN_PYTHON" -B scripts/pilota1_addestramento.py predici --run "$OUTPUT_ROOT/runs/prova" \
+  --insiemi "$DATA_ROOT/pilota-1/insiemi-1" --insieme sviluppo --out "$OUTPUT_ROOT/sviluppo-$SLURM_JOB_ID.jsonl"
+```
+
+Per un pacchetto diagnostico usa `--pacchetto DIR` al posto di entrambi gli argomenti degli insiemi, senza `--neutre`. Tieni separate le chiavi. Il riservato resta chiuso. Per un file di predizioni usa il punteggio [del pilota](scripts/pilota1_punteggio.py) o [MM](scripts/f1_mm_punteggio.py) secondo il formato.
+
+Per [valutare l’intero run](src/limite_vl/valutazione_run.py) dai suoi registri, fornisci le chiavi in un job CPU. La chiave del pilota serve solo se il run ne valuta lo sviluppo.
+
+```sh
+sbatch slurm/evaluate.sbatch "$OUTPUT_ROOT/runs/prova" --chiave "$DATA_ROOT/f1/mm-1-chiave" \
   --chiave-pilota "$DATA_ROOT/pilota-1/insiemi-1-chiave"
 ```
 
-Passi e pacchetti da valutare vengono dalla config e dai registri del run; corpus e insiemi dagli sha256 registrati dalla ricetta o, per i run precedenti come il 32194 (`outputs/f1-architetture-3/run/C`), dai manifest dei job. Ogni chiave deve avere lo sha256 del `file_chiave` del manifest originale; `--chiave-pilota` serve solo se il run valuta lo sviluppo del pilota, e del riservato non si apre nulla. Le uscite vanno in una cartella nuova (`--out`, predefinita `$OUTPUT_ROOT/valutazioni/<run>-<job>`): `valutazione.json` con identità, controlli, mancanze, punteggi per passo, primario se il passo ne prevede tutti i pacchetti, supplemento, informazione visiva e costi, e `per_id.jsonl` con l'esito 0/1 di ogni passo, pacchetto e ID per i confronti appaiati. `stato` è `completa` solo se il run è completato e ogni passo e pacchetto previsto c'è, completo e con chiavi e dati verificati; altrimenti è `parziale` (uscita 3) e i passi disponibili restano consultabili.
+Leggi `valutazione.json` e `per_id.jsonl` nella nuova cartella di valutazione. L’uscita 0 indica completezza, la 3 una valutazione parziale. Controlla mancanze e discordanze prima dei confronti appaiati. Il primario richiede tutti i suoi pacchetti.
 
-L’8 dicembre 2026 la configurazione di riferimento per le valutazioni scientifiche usa SigLIP2 in BF16, proiettori in FP32 e batch 1. Davide ha scelto la precisione mista per i prossimi training. Nel collaudo H100 32325 la nuova coda di padding ha ridotto tempo e memoria per passo, ma la differenza di loss supera la soglia prevista. La diagnosi 32327 non trova una coda più accurata dell'altra rispetto all'attenzione in float32. Davide ha adottato la nuova coda per i prossimi training: le ricette nuove la dichiarano col formato `limite-vl-f1/7`, mentre le config registrate restano con la coda storica dei loro run, disponibile anche come opzione per i confronti stretti. [Scheda, §27.1-27.4](docs/SCHEDA_PILOTA_1.md)
-
-## Materiale storico
-
-Il ramo `tesi/c3-essenziale` parte dal commit completo `081d7617dc1dfa1753b8230dd68c1411078934ba`. Conserva gli esiti umani originali dei [sintetici](revisioni/synth-v4-campione-2/risultati) e di [MAVIS](revisioni/mavis-c9-campione-1/risultati), i moduli e i rispettivi `SHA256SUMS`. Le immagini e i file JavaScript generati per alimentare le due interfacce sono nel commit di partenza. Per riaprire entrambe le revisioni offline, esportare le cartelle complete, estrarre lo ZIP e aprire il rispettivo `index.html`.
+## Prove e storico
 
 ```sh
-git archive --format=zip --output=../revisioni-081d761.zip 081d761 -- revisioni
+sbatch slurm/tests_cpu.sbatch tests/test_reader_manifest.py tests/test_ricetta.py
+sbatch slurm/tests_cpu.sbatch --asset tests/test_f1_data.py
+sbatch slurm/tests_cpu.sbatch --estesi tests/test_normuon.py
 ```
 
-La stessa revisione conserva i comandi storici F1c, F2 e replay, i launcher del vecchio account e gli strumenti di backup e migrazione. Per consultare un singolo file si può usare, ad esempio, `git show 081d761:docs/BACKUP_RIPRISTINO.md`. Il [protocollo scientifico](PIPELINE_ADDESTRAMENTO_LIMITE_VL.md) e la [scheda del pilota](docs/SCHEDA_PILOTA_1.md) documentano l’evoluzione delle scelte.
+Senza file il launcher seleziona tutti i `tests/test_*.py`. Di base esegue le prove ridotte. `--asset` richiede gli originali locali, `--estesi` include verifiche più costose. Le opzioni si possono combinare. In locale i test interessati leggono rispettivamente `LIMITE_TEST_ASSET=1` e `LIMITE_TEST_ESTESI=1`.
 
-Il vecchio trainer a shard `scripts/train_f1.py`, con config piatte a `sources`, ripresa e checkpoint propri, è ritirato insieme agli strumenti che ne importavano le funzioni: `check_train_config`, `check_vision_padding`, `check_vision_precision`, `stream_stats`, `eval_f1_val`, `eval_f1_formulas` e `f1_error_gen`. Si leggono alla revisione `a2f4e4c`, per esempio con `git show a2f4e4c:scripts/train_f1.py`.
-
-L’audit di `mm-1` (§18.4, job 32109 e 32111) si recupera con `git show 5d5fc54:scripts/f1_mm_verifiche.py` e `git show 5d5fc54:slurm/f1_mm_verifiche_cpu.sbatch`. La [decontaminazione comune](src/limite_vl/decontam.py) resta in uso nella preparazione dei corpus.
-
-Il collaudo degli ingressi del job 31876 (§§4–5) si recupera con `git show ab54f82:scripts/pilota1_encoder_cpu.py` e `git show ab54f82:slurm/pilota1_encoder_cpu.sbatch`. I [test degli encoder](tests/test_encoder_order.py) verificano l’ordine delle patch e le coordinate posizionali.
-
-Il primo minibatch del pilota (§10, job 31878) si recupera con `git show 99f361a:scripts/pilota1_minibatch.py`. La stessa revisione conserva `slurm/pilota1_minibatch.sbatch` e `tests/test_pilota1_minibatch.py`. T1 e il campione multimodale usano lo [snapshot comune di Violetto](src/limite_vl/caricamento.py).
-
-La tabella dei tre encoder al passo 675, con la decisione sul margine di cinque punti e i tempi di `sacct`, si recupera con `git show fb582b4:scripts/pilota1_tabella.py` e `git show fb582b4:slurm/pilota1_valutazione_cpu.sbatch`. Restano il [launcher T0](slurm/pilota1_preparazione_cpu.sbatch) e i [confronti appaiati](src/limite_vl/pilota1_confronto.py).
-
-Il percorso CPU storico del pilota si recupera con `git show 4770767:scripts/pilota1_percorso_cpu.py` e `git show 4770767:slurm/pilota1_percorso_cpu.sbatch`. Il [launcher di selezione](slurm/pilota1_revisione_selezione_cpu.sbatch) prepara le coppie per la [revisione cieca delle intersezioni](scripts/revisione_conteggio.py).
-
-La revisione `3565a5d` conserva il collaudo dei tre encoder del pilota (§§8, 10), la simulazione CPU, i due launcher `slurm/pilota1_collaudo_*.sbatch` e la verifica di `predici` sui checkpoint del job 31907 (`scegli-id` e `verifica-predizioni`). Per consultare il protocollo usa `git show 3565a5d:scripts/pilota1_collaudo_gpu.py`. Restano [T0 e T1](scripts/pilota1_controlli.py), il [punteggio](scripts/pilota1_punteggio.py) e [`predici`](scripts/pilota1_addestramento.py).
-
-Il collaudo CPU del primo run F1 (§11) e il suo launcher originale si leggono alla revisione `8523ead` con `git show 8523ead:scripts/f1_percorso_cpu.py` e `git show 8523ead:slurm/f1_preparazione_cpu.sbatch`. Il [launcher CPU](slurm/f1_preparazione_cpu.sbatch) prepara ora solo proiettore-1, letto da [continuazione-1](scripts/f1_continuazione.py) e direttamente da [zero-1](scripts/f1_zero.py).
-
-La revisione `2eb9056` conserva il collaudo, il punteggio e i launcher ritirati del confronto AdamW–NorMuon nella continuazione F1 ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §12). Per consultare la regola di scelta usa `git show 2eb9056:scripts/f1_continuazione_punteggio.py`. Il [launcher CPU](slurm/f1_mix_cpu.sbatch) verifica le coppie di lettere ed esegue [`scripts/f1_continuazione.py prepara`](scripts/f1_continuazione.py) per produrre continuazione-1, usato da [zero-1](scripts/f1_zero.py).
-
-La diagnosi sulle 90 coppie di lettere viste in addestramento ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §13.1) è ritirata. La revisione `67197da` conserva i tre launcher, i test e lo script consultabile con `git show 67197da:scripts/f1_diagnosi_lettere.py`. La [valutazione comune](src/limite_vl/f1_valutazione.py) distingue accuratezza sulle immagini, coppie corrette e cambi di risposta a domanda identica.
-
-La revisione `c2d7bcc` conserva l’inizializzazione dei pesi, la calibrazione, il punteggio e i launcher del confronto F1 da zero tra AdamW e NorMuon ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §14). Per consultare il criterio di scelta usa `git show c2d7bcc:scripts/f1_zero_punteggio.py`. Entrambi gli ottimizzatori restano disponibili tramite ricetta. Il [launcher CPU](slurm/f1_mix_cpu.sbatch) esegue [`scripts/f1_zero.py prepara`](scripts/f1_zero.py) per produrre il corpus zero-1 usato da [mm-1](scripts/f1_mm.py).
-
-La revisione `dcf6cbc` conserva l’inizializzazione e il collaudo del confronto fra livelli di SigLIP2, i launcher `slurm/f1_livello_prep_cpu.sbatch` e `slurm/f1_livello_collaudo.sbatch` e la simulazione CPU. Per consultare lo script usa `git show dcf6cbc:scripts/f1_livello.py`. [I test sui livelli](tests/test_f1_livello.py) verificano il blocco selezionato con l’encoder completo di Transformers.
-
-Il punteggio del confronto fra i blocchi 26, 25 e 24 di SigLIP2 ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §15, job 32050) è ritirato. La revisione `9eff02c` conserva lo script, il launcher `slurm/f1_livello_punteggio_cpu.sbatch` e le simulazioni in `tests/test_f1_livello.py`. Per consultare la regola di scelta e le analisi di sensibilità usa `git show 9eff02c:scripts/f1_livello_punteggio.py`.
-
-Sono ritirati anche i launcher delle serie architetturali e della reiniezione RMS (`slurm/f1_architetture*.sbatch` e `slurm/f1_reiniezione_rms*.sbatch`: preparazione, collaudo, diagnosi, latenza, verifica e punteggio) e il sottocomando GPU `collaudo` di `scripts/f1_architetture.py`, `scripts/f1_reiniezione_rms.py` e `scripts/f1_architetture_3.py`. Si leggono alla revisione `3a7b6b1`: `git ls-tree --name-only 3a7b6b1 slurm/` elenca i launcher, e per esempio `git show 3a7b6b1:slurm/f1_architetture_3_punteggio_cpu.sbatch` mostra quello del punteggio della serie 3.
-
-Sono ritirati inoltre il collaudo CPU del corpus mm-1 (`scripts/f1_mm_collaudo.py` con `slurm/f1_mm_collaudo_cpu.sbatch`, job 32094) e il confronto di riproducibilità della sua preparazione (`slurm/f1_mm_riproducibilita_cpu.sbatch`, job 32096), con gli esiti nella scheda del pilota, §17.5. Si leggono alla revisione `39777e7`, per esempio con `git show 39777e7:scripts/f1_mm_collaudo.py`.
-
-È ritirato anche il flusso misto del vecchio trainer a shard: `MixedRowStream` di `src/limite_vl/stream.py`, con campionamento pesato, buffer di mescolamento, packing, micro-batch, ripresa dallo stato dei worker e il controllo di `Source.certification` sulle sorgenti F2, e le sue fasi in `scripts/reader_smoke.py` e `scripts/manifest_check.py`, con le opzioni `--stream-batches` e `--max-len`. `stream.py` conserva sorgenti, ammissione e lettura verificata degli shard grezzi per i collaudi dei manifest; il trainer di C3 non lo usa. Si leggono alla revisione `d3fe696`, per esempio con `git show d3fe696:src/limite_vl/stream.py`. La lettura è un iteratore finito di un'epoca per worker (`epoch_samples`), coi contatori dei soli record dell'epoca; il reader continuo `SourceReader`, con `next()`, epoca, posizione e guardia dei worker senza campioni, si legge alla revisione `bed6e48`.
-
-Sono ritirati inoltre il packing dinamico del vecchio trainer a shard, cioè `pack_first_fit` e `iter_packed_rows` di `src/limite_vl/collator.py`, che sceglievano quali esempi impacchettare in una riga, e il collaudo GPU F0 del modello VL `scripts/f0_vl_checks.py` (job 29400 e 29402). Con loro escono `llava_pretrain_example` di `src/limite_vl/data.py` e il controllo di `tests/test_vl_data.py` sul primo shard di LLaVA-Pretrain. `PackedCollator` compone ancora righe di uno o più esempi scelti dal chiamante. Si leggono alla revisione `8a05a7b`, per esempio con `git show 8a05a7b:scripts/f0_vl_checks.py`.
-
-Per la reiniezione riscalata ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §21.6, con le rettifiche del §22.9), [tests/test_f1_reiniezione_rms.py](tests/test_f1_reiniezione_rms.py) e [tests/test_f1_efficienza.py](tests/test_f1_efficienza.py) verificano la somma sui residui reali del modello con la prova comune di [tests/fixture_vl.py](tests/fixture_vl.py). La diagnostica storica si legge con `git show dfbac6d:scripts/f1_reiniezione_rms.py`. I sottocomandi storici `configura`, che produceva `config/runs/f1-architetture-2-rms-{C,F}.json` dalle config della serie 2, e `confronto`, che applicava la regola registrata del §21.4 alla diagnosi diretta 32131 e a quella sui checkpoint RMS, coi controlli del collaudo 32145, si leggono alla revisione `f6bc4c7`, per esempio con `git show f6bc4c7:scripts/f1_reiniezione_rms.py`.
-
-Per le sei architetture A–F ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §§18-19), [tests/test_f1_architetture.py](tests/test_f1_architetture.py) usa i modelli ridotti, gli esempi e i controlli comuni di [tests/fixture_vl.py](tests/fixture_vl.py) per le tracce del decoder, i tap MUDD, le perturbazioni dei rami e la parità della cache. L'ultima versione dello script ritirato si legge con `git show d3074c6:scripts/f1_architetture.py`. Le dodici config `config/runs/f1-architetture-{1,2}-<X>.json` e i loro pesi iniziali restano registrati, e gli adapter nuovi si preparano dalla ricetta ([Preparare un adapter iniziale su CPU](#preparare-un-adapter-iniziale-su-cpu)). I sottocomandi storici `inizializza` (adapter iniziali delle sei varianti dai pesi del job 32045), `estendi` (pesi della serie 2 da quelli della serie 1, con γ = 1 e β = 0), `configura` (config delle due serie) e `scala` (ampiezza degli stati nei punti della somma, §18.5, job 32111) si leggono alla revisione `8fff3c1`, per esempio con `git show 8fff3c1:scripts/f1_architetture.py`. La diagnosi dei rami (§20, e §21 per la reiniezione riscalata), cioè `scripts/f1_architetture_diagnosi.py` coi sottocomandi `campione` e `diagnosi` e il suo test, si legge alla revisione `55816cc`. Il campione registrato dei 40 esempi del job 32127, `config/diagnosi/f1-architetture-2-rami-campione.json`, resta invariato: è il campione delle misure di latenza di [scripts/f1_architetture_latenza.py](scripts/f1_architetture_latenza.py), che ne controlla lo sha256.
-
-Per il confronto fra le sei architetture A–F ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §22), la CLI di `scripts/f1_architetture_punteggio.py` e la simulazione dei sei run si leggono alla revisione `795316a`. La versione del modulo precedente al passaggio delle metriche a [f1_valutazione.py](src/limite_vl/f1_valutazione.py) si legge alla revisione `51bd8a3`.
-
-I test della serie 3, dell’efficienza e della precisione mista condividono il riferimento FP64 per l’ingresso di `fc1` in [tests/fixture_vl.py](tests/fixture_vl.py). La diagnostica storica si legge con `git show 7f3bd4f:scripts/f1_architetture_3.py`. Gli adapter nuovi si preparano dalla ricetta ([Preparare un adapter iniziale su CPU](#preparare-un-adapter-iniziale-su-cpu)); per riprodurre le condizioni del 32194 la ricetta di riferimento usa l'adapter originale del job 32191. I sottocomandi storici `inizializza` e `configura`, che convertivano i pesi del passo zero del job 32112 e le config della serie 2 nei pesi e nelle config di C3 e F3, si leggono alla revisione `e70b5d6`, per esempio con `git show e70b5d6:scripts/f1_architetture_3.py`. La revisione `5947968` conserva i sottocomandi ritirati `verifica` e `punteggio`, le regole di scelta e le simulazioni dei quattro run C3, F3, C2 e F2. Per consultare lo script si può usare `git show 5947968:scripts/f1_architetture_3.py`. Il punteggio storico del job 32224 resta associato alla revisione `84693c7` ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §23.9).
-
-Le due CLI di latenza ritirate si leggono con `git show b1f80aa:scripts/f1_architetture_latenza.py` (A–F) e `git show b1f80aa:scripts/f1_architetture_3_latenza.py` (C2/F2/C3/F3). [f1_architetture_latenza.py](scripts/f1_architetture_latenza.py) conserva, senza riga di comando, le misure riutilizzabili per confrontare le architetture: TTFT e prefill col metodo del 32223, tempo di `generate()` per il tempo per token, soli proiettori, encoder e proiettori, parametri visivi attivi e il campione registrato dei 40 ingressi. Le ripetizioni si aggregano con `riassumi_latenza` di [f1_selezione.py](src/limite_vl/f1_selezione.py), anche per misure diverse da TTFT e prefill.
-
-È ritirato il punteggio del primo run F1 col confronto col run 31912 (`scripts/f1_punteggio.py` con `slurm/f1_valutazione_cpu.sbatch`, scheda del pilota, §11): `scripts/f1_punteggio.py` è ora l'ingresso della valutazione di un run e il launcher è `slurm/evaluate.sbatch`. La versione precedente si legge alla revisione `63fb554`, per esempio con `git show 63fb554:scripts/f1_punteggio.py`.
-
-È ritirato anche il confronto fra le due code di padding del collator ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §27, job 32324-32327): `scripts/f1_coda.py` coi sottocomandi `verifica`, `collaudo` e `diagnosi`, il protocollo `src/limite_vl/f1_coda.py`, `tests/test_f1_coda.py` coi collaudi simulati e i launcher `slurm/f1_coda_*.sbatch`. Si leggono alla revisione `333a418`, per esempio con `git show 333a418:scripts/f1_coda.py`. Le due code restano nel [collator](src/limite_vl/collator.py) e nel trainer; [tests/test_f1_precisione_mista.py](tests/test_f1_precisione_mista.py) verifica che, con la stessa gestione della GQA, diano la stessa loss e gli stessi gradienti.
-
-Sono ritirati anche i collaudi d'integrazione della precisione mista e dell'accumulo nel trainer operativo ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §§26.5-26.6): i sottocomandi `integrazione-prepara` e `integrazione-confronto` di `scripts/f1_precisione_mista.py`, le regole e le tolleranze dei confronti in `src/limite_vl/f1_precisione_mista.py`, i launcher `slurm/f1_precisione_mista_integrazione_cpu.sbatch` e `slurm/f1_precisione_mista_interrompi_cpu.sbatch` e le simulazioni di `tests/test_ricetta.py` e `tests/test_accumulo.py`. Si leggono alla revisione `8033ff2`, per esempio con `git show 8033ff2:slurm/f1_precisione_mista_integrazione_cpu.sbatch`. Le ricette dei collaudi restano in `config/runs/`; precisione mista e accumulo restano nel trainer, verificati da `tests/test_ricetta.py` e `tests/test_accumulo.py`.
-
-Sono ritirati anche i sottocomandi `verifica` e `collaudo` della precisione mista e del batch ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §26, job 32263 e 32264): `scripts/f1_precisione_mista.py`, il protocollo `src/limite_vl/f1_precisione_mista.py`, i launcher `slurm/f1_precisione_mista_verifica_cpu.sbatch` e `slurm/f1_precisione_mista_collaudo.sbatch`, le letture e il collaudo simulato di `tests/test_f1_precisione_mista.py`, con la variabile `LIMITE_SALTA_COLLAUDI_SIMULATI`. L'ultima revisione che li contiene è `7ce1d4b`, per esempio con `git show 7ce1d4b:scripts/f1_precisione_mista.py`. [tests/test_f1_precisione_mista.py](tests/test_f1_precisione_mista.py) verifica i prodotti bf16 dei proiettori con pesi master float32 e le due code a parità di GQA.
-
-È ritirato anche il confronto FP32/BF16 dell'encoder SigLIP2 sul checkpoint C3 ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §24, job 32236-32240): i sottocomandi `verifica`, `collaudo`, `inferenza`, `memoria`, `latenza` e `punteggio` di `scripts/f1_encoder_bf16.py`, le costanti del 32224, la lettura e i criteri registrati in `src/limite_vl/f1_encoder_bf16.py`, i launcher `slurm/f1_encoder_bf16_*.sbatch` e le simulazioni di `tests/test_f1_encoder_bf16.py`. L'ultima revisione che li contiene è `20d5672`, per esempio con `git show 20d5672:scripts/f1_encoder_bf16.py`. Le definizioni e le funzioni che il confronto dei proiettori riusava, cioè i due moduli e `tests/test_f1_encoder_bf16.py`, sono uscite con quel confronto (§25.1) e si leggono alla revisione `876af14`. Il passaggio dall'encoder BF16 ai proiettori FP32 si prova in [tests/test_f1_efficienza.py](tests/test_f1_efficienza.py).
-
-È ritirato anche il confronto dei batch di inferenza 1, 2, 4 e 8 dell'efficienza di C3 ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §25.3, job 32247 e 32248): i sottocomandi `batch` e `sintesi` di `scripts/f1_efficienza.py`, il campione di 448 esempi che la verifica scriveva in `campione-batch.json`, con quote, classi di lunghezza e lettura in `src/limite_vl/f1_efficienza.py`, e i launcher `slurm/f1_efficienza_batch.sbatch` e `slurm/f1_efficienza_sintesi_cpu.sbatch`. L'ultima revisione che li contiene è `d082c5e`, per esempio con `git show d082c5e:scripts/f1_efficienza.py`. Misure, predizioni, campione e sintesi restano in `outputs/f1-efficienza/` (`batch-32247`, `sintesi-32248`, `verifica-32241`). Il riferimento scientifico resta batch 1; la generazione a batch con raggruppamento per lunghezza ([generation.py](src/limite_vl/generation.py), `generazione_batch` delle config) resta disponibile per le valutazioni esplorative.
-
-È ritirato anche il confronto dei proiettori PF32 e PBF16 in inferenza dell'efficienza di C3 ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §25.1, job 32242, 32243, 32244 e 32246): i sottocomandi `collaudo`, `inferenza`, `memoria`, `latenza` e `punteggio` di `scripts/f1_efficienza.py`, i controlli della verifica sul checkpoint del passo 3.605, sulle uscite archiviate dal 32238, sul punteggio 32240, sulle chiavi, sui pacchetti di sviluppo e sul campione della latenza, le condizioni, la gestione registrata della variante, il registro degli operatori aten e la lettura in `src/limite_vl/f1_efficienza.py`, i launcher `slurm/f1_efficienza_collaudo.sbatch`, `slurm/f1_efficienza_inferenza.sbatch`, `slurm/f1_efficienza_costi.sbatch` e `slurm/f1_efficienza_punteggio_cpu.sbatch`, i moduli `scripts/f1_encoder_bf16.py`, `src/limite_vl/f1_encoder_bf16.py` e `src/limite_vl/f1_selezione_3.py` (bootstrap per componente e tassi per stile), la ricarica delle predizioni di `scripts/f1_architetture_3.py` e le simulazioni di `tests/test_f1_efficienza.py` e `tests/test_f1_encoder_bf16.py`. L'ultima revisione che li contiene è `876af14`, per esempio con `git show 876af14:scripts/f1_efficienza.py`. Gli esiti restano in `outputs/f1-efficienza/` (`collaudo-32242`, `inferenza-32243`, `costi-32244`, `punteggio-32246`). La valutazione scientifica resta con l'encoder BF16 e i proiettori FP32 (config di valutazione di [riferimento_c3.py](src/limite_vl/riferimento_c3.py)). La modalità PBF16 d'inferenza (`set_projector_precision("bf16")`, `ProjectorLinearBF16`) resta in [modeling.py](src/limite_vl/modeling.py), distinta dai prodotti bf16 del training (`set_projector_matmul`), e si prova in [tests/test_f1_efficienza.py](tests/test_f1_efficienza.py).
-
-Il confronto delle loss si è concluso al passo 2.000. Il trainer continua a offrire `chunked_ce` e `supervised_chunked_ce` ([train_utils.py](src/limite_vl/train_utils.py)). La scelta per i prossimi addestramenti resta aperta. [test_f1_efficienza.py](tests/test_f1_efficienza.py) controlla entrambe le loss e i gradienti anche con un riferimento analitico. [test_accumulo.py](tests/test_accumulo.py) verifica l'accumulo e la ripresa.
-
-Le procedure storiche di verifica, confronto e diagnosi della loss ([scheda del pilota](docs/SCHEDA_PILOTA_1.md), §§25.2 e 25.5) si leggono alla revisione `53f3cff`. Questa conserva `scripts/f1_efficienza.py` (sottocomandi `verifica`, `loss` e `diagnosi-loss`, inclusa l'opzione `--fp64`), `src/limite_vl/f1_efficienza.py` e i launcher `slurm/f1_efficienza_{verifica_cpu,loss,diagnosi_loss}.sbatch`. Per consultare lo script usa `git show 53f3cff:scripts/f1_efficienza.py`.
+Per protocolli e misure consulta la [scheda](docs/SCHEDA_PILOTA_1.md) e il [ledger](runs/ledger.tsv). Per il 32194 il comando effettivo è in `git show 8f8a87e:slurm/f1_architetture_3_run.sbatch`, variante C. Il file era ancora identico a `e295126`, ultima versione prima del ritiro. Per la vecchia pipeline consulta `9d977b6`, per lo stato precedente a questo consolidamento `9d2341e`. Le proposte della pipeline e gli audit storici non autorizzano nuove ammissioni o nuovi run.

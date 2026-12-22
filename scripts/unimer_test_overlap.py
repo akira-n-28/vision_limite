@@ -16,7 +16,7 @@ quante volte), train_matches_test.txt (chiavi di training con formula o immagine
 train_contamination_long.txt (chiavi di training con la formula di un campione di test di più di --long token visibili,
 o con la sua stessa immagine: da togliere dal training) e test_unseen_<sottoinsieme>.txt (campioni di test mai visti,
 né come formula né come immagine: per la metrica senza contaminazione).
-Job CPU: slurm/unimer_test_overlap.sbatch.
+Da eseguire in un job CPU.
 """
 from __future__ import annotations
 

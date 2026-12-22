@@ -9,7 +9,7 @@ Quarta versione: sono segnali di rischio, non esclusioni (l'assenza di un dettag
 sia falso nell'immagine). Ogni segnale ha un tipo: numero (orario, anno, conteggio 2-12, altro), colore, testo citato.
 Uscite in --out (cartella nuova): report.json (tassi per tipo, esempi, identità di codice e file), flagged.jsonl (righe
 con almeno un segnale, con i tipi) e risk_<tipo>.txt (chiavi per tipo, per decidere dopo una verifica sulle immagini).
-Nessuna lista di esclusione. Job CPU: slurm/pixmo_transcript_check.sbatch.
+Nessuna lista di esclusione. Da eseguire in un job CPU.
 """
 from __future__ import annotations
 

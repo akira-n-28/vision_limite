@@ -5,10 +5,10 @@ baseline di Violetto).
 Legge metrics/samples.jsonl di ogni run (solo le righe del taskset scelto) e stampa, per ogni problema, le risposte
 giuste secondo il protocollo scelto, i token medi e i troncamenti; poi la differenza di ogni run dalla prima con un
 intervallo bootstrap appaiato: si ricampionano i problemi (gli stessi per le due run) e poi i rollout di ciascun
-problema, come l'intervallo del report del valutatore. I run devono avere la stessa versione del correttore e lo
-stesso rendering del taskset.
+problema, come l'intervallo del report del valutatore. Prima del confronto verificare versione del correttore,
+template, rendering e budget di generazione. La sola coincidenza degli ID non garantisce la comparabilità.
 
-Da eseguire in un job (slurm/eval_compare.sbatch): i samples.jsonl della baseline pesano centinaia di MB.
+Da eseguire in un job: i samples.jsonl della baseline pesano centinaia di MB.
 
     srun $RUN_PYTHON -u -B scripts/eval_compare.py --task aime26 RUN_DIR [RUN_DIR ...]
 """

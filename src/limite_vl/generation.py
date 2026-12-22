@@ -1,9 +1,9 @@
-"""Generazione a batch per il modello VL (valutazioni di F1c): prompt con padding a sinistra e attention_mask.
+"""Generazione a batch per il modello VL: prompt con padding a sinistra e attention_mask.
 
 Limite ricava le posizioni dalla maschera (cumsum - 1) e gestisce la cache con padding (modeling_limite.py), quindi
 basta allineare i prompt a destra. Le immagini vanno nello stesso ordine dei loro token <|image_pad|> nel batch
 (riga per riga): l'hook degli embedding le inserisce con masked_scatter in quell'ordine. Il controllo contro la
-generazione a un esempio alla volta è scripts/check_batched_generation.py. La decodifica fino al primo EOS
+generazione singola è in tests/test_pilota1_addestramento.py (predizioni_generate). La decodifica fino al primo EOS
 (decode_until_eos) è comune alla generazione a batch 1 del pilota di algebra (scripts/algebra_grafico.py, genera).
 """
 from __future__ import annotations

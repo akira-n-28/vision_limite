@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Converte dataset in parquet con immagini incluse (MMFineReason, PixMo-Cap) in shard tar per il training.
 
-Da eseguire SOLO in un job SLURM CPU (slurm/shard_parquet.sbatch). Legge i parquet a blocchi di righe
+Da eseguire SOLO in un job SLURM CPU. Legge i parquet a blocchi di righe
 (memoria limitata), ridimensiona le immagini una sola volta nel pool di processi e scrive tar in stile
 webdataset con `<id>.<png|jpg>` e `<id>.json`. Nel JSON max_patches = patch esatte dell'immagine salvata:
 il processor non la ridimensiona più.

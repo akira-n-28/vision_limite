@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Test CPU della preparazione della verifica delle golden answer dei sintetici v4 (scripts/synth_gold_sample.py), su
-record e layout piccoli costruiti qui. Solo in un job (slurm/tests_cpu.sbatch o slurm/synth_gold_sample.sbatch).
+record e layout piccoli costruiti qui. Solo in un job (slurm/tests_cpu.sbatch).
 
 Coprono: strati e unità del campione (QA costruite dal loader per train e dev, tutte le QA del test, coppie intere),
 ordine per rango riproducibile e annidato, esclusione dei record non ammessi; limite esatto con zero errori uguale a

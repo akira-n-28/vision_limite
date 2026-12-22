@@ -135,8 +135,7 @@ def verifica_consumati(consumati: list[str], scenes: list[dict], epoche: int) ->
 
 def coppia_segnalata(row: dict, soglia_gradi: float = SOGLIA_GRADI, soglia_px: float = SOGLIA_PX) -> bool:
     """Coppia di intersections con almeno una variante con un angolo d'incrocio sotto soglia_gradi o, senza incroci,
-    con i tratti più vicini di soglia_px (controllo indipendente del job 31880; stessa regola della selezione per la
-    revisione, scripts/pilota1_revisione_selezione.py)."""
+    con i tratti più vicini di soglia_px (regola della revisione del job 31880, usata nei punteggi per sottogruppo)."""
     for v in row["varianti"]:
         ind = v["indipendente"]
         dist = ind.get("distanza_minima_px")

@@ -2,7 +2,7 @@
 """Test CPU del manifest candidato di MAVIS-Geometry (scripts/mavis_manifest.py; F0_CAMPIONE_CANDIDATO §6 punto 3), su
 shard fittizi con annotazioni vere di MAVIS (tests/test_mavis_gen.py): nessun dato reale. Il report di run2 del fixture
 lo scrive lo script storico scripts/f1_mavis_check.py, eseguito sugli shard fittizi, così il ricalcolo si confronta col
-suo vero produttore. Solo in un job (slurm/tests_cpu.sbatch o slurm/mavis_manifest.sbatch).
+suo vero produttore. Solo in un job (slurm/tests_cpu.sbatch).
 
 Il fixture ha sei coppie vere (didascalia e diagram_generation), una figura con più forme, 20 rettangoli con misure
 diverse, un duplicato (stessa immagine e stesse annotazioni), un conflitto (stessa immagine, annotazioni diverse) e una

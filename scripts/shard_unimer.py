@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Converte UniMER-1M.zip e UniMER-Test.zip (wanderkid/UniMER_Dataset) in shard tar per F1.
 
-Da eseguire SOLO in un job SLURM CPU (slurm/shard_unimer.sbatch): legge gli zip e scrive i tar
+Da eseguire SOLO in un job SLURM CPU: legge gli zip e scrive i tar
 direttamente, senza estrarre il milione di file piccoli su GlusterFS.
 
 Corrispondenza (job 29436): l'immagine `UniMER-1M/images/<indice>.png` ha come formula la riga <indice>

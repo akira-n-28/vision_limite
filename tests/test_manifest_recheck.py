@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Test CPU della riverifica in sola lettura (scripts/manifest_recheck.py), su manifest fittizi costruiti coi fixture di
-tests/test_unimer_manifest.py e tests/test_mavis_manifest.py: nessun dato reale. Solo in un job (slurm/tests_cpu.sbatch o
-slurm/manifest_recheck.sbatch).
+tests/test_unimer_manifest.py e tests/test_mavis_manifest.py: nessun dato reale. Solo in un job (slurm/tests_cpu.sbatch).
 
 Controlla:
 - manifest corretti: tutti i controlli superati, nessuna anomalia, ogni riga ritagliata controllata contro lo shard e

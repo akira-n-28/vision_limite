@@ -11,7 +11,7 @@ cercano nel resto: immagine identica, target identico (didascalia, formula visib
 Si contano anche i duplicati interni al training (immagini identiche), solo come informazione.
 
 Uscite in --out (cartella nuova): <sorgente>/train_duplicates_of_val.txt (chiavi di training da togliere perché ripetono
-un campione di validazione), <sorgente>/val_with_duplicates.jsonl e report.json. Job CPU: slurm/split_duplicates.sbatch.
+un campione di validazione), <sorgente>/val_with_duplicates.jsonl e report.json. Da eseguire in un job CPU.
 """
 from __future__ import annotations
 

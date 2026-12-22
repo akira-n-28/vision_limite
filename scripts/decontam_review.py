@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Revisione delle esclusioni di scripts/decontam.py: quante corrispondenze sono duplicati veri.
 
-Da eseguire in un job CPU (slurm/decontam_review.sbatch), mai sul frontend. Non cambia le liste di esclusione:
+Da eseguire in un job CPU, mai sul frontend. Non cambia le liste di esclusione:
 misura e scrive esempi, per scegliere le soglie.
 
 - Immagini: per ogni campione escluso per immagine ricalcola il pHash, ritrova le immagini dei benchmark entro il

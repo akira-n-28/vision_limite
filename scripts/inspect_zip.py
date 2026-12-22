@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Contenuto di un archivio zip senza estrarlo: cartelle, estensioni, dimensioni, file di testo e campioni.
 
-Da eseguire in un job CPU (slurm/inspect_zip.sbatch), mai sul frontend. Stampa il conteggio dei file per
+Da eseguire in un job CPU, mai sul frontend. Stampa il conteggio dei file per
 cartella (fino a --depth livelli) ed estensione, gli schemi dei nomi (cifre sostituite da #), i primi
 nomi di ogni cartella, l'inizio dei file di testo (json, jsonl, txt, csv, md) e la struttura del primo
 record dei JSON piccoli; copia in --out alcune immagini, per guardarle. Tutte le uscite hanno un tetto

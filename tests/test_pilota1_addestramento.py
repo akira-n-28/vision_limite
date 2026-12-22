@@ -23,10 +23,12 @@ Importa torch: solo in un job CPU o sul portatile."""
 from __future__ import annotations
 
 import json
+import os
 import random
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -290,6 +292,18 @@ def test_predictions(pngs, tmp: Path):
           and raises(lambda: dati.ingressi_valutazione(leak), ValueError))
     check("immagini del pacchetto: membro mancante rifiutato", raises(
         lambda: dati.immagini_tar(tmp / "vuoto.tar", {"immagini/X.png"}), Exception))
+
+
+def test_argomenti_predici():
+    argv = ["trainer", "predici", "--run", "run", "--out", "out", "--pacchetto", "pacchetto"]
+    for extra in (["--insiemi", "dati"], ["--insieme", "sviluppo"], ["--neutre"]):
+        with patch.dict(os.environ, SLURM_JOB_ID="test"), patch.object(sys, "argv", argv + extra):
+            try:
+                trainer.main()
+            except SystemExit as exc:
+                check(f"predici: --pacchetto rifiuta {extra[0]}", "oppure solo --pacchetto" in str(exc))
+            else:
+                check(f"predici: --pacchetto rifiuta {extra[0]}", False)
 
 
 def predizioni_generate(png: bytes):
@@ -565,6 +579,7 @@ if __name__ == "__main__":
         test_layernorm()
         test_training(scenes, pngs, tmp)
         test_predictions(pngs, tmp)
+        test_argomenti_predici()
         test_t1_path()
         test_scoring(tmp)
         test_fingerprint()

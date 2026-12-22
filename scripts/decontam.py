@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Decontaminazione contro i benchmark visivi (src/limite_vl/decontam.py). Da eseguire in job CPU
-(slurm/decontam.sbatch), mai sul frontend.
+"""Decontaminazione contro i benchmark visivi (src/limite_vl/decontam.py). Da eseguire in job CPU, mai sul frontend.
 
   index  Legge i benchmark dalle cartelle degli snapshot (parquet, con le immagini incluse come struct
          {bytes} oppure come percorsi a file sciolti o dentro zip della stessa cartella) e scrive un indice

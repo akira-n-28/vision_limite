@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Converte LLaVA-Pretrain (images.zip + blip_laion_cc_sbu_558k.json) in shard tar da circa 1 GB.
 
-Da eseguire SOLO in un job SLURM CPU (slurm/shard_llava_pretrain.sbatch): legge lo zip in ordine
+Da eseguire SOLO in un job SLURM CPU: legge lo zip in ordine
 e scrive i tar direttamente, senza estrarre i ~558 mila file piccoli su GlusterFS.
 
 Shard in stile webdataset: per ogni campione `<id>.jpg` (byte originali, nessuna ricodifica) e

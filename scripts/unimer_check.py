@@ -19,7 +19,7 @@ Le stesse immagini con la stessa etichetta sono duplicati, contati qui e trattat
 
 Uscite in --out (cartella nuova): quality_excluded.txt e uncertain.txt (una chiave per riga, per `exclude` della config),
 relabel.jsonl (chiave, etichetta originale, nuova, regola), reasons.jsonl (chiave e categorie) e report.json.
-Job CPU: slurm/unimer_check.sbatch.
+Da eseguire in un job CPU.
 """
 from __future__ import annotations
 

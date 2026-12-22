@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ispezione di file Parquet di dataset: schema, righe, lunghezze dei testi, dimensioni delle immagini, esempi.
 
-Da eseguire in un job CPU (slurm/peek_parquet.sbatch), mai sul frontend. Per ogni colonna di testo
+Da eseguire in un job CPU, mai sul frontend. Per ogni colonna di testo
 (anche dentro struct) stampa la lunghezza in caratteri e, con --tokenizer, in token di Violetto; per
 le colonne immagine (struct con `bytes`) le dimensioni di alcune immagini; poi --examples righe con i
 testi troncati a --max-chars.

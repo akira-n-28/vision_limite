@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Converte RuleBaseGeo.zip di CaraJ/MAVIS-Geometry in shard tar da circa 1 GB.
 
-Da eseguire SOLO in un job SLURM CPU (slurm/shard_mavis_geometry.sbatch): legge lo zip e scrive i tar
+Da eseguire SOLO in un job SLURM CPU: legge lo zip e scrive i tar
 direttamente, senza estrarre gli ~800 mila file piccoli su GlusterFS.
 
 Ogni campione dello zip è una cartella RuleBaseGeo/depthK/<i>/ con <n>_annotation.json e tre immagini:

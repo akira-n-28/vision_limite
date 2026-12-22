@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Trainer comune ai tre encoder del pilota 1 (docs/SCHEDA_PILOTA_1.md §8): SigLIP2 so400m NaFlex, Kanana-2 medium e
+"""Trainer comune da ricetta, verifica del piano, inizializzazione e inferenza da checkpoint.
+Per il percorso corrente vedere README.md e config/runs/README.md.
+
+Protocollo iniziale dei tre encoder del pilota 1 (docs/SCHEDA_PILOTA_1.md §8): SigLIP2 so400m NaFlex, Kanana-2 medium e
 Kanana-2 tiny con lo stesso Violetto, sugli insiemi del job 31880. Riusa il percorso del passo tecnico del job 31878:
 LimiteVLProcessor con l'ordine delle patch del modello, max_patches = patch esatte dell'immagine, PackedCollator con un
 esempio per riga, set_trainable("f1"), AdamW sui soli parametri addestrabili. Modello e processore vengono dal percorso
@@ -1653,15 +1656,16 @@ def main() -> int:
         return esegui_ricetta(args.ricetta, job, verifica=args.verifica, out=args.out,
                               riferimento=args.riferimento_consumati, criterio=args.criterio,
                               fino_al_passo=args.fino_al_passo)
+    if (args.pacchetto and (args.insiemi or args.insieme or args.neutre)) or (
+            not args.pacchetto and not (args.insiemi and args.insieme)):
+        sys.exit("servono --insiemi e --insieme, oppure solo --pacchetto (senza --neutre)")
+    if args.insieme == "riservato" and not args.conferma_riservato:
+        sys.exit("il riservato si valuta una volta per run: serve --conferma-riservato")
     if not torch.cuda.is_available():
         sys.exit("CUDA non disponibile")
     device = torch.device("cuda", 0)
     t0 = time.time()
     cfg = valida_config(json.loads((args.run / "config.json").read_text()))
-    if bool(args.pacchetto) == bool(args.insiemi and args.insieme) or (args.pacchetto and args.neutre):
-        sys.exit("servono --insiemi e --insieme, oppure solo --pacchetto (senza --neutre)")
-    if args.insieme == "riservato" and not args.conferma_riservato:
-        sys.exit("il riservato si valuta una volta per run: serve --conferma-riservato")
     ck = args.run / CHECKPOINT_DIR / args.checkpoint if args.checkpoint else ultimo_checkpoint(args.run)
     if ck is None or not ck.is_dir():
         sys.exit(f"checkpoint assente in {args.run}")

@@ -30,8 +30,6 @@ from limite_vl.processing import (DIAGRAM_MAX_PATCHES, EOS_ID, IGNORE, IMAGE_PAD
 from limite_vl.stream import Source, epoch_samples, make_sources  # noqa: E402
 
 VIOLETTO = ROOT / "hf/hub/models--paradigma-inc--limite-1b-violetto/snapshots/b1f3d572ccacb6919f4d64c321b70ba034ddaef2"
-MAVIS = ROOT / "data/shards/mavis-geometry/9c80fff3-caption/mavis-geometry-caption-00000.tar"
-UNIMER = ROOT / "data/shards/unimer/2343ddd9/unimer-train-00000.tar"
 MMFINE = ROOT / "data/shards/mmfinereason/7c93f724-rl/mmfinereason-rl-00000.tar"
 THINK, END_THINK = 151665, 151666
 FAILS = []
@@ -43,14 +41,23 @@ def check(name, cond, detail=""):
         FAILS.append(name)
 
 
-def test_mavis_example(proc):
-    if not MAVIS.is_file():
-        check("shard MAVIS presente", False, str(MAVIS))
-        return
+def esempio_ammesso(kind):
+    """Primo esempio train senza rietichettatura nel primo shard C7, per il confronto col testo originale."""
     config = json.loads((ROOT / "config/runs/f0-c7-reader-unimer-mavis.json").read_text())
-    spec = next(x for x in config["sources"] if x["kind"] == "mavis_f1")
-    source, = make_sources([{**spec, "shards": str(MAVIS)}])
-    key, files = next(epoch_samples(source, 0, 0, 1, Counter()))
+    spec = next(x for x in config["sources"] if x["kind"] == kind)
+    shard = ROOT / spec["shards"].replace("*", "00000")
+    source, = make_sources([{**spec, "shards": str(shard), "manifest": str(ROOT / spec["manifest"])}])
+    counts = Counter()
+    for key, files in epoch_samples(source, 0, 0, 1, counts):
+        if counts["errori_manifest"]:
+            raise ValueError(f"{shard}: record diverso dal manifest")
+        if not source.relabel or key not in source.relabel:
+            return key, files
+    raise ValueError(f"{shard}: nessun esempio idoneo per {kind}, {counts}")
+
+
+def test_mavis_example(proc):
+    key, files = esempio_ammesso("mavis_f1")
     sample = mavis_f1_sample(key, files)
     prompt = sample.messages[0]["content"][1]["text"]
     ex = build_example(proc, "mavis_f1", key, files)
@@ -107,29 +114,14 @@ def test_capped_size():
         ok &= good
         detail.append(f"{h}x{w}->{hh}x{ww}")
     check("capped_size: multipli di 32, al più 2x e 1024 patch, idempotente per il processor", ok, ", ".join(detail))
-
-
-def rescale(files: dict[str, bytes], max_scale: float, max_patches: int) -> dict[str, bytes]:
-    """Campione con l'immagine portata a capped_size(originale, max_scale, max_patches) e max_patches esatto.
-
-    Era il ridimensionamento di scripts/eval_f1_formulas.py --max-scale (job 29646-29648), ritirato dopo a2f4e4c con
-    train_f1.py: questo test ne è l'unico utilizzatore."""
-    meta = json.loads(files["json"])
-    h, w = capped_size(meta["orig_height"], meta["orig_width"], max_scale, max_patches)
-    with Image.open(io.BytesIO(files["png"])) as im:
-        im.load()
-        image = im if (im.width, im.height) == (w, h) else im.resize((w, h), Image.BICUBIC)
-        buf = io.BytesIO()
-        image.save(buf, format="PNG")
-    return {**files, "png": buf.getvalue(), "json": json.dumps({**meta, "width": w, "height": h,
-                                                                "max_patches": exact_patches(h, w)}).encode()}
+    small = exact_patches(*capped_size(64, 128, 2.0, 1024))
+    large = capped_size(64, 128, 4.0, 2304)
+    check("capped_size: 4x lascia più patch a una formula piccola", large == (256, 512)
+          and small < exact_patches(*large) <= 2304)
 
 
 def test_unimer_example(proc):
-    if not UNIMER.is_file():
-        check("shard UniMER presente", False, str(UNIMER))
-        return
-    key, files = next(iter_shard(UNIMER))
+    key, files = esempio_ammesso("unimer_formula")
     meta = json.loads(files["json"])
     ex = build_example(proc, "unimer_formula", key, files)
     with Image.open(io.BytesIO(files["png"])) as im:
@@ -143,18 +135,6 @@ def test_unimer_example(proc):
           meta["label"][:80])
     text = proc.tokenizer.decode(ex.input_ids.tolist())
     check("UniMER: richiesta di trascrizione dalla lista", any(p in text for p in FORMULA_PROMPTS))
-    same = rescale(files, 2.0, 1024)
-    check("rescale: con 2x e 1024 patch l'immagine resta quella dello shard",
-          json.loads(same["json"])["max_patches"] == meta["max_patches"])
-    big = rescale(files, 4.0, 2304)
-    big_meta = json.loads(big["json"])
-    ex_big = build_example(proc, "unimer_formula", key, big)
-    rows, cols = ex_big.grids[0]
-    with Image.open(io.BytesIO(big["png"])) as im:
-        big_size = (im.height, im.width)
-    check("rescale: con 4x più patch, PNG alla dimensione finale, il processor non la tocca",
-          meta["max_patches"] < big_meta["max_patches"] <= 2304 and big_meta["max_patches"] == rows * cols
-          and (rows * PATCH_SIZE, cols * PATCH_SIZE) == big_size, f"{meta['max_patches']} -> {big_meta['max_patches']}")
 
 
 def test_stem_caption_example(proc):

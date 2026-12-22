@@ -14,7 +14,7 @@ di f1_mavis.mavis_truth), con tolleranza relativa 1e-6:
   controllano Pitagora e le relazioni fra lati e angoli. Il report dice quante volte l'ipotesi è confermata;
 - settore ABC (centro B): raggi AB e BC uguali.
 Un vincolo si controlla solo quando tutti i valori che coinvolge sono dati. Report: controlli fatti, violazioni con
-esempi, campioni con almeno una violazione (violations.jsonl). Job CPU: slurm/mavis_geometry_check.sbatch.
+esempi, campioni con almeno una violazione (violations.jsonl). Da eseguire in un job CPU.
 """
 from __future__ import annotations
 

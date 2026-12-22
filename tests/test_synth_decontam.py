@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test CPU della decontaminazione esterna dei sintetici v4 (scripts/decontam.py scan --kind synth,
 scripts/synth_decontam.py), su un pannello, un manifest e shard piccoli costruiti qui. Solo in un job
-(slurm/tests_cpu.sbatch o slurm/synth_decontam.sbatch).
+(slurm/tests_cpu.sbatch).
 
 Coprono: domande dei sintetici e della coppia nella scansione; identità dei pixel con un indice del pannello e pHash
 come solo candidato; immagine illeggibile; esito per record con shard, posizione e sha256 dei byte; perimetro con

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Test CPU della decontaminazione esterna di UniMER e MAVIS-Geometry contro il pannello (scripts/panel_decontam.py), su
 manifest costruiti coi fixture di tests/test_unimer_manifest.py e tests/test_mavis_manifest.py, con zip dello snapshot,
-indice, pannello e parquet di OCRBench e MathVerse fittizi: nessun dato reale. Solo in un job (slurm/tests_cpu.sbatch o
-slurm/panel_decontam.sbatch).
+indice, pannello e parquet di OCRBench e MathVerse fittizi: nessun dato reale. Solo in un job (slurm/tests_cpu.sbatch).
 
 Controlla:
 - decisioni pure: pixel identici confermati; pHash, testo e formula lunga candidati; formula breve solo evidenza;

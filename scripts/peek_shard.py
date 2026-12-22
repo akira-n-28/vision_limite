@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Primi campioni di uno shard tar: JSON troncato e immagini salvate in --out (al massimo --n).
 
-Da eseguire in un job (es. slurm/shard_mavis_geometry.sbatch con LIMIT), mai sul frontend.
+Da eseguire in un job, mai sul frontend.
 
     srun $RUN_PYTHON -B scripts/peek_shard.py SHARD.tar --out DIR --n 3
 """

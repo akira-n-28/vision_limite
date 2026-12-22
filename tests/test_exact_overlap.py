@@ -2,7 +2,7 @@
 manifest piccoli nel formato di synth-v4-candidato-2, unimer-candidato-2, mavis-geometry-candidato-3 e
 pixmo-cap-candidato-1, con le loro scansioni nel formato di decontam.py scan, panel_decontam.py scan e
 pixmo_inventory.py. Nessun dato reale, nessuna immagine: i digest sono sha256 di etichette. Solo in un job SLURM
-(slurm/exact_overlap.sbatch o slurm/tests_cpu.sbatch).
+(slurm/tests_cpu.sbatch).
 
 Controlla:
 - copia identica in due sorgenti (byte e pixel dell'originale), con conflitto train/dev fra record ammessi;

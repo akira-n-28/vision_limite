@@ -12,7 +12,7 @@ Niente viene modificato in third_party né nella cartella esportata.
 La revisione è l'inizio dello SHA-256 di model.safetensors scritto da export_decoder.py in export.json; il percorso
 in stile cache è un link in --links che punta alla cartella esportata.
 
-Da eseguire con l'interprete del client del valutatore (slurm/eval_text_local.sbatch):
+In un job usare l'interprete dell'ambiente evals.
 
     $VENVS_DIR/evals-current/bin/python -I scripts/eval_text_local.py --checkpoint DIR --name NOME --links DIR \
         -- <argomenti di limite-eval, senza il checkpoint>

@@ -2,7 +2,7 @@
 """Decoder di un run F2 -> checkpoint Hugging Face nel formato dello snapshot di Violetto (per vLLM e la valutazione
 testuale).
 
-train_f2 salva i pesi master fp32 del decoder (decoder_master.safetensors) con i nomi del modello VL in memoria:
+Il formato storico dei pesi master fp32 del decoder (decoder_master.safetensors) usa i nomi del modello VL in memoria:
 prefisso `language_model.` e proiezioni fuse `qkv_proj` e `gate_up_proj` (registration.py di Limite le fonde al
 caricamento). Qui si torna al formato dello snapshot:
 - nomi senza prefisso, `q_proj`/`k_proj`/`v_proj` e `gate_proj`/`up_proj` separati (stesse dimensioni di
@@ -12,10 +12,10 @@ caricamento). Qui si torna al formato dello snapshot:
 Gli altri file (config, generation_config, tokenizer, chat template, codice) si copiano senza modifiche.
 
 Controlli: stesso insieme di nomi, forme e tipi dello snapshot. Con --roundtrip non serve un run: i pesi di Violetto
-caricati come in train_f2 (bf16, proiezioni fuse) e passati per le copie fp32 devono tornare bit per bit uguali allo
+caricati in bf16 con proiezioni fuse e passati per le copie fp32 devono tornare bit per bit uguali allo
 snapshot.
 
-Da eseguire in un job (slurm/export_decoder.sbatch): carica pesi.
+Da eseguire in un job: carica pesi.
 
     srun $RUN_PYTHON -u -B scripts/export_decoder.py --decoder SNAPSHOT (--weights decoder_master.safetensors | --roundtrip) --out DIR
 """
@@ -84,7 +84,7 @@ def master_state(weights: Path) -> dict[str, torch.Tensor]:
 
 
 def roundtrip_state(decoder: Path) -> dict[str, torch.Tensor]:
-    """Violetto caricato come in train_f2 (bf16, proiezioni fuse) e passato per le copie fp32 di MasterWeights."""
+    """Violetto caricato in bf16 con proiezioni fuse e convertito in fp32."""
     from limite_vl import limite_code
 
     modeling = limite_code.load()

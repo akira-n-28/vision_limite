@@ -2,7 +2,7 @@
 
 Lavora dal punto d’ingresso indicato nel [README](README.md). Per protocolli, scelte e misure usa la sola sezione pertinente della [scheda del pilota](docs/SCHEDA_PILOTA_1.md). Le ricette dei run e il [ledger](runs/ledger.tsv) identificano configurazione, revisione e job.
 
-Per un esperimento nuovo scrivi lo script specifico usando le interfacce comuni del trainer e dei dati. Evita di importare catene di vecchi collaudi. Verifica la logica con un caso dall’esito noto e prova l’ingresso normale su un piccolo input reale prima della prova estesa. Identifica commit, dati e configurazione nella consegna. Per nuovi dati documenta gold, split, provenienza e licenze compatibili con la pubblicazione di tesi, codice e pesi.
+Per ogni nuovo run usa una ricetta JSON e riusa il trainer, la valutazione e i launcher comuni. Per le opzioni già supportate basta la ricetta. Evita di importare catene di vecchi collaudi. Verifica la logica con un caso dall’esito noto e prova l’ingresso normale su un piccolo input reale prima della prova estesa. Identifica commit, dati e configurazione nella consegna. Per nuovi dati documenta gold, split, provenienza e licenze compatibili con la pubblicazione di tesi, codice e pesi.
 
 ## Per un incarico su Lagrange
 

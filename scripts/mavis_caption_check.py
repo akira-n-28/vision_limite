@@ -9,7 +9,7 @@ Uscite in --out (cartella nuova):
 - report.json: conteggi per categoria e profondità, esempi, identità di codice e shard;
 - issues.jsonl: un record per ogni campione con almeno una segnalazione.
 
-Da eseguire in un job CPU (slurm/mavis_caption_check.sbatch): legge solo i JSON degli shard.
+Da eseguire in un job CPU: legge solo i JSON degli shard.
 
     srun $RUN_PYTHON -u -B scripts/mavis_caption_check.py --shards DIR/*.tar --out DIR
 """

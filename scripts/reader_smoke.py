@@ -10,7 +10,7 @@ JPEG di ogni esempio invariati e coi digest del manifest.
    split, stato e compito, rietichettature; tempo e memoria.
 2. Sottoinsieme deterministico: il primo shard in ordine di nome di ogni sorgente (per le righe ritagliate l'unico),
    letto per intero (un'epoca, un worker) per lo split train e per il dev. Le chiavi consegnate si confrontano
-   esattamente coi record del manifest che dovrebbero entrare, ricavati dai record grezzi (records.jsonl.gz rilettto
+   esattamente coi record del manifest che dovrebbero entrare, ricavati dai record grezzi (records.jsonl.gz riletto
    con lo sha256 di manifest.json, senza Admission), e così i motivi dei saltati.
 3. Esempi col processor: i primi --examples consegnati di train di ogni sorgente e i casi mirati del sottoinsieme
    (formule rietichettate ammesse; righe di formule ammesse o rietichettate; record di MAVIS con shape_type registrata),

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Test CPU del manifest candidato di UniMER-1M (scripts/unimer_manifest.py; F0_CAMPIONE_CANDIDATO §6 punto 3), su shard,
-liste storiche e snapshot fittizi costruiti qui: nessun dato reale. Solo in un job (slurm/tests_cpu.sbatch o
-slurm/unimer_manifest.sbatch).
+liste storiche e snapshot fittizi costruiti qui: nessun dato reale. Solo in un job (slurm/tests_cpu.sbatch).
 
 Il fixture copre: rietichettatura di un indice isolato e di graffe codificate, un errore certo (comando non reso), un
 conflitto (stessa immagine, formule diverse), un duplicato (stessa immagine e formula), una formula lunga del test con

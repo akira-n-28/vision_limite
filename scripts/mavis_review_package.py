@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Pacchetto offline per la revisione visiva mirata di MAVIS-Geometry dopo C9 (revisioni/mavis-c9-campione-1; S2 §3).
-Solo in un job SLURM CPU (slurm/mavis_review_package.sbatch). Manifest, scansione della decontaminazione, shard e zip
+Solo in un job SLURM CPU. Manifest, scansione della decontaminazione, shard e zip
 dello snapshot in sola lettura; nessuna chiamata a modelli e nessun giudizio compilato.
 
 `costruisci` sceglie dal manifest (mavis-geometry-candidato-5, sha256 controllato) un campione diagnostico di 80

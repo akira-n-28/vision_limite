@@ -8,7 +8,7 @@ Controlli:
 Nessun file per campione: report.json (conteggi per profondità, lunghezze, esempi), sample.jsonl (60 esempi
 stratificati per profondità, da leggere) e failures.jsonl (campioni senza verità o con andata e ritorno imperfetto).
 
-Job CPU: slurm/f1_mavis_check.sbatch.
+Da eseguire in un job CPU.
 """
 from __future__ import annotations
 
