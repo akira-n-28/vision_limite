@@ -364,85 +364,149 @@ def test_ricarica(tmp: Path):
 
 # ---------------------------------------------------------------- passo zero, MUDD e perturbazioni
 
+def traccia_iniziale(x, model, batch, riferimenti):
+    """Solo al passo zero osserva il ViT e gli ingressi dei proiettori. A–F condividono SigLIP2 in eval e FP32."""
+    main, rami = FA.VARIANTI[x]
+    vision = model.vision
+    layers = vision.encoder.layers
+    ingressi, blocchi = [], []
+    uscite = {b: [] for b, _ in rami}
+    moduli = model.projector_modules()
+    proiettori = {nome: [] for nome in moduli}
+
+    def blocco(i, m, a, o):
+        blocchi.append(i)
+        if i in uscite:
+            uscite[i].append(o[0] if isinstance(o, tuple) else o)
+
+    with ExitStack() as hooks:
+        hooks.enter_context(vision.register_forward_pre_hook(lambda m, a, kw: ingressi.append(kw), with_kwargs=True))
+        for i, layer in enumerate(layers):
+            hooks.enter_context(layer.register_forward_hook(partial(blocco, i)))
+        for nome, p in moduli.items():
+            hooks.enter_context(p.register_forward_pre_hook(lambda m, a, k=nome: proiettori[k].append(a[0])))
+        zero = FA.cattura(model, batch, x)
+
+    gruppi = len(ingressi)
+    check(f"{x}: ViT 0..{main} una volta per gruppo ed encoder ripristinato",
+          gruppi > 0 and blocchi == list(range(main + 1)) * gruppi
+          and vision.encoder.layers is layers and len(layers) == model.vision_blocks == 27
+          and all(len(v) == gruppi for v in (*uscite.values(), *proiettori.values())))
+    check(f"{x}: stesso encoder FP32 in valutazione", vision is componenti()[1] and not vision.training
+          and model.config.vision_precision == "fp32" and next(vision.parameters()).dtype == torch.float32)
+    if x == "A":
+        with torch.no_grad():
+            for dati in ingressi:
+                ref = FL.encoder_intero(vision, dati)
+                hs = ref.hidden_states
+                check("ViT completo: post_layernorm dell'ultimo blocco", len(hs) == 28
+                      and FL.uguali(vision.post_layernorm(hs[-1]), ref.last_hidden_state))
+                riferimenti.append((dati, {b: hs[b + 1] for b in (8, 16, 24)},
+                                    {24: vision.post_layernorm(hs[25]), 26: ref.last_hidden_state}))
+    for g, (dati, (attesi, aux, principali)) in enumerate(zip(ingressi, riferimenti, strict=True)):
+        check(f"{x}: gruppo {g}, stessi ingressi del ViT completo e post_layernorm del blocco {main}",
+              dati.keys() == attesi.keys() and all(FL.uguali(dati[k], attesi[k]) for k in dati)
+              and FL.uguali(proiettori["principale"][g], principali[main]))
+        for b, _ in rami:
+            feat = proiettori[str(b)][g]
+            check(f"{x}: gruppo {g}, ramo {b} uguale al blocco e a hidden_states[{b + 1}]",
+                  FL.uguali(feat, uscite[b][g]) and FL.uguali(feat, aux[b]))
+    return zero
+
+
+def errore_perturbazione(zero, prova, dest, img):
+    """Prima proprietà violata. x0 è l'ingresso, x[j+1] è l'uscita del blocco j dopo la reiniezione."""
+    a, b = zero["x"], prova["x"]
+    if dest == "ingresso":
+        i = 0
+    else:
+        if not FL.uguali(zero["emb"], prova["emb"]):
+            return "embedding cambiato"
+        for t in range(dest + 1):
+            if not FL.uguali(a[t], b[t]):
+                return f"x{t} cambiato prima della reiniezione"
+        if not FL.uguali(zero["grezze"][dest], prova["grezze"][dest]):
+            return f"uscita grezza del blocco {dest} cambiata"
+        i = dest + 1
+    if not FL.uguali(a[i][~img], b[i][~img]) or torch.equal(a[i][img], b[i][img]):
+        return f"x{i} deve cambiare solo nelle posizioni immagine"
+    # La cattura ha già verificato x0 e ogni altro tap nei due forward.
+    for sito, tap in FA.SITI_MUDD.items():
+        for t in tap[1:]:
+            if torch.equal(a[t], b[t]):
+                return f"MUDD {sito}, x{t} invariato"
+    if torch.equal(zero["logits"], prova["logits"]):
+        return "logit invariati"
+    return ""
+
+
+def verifica_fusione(x, model, uno):
+    """Una sola immagine e tutti i rami attivi. Servono solo le uscite dei proiettori e gli embedding."""
+    moduli = model.projector_modules()
+    moduli["embedding"] = model.language_model.get_input_embeddings()
+    uscite = {k: [] for k in moduli}
+    fusi = [b for b, _ in FA.VARIANTI[x][1]]
+    with torch.no_grad(), FA.perturbato(model, fusi, sigma=0.1), ExitStack() as hooks:
+        for k, modulo in moduli.items():
+            hooks.enter_context(modulo.register_forward_hook(lambda m, a, o, k=k: uscite[k].append(o)))
+        model.eval()
+        model(**uno)
+    emb = uscite["embedding"][0][uno["input_ids"] == IMAGE_PAD_ID]
+    p = uscite["principale"][0].float()
+    somma, ogni_passo = p, p.to(emb.dtype).float()
+    for b in fusi:
+        ramo = uscite[str(b)][0].float()
+        somma = somma + ramo
+        ogni_passo = (ogni_passo + ramo).to(emb.dtype).float()
+    check(f"{x}: fusione del principale e dei rami {fusi} in FP32, un solo arrotondamento a BF16",
+          all(len(v) == 1 for v in uscite.values()) and emb.dtype == torch.bfloat16
+          and torch.equal(emb, somma.to(emb.dtype)) and not torch.equal(emb, ogni_passo.to(emb.dtype))
+          and not torch.equal(emb, p.to(emb.dtype)))
+
+
 def test_passo_zero_e_mudd():
     batch, ex1, ex2 = lotto_diagnostico()
     check("lotto: griglia rettangolare, padding e una riga con due immagini",
           batch["spatial_shapes"].tolist() == [[4, 6], [2, 4], [4, 4]] and len(ex1) != len(ex2) and len(ex2.grids) == 2,
           batch["spatial_shapes"].tolist())
-    lm, _ = componenti()
-    tracce, logit_train = {}, {}
-    for x in FA.VARIANTI:
+    img = batch["input_ids"] == IMAGE_PAD_ID
+    n_img = int(img.sum())
+    uno = {k: v for k, v in trainer.collate([ex1]).items() if torch.is_tensor(v) and k != "labels"}
+    riferimenti = []
+    for x, (_, rami) in FA.VARIANTI.items():
         model = variante(x)
-        tracce[x] = FA.cattura(model, batch, "eval")
-        logit_train[x] = FA.logit_su(model, batch, "train")
-        est = FA.estrazione_una_passata(model, tracce[x])
-        check(f"{x}: estrazione in una passata (blocchi 0..{est['principale']} una volta, rami = hidden_states[k + 1], "
-              f"principale = post_layernorm)", est["ok"], {k: v for k, v in est.items() if v is False})
-        cm = FA.coerenza_mudd(tracce[x])
-        check(f"{x}: tap del MUDD ai siti 24 e 47 uguali a x0, x12, x24 e x0, x23, x47 del decoder", cm["ok"], cm)
-        ref = FA.RIFERIMENTO[x]
-        if x != ref:
-            conf = FA.confronta_tracce(tracce[ref], tracce[x])
-            check(f"{x}: passo zero, logit, x0, blocchi e tap del MUDD uguali bit per bit a {ref} (valutazione)",
-                  conf["logit"]["uguali"] and conf["x0"]["uguali"] and conf["prima_uscita_diversa"] is None
-                  and all(d["uguali"] for s in conf["mudd"].values() for d in s.values()))
-            check(f"{x}: passo zero, logit uguali bit per bit a {ref} in addestramento",
-                  torch.equal(logit_train[ref], logit_train[x]))
-        log = list(model.reinjection_log)
-        n_img = int((batch["input_ids"] == IMAGE_PAD_ID).sum())
-        attese = [[d, n_img] for _, d in FA.VARIANTI[x][1] if d != "ingresso"]
-        check(f"{x}: una reiniezione per blocco assegnato in ogni forward (valutazione e addestramento)",
-              [list(r) for r in log] == attese * 2, log)
-        # perturbazioni, un ramo alla volta
-        for b, dest in model.aux:
-            with FA.perturbato(model, [b]):
-                tp = FA.cattura(model, batch, "eval")
-            conf = FA.confronta_tracce(tracce[x], tp)
-            esito = FA.esito_perturbazione(model, b, dest, conf)
-            check(f"{x}: perturbazione del ramo {b} ({'fusione' if dest == 'ingresso' else f'dopo il blocco {dest}'})",
-                  esito["ok"], {k: v for k, v in esito.items() if v is False})
-            if dest != "ingresso":
-                s = FA.sintesi_traccia(conf)
-                check(f"{x}: ramo {b}, prima uscita diversa = blocco {dest}, x0 uguale, MUDD con x0 uguale",
-                      s["prima_uscita_diversa"] == dest and s["x0"]["uguali"]
-                      and all(v["x0"]["uguali"] for v in s["mudd"].values()), s["prima_uscita_diversa"])
-        check(f"{x}: adapter invariato dopo le perturbazioni",
-              all(not model.aux_projectors[str(b)].fc2.weight.any() for b, _ in model.aux))
-        model.remove_hooks()
-    # i controlli devono accorgersi di un ramo nel posto sbagliato
-    c = variante("C")
-    with FA.perturbato(c, [8]):
-        tp = FA.cattura(c, batch, "eval")
-    conf = FA.confronta_tracce(tracce["C"], tp)
-    check("perturbazione: il ramo 8 di C letto come fusione o dopo il blocco 1 non passa",
-          not FA.esito_perturbazione(c, 8, "ingresso", conf)["ok"] and not FA.esito_perturbazione(c, 8, 1, conf)["ok"])
-    c.remove_hooks()
-    e = variante("E")
-    with FA.perturbato(e, [24]):
-        tp = FA.cattura(e, batch, "eval")
-    conf = FA.confronta_tracce(tracce["E"], tp)
-    check("perturbazione: il ramo 24 di E letto come reiniezione dopo il blocco 2 non passa",
-          not FA.esito_perturbazione(e, 24, 2, conf)["ok"])
-    e.remove_hooks()
-    # valore della fusione su un'immagine (una chiamata dei proiettori), coi rami fusi tutti perturbati: somma attesa
-    # dalle uscite catturate del principale e dei rami, in float32 in ordine di blocco e arrotondata una volta
-    uno = {k: v for k, v in trainer.collate([ex1]).items() if torch.is_tensor(v)}
-    for x in ("B", "E"):
-        model = variante(x)
-        fusi = [b for b, d in model.aux if d == "ingresso"]
-        with FA.perturbato(model, fusi, sigma=0.1):
-            tc = FA.cattura(model, uno, "eval")
-        model.remove_hooks()
-        emb = tc["emb"][tc["img_mask"]]
-        p = tc["proiettore_out"][0].float()
-        somma, ogni_passo = p, p.to(emb.dtype).float()
-        for b in fusi:
-            somma = somma + tc["aux_out"][b][0].float()
-            ogni_passo = (ogni_passo + tc["aux_out"][b][0].float()).to(emb.dtype).float()
-        check(f"{x}: fusione nelle posizioni immagine = bf16(principale + rami {fusi} in float32); arrotondare dopo "
-              "ogni somma darebbe altro", emb.dtype == torch.bfloat16 and len(tc["proiettore_out"]) == 1
-              and all(len(tc["aux_out"][b]) == 1 for b in fusi) and torch.equal(emb, somma.to(emb.dtype))
-              and not torch.equal(emb, ogni_passo.to(emb.dtype)) and not torch.equal(emb, p.to(emb.dtype)))
+        try:
+            prima = FL.adapter_cpu(model)
+            zero = traccia_iniziale(x, model, batch, riferimenti)
+            train = FA.logit_su(model, batch, "train")
+            if not rami:  # A precede B e C, D precede E e F
+                base, rif, train_rif = x, zero, train
+            else:
+                FA.verifica_passo_zero(check, f"{x} al passo zero rispetto a {base}", rif, zero)
+                check(f"{x}: logit uguali a {base} in addestramento", FL.uguali(train, train_rif))
+            del train
+            attese = [(d, n_img) for _, d in rami if d != "ingresso"]
+            check(f"{x}: una reiniezione per blocco assegnato in valutazione e addestramento",
+                  model.reinjection_log == attese * 2)
+            for b, dest in rami:
+                caso = f"{x}: ramo {b}, inserimento {dest}"
+                with FA.perturbato(model, [b]):
+                    prova = FA.cattura(model, batch, caso)
+                errore = errore_perturbazione(zero, prova, dest, img)
+                check(caso, not errore, errore)
+                if (x, b) == ("C", 8):
+                    check("C: ramo 8 rifiutato come fusione e dopo il blocco 1",
+                          all(errore_perturbazione(zero, prova, d, img) for d in ("ingresso", 1)))
+                if (x, b) == ("E", 24):
+                    check("E: ramo 24 rifiutato come reiniezione dopo il blocco 2",
+                          bool(errore_perturbazione(zero, prova, 2, img)))
+                del prova
+            del zero
+            if x in ("B", "E"):
+                verifica_fusione(x, model, uno)
+            check(f"{x}: adapter invariato dopo le perturbazioni", FL.adapter_uguali(model.adapter_state_dict(), prima))
+        finally:
+            model.remove_hooks()
 
 
 def test_testo_cache_e_residui():
@@ -576,12 +640,46 @@ def nomi_norm(x: str) -> list[str]:
         f"aux_projectors.{b}.norm.{t}" for b, _ in FA.VARIANTI[x][1] for t in ("weight", "bias")]
 
 
+@torch.no_grad()
+def verifica_effetto_norm(m, batch, base):
+    principale = m.projector.norm
+    ramo = m.aux_projectors["8"].norm
+    try:
+        principale.weight.mul_(2.0)
+        g_cambia = not torch.equal(base, FA.logit_su(m, batch, "eval"))
+        principale.weight.fill_(1.0)
+        principale.bias.fill_(0.1)
+        b_cambia = not torch.equal(base, FA.logit_su(m, batch, "eval"))
+        principale.bias.zero_()
+        ramo.weight.mul_(3.0)
+        ramo.bias.fill_(0.5)
+        ramo_zero = torch.equal(base, FA.logit_su(m, batch, "eval"))
+        with FA.perturbato(m, [8], sigma=0.1):
+            con = FA.logit_su(m, batch, "eval")
+            ramo.weight.fill_(1.0)
+            ramo.bias.zero_()
+            senza = FA.logit_su(m, batch, "eval")
+    finally:
+        for norm in (principale, ramo):
+            norm.weight.fill_(1.0)
+            norm.bias.zero_()
+    check("norm appresa: γ e β del principale entrano nel modello; quelli di un ramo contano solo con la seconda matrice "
+          "non nulla", g_cambia and b_cambia and ramo_zero and not torch.equal(con, senza))
+
+
 def test_norm_appresa():
     batch, _, _ = lotto_diagnostico()
+
+    def con_rami(m):
+        with FA.perturbato(m, [b for b, _ in m.aux], sigma=0.1):
+            return FA.logit_su(m, batch, "eval")
+
     for x in ("B", "C", "F"):
         old = variante(x)
         sd_old = FL.adapter_cpu(old)
         logit_old = {m: FA.logit_su(old, batch, m) for m in ("eval", "train")}
+        if x in ("B", "C"):
+            logit_old["perturbati"] = con_rami(old)
         old.remove_hooks()
         new = variante(x, projector_input_norm=AFF)
         sd_new = FL.adapter_cpu(new)
@@ -594,42 +692,16 @@ def test_norm_appresa():
                   and bool((sd_new[n] == (1.0 if n.endswith("weight") else 0.0)).all()) for n in nomi))
         check(f"norm appresa {x}: i rami usano la norm del principale",
               new.projector.input_norm == AFF and all(new.aux_projectors[str(b)].input_norm == AFF for b, _ in new.aux))
+        base = FA.logit_su(new, batch, "eval")
         check(f"norm appresa {x}: logit uguali bit per bit alla norm senza parametri, in valutazione e in addestramento",
-              all(torch.equal(logit_old[m], FA.logit_su(new, batch, m)) for m in logit_old))
+              FL.uguali(logit_old["eval"], base) and FL.uguali(logit_old["train"], FA.logit_su(new, batch, "train")))
+        if x in ("B", "C"):
+            check(f"norm appresa {x}: con residui non nulli γ = 1 e β = 0 danno ancora gli stessi logit",
+                  FL.uguali(logit_old["perturbati"], con_rami(new)))
+        del logit_old
+        if x == "C":
+            verifica_effetto_norm(new, batch, base)
         new.remove_hooks()
-    for x in ("B", "C"):  # residui non nulli: seconde matrici perturbate allo stesso modo nelle due norm
-        out = {}
-        for norm in ("layernorm", AFF):
-            m = variante(x, projector_input_norm=norm)
-            with FA.perturbato(m, [b for b, _ in m.aux], sigma=0.1):
-                out[norm] = FA.logit_su(m, batch, "eval")
-            m.remove_hooks()
-        check(f"norm appresa {x}: con residui non nulli γ = 1 e β = 0 danno ancora gli stessi logit",
-              torch.equal(out["layernorm"], out[AFF]))
-    m = variante("C", projector_input_norm=AFF)
-    base = FA.logit_su(m, batch, "eval")
-    with torch.no_grad():
-        m.projector.norm.weight.mul_(2.0)
-    g_cambia = not torch.equal(base, FA.logit_su(m, batch, "eval"))
-    with torch.no_grad():
-        m.projector.norm.weight.fill_(1.0)
-        m.projector.norm.bias.fill_(0.1)
-    b_cambia = not torch.equal(base, FA.logit_su(m, batch, "eval"))
-    with torch.no_grad():
-        m.projector.norm.bias.zero_()
-        m.aux_projectors["8"].norm.weight.mul_(3.0)
-        m.aux_projectors["8"].norm.bias.fill_(0.5)
-    ramo_zero = torch.equal(base, FA.logit_su(m, batch, "eval"))
-    with FA.perturbato(m, [8], sigma=0.1):
-        con = FA.logit_su(m, batch, "eval")
-    with torch.no_grad():
-        m.aux_projectors["8"].norm.weight.fill_(1.0)
-        m.aux_projectors["8"].norm.bias.zero_()
-    with FA.perturbato(m, [8], sigma=0.1):
-        senza = FA.logit_su(m, batch, "eval")
-    check("norm appresa: γ e β del principale entrano nel modello; quelli di un ramo contano solo con la seconda matrice "
-          "non nulla", g_cambia and b_cambia and ramo_zero and not torch.equal(con, senza))
-    m.remove_hooks()
     check("norm appresa: i rami non accettano la norm assente",
           raises(lambda: modeling.aux_projector(8, 8, 8, "rows", "none"), ValueError))
 

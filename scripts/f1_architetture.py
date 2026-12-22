@@ -12,10 +12,9 @@ appresi; blocchi indicizzati da zero):
 Ausiliari: uscita del blocco (hidden_states[k + 1]), LayerNorm per patch, 2×2, MLP con GELU, seconda matrice e bias
 d'uscita a zero all'inizio, somma sulle sole posizioni immagine (limite_vl.modeling, VLConfig.vision_aux).
 
-Contenuto: nomi delle config registrate e rami delle varianti; catture di un forward e confronto di due tracce (x0,
-blocchi del decoder, tap del MUDD, logit), coerenza del MUDD ed estrazione in una passata del ViT; perturbazione delle
-seconde matrici dei rami e suoi esiti attesi; logit e parità della generazione con la cache contro il forward completo;
-esempi del lotto diagnostico. Le usano i test su CPU coi modelli piccoli (tests/test_f1_architetture.py e le suite
+Contiene le specifiche delle varianti, le tracce del decoder al passo zero con verifica dei tap MUDD, le
+perturbazioni delle seconde matrici, i logit, la parità della generazione con la cache e gli esempi del lotto
+diagnostico. Li usano i test su CPU coi modelli piccoli (tests/test_f1_architetture.py e le suite
 della reiniezione riscalata e della serie 3). La diagnosi dei rami (scripts/f1_architetture_diagnosi.py, scheda §20-§21,
 con il modello di una variante costruito qui) si legge alla revisione 55816cc.
 
@@ -30,7 +29,8 @@ launcher slurm/f1_architetture_*.sbatch sono ritirati: si leggono alla revisione
 from __future__ import annotations
 
 import sys
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,7 +49,6 @@ VARIANTI = {
     "E": (26, ((8, "ingresso"), (16, "ingresso"), (24, "ingresso"))),
     "F": (26, ((8, 0), (16, 1), (24, 2))),
 }
-RIFERIMENTO = {"A": "A", "B": "A", "C": "A", "D": "D", "E": "D", "F": "D"}
 SITI_MUDD = {24: (0, 12, 24), 47: (0, 23, 47)}
 SIGMA_PERTURBAZIONE = 0.02
 SIGMA_CACHE = 0.1  # residui ben diversi da zero nel controllo della cache
@@ -80,236 +79,88 @@ def imposta_modo(model, modo: str) -> None:
         raise ValueError(modo)
 
 
-def cattura(model, batch: dict, modo: str = "eval") -> dict:
-    """Un forward senza gradiente con le catture su CPU: ingressi dell'encoder per gruppo, blocchi del ViT eseguiti,
-    uscite dei blocchi dei rami e del principale, ingresso e uscita del proiettore e dei rami, embedding, per ogni
-    blocco del decoder ingresso, uscita grezza (prima degli hook del modello) e uscita (dopo la reiniezione), tap
-    ricevuti dal MUDD per sito, stati finali, logit (float32) e loss."""
+def logit_su(model, batch: dict, modo: str):
+    """Solo i logit, senza calcolare la loss né modificare il lotto condiviso."""
     import torch
-
-    from limite_vl.processing import IMAGE_PAD_ID
 
     imposta_modo(model, modo)
-    dec = model.language_model.model
-    vit = model.vision.encoder.layers
-    blocchi_vit = sorted({b for b, _ in model.aux} | {model.vision_blocks - 1 if model.feature_block() is None
-                                                      else model.feature_block()})
-    cat: dict = {"ingressi": [], "blocchi_vit": [], "uscite_vit": {b: [] for b in blocchi_vit}, "proiettore_in": [],
-                 "proiettore_out": [], "aux_in": {b: [] for b, _ in model.aux}, "aux_out": {b: [] for b, _ in model.aux},
-                 "dec_in": {}, "dec_raw": {}, "dec_post": {}, "mudd": {}}
-
-    def cpu(t):
-        return t.detach().cpu().clone()
-
-    hooks = [model.vision.register_forward_pre_hook(
-        lambda m, a, k: cat["ingressi"].append({n: cpu(v) for n, v in k.items() if torch.is_tensor(v)}), with_kwargs=True)]
-    for i, layer in enumerate(vit):
-        def su_vit(m, a, o, i=i):
-            cat["blocchi_vit"].append(i)
-            if i in cat["uscite_vit"]:
-                cat["uscite_vit"][i].append(cpu(o[0] if isinstance(o, tuple) else o))
-        hooks.append(layer.register_forward_hook(su_vit))
-    def su_proiettore(m, a, o):  # None: l'uscita resta quella del modulo
-        cat["proiettore_in"].append(cpu(a[0]))
-        cat["proiettore_out"].append(cpu(o))
-
-    hooks.append(model.projector.register_forward_hook(su_proiettore))
-    for b, _ in model.aux:
-        def su_ramo(m, a, o, b=b):
-            cat["aux_in"][b].append(cpu(a[0]))
-            cat["aux_out"][b].append(cpu(o))
-        hooks.append(model.aux_projectors[str(b)].register_forward_hook(su_ramo))
-    hooks.append(model.language_model.get_input_embeddings().register_forward_hook(
-        lambda m, a, o: cat.__setitem__("emb", cpu(o))))
-    for i, layer in enumerate(dec.layers):
-        hooks.append(layer.register_forward_pre_hook(lambda m, a, i=i: cat["dec_in"].__setitem__(i, cpu(a[0]))))
-        hooks.append(layer.register_forward_hook(lambda m, a, o, i=i: cat["dec_raw"].__setitem__(i, cpu(o[0])),
-                                                 prepend=True))
-        hooks.append(layer.register_forward_hook(lambda m, a, o, i=i: cat["dec_post"].__setitem__(i, cpu(o[0]))))
-    mudd = dec.mudd
-    saved = {k: mudd.__dict__[k] for k in ("forward", "forward_pair") if k in mudd.__dict__}
-    orig_forward, orig_pair = mudd.forward, mudd.forward_pair
-
-    def registra(taps, layer_idx):
-        if layer_idx not in cat["mudd"]:
-            cat["mudd"][layer_idx] = [cpu(t) for t in taps]
-
-    def forward(taps, current, layer_idx, **kw):
-        registra(taps, layer_idx)
-        return orig_forward(taps, current, layer_idx, **kw)
-
-    def forward_pair(taps, current, layer_idx):
-        registra(taps, layer_idx)
-        return orig_pair(taps, current, layer_idx)
-
-    mudd.forward, mudd.forward_pair = forward, forward_pair
-    try:
-        with torch.no_grad():
-            out = model(**batch)
-            logits = model.logits(out.hidden_states).float().cpu()
-    finally:
-        for h in hooks:
-            h.remove()
-        for k in ("forward", "forward_pair"):
-            if k in saved:
-                setattr(mudd, k, saved[k])
-            else:
-                mudd.__dict__.pop(k, None)
-    cat.update(stati=cpu(out.hidden_states), logits=logits, loss=None if out.loss is None else cpu(out.loss),
-               img_mask=(batch["input_ids"] == IMAGE_PAD_ID).cpu())
-    return cat
+    with torch.no_grad():
+        out = model(**{k: v for k, v in batch.items() if k != "labels"})
+        return model.logits(out.hidden_states)
 
 
-def differenze(a, b, img) -> dict:
-    """Uguaglianza bit per bit e differenze massime su posizioni immagine e testo di due tensori (B, T, ...)."""
-    import torch
-
-    ok = tuple(a.shape) == tuple(b.shape)
-    if not ok:
-        return {"uguali": False, "forme": [list(a.shape), list(b.shape)]}
-    d = (a.float() - b.float()).abs_()
-    diverse = (a != b).reshape(*a.shape[:2], -1).any(-1)
-    norm = float(a.float().norm())
-    return {"uguali": bool(torch.equal(a, b)),
-            "max_immagine": float(d[img].max()) if bool(img.any()) else 0.0,
-            "max_testo": float(d[~img].max()) if bool((~img).any()) else 0.0,
-            "posizioni_immagine_diverse": int((diverse & img).sum()), "posizioni_testo_diverse": int((diverse & ~img).sum()),
-            "relativa": float(d.norm()) / norm if norm else 0.0}
-
-
-def confronta_tracce(rif: dict, nuova: dict) -> dict:
-    """Stessi ingressi in due modelli (o lo stesso con una perturbazione): differenze in x0, per blocco del decoder
-    (ingresso, uscita grezza, uscita), nei tap del MUDD per sito e nei logit; primo blocco con l'uscita diversa."""
-    img = rif["img_mask"]
-    n = len(rif["dec_in"])
-    blocchi = {i: {"ingresso": differenze(rif["dec_in"][i], nuova["dec_in"][i], img),
-                   "uscita_grezza": differenze(rif["dec_raw"][i], nuova["dec_raw"][i], img),
-                   "uscita": differenze(rif["dec_post"][i], nuova["dec_post"][i], img)} for i in range(n)}
-    mudd = {str(s): {f"x{t}": differenze(a, b, img) for t, a, b in zip(SITI_MUDD.get(s, range(len(rif["mudd"][s]))),
-                                                                        rif["mudd"][s], nuova["mudd"][s])}
-            for s in sorted(rif["mudd"])}
-    return {"x0": blocchi[0]["ingresso"], "embedding": differenze(rif["emb"], nuova["emb"], img),
-            "prima_uscita_diversa": next((i for i in range(n) if not blocchi[i]["uscita"]["uguali"]), None),
-            "prima_uscita_grezza_diversa": next((i for i in range(n) if not blocchi[i]["uscita_grezza"]["uguali"]), None),
-            "mudd": mudd, "logit": differenze(rif["logits"], nuova["logits"], img), "blocchi": blocchi}
-
-
-def coerenza_mudd(cat: dict) -> dict:
-    """Tap ricevuti dal MUDD uguali agli stati del decoder: sito 24 = [ingresso del blocco 0, uscita del blocco 11,
-    uscita del blocco 23], sito 47 = [ingresso del blocco 0, uscita del blocco 22, uscita del blocco 46]."""
-    import torch
-
-    out = {}
-    for site, taps in SITI_MUDD.items():
-        if site not in cat["mudd"]:
-            out[str(site)] = False
-            continue
-        want = [cat["dec_in"][0] if t == 0 else cat["dec_post"][t - 1] for t in taps]
-        out[str(site)] = len(cat["mudd"][site]) == len(want) and all(torch.equal(a, b) for a, b in zip(cat["mudd"][site], want))
-    out["siti"] = sorted(cat["mudd"])
-    out["ok"] = all(v for k, v in out.items() if k != "siti") and out["siti"] == sorted(SITI_MUDD)
-    return out
-
-
-def estrazione_una_passata(model, cat: dict) -> dict:
-    """Le feature richieste vengono da una passata: blocchi 0..principale eseguiti una volta per gruppo; ingresso di
-    ogni ramo uguale a hidden_states[k + 1] dell'encoder intero e all'uscita catturata del blocco k; ingresso del
-    proiettore uguale a post_layernorm(hidden_states[principale + 1]) (= last_hidden_state per l'ultimo blocco)."""
-    import torch
+def cattura(model, batch: dict, caso: str) -> dict:
+    """Traccia in eval. x[0] entra nel decoder, x[i+1] esce dal blocco i dopo gli hook.
+    Il decoder produce nuovi stati a ogni blocco. Prima della reiniezione si salva una copia della sua uscita grezza."""
+    from unittest.mock import patch
 
     import f1_livello as FL
 
-    n = model.vision_blocks
-    main = n - 1 if model.feature_block() is None else model.feature_block()
-    gruppi = len(cat["ingressi"])
-    norm = model.vision.post_layernorm
-    tf32 = model.config.vision_precision == "tf32"
-    eq_aux, eq_aux_cat, eq_main, eq_last = [], [], [], []
-    for g, ingressi in enumerate(cat["ingressi"]):
-        ref = FL.encoder_intero(model.vision, ingressi, tf32)
-        hs = ref.hidden_states
-        for b, _ in model.aux:
-            eq_aux.append(FL.uguali(hs[b + 1].cpu(), cat["aux_in"][b][g]))
-            eq_aux_cat.append(FL.uguali(cat["uscite_vit"][b][g], cat["aux_in"][b][g]))
-        with torch.no_grad():
-            eq_main.append(FL.uguali(norm(hs[main + 1]).cpu(), cat["proiettore_in"][g]))
-            eq_last.append(FL.uguali(norm(hs[n]).cpu(), ref.last_hidden_state.cpu()))
-        del ref, hs
-    out = {"principale": main, "rami": [b for b, _ in model.aux], "gruppi": gruppi,
-           "blocchi_eseguiti_una_volta_0_fino_al_principale": cat["blocchi_vit"] == list(range(main + 1)) * gruppi,
-           "ingresso_dei_rami_uguale_hidden_states_k_piu_1": all(eq_aux) if model.aux else True,
-           "ingresso_dei_rami_uguale_uscita_catturata_del_blocco": all(eq_aux_cat) if model.aux else True,
-           "ingresso_del_principale_uguale_post_layernorm": all(eq_main),
-           "post_layernorm_ultimo_uguale_last_hidden_state": all(eq_last),
-           "encoder_intero_dopo_il_forward": len(model.vision.encoder.layers) == n,
-           "rami_in_ogni_gruppo": all(len(cat["aux_in"][b]) == gruppi for b, _ in model.aux)}
-    out["ok"] = all(v for v in out.values() if isinstance(v, bool))
-    return out
+    dec = model.language_model.model
+    emb, x, grezze, siti = [], [], {}, []
+    destinazioni = {d for _, d in model.aux if d != "ingresso"}
+    coppia = dec.mudd.forward_pair  # in eval Violetto calcola insieme i due mix del MUDD
+
+    def uscita(i, m, a, o):
+        if len(x) != i + 1:
+            raise AssertionError(f"{caso}: blocco {i} fuori ordine o stato mancante")
+        x.append(o[0])
+
+    def verifica_tap(taps, current, layer_idx):
+        siti.append(layer_idx)
+        attesi = SITI_MUDD.get(layer_idx)
+        if attesi is None or len(taps) != len(attesi):
+            raise AssertionError(f"{caso}: sito MUDD {layer_idx} con {len(taps)} tap")
+        for t, stato in zip(attesi, taps, strict=True):
+            if not FL.uguali(stato, x[t]):
+                raise AssertionError(f"{caso}: MUDD {layer_idx}, tap diverso da x{t}")
+        return coppia(taps, current, layer_idx)
+
+    with ExitStack() as hooks:
+        embed = model.language_model.get_input_embeddings()
+        hooks.enter_context(embed.register_forward_hook(lambda m, a, o: emb.append(o)))
+        hooks.enter_context(dec.layers[0].register_forward_pre_hook(lambda m, a: x.append(a[0])))
+        for i, layer in enumerate(dec.layers):
+            if i in destinazioni:
+                hooks.enter_context(layer.register_forward_hook(
+                    lambda m, a, o, i=i: grezze.__setitem__(i, o[0].clone()), prepend=True))
+            hooks.enter_context(layer.register_forward_hook(partial(uscita, i)))
+        hooks.enter_context(patch.object(dec.mudd, "forward_pair", verifica_tap))
+        logits = logit_su(model, batch, "eval")
+    if len(emb) != 1 or len(x) != len(dec.layers) + 1 or grezze.keys() != destinazioni or siti != list(SITI_MUDD):
+        raise AssertionError(f"{caso}: embedding {len(emb)}, stati {len(x)}, uscite grezze {list(grezze)}, siti MUDD {siti}")
+    return {"emb": emb[0], "x": x, "grezze": grezze, "logits": logits}
+
+
+def verifica_passo_zero(check, caso, rif, nuova):
+    """I tap sono già stati verificati contro gli stessi stati in ciascun forward."""
+    import f1_livello as FL
+
+    diversi = [i for i, (a, b) in enumerate(zip(rif["x"], nuova["x"], strict=True)) if not FL.uguali(a, b)]
+    check(f"{caso}: embedding e stati x0…x48 identici", FL.uguali(rif["emb"], nuova["emb"]) and not diversi, diversi or "")
+    cambiati = [i for tr in (rif, nuova) for i, grezza in tr["grezze"].items() if not FL.uguali(grezza, tr["x"][i + 1])]
+    check(f"{caso}: blocchi invariati con residui nulli", not cambiati, cambiati or "")
+    check(f"{caso}: logit identici in valutazione", FL.uguali(rif["logits"], nuova["logits"]))
 
 
 @contextmanager
 def perturbato(model, blocchi, sigma: float = SIGMA_PERTURBAZIONE, seme: int = SEME_PERTURBAZIONE):
-    """Seconda matrice dei rami dati N(0, σ²) (generatore CPU col seme seme·100 + blocco), poi i valori di prima."""
+    """Perturba le seconde matrici con un generatore per ramo e ripristina i pesi anche se la preparazione fallisce."""
     import torch
 
-    saved = {}
-    with torch.no_grad():
-        for b in blocchi:
-            w = model.aux_projectors[str(b)].fc2.weight
-            saved[b] = w.detach().clone()
-            g = torch.Generator(device="cpu").manual_seed(seme * 100 + b)
-            w.copy_((torch.randn(tuple(w.shape), generator=g, dtype=torch.float32) * sigma).to(w.device, w.dtype))
+    salvati = {}
     try:
+        with torch.no_grad():
+            for b in dict.fromkeys(blocchi):
+                w = model.aux_projectors[str(b)].fc2.weight
+                salvati[b] = (w, w.clone())
+                g = torch.Generator().manual_seed(seme * 100 + b)
+                w.copy_(torch.randn(w.shape, generator=g, dtype=torch.float32) * sigma)
         yield
     finally:
         with torch.no_grad():
-            for b, w0 in saved.items():
-                model.aux_projectors[str(b)].fc2.weight.copy_(w0)
-
-
-def esito_perturbazione(model, blocco: int, inserimento, conf: dict) -> dict:
-    """Controlli sulla traccia di una perturbazione del ramo del blocco dato rispetto alla stessa variante senza."""
-    nb = len(conf["blocchi"])
-    if inserimento == "ingresso":
-        out = {"x0_cambia": not conf["x0"]["uguali"],
-               "x0_cambia_solo_nelle_posizioni_immagine": conf["x0"]["posizioni_testo_diverse"] == 0
-                                                         and conf["x0"]["posizioni_immagine_diverse"] > 0,
-               "mudd_riceve_x0_diverso": all(not conf["mudd"][s]["x0"]["uguali"] for s in conf["mudd"])}
-    else:
-        j = inserimento
-        out = {"x0_uguale": conf["x0"]["uguali"] and conf["embedding"]["uguali"],
-               "uscite_precedenti_uguali": all(conf["blocchi"][i]["uscita"]["uguali"] for i in range(j)),
-               "prima_differenza_dopo_il_blocco_assegnato": conf["prima_uscita_diversa"] == j,
-               "uscita_grezza_del_blocco_assegnato_uguale": conf["blocchi"][j]["uscita_grezza"]["uguali"],
-               "differenza_solo_nelle_posizioni_immagine_al_blocco_assegnato":
-                   conf["blocchi"][j]["uscita"]["posizioni_testo_diverse"] == 0
-                   and conf["blocchi"][j]["uscita"]["posizioni_immagine_diverse"] > 0,
-               "mudd_riceve_x0_uguale": all(conf["mudd"][s]["x0"]["uguali"] for s in conf["mudd"]),
-               "mudd_riceve_stati_diversi_dopo_l_inserimento": all(
-                   not conf["mudd"][s][t]["uguali"] for s in conf["mudd"] for t in conf["mudd"][s] if t != "x0")}
-    out["logit_cambiano"] = not conf["logit"]["uguali"]
-    out["ok"] = all(out.values())
-    out["blocchi_decoder"] = nb
-    return out
-
-
-def sintesi_traccia(conf: dict) -> dict:
-    """Le differenze da riportare: x0, prima uscita diversa, tap del MUDD, logit (senza il dettaglio per blocco)."""
-    keys = ("max_immagine", "max_testo", "posizioni_immagine_diverse", "posizioni_testo_diverse", "relativa", "uguali")
-    short = lambda d: {k: d.get(k) for k in keys}  # noqa: E731
-    return {"x0": short(conf["x0"]), "prima_uscita_diversa": conf["prima_uscita_diversa"],
-            "prima_uscita_grezza_diversa": conf["prima_uscita_grezza_diversa"],
-            "uscite_dei_primi_blocchi": {str(i): short(conf["blocchi"][i]["uscita"]) for i in range(min(4, len(conf["blocchi"])))},
-            "mudd": {s: {t: short(d) for t, d in v.items()} for s, v in conf["mudd"].items()}, "logit": short(conf["logit"])}
-
-
-def logit_su(model, batch: dict, modo: str):
-    """Logit float32 su CPU di un forward senza gradiente."""
-    import torch
-
-    imposta_modo(model, modo)
-    with torch.no_grad():
-        return model.logits(model(**batch).hidden_states).float().cpu()
+            for w, originale in salvati.values():
+                w.copy_(originale)
 
 
 def parita_cache(model, esempio, device, nuovi: int = NUOVI_TOKEN_CACHE, tolleranza: float = TOLLERANZA_CACHE) -> dict:

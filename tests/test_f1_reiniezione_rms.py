@@ -127,7 +127,7 @@ def test_modello():
     prompt = FA.esempio_due_immagini(proc, TA.png(32, 64, 2), TA.png(64, 64, 3), "Two?", None, "f1-prefill-vuoto")
     for x in ("C", "F"):
         md = variante(x)
-        tr_d = FA.cattura(md, diag, "eval")
+        tr_d = FA.cattura(md, diag, f"{x} diretta")
         train_d = FA.logit_su(md, diag, "train")
         rein = [d for _, d in FA.VARIANTI[x][1]]
         attesi = {d: True for d in rein}
@@ -138,18 +138,17 @@ def test_modello():
         mr = variante(x, "rms")
         check(f"modello {x}: stessi tensori dell'adapter della somma diretta (la modalità non consuma il generatore)",
               FL.adapter_uguali(FL.adapter_cpu(mr), FL.adapter_cpu(md)))
-        tr = FA.cattura(mr, diag, "eval")
-        conf = FA.confronta_tracce(tr_d, tr)
-        check(f"passo zero {x}: logit, embedding, x0, uscite dei blocchi e tap del MUDD uguali bit per bit alla somma diretta",
-              conf["logit"]["uguali"] and conf["embedding"]["uguali"] and conf["x0"]["uguali"]
-              and conf["prima_uscita_diversa"] is None
-              and all(d["uguali"] for site in conf["mudd"].values() for d in site.values()))
+        tr = FA.cattura(mr, diag, f"{x} RMS")
+        FA.verifica_passo_zero(check, f"passo zero {x} RMS e diretta", tr_d, tr)
+        del tr_d, tr
         check(f"passo zero {x}: logit in addestramento uguali bit per bit", FL.uguali(FA.logit_su(mr, diag, "train"), train_d))
+        del train_d
         with FA.perturbato(mr, rami_di(mr)):
             with TA.reiniezioni(mr, diag, "rms") as rms:
                 pert_r = FA.logit_su(mr, diag, "eval")
             check(f"formula {x}: somma RMS nelle sole posizioni immagine, distinta dalla diretta", rms == attesi, rms)
             check(f"formula {x}: con residui non nulli le due modalità danno logit diversi", not FL.uguali(pert_r, pert_d))
+            del pert_d, pert_r
             # Stessi residui, ma l'hook del modello applica la somma diretta.
             originale = modeling.reinjection_sum
             with patch.object(modeling, "reinjection_sum", lambda h, r, mode="diretta": originale(h, r, "diretta")):
