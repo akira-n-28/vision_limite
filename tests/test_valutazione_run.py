@@ -396,6 +396,8 @@ def test_protocollo(env: dict):
             ("manifest-91000", ("config",), "valuta_ai_passi", [2]),
             ("manifest-91000", ("ricetta", "contenuto", "valutazione"), "intermedie", []),
             ("manifest-91000", ("precisione", "valutazione"), "generazione_batch", 2),
+            ("manifest-91000", ("precisione", "valutazione"), "encoder_pesi", ["torch.bfloat16"]),
+            ("manifest-91000", ("precisione", "valutazione"), "prodotti_proiettori", "bf16"),
             ("ricetta", ("valutazione",), "finali", INTERMEDIE), ("ricetta", ("addestramento",), "contratto", "altro")):
         nome = f"{file}-{campo}"
         d = copia(env, nome)
@@ -416,6 +418,21 @@ def test_ingressi(env: dict):
     d = copia(env, "ripresa")
     f = d / "valutazioni.jsonl"
     val = V.leggi(f)
+    gruppi = {"lettere-sviluppo": "coord/pair_lr", "mm-sviluppo": "grafici|grafici/valore"}
+    for nome in gruppi:
+        gen = next(r for r in val if r["passo"] == 6 and r["pacchetto"] == nome)
+        riuso = {"passo": 6, "pacchetto": nome, "gia_presenti": True}
+        for caso, extra in (("originale", {}), ("assente", None), ("batch", {"generazione_batch": 2}),
+                            ("campionata", {"greedy": False})):
+            scrivi(f, [r for r in val if r is not gen] + ([] if extra is None else [gen | extra]) + [riuso])
+            code, res, _ = valuta(env, d, f"{nome}-{caso}")
+            passo = res["passi"]["6"]
+            vis = passo["informazione_visiva"]
+            check(f"riuso {nome}, generazione {caso}: scambiate solo con origine valida",
+                  code == (0 if caso == "originale" else 3) and passo["primario"]["disponibile"]
+                  and V.RICAVATE in passo["pacchetti"]
+                  and all((vis[n][g]["corretta_meno_scambiata"] is not None) == (n != nome or caso == "originale")
+                          for n, g in gruppi.items()))
     neutre, sw = val[-2:]
     riuso = {k: neutre[k] for k in ("passo", "pacchetto", "file", "righe")} | {"gia_presenti": True}
     for caso, registri in (

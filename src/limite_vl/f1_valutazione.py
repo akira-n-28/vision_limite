@@ -449,16 +449,17 @@ def supplemento(s: dict, keys: dict, limite: int | None) -> dict:
 
 # ---------------------------------------------------------------- contributo dell'immagine
 
-def coppie_domanda_identica(s: dict, keys: dict[str, list[dict]], ricavate: bool = True) -> dict:
+def coppie_domanda_identica(s: dict, keys: dict[str, list[dict]], ricavate: dict[str, bool] | None = None) -> dict:
     """Controllo visivo sulle coppie con la stessa domanda (scheda §7.2): coppie corrette, accuratezza per variante, quota
     di cambi (risposta letta diversa fra le due varianti, entrambe leggibili) e immagine scambiata ricavata (la risposta
     dell'altra variante, che ha lo stesso ingresso testuale, giudicata col gold di questa; greedy a batch 1). Con
-    ricavate=False (generazione senza quelle condizioni) le scambiate ricavate restano None. Per il pilota anche le
+    ricavate si autorizzano i soli pacchetti con generazione verificata. Per il pilota anche le
     scambiate generate (`immagine_scambiata_generata`) e le immagini neutre, se valutate nel passo."""
     out = {}
+    ricavate = ricavate or {}
     if "_pilota" in s:
         pil = s["pilota-sviluppo"]["per_compito"]
-        sw = (s.get(RICAVATE) or {}).get("per_compito", {}) if ricavate else {}
+        sw = (s.get(RICAVATE) or {}).get("per_compito", {}) if ricavate.get("pilota-sviluppo") else {}
         gen = (s.get("pilota-sviluppo-scambiate") or {}).get("per_compito", {})
         neu = (s.get("pilota-sviluppo-neutre") or {}).get("per_compito", {})
         out["pilota-sviluppo"] = {t: {"coppie": v["coppie_attese"], "coppie_corrette": v["coppie_corrette"],
@@ -470,13 +471,13 @@ def coppie_domanda_identica(s: dict, keys: dict[str, list[dict]], ricavate: bool
         texts = {p["id"]: p["testo"] for p in s["_preds"]["lettere-sviluppo"]}
         out["lettere-sviluppo"] = _coppie_generiche(
             keys["lettere-sviluppo"], lambda k, t: f1_correttore.valuta(k["compito"], t, k["risposta"], k["opzioni"]),
-            texts, lambda k: k["compito"], ricavate)
+            texts, lambda k: k["compito"], ricavate.get("lettere-sviluppo", False))
     for p in S.STILI:
         if p in s:
             texts = {x["id"]: x for x in s["_preds"][p]}
             out[p] = _coppie_generiche([k for k in keys[p] if k.get("variante") in ("a", "b")],
                                        lambda k, t: mm_punteggio.giudica(k, t), {i: x["testo"] for i, x in texts.items()},
-                                       lambda k: f"{k['famiglia']}|{k['compito']}", ricavate)
+                                       lambda k: f"{k['famiglia']}|{k['compito']}", ricavate.get(p, False))
     return out
 
 
@@ -491,7 +492,7 @@ def _coppie_generiche(chiave: list[dict], giudica, testi: dict[str, str], gruppo
         if set(v) != {"a", "b"}:
             raise ValueError(f"coppia {c} con varianti {sorted(v)}")
         g = acc[gruppo(v["a"])]
-        if v["a"].get("domanda") != v["b"].get("domanda"):  # l'immagine scambiata si ricava solo a domanda identica
+        if not v["a"].get("domanda") or v["a"]["domanda"] != v["b"].get("domanda"):  # l'immagine scambiata si ricava solo a domanda identica
             g["domanda_diversa"] += 1
             continue
         r = {x: giudica(v[x], testi[v[x]["id"]]) for x in "ab"}

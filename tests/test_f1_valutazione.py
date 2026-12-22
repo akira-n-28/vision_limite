@@ -90,6 +90,12 @@ def test_lettere():
               esiti == attesi and vis["coppie_corrette"] == p["coppie_corrette"], esiti)
 
 
+    diversa = [coppia[0], {**coppia[1], "domanda": "altra"}]
+    vis = V.coppie_domanda_identica({"_preds": {pacchetto: pred}}, {pacchetto: diversa}, {pacchetto: True})
+    g = vis[pacchetto]["coord/pair_lr"]
+    check("domanda diversa esclusa", g["domanda_diversa"] == 1 and g["corretta_meno_scambiata"] is None)
+
+
 def test_completezza_e_scambiate_incomplete():
     want = {"A1", "A2", "A3"}
     casi = {"esatta": (["A1", "A2", "A3"], True), "mancante": (["A1", "A2"], False),

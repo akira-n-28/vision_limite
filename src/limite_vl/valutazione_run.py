@@ -174,6 +174,10 @@ def protocollo(reg: dict, attesi: dict) -> tuple[dict, list[dict]]:
     ricetta("ricetta.json", reg["ricetta"])
     # La precisione dei prodotti in valutazione può differire da quella del training.
     precisione = {"generazione_batch": cfg.get("generazione_batch")}
+    precisione["prodotti_proiettori"] = "fp32"  # anche se il training usa bf16
+    vision = cfg.get("vision_precision")
+    if vision in ("fp32", "tf32", "bf16"):
+        precisione["encoder_pesi"] = ["torch.bfloat16" if vision == "bf16" else "torch.float32"]
     for job, m in reg["manifest"].items():
         fonte = f"manifest-{job}.json"
         if m.get("config") is not None:
@@ -181,9 +185,6 @@ def protocollo(reg: dict, attesi: dict) -> tuple[dict, list[dict]]:
         ricetta(fonte + ".ricetta", (m.get("ricetta") or {}).get("contenuto"))
         p = (m.get("precisione") or {}).get("valutazione") or {}
         confronta(fonte + ".precisione.valutazione", p, sorted(precisione.keys() & p.keys()), precisione)
-        for k in ("encoder_pesi", "prodotti_proiettori"):
-            if k in p:
-                precisione.setdefault(k, p[k])
 
     for r in reg["valutazioni"] or []:
         step, nome = r["passo"], r["pacchetto"]
@@ -195,10 +196,14 @@ def protocollo(reg: dict, attesi: dict) -> tuple[dict, list[dict]]:
         if r.get("gia_presenti"):
             continue
         confronta("valutazioni.jsonl", r, parametri, **pos)
+        if "greedy" in r:
+            confronta("valutazioni.jsonl", r, ("greedy",), {"greedy": True}, **pos)
+        if ("encoder_pesi" in r or "prodotti_proiettori" in r) and "encoder_pesi" in precisione:
+            confronta("valutazioni.jsonl", r, ("encoder_pesi",), precisione, **pos)
         if "prodotti_proiettori" in r:  # la sonda registra i contatori dei forward per modo
             modi = list(r["prodotti_proiettori"])
-            effettiva = {"encoder_pesi": r.get("encoder_pesi"), "prodotti_proiettori": modi[0] if len(modi) == 1 else modi}
-            confronta("valutazioni.jsonl", effettiva, sorted(effettiva.keys() & precisione.keys()), precisione, **pos)
+            effettiva = {"prodotti_proiettori": modi[0] if len(modi) == 1 else modi}
+            confronta("valutazioni.jsonl", effettiva, ("prodotti_proiettori",), precisione, **pos)
         generazioni[step][nome] = r
     # L'esito del singolo tentativo può mancare dopo un'interruzione. Quando c'è, riscontrare le sue generazioni.
     for fonte, _, e in reg["esiti"]:
@@ -468,13 +473,18 @@ def primario(s: dict, keys: dict, previsti: list[str], strutt: dict | None) -> d
                            for n, c in cont.items()}}
 
 
-def condizioni_ricavate(cfg: dict, generazioni: dict) -> dict:
-    """Scambiate ricavate dalle predizioni dell'altra variante: valide con generazione greedy (il trainer non campiona)
-    a batch 1, nella config e in ogni generazione registrata del passo."""
+def condizioni_ricavate(cfg: dict, generazioni: dict, previsti: list[str]) -> dict:
+    """Il trainer genera greedy. Ogni pacchetto richiede la propria generazione originale a batch 1."""
     batch = sorted({r.get("generazione_batch") for r in generazioni.values()}, key=str)
-    ok = cfg.get("generazione_batch") == 1 and batch == [1]
+    greedy = cfg.get("greedy", True) is True
+    per = {}
+    for nome in previsti:
+        if nome in ("pilota-sviluppo", "lettere-sviluppo", *S.STILI):
+            r = generazioni.get(nome, {})
+            per[nome] = (greedy and r.get("greedy", True) is True and cfg.get("generazione_batch") == 1
+                         and r.get("generazione_batch") == 1)
     return {"generazione_batch_config": cfg.get("generazione_batch"), "generazione_batch_registrati": batch,
-            "greedy": True, "ricavabili": ok}
+            "greedy": greedy, "per_pacchetto": per, "ricavabili": bool(per) and all(per.values())}
 
 
 def sintesi_passo(s: dict, keys: dict, previsti: list[str], strutt: dict | None, generazioni: dict, cond: dict) -> dict:
@@ -493,7 +503,7 @@ def sintesi_passo(s: dict, keys: dict, previsti: list[str], strutt: dict | None,
     if "supplemento-32090" in s:
         out["supplemento"] = V.supplemento(s, keys, limiti["supplemento-32090"])
     out["informazione_visiva"] = {"condizioni_scambiate_ricavate": cond,
-                                  **V.coppie_domanda_identica(s, keys, ricavate=cond["ricavabili"])}
+                                  **V.coppie_domanda_identica(s, keys, ricavate=cond["per_pacchetto"])}
     return out
 
 
@@ -535,10 +545,9 @@ def valuta(run: Path, chiave: Path | None, chiave_pilota: Path | None, scrivi_ri
     tot, info_tot = passi_totali(reg)
     attesi = pacchetti_attesi(cfg, tot)
     generazioni, discordanze = protocollo(reg, attesi)
-    condizioni = {q: condizioni_ricavate(cfg, generazioni[q]) for q in attesi}
+    condizioni = {q: condizioni_ricavate(cfg, generazioni[q], attesi[q]) for q in attesi}
     pacchetti = {p for ps in attesi.values() for p in ps}
-    if any("pilota-sviluppo" in ps and "pilota-sviluppo" in generazioni[q] and condizioni[q]["ricavabili"]
-           for q, ps in attesi.items()):
+    if any(c["per_pacchetto"].get("pilota-sviluppo") for c in condizioni.values()):
         pacchetti.add(SCAMBIATE)
     fonti = sorgenti(reg, cartelle or {}, any(p in f1_dati.PACCHETTI_PILOTA for p in pacchetti), env or {})
     keys, stato_chiavi = chiavi_verificate(pacchetti, chiave, chiave_pilota, fonti)
@@ -554,10 +563,10 @@ def valuta(run: Path, chiave: Path | None, chiave_pilota: Path | None, scrivi_ri
         non_registrati += [{"passo": step, "pacchetto": n} for n in packs if n not in registrati]
         cond = condizioni[step]
         motivo = None
-        if not cond["ricavabili"]:
-            motivo = "generazione senza le condizioni del protocollo (greedy a batch 1)"
-        elif "pilota-sviluppo" not in registrati:
+        if "pilota-sviluppo" not in registrati:
             motivo = "generazione originale del pilota non registrata"
+        elif not cond["per_pacchetto"].get("pilota-sviluppo"):
+            motivo = "generazione senza le condizioni del protocollo (greedy a batch 1)"
         s = V.valuta_passo(packs, keys, non_ricavabili=motivo)
         for n, uscite in s["_uscite"].items():
             r = registrati.get(n, {})

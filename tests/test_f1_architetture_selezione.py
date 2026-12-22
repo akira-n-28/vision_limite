@@ -286,7 +286,7 @@ def test_valutazione(tmp: Path):
           st["plotqa"] == Fraction(63, 64) and st["unimer"] == Fraction(58, 60)
           and (cont["geometria|pilota-sviluppo|coords"]["totale_c"], cont["geometria|pilota-sviluppo|coords"]["totale_n"])
           == (149, 150), {k: str(st[k]) for k in ("plotqa", "unimer")})
-    cdi = V.coppie_domanda_identica(s, keys)
+    cdi = V.coppie_domanda_identica(s, keys, ricavate=dict.fromkeys(keys, True))
     val, serie = cdi["mm-sviluppo"]["grafici|grafici/valore"], cdi["mm-sviluppo"]["grafici|grafici/serie"]
     check("coppie a domanda identica: b risponde col gold di a, scambiata ricavata corretta per a, un cambio su due",
           (val["coppie"], val["coppie_corrette"], val["corrette"], val["scambiate_corrette"], val["cambi"]) == (2, 1, 3, 1, 1)
