@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Controlli senza informazione visiva del pilota 1 sullo sviluppo e verifica del comando `predici` (docs/SCHEDA_PILOTA_1.md
+"""Controlli senza informazione visiva del pilota 1 sullo sviluppo (docs/SCHEDA_PILOTA_1.md
 §§7.3, 10). Le predizioni hanno l'ID opaco degli ingressi; il punteggio si calcola dopo con scripts/pilota1_punteggio.py.
 
 Sottocomandi:
@@ -15,15 +15,10 @@ Sottocomandi:
 - `t1 --insiemi D --out DIR` (GPU). Sola domanda a Violetto congelato in bf16, senza immagine e senza encoder: lo stesso
   prompt dei run col prefill del contratto `f1-prefill-vuoto`, greedy, batch 1, al più 32 token. Una sola inferenza per
   domanda distinta, assegnata poi a tutti gli ID con quella domanda. Scrive predizioni-t1.jsonl e t1.json.
-- `scegli-id --chiave K --coppie-per-compito 2 --out FILE` (CPU): le prime coppie per nome di ciascun compito, per la
-  verifica di `predici` (l'elenco degli ID dice quali immagini dare al modello; il modello non vede la chiave).
-- `verifica-predizioni --chiave K --predizioni P --id FILE --out J` (CPU): gli ID previsti sono tutti arrivati una
-  volta, il correttore li valuta (esito, motivo, testo), nessun ID estraneo.
 """
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import sys
@@ -34,7 +29,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
-from limite_vl import pilota1_correttore as corr  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl import provenance  # noqa: E402
 
@@ -161,42 +155,6 @@ def cmd_t1(args) -> int:
     return 0
 
 
-def cmd_scegli(args) -> int:
-    key = dati.leggi_jsonl(args.chiave)
-    chosen = []
-    for task in dati.TASKS:
-        pairs = sorted({k["coppia"] for k in key if k["compito"] == task})[: args.coppie_per_compito]
-        chosen += sorted((k["coppia"], k["variante"], k["id"]) for k in key if k["coppia"] in pairs)
-    provenance.refuse_existing(args.out)
-    args.out.write_text("".join(f"{i}\n" for _, _, i in chosen))
-    print(f"{len(chosen)} ID ({args.coppie_per_compito} coppie per compito) -> {args.out}", flush=True)
-    return 0
-
-
-def cmd_verifica(args) -> int:
-    key = {k["id"]: k for k in dati.leggi_jsonl(args.chiave)}
-    want = [x for x in args.id.read_text().split() if x]
-    preds = dati.leggi_jsonl(args.predizioni)
-    ids = [p["id"] for p in preds]
-    rows = []
-    for p in preds:
-        k = key.get(p["id"])
-        r = corr.valuta(k["compito"], p["testo"], k["risposta"]) if k else None
-        rows.append({"id": p["id"], "compito": k and k["compito"], "variante": k and k["variante"], "coppia": k and k["coppia"],
-                     "testo": p["testo"], "eos": p.get("eos"), "token_generati": p.get("token_generati"),
-                     "esito": r and r["esito"], "motivo": r and r["motivo"], "estratta": r and r["estratta"]})
-    checks = {"tutti_gli_id_arrivati_una_volta": sorted(ids) == sorted(want) and len(set(ids)) == len(ids),
-              "nessun_id_estraneo": set(ids) <= set(key), "correttore_su_ogni_predizione": all(r["esito"] for r in rows)}
-    result = {"job_id": os.environ.get("SLURM_JOB_ID"), "predizioni": str(args.predizioni), "id_attesi": len(want),
-              "controlli": checks, "esito": "conforme" if all(checks.values()) else "non conforme",
-              "esiti": dict(Counter(r["esito"] for r in rows)), "per_id": rows}
-    provenance.write_new_json(args.out, result)
-    for r in rows:
-        print(f"{r['id']} {r['compito']}/{r['variante']}: {r['esito']} ({r['motivo']}) {r['testo']!r}", flush=True)
-    print(f"ESITO: {result['esito']} {checks} -> {args.out}", flush=True)
-    return 0 if result["esito"] == "conforme" else 1
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -208,21 +166,12 @@ def main() -> int:
     b.add_argument("--out", type=Path, required=True)
     b.add_argument("--contratto", default="f1-prefill-vuoto", choices=sorted(dati.CONTRATTI))
     b.add_argument("--max-nuovi-token", type=int, default=32)
-    c = sub.add_parser("scegli-id")
-    c.add_argument("--chiave", type=Path, required=True)
-    c.add_argument("--coppie-per-compito", type=int, default=2)
-    c.add_argument("--out", type=Path, required=True)
-    d = sub.add_parser("verifica-predizioni")
-    d.add_argument("--chiave", type=Path, required=True)
-    d.add_argument("--predizioni", type=Path, required=True)
-    d.add_argument("--id", type=Path, required=True)
-    d.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     if not os.environ.get("SLURM_JOB_ID"):
         sys.exit("pilota1_controlli.py va eseguito in un job SLURM")
-    if "riservato" in str(getattr(args, "chiave", "")) or "riservato" in str(getattr(args, "insiemi", "")):
+    if "riservato" in str(args.insiemi):
         sys.exit("solo sviluppo: il riservato resta chiuso")
-    return {"t0": cmd_t0, "t1": cmd_t1, "scegli-id": cmd_scegli, "verifica-predizioni": cmd_verifica}[args.cmd](args)
+    return {"t0": cmd_t0, "t1": cmd_t1}[args.cmd](args)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,8 @@ finti nei due ordini delle patch, processore finto con la stessa interfaccia di 
   costo dei passi del run;
 - predizioni con soli immagine e domanda, file con ID opaco e testo, punteggio dopo l'inferenza con la chiave;
   generazione effettiva a lotti per lunghezza con un modello finto: testo e token fino al primo EOS, ordine degli
-  ingressi;
+  ingressi, confronto con la singola e controprova senza maschera;
+- T1 sulla sola domanda, col prefill del contratto e arresto a EOS o al limite di token;
 - config con tutte e sole le chiavi previste;
 - coda del collator (scheda §27.4): limite-vl-f1/7 con `coda` obbligatoria fra "nuova" e "storica", formati precedenti
   (tutte le config registrate) con la storica, collate col default nuovo; il ciclo di training passa al collator la
@@ -381,17 +382,27 @@ def test_predictions(pngs, tmp: Path):
 def predizioni_generate(png: bytes):
     """predici con la generazione effettiva (generation.generate_all) e un modello finto: le domande «x»·k ricevono la
     continuazione cont[k] (151666 è </think>), col padding EOS dopo le righe più corte del lotto, come generate."""
-    x = FakeProcessor.text_ids("x")[0]
+    from limite_vl.generation import generate_batch
+
     cont = {5: [EOS_ID], 1: [5, 6, EOS_ID], 3: [7] * 8, 4: [151666, 9, EOS_ID], 2: [11, EOS_ID]}
     lotti = []
 
     class Modello:
+        def __init__(self, usa_maschera=True):
+            self.usa_maschera = usa_maschera
+
         def eval(self):
             return self
 
         def generate(self, input_ids, attention_mask, max_new_tokens, pad_token_id, **kw):
-            lotti.append(attention_mask.sum(1).tolist())
-            nuovi = [cont[int((r == x).sum())][:max_new_tokens] for r in input_ids]
+            assert kw["do_sample"] is False and kw["use_cache"] and pad_token_id == EOS_ID
+            assert torch.equal(attention_mask.bool(), input_ids != EOS_ID)
+            assert (attention_mask[:, 1:] >= attention_mask[:, :-1]).all()
+            # Stessa immagine e stesso template: la posizione finale indica il numero di x.
+            mask = attention_mask if self.usa_maschera else torch.ones_like(input_ids)
+            lunghezze = (mask.sum(1) - fissi).tolist()
+            lotti.append(lunghezze)
+            nuovi = [cont[k][:max_new_tokens] for k in lunghezze]
             width = max(map(len, nuovi))
             return torch.cat([input_ids, torch.tensor([n + [pad_token_id] * (width - len(n)) for n in nuovi])], 1)
 
@@ -402,13 +413,55 @@ def predizioni_generate(png: bytes):
     proc = FakeProcessor("rows")
     proc.tokenizer = Tok()
     rows = [{"id": f"G{k}", "immagine": "i.png", "domanda": "x" * k} for k in cont]
-    preds = trainer.predici(Modello(), proc, rows, {"i.png": png}, config(), CPU)
+    cfg = config()
+    examples = [dati.esempio(proc, png, r["domanda"], None, cfg["contratto"]) for r in rows]
+    fissi = len(examples[0]) - len(rows[0]["domanda"])
+    preds = trainer.predici(Modello(), proc, rows, {"i.png": png}, cfg, CPU)
     check("predizioni: generazione a lotti per lunghezza (4 e 1 con generazione_batch 4), testo e token fino al "
           "primo EOS escluso (token speciali compresi, padding fuori), eos, nell'ordine degli ingressi",
-          [[n - lotti[0][0] for n in b] for b in lotti] == [[0, 1, 2, 3], [4]]
+          lotti == [[1, 2, 3, 4], [5]]
           and [(p["id"], p["testo"], p["eos"], p["token_generati"]) for p in preds]
           == [("G5", "", True, 0), ("G1", "5 6", True, 2), ("G3", "7 7 7 7 7 7 7 7", False, 8),
               ("G4", "151666 9", True, 2), ("G2", "11", True, 1)], (lotti, preds))
+
+    def singole(model):
+        return [generate_batch(model, proc.tokenizer, [e], cfg["max_nuovi_token"], device=CPU)[0] for e in examples]
+
+    single = singole(Modello())
+    check("greedy: singole e batch con padding a sinistra identici per ID, continuazione, EOS e token",
+          preds == [{"id": r["id"], "testo": s["text"], "eos": s["eos"], "token_generati": s["new_tokens"]}
+                    for r, s in zip(rows, single)])
+    broken = Modello(usa_maschera=False)
+    batch = trainer.predici(broken, proc, rows, {"i.png": png}, cfg, CPU)
+    diversi = [p["id"] for p, q in zip(preds, batch, strict=True) if p != q]
+    check("greedy: ignorare la maschera cambia solo le righe con padding e nessuna singola",
+          singole(broken) == single and diversi == ["G1", "G3", "G2"], diversi)
+
+
+def test_t1_path():
+    from pilota1_controlli import genera_testo
+
+    domanda = QUESTION["quadrant"]
+    prompt = [151644, *FakeProcessor.text_ids(domanda), 151645, 151644, 151665, 151666]
+
+    class ProcessoreTesto:
+        tokenizer = FakeTokenizer()
+
+        def encode(self, messages, images, add_generation_prompt=False, prefill=""):
+            assert messages == [{"role": "user", "content": [{"type": "text", "text": domanda}]}]
+            assert images == [] and add_generation_prompt and prefill == "<think></think>"
+            return Example(np.asarray(prompt, np.int32), np.full(len(prompt), IGNORE, np.int32), [], [])
+
+    class Decoder:
+        def generate(self, ids, attention_mask, max_new_tokens, do_sample, use_cache, pad_token_id):
+            assert ids.tolist() == [prompt] and torch.equal(attention_mask, torch.ones_like(ids))
+            assert do_sample is False and use_cache and pad_token_id == EOS_ID
+            return torch.tensor([prompt + [7, 8, EOS_ID, 9][:max_new_tokens]])
+
+    for limite, testo, eos, n in [(4, "7 8", True, 2), (1, "7", False, 1)]:
+        out = genera_testo(Decoder(), ProcessoreTesto(), domanda, "f1-prefill-vuoto", limite, CPU)
+        check(f"T1: sola domanda, prefill, greedy e limite {limite}",
+              out == {"testo": testo, "eos": eos, "token_generati": n, "token_prompt": len(prompt)}, out)
 
 
 def test_scoring(tmp: Path):
@@ -583,6 +636,7 @@ if __name__ == "__main__":
         test_layernorm()
         test_training(scenes, pngs, tmp)
         test_predictions(pngs, tmp)
+        test_t1_path()
         test_scoring(tmp)
         test_fingerprint()
         test_flagged(tmp)
