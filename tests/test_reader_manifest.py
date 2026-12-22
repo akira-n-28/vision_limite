@@ -382,11 +382,59 @@ def test_protected_roots(tmp: Path, unimer: dict, mavis: dict) -> None:
           provenance([{**spec, "manifest": str(unimer["manifest"])}])["u"]["manifest"]["sha256_dichiarato"] == "0" * 64)
 
 
+def test_relabels_path(tmp: Path):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    root = tmp / "progetto"
+    old = Path("/home/prignano/vision_limite")
+    rel = Path("outputs/unimer_check/run4/relabel.jsonl")
+    path = root / rel
+    path.parent.mkdir(parents=True)
+    entry = {"path": str(old / rel)}
+    row = {"key": "a", "label": "X", "new_label": "Y"}
+    t = {"nome": "rietichettatura", "lista": "test", "etichetta_sha256": mf.sha256_text("Y")}
+    records = {"a": {"trasformazione": t, "etichetta_sha256": mf.sha256_text("X")}, "b": {}}
+    m = mf.Manifest(root, {"liste_importate": {"test": {"file": {"relabel.jsonl": entry}}}}, "", {"s": records})
+    adm = SimpleNamespace(percorsi=["s"])
+    read = lambda: m.relabels(adm)
+    stat = Path.stat
+
+    def guard(p, *args, **kwargs):
+        if old in p.parents or p == old:
+            raise PermissionError("accesso storico")
+        return stat(p, *args, **kwargs)
+
+    def write(*rows):
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        entry["sha256"] = sha256_file(path)
+
+    write(row)
+    with patch.object(mf, "ROOT", root), patch.object(Path, "stat", guard):
+        check("copia interna senza stat storico", read() == {"a": ("X", "Y")} and entry["path"] == str(old / rel))
+        entry["sha256"] = "0" * 64
+        check("digest diverso", bool(refused(read)))
+        for key in ("label", "new_label"):
+            write({**row, key: "Z"})
+            check(f"contenuto incoerente {key}", bool(refused(read)))
+        write(row, {**row, "key": "b"})
+        check("chiave senza trasformazione", bool(refused(read)))
+        write(row)
+        outside = tmp / path.name
+        path.rename(outside)
+        check("nessun ripiego sul basename", bool(refused(read)))
+        path.symlink_to(outside)
+        check("link esterno", bool(refused(read)))
+        entry["path"] = str(old / ".." / outside.name)
+        check("traversal", bool(refused(read)))
+
+
 def main() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="reader_manifest_"))
     for name in ("unimer", "mavis", "radici"):
         (tmp / name).mkdir()
     try:
+        test_relabels_path(tmp)
         unimer = test_unimer(tmp / "unimer")
         mavis = test_mavis(tmp / "mavis")
         test_protected_roots(tmp / "radici", unimer, mavis)

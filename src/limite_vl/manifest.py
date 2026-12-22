@@ -428,13 +428,29 @@ class Manifest:
             if not entry or not entry.get("path") or not HEX64.match(str(entry.get("sha256", ""))):
                 raise ManifestError(f"{self.folder}: rietichettature di {lista!r} senza relabel.jsonl registrato")
             path = Path(entry["path"])
-            if not path.is_file() or _sha256_file(path) != entry["sha256"]:
-                raise ManifestError(f"{path}: relabel.jsonl mancante o diverso da quello registrato nel manifest")
-            with open(path, encoding="utf-8") as fh:
-                for line in fh:
-                    if line.strip():
-                        x = json.loads(line)
-                        loaded[x["key"]] = x
+            old = Path("/home/prignano/vision_limite")
+            if ".." in path.parts:
+                raise ManifestError(f"{path}: percorso di rietichettatura non consentito")
+            if path.is_relative_to(old):
+                path = ROOT / path.relative_to(old)
+            if not path.is_absolute():
+                path = ROOT / path
+            try:
+                # Gli archivi storici migrano per percorso relativo, mai per nome.
+                # Le fixture possono avere una lista assoluta esterna al progetto.
+                if path.is_relative_to(ROOT) or self.folder.resolve().is_relative_to(ROOT.resolve()):
+                    path = path.resolve()
+                    if not path.is_relative_to(ROOT.resolve()):
+                        raise ManifestError(f"{path}: lista esterna alla radice")
+                data = path.read_bytes()
+            except (OSError, RuntimeError) as exc:
+                raise ManifestError(f"{path}: relabel.jsonl non leggibile: {exc}") from exc
+            if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+                raise ManifestError(f"{path}: relabel.jsonl diverso da quello registrato nel manifest")
+            for line in data.decode("utf-8").split("\n"):
+                if line.strip():
+                    x = json.loads(line)
+                    loaded[x["key"]] = x
         stray = sorted(k for k in loaded if k in records and k not in wanted)
         if stray:
             raise ManifestError(f"{self.folder}: rietichettature della lista per record senza trasformazione: {stray[:3]}")
