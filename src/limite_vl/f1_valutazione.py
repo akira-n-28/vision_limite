@@ -35,9 +35,9 @@ stesso percorso.
   giudicata col gold di questa, solo a domanda identica e solo se la generazione lo consente), con la differenza fra
   immagine corretta e scambiata; per il pilota anche le immagini scambiate generate e le neutre, se valutate.
 
-Le funzioni vengono dai punteggi storici (f1_continuazione_punteggio.py, f1_zero_punteggio.py,
-f1_architetture_punteggio.py alla revisione 51bd8a3 e il primo punteggio F1 alla revisione 63fb554), che restano coi
-propri criteri, confronti e controlli dei run. Solo libreria standard.
+Le funzioni vengono dai punteggi storici (f1_continuazione_punteggio.py alla revisione 2eb9056,
+f1_zero_punteggio.py alla revisione c2d7bcc, f1_architetture_punteggio.py alla revisione 51bd8a3
+e il primo punteggio F1 alla revisione 63fb554). Solo libreria standard.
 """
 from __future__ import annotations
 
@@ -392,10 +392,6 @@ def diagnostica_uscite(rows: list[tuple], limite: int | None, con_id: bool = Fal
             campo += f"_di_{limite}_token"
     out[campo] = len(al_limite) if limite is not None else None
     return out
-
-
-def valuta_run(run: Path, keys: dict[str, list[dict]]) -> dict[int, dict]:
-    return {step: valuta_passo(packs, keys) for step, packs in sorted(predizioni_per_passo(run).items())}
 
 
 def corretti(s: dict, keys: dict[str, list[dict]],

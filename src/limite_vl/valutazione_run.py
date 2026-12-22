@@ -121,10 +121,6 @@ def esito_completato(run: Path, reg: dict | None = None) -> dict:
             "valido": all(controlli.values())}
 
 
-def esito_scelto(run: Path, scelta: dict) -> dict:
-    return json.loads((Path(run) / scelta["scelto"]["file"]).read_text(encoding="utf-8")) if scelta["scelto"] else {}
-
-
 def passi_totali(reg: dict) -> tuple[int | None, dict]:
     """Passi del run da piano.json, altrimenti dai manifest dei job (piano della ricetta o ordine dei dati), altrimenti
     dagli esiti; con le fonti trovate e se coincidono."""

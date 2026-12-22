@@ -31,11 +31,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import f1_punteggio as CLI  # noqa: E402
 import test_f1_architetture_selezione as TSEL  # noqa: E402
-import test_f1_continuazione_punteggio as tcp  # noqa: E402
+import test_f1_valutazione as tv  # noqa: E402
 from limite_vl import f1_valutazione as V  # noqa: E402
 
 FAILS: list[str] = []
-scrivi = tcp.scrivi
+scrivi = tv.scrivi
 PILOTA = ("pilota-sviluppo", "pilota-sviluppo-neutre")
 INTERMEDIE = ["f1-sviluppo-campione", "pilota-sviluppo", "lettere-sviluppo", "elenco-sviluppo", "mm-sviluppo",
               "mm-sviluppo-stile-nuovo", "supplemento-32090"]
@@ -115,10 +115,10 @@ def run_finto(env: dict, nome: str, *, ricetta: bool = True, totale: int = 6, va
               finali=FINALI, tentativi=((0, 6),), esiti=None, cfg_extra: dict | None = None,
               insiemi: bool = True) -> Path:
     d = env["tmp"] / "runs" / nome
-    esiti = esiti or [(91000, tcp.esito(91000, True, True, totale, totale))]
+    esiti = esiti or [(91000, tv.esito(91000, True, True, totale, totale))]
     for _, e in esiti:
         e["durata_s"] = 360.0
-    tcp.run_finto(d, totale, esiti, list(tentativi))
+    tv.run_finto(d, totale, esiti, list(tentativi))
     cfg = {"formato": "limite-vl-f1/7" if ricetta else "limite-vl-f1/6", "seme": 0, "max_nuovi_token": 32,
            "generazione_batch": 1, "contratto": "f1-prefill-vuoto", "risoluzione": "nativa", "vision_precision": "fp32",
            "valuta_ai_passi": list(valuta), "valutazioni_intermedie": list(intermedie),
@@ -258,7 +258,7 @@ def test_completo(env: dict) -> dict:
 
 
 def test_storico_ripreso(env: dict, rif: dict):
-    esiti = [(91010, tcp.esito(91010, False, False, 3, 6)), (91011, tcp.esito(91011, True, True, 6, 6))]
+    esiti = [(91010, tv.esito(91010, False, False, 3, 6)), (91011, tv.esito(91011, True, True, 6, 6))]
     run = run_finto(env, "storico", ricetta=False, tentativi=((0, None), (3, 6)), esiti=esiti)
     code, res, _ = valuta(env, run, "storico")
     check("run storico ripreso: completa, identità dai manifest dei job, tentativo scelto quello completo",
@@ -279,7 +279,7 @@ def test_storico_ripreso(env: dict, rif: dict):
 def test_sottoinsieme(env: dict):
     run = run_finto(env, "solo-mm", totale=5, valuta=(3,), intermedie=["mm-sviluppo", "f1-sviluppo-campione"],
                     finali=["mm-sviluppo", "supplemento-32090"], insiemi=False, tentativi=((0, 5),),
-                    esiti=[(91020, tcp.esito(91020, True, True, 5, 5))])
+                    esiti=[(91020, tv.esito(91020, True, True, 5, 5))])
     code, res, rows = valuta(env, run, "solo-mm", pilota=False)
     aperte = chiavi_aperte()
     check("sottoinsieme: completa senza chiave del pilota, primario non applicabile, metriche dei pacchetti previsti",
@@ -327,7 +327,7 @@ def test_parziali(env: dict):
     d = copia(env, "interrotto")
     for f in list(d.glob("esito-*.json")):
         f.unlink()
-    (d / "esito-91000.json").write_text(json.dumps(tcp.esito(91000, False, False, 4, 6)))
+    (d / "esito-91000.json").write_text(json.dumps(tv.esito(91000, False, False, 4, 6)))
     for f in (d / "predizioni").glob("*-passo-000006.jsonl"):
         f.unlink()
     casi["run interrotto"] = (d, lambda r: not r["controlli"]["addestramento_completato"]

@@ -1,34 +1,20 @@
 #!/usr/bin/env python3
-"""Test CPU del punteggio della continuazione F1 (scripts/f1_continuazione_punteggio.py, coi punteggi comuni di
-limite_vl.f1_valutazione) su chiavi e predizioni finte:
-- immagini scambiate ricavate dalle coppie: testo dell'altra variante, punteggio uguale a quello delle predizioni
-  generate quando queste coincidono; una coppia con domande diverse ferma la derivazione; una predizione mancante le
-  rende incomplete;
-- coppie delle lettere: corrette solo con entrambe le varianti, per compito e in totale;
-- confronti appaiati B − A e regola di scelta registrata in tutti i rami;
-- completezza degli ID: esatta, con un ID mancante, duplicato o inatteso;
-- tentativo completato (limite_vl.valutazione_run, comune alla valutazione dei run): fra un tentativo interrotto e
-  quello che completa il run si sceglie il secondo, anche quando il primo viene prima in ordine alfabetico; senza un
-  tentativo completo o con i registri incoerenti il run non vale;
-- costo senza i primi 5 passi di ciascun tentativo;
-- punteggio di punta a punta su due run finti da 500 passi: valido e con decisione; non valido con un pacchetto
-  incompleto, un ID duplicato, config diverse oltre l'ottimizzatore; valido con un tentativo interrotto prima di quello
-  completo.
-Solo libreria standard e il codice del progetto."""
+"""Test CPU della valutazione F1 su chiavi, predizioni e registri sintetici.
+
+Controlla immagini scambiate, coppie di lettere a domanda identica, completezza degli ID,
+scelta del tentativo completato e costo della ripresa. Solo libreria standard e codice del progetto.
+"""
 from __future__ import annotations
 
 import json
 import random
 import sys
 import tempfile
-from argparse import Namespace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
-import f1_continuazione_punteggio as P  # noqa: E402
 import test_pilota1_correttore as tcorr  # noqa: E402
 from limite_vl import f1_valutazione as V  # noqa: E402
 from limite_vl import valutazione_run as R  # noqa: E402
@@ -58,16 +44,15 @@ def test_scambiate():
     derived, info = V.scambiate_da_coppie(key, preds)
     by = {(k["coppia"], k["variante"]): k for k in key}
     texts = {p["id"]: p["testo"] for p in preds}
-    ok = all(d["testo"] == texts[by[(k["coppia"], "b" if k["variante"] == "a" else "a")]["id"]] for d, k in zip(derived, key))
-    check("scambiate: per ogni ID il testo dell'altra variante della coppia", ok and info["ricavate"] == len(key))
-    other = {(k["coppia"], k["variante"]): k for k in key}
-    sw_key = [{**k, "risposta_immagine_mostrata": other[(k["coppia"], "b" if k["variante"] == "a" else "a")]["risposta"]}
-              for k in key]
+    altra = {k["id"]: by[(k["coppia"], "b" if k["variante"] == "a" else "a")] for k in key}
+    attesi = {i: texts[k["id"]] for i, k in altra.items()}
+    check("scambiate: per ogni ID il testo dell'altra variante della coppia",
+          [(p["id"], p["testo"]) for p in derived] == list(attesi.items()) and info["ricavate"] == len(key))
+    sw_key = [{**k, "risposta_immagine_mostrata": altra[k["id"]]["risposta"]} for k in key]
     reale = V.punteggio_pilota(key, preds)
-    generated = derived  # un run deterministico genererebbe esattamente questi testi
-    a = V.punteggio_scambiate(sw_key, generated, reale)
-    b = V.punteggio_scambiate(sw_key, derived, reale)
-    check("scambiate: punteggio uguale a quello delle predizioni generate", a == b)
+    scambiate = V.punteggio_scambiate(sw_key, derived, reale)
+    check("scambiate: risposte leggibili corrette solo per l'immagine mostrata, illeggibili sempre errate",
+          scambiate["_per_id"] == {i: (0, int(t != "boh")) for i, t in attesi.items()})
     bad = [dict(k) for k in key]
     bad[0]["domanda"] = bad[0]["domanda"] + " altra"
     check("scambiate: coppia con domande diverse rifiutata",
@@ -105,25 +90,6 @@ def test_lettere():
               esiti == attesi and vis["coppie_corrette"] == p["coppie_corrette"], esiti)
 
 
-def test_confronti_e_regola():
-    xa = {"quadrant": {f"c{i}": int(i < 10) for i in range(100)}}
-    xb = {"quadrant": {f"c{i}": int(i < 30) for i in range(100)}}
-    d = P.appaiato(xb, xa)
-    check("appaiato: B − A positivo quando B risolve più coppie", abs(d["per_compito"]["quadrant"]["differenza"] - 0.2) < 1e-12)
-    costi = lambda r: {"adamw": {"secondi_mediana": 1.0}, "normuon": {"secondi_mediana": r}}  # noqa: E731
-    casi = [
-        ({"differenza": 0.08, "ic95": [0.02, 0.14]}, {"ic95": [-0.01, 0.02]}, costi(1.01), True, "NorMuon"),
-        ({"differenza": -0.08, "ic95": [-0.14, -0.02]}, {"ic95": [-0.01, 0.02]}, costi(1.01), True, "AdamW: migliore"),
-        ({"differenza": 0.08, "ic95": [0.02, 0.14]}, {"ic95": [-0.05, 0.0]}, costi(1.01), True, "AdamW: NorMuon non supera la tenuta"),
-        ({"differenza": 0.08, "ic95": [0.02, 0.14]}, {"ic95": [-0.01, 0.02]}, costi(1.2), True, "AdamW: NorMuon non supera il costo"),
-        ({"differenza": 0.03, "ic95": [-0.01, 0.07]}, {"ic95": [-0.01, 0.02]}, costi(1.01), True, "nessun vincitore"),
-        ({"differenza": 0.08, "ic95": [0.02, 0.14]}, {"ic95": [-0.01, 0.02]}, costi(1.01), False, "nessuna decisione"),
-    ]
-    for prim, ten, c, validi, atteso in casi:
-        e = P.decisione(prim, ten, c, validi)["esito"]
-        check(f"regola: {atteso}", e.startswith(atteso), e)
-
-
 def test_completezza_e_scambiate_incomplete():
     want = {"A1", "A2", "A3"}
     casi = {"esatta": (["A1", "A2", "A3"], True), "mancante": (["A1", "A2"], False),
@@ -143,10 +109,10 @@ def scrivi(path: Path, rows) -> None:
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
-def esito(job: int, conforme: bool, completo: bool, finale: int, totale: int = 500, seq: str = "s" * 64) -> dict:
+def esito(job: int, conforme: bool, completo: bool, finale: int, totale: int) -> dict:
     return {"job_id": str(job), "esito": "conforme" if conforme else "non conforme",
             "addestramento": {"completo": completo, "ok": conforme, "passo_iniziale": 0, "passo_finale": finale,
-                              "passi_totali": totale, "consumati": {"sha256_sequenza": seq}}}
+                              "passi_totali": totale, "consumati": {"sha256_sequenza": "s" * 64}}}
 
 
 def run_finto(d: Path, totale: int, esiti: list[tuple[int, dict]], tentativi: list[tuple[int, int]], passi_ok: bool = True) -> Path:
@@ -214,81 +180,11 @@ def chiavi_finte(root: Path) -> tuple[Path, Path, list[dict]]:
     return root / "chiave", root / "pilota-chiave", key_p
 
 
-def predizioni(key: list[dict], quota: float, seed: int) -> list[dict]:
-    rng = random.Random(seed)
-    return [{"id": k["id"], "testo": k["risposta"] if rng.random() < quota else "nessuna", "eos": True, "token_generati": 2}
-            for k in key]
-
-
-def run_completo(root: Path, nome: str, keys: dict, quota: float, seed: int, cfg_extra: dict | None = None,
-                 esiti: list[tuple[int, dict]] | None = None) -> Path:
-    d = root / nome
-    tent = [(0, 500)] if not esiti or len(esiti) == 1 else [(0, None), (300, 500)]
-    run_finto(d, 500, esiti or [(32000 + seed, esito(32000 + seed, True, True, 500))], tent)
-    cfg = {"formato": "limite-vl-f1/2", "seme": 0, "valuta_ai_passi": [250],
-           "valutazioni_intermedie": ["f1-sviluppo-campione", "pilota-sviluppo", "lettere-sviluppo"],
-           "valutazioni_finali": ["f1-addestramento-campione", "f1-sviluppo", "pilota-sviluppo", "lettere-sviluppo"],
-           "ottimizzatore": {"tipo": nome}, **(cfg_extra or {})}
-    (d / "config.json").write_text(json.dumps(cfg))
-    for step, names in ((250, cfg["valutazioni_intermedie"]), (500, cfg["valutazioni_finali"])):
-        for n in names:
-            scrivi(d / f"predizioni/{n}-passo-{step:06d}.jsonl", predizioni(keys[n], quota, seed + step))
-    return d
-
-
-def test_punteggio_completo(tmp: Path):
-    ck, pk, key_p = chiavi_finte(tmp)
-    keys = V.carica_chiavi(ck, pk, P.PACCHETTI_CHIAVE)
-    base = tmp / "base"
-    for n in ("pilota-sviluppo", "f1-sviluppo"):
-        scrivi(base / f"predizioni/{n}-passo-003080.jsonl", predizioni(keys[n], 0.3, 1))
-    scrivi(tmp / "base-lettere.jsonl", predizioni(keys["lettere-sviluppo"], 0.3, 2))
-
-    def punteggio(a: Path, b: Path, out: str) -> tuple[int, dict]:
-        args = Namespace(adamw=a, normuon=b, base_f1=base, base_lettere=tmp / "base-lettere.jsonl", chiave=ck,
-                         chiave_pilota=pk, out=tmp / out)
-        code = P.cmd_punteggio(args)
-        return code, json.loads((tmp / out / "punteggi.json").read_text())
-
-    a = run_completo(tmp / "ok", "adamw", keys, 0.4, 10)
-    b = run_completo(tmp / "ok", "normuon", keys, 0.7, 20)
-    code, res = punteggio(a, b, "p-ok")
-    check("punteggio di punta a punta: valido, decisione, confronti col passo 3080",
-          code == 0 and res["validi"] and "decisione" in res and res["decisione"]["esito"] != "nessuna decisione: run o valutazioni non conformi"
-          and "normuon_meno_3080" in res["confronti_passo_500"] and res["base_3080"]["completa"],
-          {k: v for k, v in res["controlli"].items() if not v})
-    b2 = run_completo(tmp / "manca", "normuon", keys, 0.7, 20)
-    rows = V.leggi(b2 / "predizioni/f1-sviluppo-passo-000500.jsonl")[1:]
-    (b2 / "predizioni/f1-sviluppo-passo-000500.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    code, res = punteggio(a, b2, "p-manca")
-    check("punteggio: un ID mancante in f1-sviluppo al passo 500 → nessuna decisione, mancanza riportata",
-          code == 1 and not res["validi"] and res["decisione"]["esito"].startswith("nessuna decisione")
-          and any(m["pacchetto"] == "f1-sviluppo" and m["mancanti"] == 1 for m in res["mancanze"]["normuon"]), res["mancanze"])
-    a3 = run_completo(tmp / "dup", "adamw", keys, 0.4, 10)
-    rows = V.leggi(a3 / "predizioni/lettere-sviluppo-passo-000500.jsonl")
-    (a3 / "predizioni/lettere-sviluppo-passo-000500.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows + rows[:1]))
-    code, res = punteggio(a3, b, "p-dup")
-    check("punteggio: un ID duplicato nelle lettere al passo 500 → nessuna decisione",
-          code == 1 and not res["validi"] and any(m["pacchetto"] == "lettere-sviluppo" and m["duplicati"] == 1
-                                                  for m in res["mancanze"]["adamw"]))
-    b4 = run_completo(tmp / "cfg", "normuon", keys, 0.7, 20, cfg_extra={"seme": 1})
-    code, res = punteggio(a, b4, "p-cfg")
-    check("punteggio: config diverse oltre l'ottimizzatore → nessuna decisione",
-          code == 1 and res["config_diverse"] == ["ottimizzatore", "seme"] and not res["validi"])
-    b5 = run_completo(tmp / "ripreso", "normuon", keys, 0.7, 20,
-                      esiti=[(31980, esito(31980, False, False, 300)), (31985, esito(31985, True, True, 500))])
-    code, res = punteggio(a, b5, "p-ripreso")
-    check("punteggio: tentativo interrotto e tentativo completo → valido, scelto il completo",
-          code == 0 and res["validi"] and res["tentativi"]["normuon"]["scelto"]["job"] == 31985)
-
-
 if __name__ == "__main__":
     test_scambiate()
     test_lettere()
-    test_confronti_e_regola()
     test_completezza_e_scambiate_incomplete()
     with tempfile.TemporaryDirectory() as d:
         test_tentativo_completato(Path(d) / "tentativi")
-        test_punteggio_completo(Path(d) / "punteggio")
     print("\nfalliti:", FAILS or "nessuno")
     sys.exit(1 if FAILS else 0)

@@ -24,12 +24,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
-import test_f1_continuazione_punteggio as tcp  # noqa: E402
+import test_f1_valutazione as tv  # noqa: E402
 from limite_vl import f1_selezione as S  # noqa: E402
 from limite_vl import f1_valutazione as V  # noqa: E402
 
 FAILS: list[str] = []
-scrivi = tcp.scrivi
+scrivi = tv.scrivi
 
 
 def check(name, cond, detail=""):
@@ -91,7 +91,7 @@ def lettere_chiave() -> list[dict]:
 
 
 def chiavi_complete(root: Path) -> tuple[Path, Path]:
-    ck, pk, _ = tcp.chiavi_finte(root)
+    ck, pk, _ = tv.chiavi_finte(root)
     scrivi(ck / "lettere-sviluppo/chiave.jsonl", lettere_chiave())
     scrivi(ck / "elenco-sviluppo/chiave.jsonl", [
         {"id": "E1", "coppia": "c1", "origine": "lettere-sviluppo", "risposta": "A, B", "punti": 2},
