@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Test CPU della norm dei rami DeepStack dopo il 2×2 (VLConfig.aux_norm_order "post-shuffle", trainer limite-vl-f1/6,
-scripts/f1_architetture_3.py; docs/SCHEDA_PILOTA_1.md §23), coi modelli piccoli veri di
+docs/SCHEDA_PILOTA_1.md §23), coi modelli piccoli veri di
 tests/test_f1_architetture.py (SigLIP2 di 27 blocchi e 32 canali, Violetto di 48 blocchi). Controlla:
-- quattro patch: indici del blocco 2×2 con l'aritmetica esplicita, calcolo indipendente in float64 contro un calcolo a
-  mano, prova_quattro_patch conforme per il ramo nuovo (congiunta), il ramo storico e il principale (per patch), con γ e
-  β casuali; la prova vede l'ordine per blocchi al posto delle righe, la norm per patch prima di quella del blocco e un
-  eps diverso;
+- quattro patch su due immagini di dimensioni diverse, padding escluso. L'ingresso di fc1 del principale e dei rami
+  con γ e β iniziali e casuali è confrontato con il riferimento FP64 e un esempio a mano. Le controprove alterano
+  l'ordine delle patch, aggiungono una norm per patch o cambiano epsilon.
 - modello: default "post-shuffle", ramo con block_norm di 4·C elementi e senza norm per patch, principale invariato,
   matrici uguali al ramo storico con lo stesso seme, passo zero uguale bit per bit alla variante storica; ordine
   sconosciuto rifiutato;
@@ -30,6 +29,7 @@ import json
 import os
 import sys
 import tempfile
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -40,7 +40,6 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import f1_architetture as FA  # noqa: E402
-import f1_architetture_3 as FA3  # noqa: E402
 import f1_livello as FL  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import test_f1_architetture as TA  # noqa: E402
@@ -68,46 +67,69 @@ def raises(fn, exc=Exception) -> bool:
 
 # ---------------------------------------------------------------- quattro patch
 
+def cattura_ingressi(hooks, modulo):
+    chiamate = []
+    hooks.enter_context(modulo.register_forward_pre_hook(lambda m, a: chiamate.append(a)))
+    return chiamate
+
+
+def scarto(x, atteso):
+    """Errore massimo relativo alla scala del riferimento FP64."""
+    return float((x - atteso).abs().max() / atteso.abs().max().clamp_min(1))
+
+
+@torch.no_grad()
 def test_quattro_patch():
-    check("quattro patch: indici del 2×2 su una griglia 4×6 (righe e colonne)",
-          FA3.indici_blocchi(4, 6)[:4] == [[0, 1, 6, 7], [2, 3, 8, 9], [4, 5, 10, 11], [12, 13, 18, 19]]
-          and FA3.indici_blocchi(4, 6, "colonne")[0] == [0, 6, 1, 7] and len(FA3.indici_blocchi(4, 6)) == 6)
-    # calcolo a mano su un'immagine 2×2 di 3 canali
-    f = torch.tensor([[[1., 2., 3.], [10., 20., 30.], [-1., 0., 1.], [5., 5., 6.]]])
-    shapes = torch.tensor([[2, 2]])
-    v = f[0].reshape(-1).double().numpy()
+    torch.manual_seed(0)
+    post = modeling.aux_projector(3, 12, 16, "rows", "layernorm-affine", POST)
+    torch.manual_seed(0)
+    pre = modeling.aux_projector(3, 12, 16, "rows", "layernorm-affine", PRE)
+    main = modeling.PixelShuffleProjector(3, 12, 16, input_norm="layernorm-affine")
+    check("quattro patch: prima matrice uguale al ramo storico, seconda matrice a zero",
+          torch.equal(post.fc1.weight, pre.fc1.weight) and not post.fc2.weight.any())
+
+    # Sei token in ordine di riga e un settimo calcolabile a mano. Il padding vale 1.000.
+    shapes = torch.tensor([[4, 6], [2, 2]])
+    f = torch.full((2, 24, 3), 1000.)
+    g = torch.Generator().manual_seed(20261205)
+    f[0] = torch.randn(24, 3, generator=g) + torch.arange(24).remainder(4)[:, None]
+    f[1, :4] = torch.tensor([[1., 2., 3.], [10., 20., 30.], [-1., 0., 1.], [5., 5., 6.]])
+    v = f[1, :4].double().numpy()
     mano = (v - v.mean()) / np.sqrt(v.var() + 1e-6)
-    att = FA3.ingresso_atteso(f, shapes, "congiunta", eps=1e-6)
-    check("quattro patch: calcolo indipendente congiunto uguale al calcolo a mano (numpy, varianza distorta)",
-          tuple(att.shape) == (1, 12) and np.allclose(att.numpy()[0], mano, atol=1e-12))
-    pp = FA3.ingresso_atteso(f, shapes, "per_patch", eps=1e-6)[0].numpy().reshape(4, 3)
-    mano_pp = np.stack([(r - r.mean()) / np.sqrt(r.var() + 1e-6) for r in f[0].double().numpy()])
-    check("quattro patch: calcolo indipendente per patch uguale al calcolo a mano", np.allclose(pp, mano_pp, atol=1e-12))
-    torch.manual_seed(0)
-    post = modeling.aux_projector(8, 12, 16, "rows", "layernorm-affine", POST)
-    torch.manual_seed(0)
-    pre = modeling.aux_projector(8, 12, 16, "rows", "layernorm-affine", PRE)
-    main = modeling.PixelShuffleProjector(8, 12, 16, input_norm="layernorm-affine")
-    check("quattro patch: ramo nuovo senza norm per patch, block_norm di 4·C elementi, stesse matrici del ramo storico",
-          post.norm is None and post.block_norm.weight.numel() == 32 and post.norm_order == POST and pre.norm_order == PRE
-          and torch.equal(post.fc1.weight, pre.fc1.weight) and not post.fc2.weight.any())
-    r_post, r_pre, r_main = (FA3.prova_quattro_patch(m, "cpu") for m in (post, pre, main))
-    check("quattro patch: ramo nuovo conforme (congiunta), con γ e β del modulo e casuali, alternative distinte",
-          r_post["ok"] and r_post["modo"] == "congiunta" and len(r_post["casi"]) == 4,
-          {k: (v["scarto"], v["alternative"]) for k, v in r_post["casi"].items()})
-    check("quattro patch: ramo storico e principale conformi (per patch)", r_pre["ok"] and r_main["ok"]
-          and r_pre["modo"] == r_main["modo"] == "per_patch")
-    check("quattro patch: l'alternativa per patch dista dal ramo nuovo almeno 0,1",
-          all(v["alternative"]["norm_per_patch"] >= FA3.SCARTO_DISCRIMINANTE for v in r_post["casi"].values()))
+    mano_pp = np.stack([(r - r.mean()) / np.sqrt(r.var() + 1e-6) for r in v])
+    congiunta = TA.ingresso_fc1_float64(post, f, shapes)
+    per_patch = TA.ingresso_fc1_float64(pre, f, shapes)
+    check("quattro patch: riferimento FP64 uguale al calcolo a mano congiunto e per patch",
+          congiunta.dtype == per_patch.dtype == torch.float64
+          and np.allclose(congiunta[-1].numpy(), mano.ravel(), atol=1e-12)
+          and np.allclose(per_patch[-1].numpy(), mano_pp.ravel(), atol=1e-12))
+
+    def ingresso(p):
+        with ExitStack() as hooks:
+            chiamate = cattura_ingressi(hooks, p.fc1)
+            p(f, shapes)
+        [(x,)] = chiamate
+        return x
+
+    for nome, p, iniziale in (("ramo post", post, congiunta), ("ramo pre", pre, per_patch),
+                              ("principale", main, per_patch)):
+        q = TA.gamma_beta_casuali(p)
+        for caso, pr, atteso in (("iniziali", p, iniziale), ("casuali", q, TA.ingresso_fc1_float64(q, f, shapes))):
+            x = ingresso(pr)
+            check(f"quattro patch: {nome}, γ e β {caso}, fc1 conforme, padding escluso (6 + 1 token)",
+                  x.dtype == torch.float32 and x.shape == atteso.shape == (7, 12) and x.abs().max() < 10
+                  and scarto(x, atteso) <= 1e-4)
+            if p is post:
+                check(f"quattro patch: norm congiunta distinta da quella per patch, γ e β {caso}",
+                      scarto(x, per_patch) >= 0.1)
+
     for nome, guasta in (("ordine per blocchi al posto delle righe", lambda m: setattr(m, "order", "blocks")),
                          ("norm per patch prima della norm del blocco", lambda m: setattr(m, "input_norm", "layernorm")),
                          ("eps della norm del blocco diverso", lambda m: setattr(m.block_norm, "eps", 1.0))):
         m = copy.deepcopy(post)
         guasta(m)
-        check(f"quattro patch: la prova vede {nome}", not FA3.prova_quattro_patch(m, "cpu")["ok"])
-    pad = FA3.patch_distinguibili(8, "cpu")["griglie_4x6_e_2x2"]
-    check("quattro patch: padding da 1.000 escluso (24 + 1 token, valori finiti e piccoli)",
-          FA3.cattura_fc1(post, *pad).shape[0] == 7 and float(FA3.cattura_fc1(post, *pad).abs().max()) < 10)
+        errore = scarto(ingresso(m), congiunta)
+        check(f"quattro patch: la prova vede {nome}", errore >= 0.1, errore)
 
 
 # ---------------------------------------------------------------- modello e ricarica
@@ -122,48 +144,69 @@ def senza_ordine(src: Path, dst: Path) -> Path:
     return dst
 
 
+@contextmanager
+def verifica_rami(model):
+    """Controlla ogni gruppo di immagini nello stesso forward usato per i logit o per i residui."""
+    with torch.no_grad(), ExitStack() as hooks:
+        ingressi = {b: (cattura_ingressi(hooks, p), cattura_ingressi(hooks, p.fc1))
+                    for b, p in model.aux_projectors.items()}
+        yield
+        for b, (gruppi, fc1) in ingressi.items():
+            p = model.aux_projectors[b]
+            check(f"modello: ramo {b} eseguito", bool(gruppi))
+            for (feat, shapes), (x,) in zip(gruppi, fc1, strict=True):
+                atteso = TA.ingresso_fc1_float64(p, feat, shapes)
+                check(f"modello: ramo {b} {p.norm_order}, ingresso reale di fc1 conforme",
+                      x.dtype == torch.float32 and x.shape == atteso.shape and scarto(x, atteso) <= 1e-4)
+                if p.norm_order == POST:
+                    # Il principale ha ancora γ = 1 e β = 0 per patch.
+                    per_patch = TA.ingresso_fc1_float64(model.projector, feat, shapes)
+                    check(f"modello: ramo {b} distinto dalla norm per patch", scarto(x, per_patch) > 0.1)
+
+
 def test_modello_e_ricarica(tmp: Path):
     check("modello: default dell'ordine 'post-shuffle', storico 'pre-shuffle'",
-          modeling.VLConfig(decoder_path="-", vision_path="-").aux_norm_order == POST and PRE == "pre-shuffle"
-          and modeling.AUX_NORM_ORDERS == (PRE, POST))
+          modeling.VLConfig(decoder_path="-", vision_path="-").aux_norm_order == POST == "post-shuffle"
+          and PRE == "pre-shuffle" and modeling.AUX_NORM_ORDERS == (PRE, POST))
     lm, vision = TA.componenti()
-    nuovo = TA.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
-    nuovo.remove_hooks()
-    storico = TA.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms")
-    s_n, s_s = FL.adapter_cpu(nuovo), FL.adapter_cpu(storico)
-    check("modello: rami con block_norm da 128 (4 × 32), senza norm per patch; storica con la norm per patch da 32",
-          all(s_n[f"aux_projectors.{b}.block_norm.weight"].numel() == 128 and f"aux_projectors.{b}.norm.weight" not in s_n
-              and s_s[f"aux_projectors.{b}.norm.weight"].numel() == 32 for b in (8, 16)))
-    comuni = sorted(set(s_n) & set(s_s))
-    check("modello: tensori comuni uguali con lo stesso seme (block_norm non consuma il generatore)",
-          len(comuni) == len(s_s) - 4 and all(FL.uguali(s_n[k], s_s[k]) for k in comuni))
-    s = FA3.struttura_norm(nuovo)
-    check("modello: struttura della norm attesa (principale per patch affine, rami post-shuffle)",
-          FA3.struttura_attesa(s, POST, 32) and FA3.struttura_attesa(FA3.struttura_norm(storico), PRE, 32)
-          and not FA3.struttura_attesa(s, PRE, 32))
     batch = TA.lotto_diagnostico()[0]
-    storico.remove_hooks()
-    nuovo = TA.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
-    ln = FA.logit_su(nuovo, batch, "eval")
-    nuovo.remove_hooks()
     storico = TA.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms")
-    ls = FA.logit_su(storico, batch, "eval")
-    check("modello: passo zero uguale bit per bit alla storica (seconde matrici dei rami a zero)", FL.uguali(ln, ls))
-    re = FA3.ingresso_fc1_reale(storico, batch)
-    check("modello: percorso reale della storica uguale al calcolo per patch", re["ok"]
-          and all(r["modo"] == "per_patch" for r in re["rami"].values()))
+    with verifica_rami(storico):
+        ls = FA.logit_su(storico, batch, "eval")
     storico.remove_hooks()
     nuovo = TA.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
+    for model, ordine in ((storico, PRE), (nuovo, POST)):
+        check(f"modello: configurazione dei rami {ordine}",
+              model.config.aux_norm_order == ordine and set(model.aux_projectors) == {"8", "16"})
+        for nome, p in model.projector_modules().items():
+            if nome == "principale" or ordine == PRE:
+                norm, n = p.norm, 32
+                struttura = (p.norm_order == PRE and p.input_norm == "layernorm-affine" and p.block_norm is None
+                             and norm is not None)
+            else:
+                norm, n = p.block_norm, 128
+                struttura = (p.norm_order == POST and p.input_norm == "none" and p.norm is None
+                             and norm is not None and norm.eps == 1e-6)
+            check(f"modello {ordine}: {nome}, norm affine di {n} elementi",
+                  struttura and norm.weight.shape == norm.bias.shape == (n,)
+                  and norm.weight.dtype == norm.bias.dtype == torch.float32
+                  and bool((norm.weight == 1).all()) and not norm.bias.any())
+    s_n, s_s = nuovo.adapter_state_dict(), storico.adapter_state_dict()
+    comuni = s_n.keys() & s_s.keys()
+    check("modello: solo γ e β dei rami cambiano nome, tensori comuni uguali con lo stesso seme",
+          s_n.keys() - comuni == set(BLOCK_NORM_C)
+          and s_s.keys() - comuni == {k.replace("block_norm", "norm") for k in BLOCK_NORM_C}
+          and all(FL.uguali(s_n[k], s_s[k]) for k in comuni))
+    ln = FA.logit_su(nuovo, batch, "eval")
+    check("modello: passo zero uguale bit per bit alla storica (seconde matrici dei rami a zero)", FL.uguali(ln, ls))
     with torch.no_grad():
         for b in (8, 16):
             nuovo.aux_projectors[str(b)].block_norm.weight.normal_()
             nuovo.aux_projectors[str(b)].block_norm.bias.normal_()
             nuovo.aux_projectors[str(b)].fc2.weight.normal_()
-    rn = FA3.ingresso_fc1_reale(nuovo, batch)
-    check("modello: percorso reale del ramo nuovo uguale al calcolo congiunto coi γ e β del modulo, lontano dal per patch",
-          rn["ok"] and all(r["modo"] == "congiunta" and all(g["scarto_per_patch"] > 0.1 for g in r["gruppi"])
-                           for r in rn["rami"].values()), rn)
-    check("modello: residui armati in float32", set(FA3.dtype_residui(nuovo, batch).values()) == {"torch.float32"})
+    with verifica_rami(nuovo), TA.reiniezioni(nuovo, batch, "rms") as esiti:
+        nuovo(**{k: v for k, v in batch.items() if k != "labels"})
+    check("modello: residui float32 reiniettati con RMS nei blocchi 0 e 1", esiti == {0: True, 1: True}, esiti)
     check("modello: ordine sconosciuto rifiutato", raises(lambda: TA.variante("C", lm, vision, aux_norm_order="boh"), ValueError))
     # ricarica
     nuovo.save_adapter(str(tmp / "nuovo"))

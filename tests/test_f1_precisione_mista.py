@@ -36,7 +36,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
-import f1_architetture_3 as FA3  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
 import test_f1_architetture as TA  # noqa: E402
 from limite_vl import modeling, train_utils  # noqa: E402
@@ -131,34 +130,14 @@ def c3_piccolo(vision_precision="fp32"):
     v = copy.deepcopy(vis).to(torch.bfloat16 if vision_precision == "bf16" else torch.float32)
     kw = dict(projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
     m = TA.variante("C", lm, v, vision_precision=vision_precision, **kw)
-    m.projector = FA3.gamma_beta_casuali(m.projector)
+    m.projector = TA.gamma_beta_casuali(m.projector)
     g = torch.Generator().manual_seed(7)
     for i, (b, _) in enumerate(m.aux):
-        pr = FA3.gamma_beta_casuali(m.aux_projectors[str(b)], seme=100 + i)
+        pr = TA.gamma_beta_casuali(m.aux_projectors[str(b)], seme=100 + i)
         with torch.no_grad():
             pr.fc2.weight.copy_(0.05 * torch.randn(pr.fc2.weight.shape, generator=g))
         m.aux_projectors[str(b)] = pr
     return m
-
-
-def ingresso_fc1_float64(p, feat, shapes):
-    """Ingresso di fc1 di un proiettore "rows" 2x2 calcolato in float64 dalle formule, senza il suo forward: LayerNorm
-    per patch (con γ e β se affine) o del blocco dopo il 2x2, patch di padding escluse, token riga per riga sulla griglia
-    dei blocchi con le patch del blocco riga per riga."""
-    assert p.order == "rows" and p.merge == 2, (p.order, p.merge)
-
-    def ln(x, mod=None):
-        var = x.var(-1, unbiased=False, keepdim=True)
-        y = (x - x.mean(-1, keepdim=True)) / torch.sqrt(var + modeling.PROJECTOR_NORM_EPS)
-        return y if mod is None else y * mod.weight.double() + mod.bias.double()
-
-    token = []
-    for i, (h, w) in enumerate(shapes.tolist()):
-        x = feat[i, :h * w].double()
-        x = x if p.input_norm == "none" else ln(x, p.norm)
-        token.append(x.view(h // 2, 2, w // 2, 2, -1).permute(0, 2, 1, 3, 4).reshape(h // 2 * w // 2, -1))
-    x = torch.cat(token)
-    return x if p.block_norm is None else ln(x, p.block_norm)
 
 
 def prodotto_float64(x, lin, fattori_bf16: bool):
@@ -175,11 +154,11 @@ def gelu_float64(x):
 
 
 def riferimento_float64(p, feat, shapes, fattori_bf16: bool):
-    """Uscita di un proiettore calcolata in float64 dalle formule (ingresso_fc1_float64, prodotti e bias, GELU con erf).
+    """Uscita di un proiettore calcolata in float64 dalle formule (TA.ingresso_fc1_float64, prodotti e bias, GELU con erf).
     Con fattori_bf16 i fattori di ogni prodotto si arrotondano a bf16 partendo dai valori float64: le decisioni di
     arrotondamento possono differire da quelle del modello sui suoi valori float32 (scarti_stadi le prende dal modello)."""
-    return prodotto_float64(gelu_float64(prodotto_float64(ingresso_fc1_float64(p, feat, shapes), p.fc1, fattori_bf16)),
-                            p.fc2, fattori_bf16)
+    x = TA.ingresso_fc1_float64(p, feat, shapes)
+    return prodotto_float64(gelu_float64(prodotto_float64(x, p.fc1, fattori_bf16)), p.fc2, fattori_bf16)
 
 
 def aggancia_stadi(p, cat: dict) -> list:
@@ -190,11 +169,11 @@ def aggancia_stadi(p, cat: dict) -> list:
 
 def scarti_stadi(p, feat, shapes, cat: dict, fattori_bf16: bool) -> dict:
     """Scarti relativi di ogni stadio del proiettore contro il float64, ciascuno dal proprio ingresso effettivo dello
-    stesso forward (aggancia_stadi): ingresso di fc1 contro ingresso_fc1_float64 dalle feature; uscita di fc1 e di fc2
+    stesso forward (aggancia_stadi): ingresso di fc1 contro TA.ingresso_fc1_float64 dalle feature; uscita di fc1 e di fc2
     contro prodotto_float64 dei loro ingressi effettivi (arrotondati a bf16 dal valore float32 del modello con
     fattori_bf16); ingresso di fc2 contro gelu_float64 dell'uscita effettiva di fc1."""
     (x1, y1), (x2, y2) = cat["fc1"], cat["fc2"]
-    return {"ingresso_fc1": rel(x1, ingresso_fc1_float64(p, feat, shapes)),
+    return {"ingresso_fc1": rel(x1, TA.ingresso_fc1_float64(p, feat, shapes)),
             "uscita_fc1": rel(y1, prodotto_float64(x1, p.fc1, fattori_bf16)),
             "gelu": rel(x2, gelu_float64(y1)),
             "uscita_fc2": rel(y2, prodotto_float64(x2, p.fc2, fattori_bf16))}

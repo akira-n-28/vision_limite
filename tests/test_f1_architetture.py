@@ -199,6 +199,38 @@ def lotto_diagnostico():
     return {k: v for k, v in batch.items() if torch.is_tensor(v)}, ex1, ex2
 
 
+def gamma_beta_casuali(p, seme=20261206):
+    """Copia con γ e β non banali, senza avanzare il generatore globale."""
+    copia = copy.deepcopy(p)
+    norm = copia.block_norm if copia.block_norm is not None else copia.norm
+    g = torch.Generator().manual_seed(seme)
+    with torch.no_grad():
+        norm.weight.copy_(1 + 0.5 * torch.randn(norm.weight.shape, generator=g))
+        norm.bias.copy_(torch.randn(norm.bias.shape, generator=g))
+    return copia
+
+
+def ingresso_fc1_float64(p, feat, shapes):
+    """Ingresso FP64 di fc1 con norm per patch o sul blocco, indici 2×2 ed epsilon indipendenti dal modello."""
+    assert p.order == "rows" and p.merge == 2, (p.order, p.merge)
+
+    def ln(x, affine):
+        var = x.var(-1, unbiased=False, keepdim=True)
+        y = (x - x.mean(-1, keepdim=True)) / torch.sqrt(var + 1e-6)
+        return y if affine is None else y * affine.weight.double() + affine.bias.double()
+
+    token = []
+    for i, (h, w) in enumerate(shapes.tolist()):
+        x = feat[i, :h * w].double()
+        if p.block_norm is None and p.input_norm != "none":
+            x = ln(x, p.norm)
+        inizi = (r * w + c for r in range(0, h, 2) for c in range(0, w, 2))
+        indici = torch.tensor([[a, a + 1, a + w, a + w + 1] for a in inizi])
+        token.append(x[indici].flatten(1))
+    x = torch.cat(token)
+    return x if p.block_norm is None else ln(x, p.block_norm)
+
+
 def scala_rms(h):
     return h.float().square().mean(dim=-1, keepdim=True).sqrt()
 

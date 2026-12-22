@@ -187,7 +187,7 @@ def nota_arrotondamenti(p, feat, shapes, st: dict, uscita, nome: str) -> str:
     completo dal riferimento con le decisioni del modello (prodotto float64 sui fattori bf16 dell'ingresso di fc2)."""
     bf = torch.bfloat16
     (x1, _), (x2, _) = st["fc1"], st["fc2"]
-    x64 = TPM.ingresso_fc1_float64(p, feat, shapes)
+    x64 = TA.ingresso_fc1_float64(p, feat, shapes)
     h64 = TPM.gelu_float64(TPM.prodotto_float64(x64, p.fc1, True))
     completo, decisioni = TPM.prodotto_float64(h64, p.fc2, True), TPM.prodotto_float64(x2, p.fc2, True)
     parti, primo = [], None
