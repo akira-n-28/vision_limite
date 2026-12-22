@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test CPU della norm dei rami DeepStack dopo il 2×2 (VLConfig.aux_norm_order "post-shuffle", trainer limite-vl-f1/6,
 docs/SCHEDA_PILOTA_1.md §23), coi modelli piccoli veri di
-tests/test_f1_architetture.py (SigLIP2 di 27 blocchi e 32 canali, Violetto di 48 blocchi). Controlla:
+tests/fixture_vl.py (SigLIP2 di 27 blocchi e 32 canali, Violetto di 48 blocchi). Controlla:
 - quattro patch su due immagini di dimensioni diverse, padding escluso. L'ingresso di fc1 del principale e dei rami
   con γ e β iniziali e casuali è confrontato con il riferimento FP64 e un esempio a mano. Le controprove alterano
   l'ordine delle patch, aggiungono una norm per patch o cambiano epsilon.
@@ -39,10 +39,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
-import f1_architetture as FA  # noqa: E402
 import f1_livello as FL  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
-import test_f1_architetture as TA  # noqa: E402
+import fixture_vl as FV  # noqa: E402
 from limite_vl import modeling, provenance  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl import riferimento_c3 as R  # noqa: E402
@@ -97,8 +96,8 @@ def test_quattro_patch():
     v = f[1, :4].double().numpy()
     mano = (v - v.mean()) / np.sqrt(v.var() + 1e-6)
     mano_pp = np.stack([(r - r.mean()) / np.sqrt(r.var() + 1e-6) for r in v])
-    congiunta = TA.ingresso_fc1_float64(post, f, shapes)
-    per_patch = TA.ingresso_fc1_float64(pre, f, shapes)
+    congiunta = FV.ingresso_fc1_float64(post, f, shapes)
+    per_patch = FV.ingresso_fc1_float64(pre, f, shapes)
     check("quattro patch: riferimento FP64 uguale al calcolo a mano congiunto e per patch",
           congiunta.dtype == per_patch.dtype == torch.float64
           and np.allclose(congiunta[-1].numpy(), mano.ravel(), atol=1e-12)
@@ -113,8 +112,8 @@ def test_quattro_patch():
 
     for nome, p, iniziale in (("ramo post", post, congiunta), ("ramo pre", pre, per_patch),
                               ("principale", main, per_patch)):
-        q = TA.gamma_beta_casuali(p)
-        for caso, pr, atteso in (("iniziali", p, iniziale), ("casuali", q, TA.ingresso_fc1_float64(q, f, shapes))):
+        q = FV.gamma_beta_casuali(p)
+        for caso, pr, atteso in (("iniziali", p, iniziale), ("casuali", q, FV.ingresso_fc1_float64(q, f, shapes))):
             x = ingresso(pr)
             check(f"quattro patch: {nome}, γ e β {caso}, fc1 conforme, padding escluso (6 + 1 token)",
                   x.dtype == torch.float32 and x.shape == atteso.shape == (7, 12) and x.abs().max() < 10
@@ -155,12 +154,12 @@ def verifica_rami(model):
             p = model.aux_projectors[b]
             check(f"modello: ramo {b} eseguito", bool(gruppi))
             for (feat, shapes), (x,) in zip(gruppi, fc1, strict=True):
-                atteso = TA.ingresso_fc1_float64(p, feat, shapes)
+                atteso = FV.ingresso_fc1_float64(p, feat, shapes)
                 check(f"modello: ramo {b} {p.norm_order}, ingresso reale di fc1 conforme",
                       x.dtype == torch.float32 and x.shape == atteso.shape and scarto(x, atteso) <= 1e-4)
                 if p.norm_order == POST:
                     # Il principale ha ancora γ = 1 e β = 0 per patch.
-                    per_patch = TA.ingresso_fc1_float64(model.projector, feat, shapes)
+                    per_patch = FV.ingresso_fc1_float64(model.projector, feat, shapes)
                     check(f"modello: ramo {b} distinto dalla norm per patch", scarto(x, per_patch) > 0.1)
 
 
@@ -168,13 +167,13 @@ def test_modello_e_ricarica(tmp: Path):
     check("modello: default dell'ordine 'post-shuffle', storico 'pre-shuffle'",
           modeling.VLConfig(decoder_path="-", vision_path="-").aux_norm_order == POST == "post-shuffle"
           and PRE == "pre-shuffle" and modeling.AUX_NORM_ORDERS == (PRE, POST))
-    lm, vision = TA.componenti()
-    batch = TA.lotto_diagnostico()[0]
-    storico = TA.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms")
+    lm, vision = FV.componenti()
+    batch = FV.lotto_diagnostico()[0]
+    storico = FV.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms")
     with verifica_rami(storico):
-        ls = FA.logit_su(storico, batch, "eval")
+        ls = FV.logit_su(storico, batch, "eval")
     storico.remove_hooks()
-    nuovo = TA.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
+    nuovo = FV.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
     for model, ordine in ((storico, PRE), (nuovo, POST)):
         check(f"modello: configurazione dei rami {ordine}",
               model.config.aux_norm_order == ordine and set(model.aux_projectors) == {"8", "16"})
@@ -197,24 +196,24 @@ def test_modello_e_ricarica(tmp: Path):
           s_n.keys() - comuni == set(BLOCK_NORM_C)
           and s_s.keys() - comuni == {k.replace("block_norm", "norm") for k in BLOCK_NORM_C}
           and all(FL.uguali(s_n[k], s_s[k]) for k in comuni))
-    ln = FA.logit_su(nuovo, batch, "eval")
+    ln = FV.logit_su(nuovo, batch, "eval")
     check("modello: passo zero uguale bit per bit alla storica (seconde matrici dei rami a zero)", FL.uguali(ln, ls))
     with torch.no_grad():
         for b in (8, 16):
             nuovo.aux_projectors[str(b)].block_norm.weight.normal_()
             nuovo.aux_projectors[str(b)].block_norm.bias.normal_()
             nuovo.aux_projectors[str(b)].fc2.weight.normal_()
-    with verifica_rami(nuovo), TA.reiniezioni(nuovo, batch, "rms") as esiti:
+    with verifica_rami(nuovo), FV.reiniezioni(nuovo, batch, "rms") as esiti:
         nuovo(**{k: v for k, v in batch.items() if k != "labels"})
     check("modello: residui float32 reiniettati con RMS nei blocchi 0 e 1", esiti == {0: True, 1: True}, esiti)
-    check("modello: ordine sconosciuto rifiutato", raises(lambda: TA.variante("C", lm, vision, aux_norm_order="boh"), ValueError))
+    check("modello: ordine sconosciuto rifiutato", raises(lambda: FV.variante("C", lm, vision, aux_norm_order="boh"), ValueError))
     # ricarica
     nuovo.save_adapter(str(tmp / "nuovo"))
     vl = json.loads((tmp / "nuovo" / modeling.ADAPTER_CONFIG).read_text())
     check("ricarica: vl_config.json registra aux_norm_order 'post-shuffle'", vl.get("aux_norm_order") == POST)
     atteso = FL.adapter_cpu(nuovo)
     nuovo.remove_hooks()
-    storico = TA.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms")
+    storico = FV.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms")
     with torch.no_grad():
         storico.aux_projectors["8"].norm.weight.normal_()
     storico.save_adapter(str(tmp / "storico-con-campo"))
@@ -223,13 +222,13 @@ def test_modello_e_ricarica(tmp: Path):
     rif = FL.raises(lambda: storico.load_adapter(str(tmp / "nuovo")), ValueError)
     check("ricarica: il modello storico rifiuta il checkpoint nuovo prima di toccare i pesi",
           rif and FL.adapter_uguali(FL.adapter_cpu(storico), prima))
-    fresco = TA.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms")
+    fresco = FV.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms")
     fresco.load_adapter(str(tmp / "storico"))
     check("ricarica: checkpoint storico senza campo riletto dal modello storico (pre-shuffle)",
           FL.adapter_uguali(FL.adapter_cpu(fresco), prima))
     fresco.remove_hooks()
     storico.remove_hooks()
-    n2 = TA.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
+    n2 = FV.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
     p2 = FL.adapter_cpu(n2)
     rifiuti = [FL.raises(lambda: n2.load_adapter(str(tmp / d)), ValueError) for d in ("storico", "storico-con-campo")]
     check("ricarica: il modello nuovo rifiuta i checkpoint storici (senza campo o pre-shuffle) prima di toccare i pesi",
@@ -241,13 +240,13 @@ def test_modello_e_ricarica(tmp: Path):
     n2.remove_hooks()
     vl["aux_norm_order"] = "boh"
     (tmp / "nuovo" / modeling.ADAPTER_CONFIG).write_text(json.dumps(vl))
-    n3 = TA.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
+    n3 = FV.variante("C", lm, vision, projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
     check("ricarica: ordine sconosciuto nel file rifiutato", FL.raises(lambda: n3.load_adapter(str(tmp / "nuovo")), ValueError))
     n3.remove_hooks()
-    a = TA.variante("A", lm, vision, projector_input_norm="layernorm-affine")
+    a = FV.variante("A", lm, vision, projector_input_norm="layernorm-affine")
     a.save_adapter(str(tmp / "A"))
     a.remove_hooks()
-    a2 = TA.variante("A", lm, vision, projector_input_norm="layernorm-affine", aux_norm_order=POST)
+    a2 = FV.variante("A", lm, vision, projector_input_norm="layernorm-affine", aux_norm_order=POST)
     a2.load_adapter(str(tmp / "A"))
     check("ricarica: senza rami l'ordine non conta", FL.adapter_uguali(FL.adapter_cpu(a2), FL.adapter_cpu(a)))
     a2.remove_hooks()
@@ -278,7 +277,7 @@ def test_trainer(tmp: Path):
     check("trainer: norm_adapter riconosce block_norm", trainer.norm_adapter(nomi) == [
         "projector.norm.weight", "aux_projectors.8.block_norm.bias", "aux_projectors.16.norm.weight",
         "aux_projectors.8.block_norm.weight"])
-    m = TA.variante("C", projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
+    m = FV.variante("C", projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
     m.save_adapter(str(tmp / "ini"))
     sha = provenance.sha256_file(tmp / "ini" / modeling.ADAPTER_WEIGHTS)
     ver = trainer.verifica_inizializzazione({**c6, "inizializzazione": {"adapter_sha256": sha, "origine": "x"}}, tmp / "ini",
@@ -290,7 +289,7 @@ def test_trainer(tmp: Path):
                                                            tmp / "ini", projector_hidden=48, aux_hidden=40), ValueError))
 
     cfg = trainer.valida_config({**c6, "esempi_per_passo": 2})
-    out = trainer.addestra(m, TA.ProcessoreFinto(), *TA.scene_finte(4), cfg, tmp, "cpu")
+    out = trainer.addestra(m, FV.ProcessoreFinto(), *FV.scene_finte(4), cfg, tmp, "cpu")
     eff = out["gruppi_effettivi"]
     check("trainer: γ e β di block_norm e del principale in AdamW senza weight decay, NorMuon sulle matrici",
           eff["una_volta"] and eff["norm_apprese_in_adamw_senza_weight_decay"]
@@ -301,7 +300,7 @@ def test_trainer(tmp: Path):
           out["ok"] and out["congelati_identici"] == {"vision": True, "language_model": True}
           and m.reinjection_log == [(i, p["token_immagine"]) for p in passi for i in (0, 1)])
     fermi = set(BLOCK_NORM_C) | {f"aux_projectors.{b}.fc1.{t}" for b in (8, 16) for t in ("weight", "bias")}
-    TA.controlla_primi_passi(check, "C3", m.adapter_parameter_names(), fermi, passi)
+    FV.controlla_primi_passi(check, "C3", m.adapter_parameter_names(), fermi, passi)
     m.remove_hooks()
 
 

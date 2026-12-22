@@ -37,7 +37,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import pilota1_addestramento as trainer  # noqa: E402
-import test_f1_architetture as TA  # noqa: E402
+import fixture_vl as FV  # noqa: E402
 from limite_vl import modeling, train_utils  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
 from limite_vl.collator import CODA_NUOVA, CODA_STORICA  # noqa: E402
@@ -125,15 +125,15 @@ def test_projector_linear():
 
 def c3_piccolo(vision_precision="fp32"):
     """C3 piccolo con γ e β casuali e fc2 dei rami non nulle (come in test_f1_efficienza), encoder FP32 o BF16, col suo
-    decoder (TA.decoder_nuovo), come ogni modello caricato nei job."""
-    lm, vis = TA.decoder_nuovo(), TA.componenti()[1]
+    decoder (FV.decoder_nuovo), come ogni modello caricato nei job."""
+    lm, vis = FV.decoder_nuovo(), FV.componenti()[1]
     v = copy.deepcopy(vis).to(torch.bfloat16 if vision_precision == "bf16" else torch.float32)
     kw = dict(projector_input_norm="layernorm-affine", aux_reinjection="rms", aux_norm_order=POST)
-    m = TA.variante("C", lm, v, vision_precision=vision_precision, **kw)
-    m.projector = TA.gamma_beta_casuali(m.projector)
+    m = FV.variante("C", lm, v, vision_precision=vision_precision, **kw)
+    m.projector = FV.gamma_beta_casuali(m.projector)
     g = torch.Generator().manual_seed(7)
     for i, (b, _) in enumerate(m.aux):
-        pr = TA.gamma_beta_casuali(m.aux_projectors[str(b)], seme=100 + i)
+        pr = FV.gamma_beta_casuali(m.aux_projectors[str(b)], seme=100 + i)
         with torch.no_grad():
             pr.fc2.weight.copy_(0.05 * torch.randn(pr.fc2.weight.shape, generator=g))
         m.aux_projectors[str(b)] = pr
@@ -154,10 +154,10 @@ def gelu_float64(x):
 
 
 def riferimento_float64(p, feat, shapes, fattori_bf16: bool):
-    """Uscita di un proiettore calcolata in float64 dalle formule (TA.ingresso_fc1_float64, prodotti e bias, GELU con erf).
+    """Uscita di un proiettore calcolata in float64 dalle formule (FV.ingresso_fc1_float64, prodotti e bias, GELU con erf).
     Con fattori_bf16 i fattori di ogni prodotto si arrotondano a bf16 partendo dai valori float64: le decisioni di
     arrotondamento possono differire da quelle del modello sui suoi valori float32 (scarti_stadi le prende dal modello)."""
-    x = TA.ingresso_fc1_float64(p, feat, shapes)
+    x = FV.ingresso_fc1_float64(p, feat, shapes)
     return prodotto_float64(gelu_float64(prodotto_float64(x, p.fc1, fattori_bf16)), p.fc2, fattori_bf16)
 
 
@@ -169,11 +169,11 @@ def aggancia_stadi(p, cat: dict) -> list:
 
 def scarti_stadi(p, feat, shapes, cat: dict, fattori_bf16: bool) -> dict:
     """Scarti relativi di ogni stadio del proiettore contro il float64, ciascuno dal proprio ingresso effettivo dello
-    stesso forward (aggancia_stadi): ingresso di fc1 contro TA.ingresso_fc1_float64 dalle feature; uscita di fc1 e di fc2
+    stesso forward (aggancia_stadi): ingresso di fc1 contro FV.ingresso_fc1_float64 dalle feature; uscita di fc1 e di fc2
     contro prodotto_float64 dei loro ingressi effettivi (arrotondati a bf16 dal valore float32 del modello con
     fattori_bf16); ingresso di fc2 contro gelu_float64 dell'uscita effettiva di fc1."""
     (x1, y1), (x2, y2) = cat["fc1"], cat["fc2"]
-    return {"ingresso_fc1": rel(x1, TA.ingresso_fc1_float64(p, feat, shapes)),
+    return {"ingresso_fc1": rel(x1, FV.ingresso_fc1_float64(p, feat, shapes)),
             "uscita_fc1": rel(y1, prodotto_float64(x1, p.fc1, fattori_bf16)),
             "gelu": rel(x2, gelu_float64(y1)),
             "uscita_fc2": rel(y2, prodotto_float64(x2, p.fc2, fattori_bf16))}
@@ -232,7 +232,7 @@ def test_set_projector_matmul():
           and all(isinstance(x, modeling.ProjectorLinear) and x.weight.dtype == torch.float32 for x in strati)
           and sorted(m.projector_modules()) == ["16", "8", "principale"])
     chiavi = set(m.adapter_state_dict())
-    batch, _, _ = TA.lotto_diagnostico()
+    batch, _, _ = FV.lotto_diagnostico()
     l0, g0 = passo(m, batch, "fp32")
     m.set_projector_matmul("bf16")
     check("set_projector_matmul bf16: tutte le matrici, nessun tensore cambiato",
@@ -258,11 +258,11 @@ def test_set_projector_matmul():
 # ---------------------------------------------------------------- code del collator con la stessa GQA
 
 def esempi_finti(n=32, seme=0):
-    proc = TA.ProcessoreFinto()
+    proc = FV.ProcessoreFinto()
     out = []
     for i in range(n):
         h, w = [(32, 32), (32, 64), (64, 64), (64, 96)][(i * 7 + seme) % 4]
-        out.append(dati.esempio(proc, TA.png(h, w, i + 10 * seme), "Where is L?" + " x" * (i % 5),
+        out.append(dati.esempio(proc, FV.png(h, w, i + 10 * seme), "Where is L?" + " x" * (i % 5),
                                 "first" if i % 3 else "the second answer", "f1-prefill-vuoto"))
     return proc, out
 

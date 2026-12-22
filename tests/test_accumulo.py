@@ -15,7 +15,7 @@ Controlla:
   col campo compare in fondo e la destinazione registrata senza campo non si riprende con la ricetta che lo dichiara;
 - equivalenza, dagli stessi pesi e stati (checkpoint comune dopo due passi, copiato in due cartelle): un passo del lotto
   fisico (campo assente) contro lo stesso lotto accumulato in due microbatch con token supervisionati volutamente
-  diversi, sui modelli piccoli veri C3 (tests/test_f1_architetture.py), coi prodotti dei proiettori fp32 e bf16: loss
+  diversi, sui modelli piccoli veri C3 (tests/fixture_vl.py), coi prodotti dei proiettori fp32 e bf16: loss
   pesata, gradiente accumulato prima del clipping (tensori catturati dal clipping del trainer), norme, aggiornamento
   dell'adapter come differenza fra tensori, stati di NorMuon e AdamW e schedule, per gruppo di tensori, entro FATTORE
   volte gli scarti misurati sulla stessa macchina rifacendo il lotto fisico con forme diverse (righe senza label e
@@ -58,7 +58,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import pilota1_addestramento as trainer  # noqa: E402
-import test_f1_architetture as TA  # noqa: E402
+import fixture_vl as FV  # noqa: E402
 import test_f1_ottimizzatore as TO  # noqa: E402
 import test_ricetta as TR  # noqa: E402
 from limite_vl import modeling, provenance, train_utils  # noqa: E402
@@ -229,7 +229,7 @@ RISPOSTA_LUNGA = "the value is read from the third panel of the figure, row two"
 def scene_token_diversi(n: int):
     """Scene finte con risposte di lunghezza volutamente diversa: una su tre ha RISPOSTA_LUNGA (più token supervisionati
     e sequenza più lunga, quindi nel microbatch dei lunghi), le altre "first"."""
-    scenes, pngs = TA.scene_finte(n)
+    scenes, pngs = FV.scene_finte(n)
     for i, s in enumerate(scenes):
         if i % 3 == 0:
             s["risposta"] = RISPOSTA_LUNGA
@@ -418,7 +418,7 @@ def test_equivalenza(tmp: Path):
     scenes, pngs = scene_token_diversi(50)
     pn = piani.costruisci(scenes, 0, 1, 8)
     by = {s["scena"]: s for s in scenes}
-    proc0 = TA.ProcessoreFinto("rows")
+    proc0 = FV.ProcessoreFinto("rows")
 
     def token_e_parti(passo):
         ex = [dati.esempio(proc0, pngs[n], by[n]["domanda"], by[n]["risposta"], "f1-prefill-vuoto")
@@ -570,7 +570,7 @@ def ambiente_n(tmp: Path, n: int) -> dict:
     valutazione intermedia (pilota-sviluppo) al passo 1 e finale."""
     data_root, out_root = tmp / "data", tmp / "outputs"
     scenes, pngs = scene_token_diversi(n)
-    corpus, sets = TA.mm_finto(data_root, scenes, pngs)
+    corpus, sets = FV.mm_finto(data_root, scenes, pngs)
     TR.neutre_finte(sets)
     env = {"DATA_ROOT": str(data_root), "OUTPUT_ROOT": str(out_root)}
     ric = TR.con(TR.riferimento(), modello__pesi_sha256={"violetto": "a" * 64, "siglip2": "b" * 64},
@@ -631,7 +631,7 @@ INTERRUZIONI: list[dict] = []
 def lunghezze_lotto(amb: dict, nomi: list[str]) -> tuple[list[int], list[int]]:
     """Lunghezze delle sequenze multimodali e token supervisionati degli esempi, preparati a parte col processore finto."""
     by = {s["scena"]: s for s in amb["scenes"]}
-    ex = [dati.esempio(TA.ProcessoreFinto("rows"), amb["pngs"][n], by[n]["domanda"], by[n]["risposta"],
+    ex = [dati.esempio(FV.ProcessoreFinto("rows"), amb["pngs"][n], by[n]["domanda"], by[n]["risposta"],
                        "f1-prefill-vuoto") for n in nomi]
     return [len(e) for e in ex], [int((e.labels[1:] != IGNORE).sum()) for e in ex]
 
@@ -782,7 +782,7 @@ def test_ingresso(tmp: Path):
 
 def test_loss(tmp: Path):
     """Un passo con 0, 1 e 3 label, poi un lotto incompleto senza label. Osserva la funzione e il suo backward."""
-    scene, png = TA.scene_finte(7)
+    scene, png = FV.scene_finte(7)
     collate = trainer.collate
     for nome, altra in (("chunked_ce", "supervised_chunked_ce"), ("supervised_chunked_ce", "chunked_ce")):
         cfg = config_diretta(True, 2, batch=6, addestramento__loss=nome, addestramento__coda="nuova")

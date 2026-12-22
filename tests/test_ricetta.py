@@ -31,7 +31,7 @@ scripts/pilota1_addestramento.py). Controlla:
   preparazione con file estranei lasciata; esclusiva (lock POSIX su .<nome>.lock) fra il padre e processi figli: un
   secondo ingresso rifiutato col proprietario, rilascio all'uscita, presa subito dopo il SIGKILL del proprietario;
 - ingresso ordinario fino ad addestra con il collaudo ridotto dei modelli piccoli veri (Violetto e SigLIP2 di
-  tests/test_f1_architetture.py, architettura C3) su un corpus mm-1 finto: verifica CPU senza modello, senza CUDA e
+  tests/fixture_vl.py, architettura C3) su un corpus mm-1 finto: verifica CPU senza modello, senza CUDA e
   senza scritture nella destinazione; avvio che passa ad addestra la config validata e il piano registrato, con
   consumati.tsv identico a piano.tsv; verifiche coi due criteri (uscite 0 e 3, preparazione e criterio distinti) e
   con un riferimento a passi traslati (preparazione valida, confronto fallito con la causa anche nell'output, uscita 3);
@@ -113,7 +113,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import pilota1_addestramento as trainer  # noqa: E402
-import test_f1_architetture as TA  # noqa: E402
+import fixture_vl as FV  # noqa: E402
 import test_f1_ottimizzatore as TO  # noqa: E402
 import test_pilota1_addestramento as tpa  # noqa: E402
 from limite_vl import modeling, provenance  # noqa: E402
@@ -769,11 +769,11 @@ ORIGINALI = {k: getattr(trainer, k) for k in ("modello_reale", "pesi", "addestra
 
 
 def modello_finto(cfg, device, adapter=None, controlla_blocco=True):
-    """Al posto di trainer.modello_reale: Violetto e SigLIP2 piccoli (tests/test_f1_architetture.py), architettura della
+    """Al posto di trainer.modello_reale: Violetto e SigLIP2 piccoli (tests/fixture_vl.py), architettura della
     config, torre in BF16 con vision_precision "bf16" (come from_pretrained), adapter caricato come nel trainer, poi il
     modo dei prodotti della config (trainer.applica_prodotti, come modello_reale)."""
-    _, vision0 = TA.componenti()
-    lm, vision = TA.decoder_nuovo(), copy.deepcopy(vision0)
+    _, vision0 = FV.componenti()
+    lm, vision = FV.decoder_nuovo(), copy.deepcopy(vision0)
     if cfg["vision_precision"] == "bf16":
         vision = vision.to(torch.bfloat16)
     torch.manual_seed(cfg["seme"])
@@ -783,7 +783,7 @@ def modello_finto(cfg, device, adapter=None, controlla_blocco=True):
         model.load_adapter(str(adapter), check_block=controlla_blocco)
     trainer.applica_prodotti(cfg, model)
     COSTRUITI.append(model)
-    return model, TA.ProcessoreFinto(model.patch_order), {"finto": True}
+    return model, FV.ProcessoreFinto(model.patch_order), {"finto": True}
 
 
 def pesi_finti(cfg):
@@ -822,8 +822,8 @@ def ambiente(tmp: Path) -> dict:
     """Corpus mm-1 e insiemi finti (50 scene), adapter iniziale C3 piccolo e ricetta di prova: batch 16 in 4 passi,
     checkpoint ogni 2, valutazione intermedia al passo 2, destinazione ${OUTPUT_ROOT}/runs/prova."""
     data_root, out_root = tmp / "data", tmp / "outputs"
-    scenes, pngs = TA.scene_finte(50)
-    corpus, sets = TA.mm_finto(data_root, scenes, pngs)
+    scenes, pngs = FV.scene_finte(50)
+    corpus, sets = FV.mm_finto(data_root, scenes, pngs)
     neutre_finte(sets)
     env = {"DATA_ROOT": str(data_root), "OUTPUT_ROOT": str(out_root)}
     ric = con(riferimento(), modello__pesi_sha256={"violetto": "a" * 64, "siglip2": "b" * 64},

@@ -39,7 +39,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import f1_efficienza as FE  # noqa: E402
-import test_f1_architetture as TA  # noqa: E402
+import fixture_vl as FV  # noqa: E402
 import test_f1_precisione_mista as TPM  # noqa: E402
 from limite_vl import f1_efficienza as F  # noqa: E402
 from limite_vl import modeling, train_utils  # noqa: E402
@@ -187,7 +187,7 @@ def nota_arrotondamenti(p, feat, shapes, st: dict, uscita, nome: str) -> str:
     completo dal riferimento con le decisioni del modello (prodotto float64 sui fattori bf16 dell'ingresso di fc2)."""
     bf = torch.bfloat16
     (x1, _), (x2, _) = st["fc1"], st["fc2"]
-    x64 = TA.ingresso_fc1_float64(p, feat, shapes)
+    x64 = FV.ingresso_fc1_float64(p, feat, shapes)
     h64 = TPM.gelu_float64(TPM.prodotto_float64(x64, p.fc1, True))
     completo, decisioni = TPM.prodotto_float64(h64, p.fc2, True), TPM.prodotto_float64(x2, p.fc2, True)
     parti, primo = [], None
@@ -266,7 +266,7 @@ def test_percorso(mf, mb, mp, lotto: dict):
     cat = {}
     for k, m, dt, pbf16 in (("FP32", mf, torch.float32, False), ("BF16", mb, torch.bfloat16, False),
                             ("BF16-PBF16", mp, torch.bfloat16, True)):
-        with TA.reiniezioni(m, lotto, "rms") as esiti:
+        with FV.reiniezioni(m, lotto, "rms") as esiti:
             cat[k] = c = percorso(m, lotto)
         check(f"{k}: reiniezione RMS e residui float32 nei blocchi 0 e 1", esiti == {0: True, 1: True}, esiti)
         dec = {}
@@ -320,7 +320,7 @@ def test_percorso(mf, mb, mp, lotto: dict):
           not torch.equal(cat["FP32"]["enc"]["principale"], cat["BF16"]["enc"]["principale"].float()))
     # una sola immagine: l'uscita di encode_visual con l'encoder BF16 è quella dei proiettori sulle feature bf16
     # convertite in float32 (con più immagini encode_visual le raggruppa per lunghezza)
-    _, ex1, _ = TA.lotto_diagnostico()
+    _, ex1, _ = FV.lotto_diagnostico()
     uno = left_pad([ex1])
     c1 = percorso(mb, uno)
     with torch.no_grad():
@@ -403,7 +403,7 @@ def test_loss_supervisionate():
     check("distanze relative: entro 0, fra 0,001", d["entro"] == 0.0 and abs(d["fra"] - 0.001) < 1e-9
           and not d["uguali_bit_per_bit"])
     # Limite piccolo: testa vera (soft-capping di modeling_limite), stati dal decoder, bf16
-    lm_vero, _ = TA.componenti()
+    lm_vero, _ = FV.componenti()
     lm_vero.train()
     ids = torch.randint(0, 100, (2, 10), generator=g)
     lab = etichette([4, 6], [5, 3], 10)
@@ -431,7 +431,7 @@ def test_diagnosi_loss():
     check("posizioni supervisionate: labels spostate di uno, ultima esclusa",
           torch.equal(r[:, :-1], lab[:, 1:] != -100) and not bool(r[:, -1].any()) and int(r.sum()) == 10)
     # Limite piccolo con la testa vera ("oracle_exact", bf16, 151.680 righe)
-    lm_vero, _ = TA.componenti()
+    lm_vero, _ = FV.componenti()
     g = torch.Generator().manual_seed(4)
     ids = torch.randint(0, 100, (2, 12), generator=g)
     with torch.no_grad():
@@ -534,9 +534,9 @@ def test_fp64():
     base, _ = FE.config_storica()
     s = F.PASSO_FP64
     esempi = {"a": dict(domanda="?", risposta="ok", membro="a"), "b": dict(domanda="?", risposta="yes", membro="b")}
-    png = {"a": TA.png(32, 32, 1), "b": TA.png(64, 96, 2)}
+    png = {"a": FV.png(32, 32, 1), "b": FV.png(64, 96, 2)}
     res, c = {}, {}
-    lotto = FE.lotti_loss(base, TA.ProcessoreFinto(), {"lotti": {s: list(esempi)}}, esempi, png, (s,), "cpu", res)[s]
+    lotto = FE.lotti_loss(base, FV.ProcessoreFinto(), {"lotti": {s: list(esempi)}}, esempi, png, (s,), "cpu", res)[s]
     fine = res["esempi"][0]["lunghezza"]
     check("3.501 distinto da 3.500, coda storica esplicita, padding riparte da zero",
           s == 3501 and F.PASSO_AGGIORNAMENTO == 3500 and res["coda"] == "storica"
@@ -569,7 +569,7 @@ def main() -> int:
     test_protocollo()
     test_linear_bf16()
     mf, mb, mp = modelli()
-    _, ex1, ex2 = TA.lotto_diagnostico()
+    _, ex1, ex2 = FV.lotto_diagnostico()
     lotto = left_pad([ex1, ex2])  # prompt allineati a destra come in generazione, tre immagini
     test_precisione_proiettori(mb, mp, lotto)
     test_percorso(mf, mb, mp, lotto)

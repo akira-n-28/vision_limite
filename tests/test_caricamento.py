@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Percorso comune di caricamento di C3 (limite_vl.caricamento) e riferimento scientifico (limite_vl.riferimento_c3):
-test dall'esito noto, solo CPU, coi modelli ridotti di tests/test_f1_architetture.py salvati come snapshot nella
+test dall'esito noto, solo CPU, coi modelli ridotti di tests/fixture_vl.py salvati come snapshot nella
 disposizione della cache Hugging Face (blob per sha256, model.safetensors collegato) in un HF_HOME temporaneo.
 
 1. Costanti: snapshot e revisioni, ordine delle patch e blocchi uguali ai valori del passo tecnico del job 31878 e del
@@ -45,7 +45,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import algebra_grafico as S  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
-import test_f1_architetture as TA  # noqa: E402
+import fixture_vl as FV  # noqa: E402
 import test_ricetta as TR  # noqa: E402
 from limite_vl import caricamento, kanana_code, limite_code, modeling, processing, provenance  # noqa: E402
 from limite_vl import riferimento_c3 as R  # noqa: E402
@@ -105,7 +105,7 @@ def nel_blob(snap: Path, nome: str) -> str:
 
 
 def hub_piccolo(home: Path) -> dict[str, str]:
-    """Violetto e SigLIP2 ridotti (TA.decoder_nuovo, TA.componenti) salvati in home/hub alle revisioni fissate.
+    """Violetto e SigLIP2 ridotti (FV.decoder_nuovo, FV.componenti) salvati in home/hub alle revisioni fissate.
     Restituisce gli sha256 di model.safetensors. Il config di Violetto riceve i campi obbligatori del formato Limite."""
     from safetensors.torch import save_file
     from transformers import Siglip2Config
@@ -113,11 +113,11 @@ def hub_piccolo(home: Path) -> dict[str, str]:
     hub = home / "hub"
     v = hub / f"models--{limite_code.SOURCE_REPO.replace('/', '--')}" / "snapshots" / limite_code.SOURCE_REVISION
     v.mkdir(parents=True)
-    TA.decoder_nuovo().save_pretrained(str(v))
+    FV.decoder_nuovo().save_pretrained(str(v))
     cfg = json.loads((v / "config.json").read_text())
     cfg.update(tokenizer_vocab_size=cfg["vocab_size"], source_format="prova", checkpoint_step=0, checkpoint_world_size=1)
     (v / "config.json").write_text(json.dumps(cfg))
-    _, vision = TA.componenti()
+    _, vision = FV.componenti()
     s = hub / f"models--{caricamento.SIGLIP_REPO.replace('/', '--')}" / "snapshots" / caricamento.SIGLIP_REVISION
     s.mkdir(parents=True)
     Siglip2Config(vision_config=vision.config.to_dict()).save_pretrained(str(s))
@@ -129,7 +129,7 @@ def processore_registrato(cls, path, patch_order="rows", **kw):
     """Al posto di LimiteVLProcessor.from_pretrained (gli snapshot ridotti non hanno il tokenizer): registra percorso e
     ordine delle patch richiesti e restituisce il processore finto dei test con quell'ordine."""
     PROCESSORI.append((str(path), patch_order))
-    return TA.ProcessoreFinto(patch_order)
+    return FV.ProcessoreFinto(patch_order)
 
 
 @contextlib.contextmanager
@@ -388,7 +388,7 @@ def test_inizializza(tmp: Path, home: Path, sha: dict[str, str]):
                   bool((s[k] == int(k.endswith(".weight"))).all()) for k in caricamento.norm_adapter(s))
                   and all(not t.any() for k, t in s.items() if k.startswith("aux_") and ".fc2." in k)
                   for s, n in ((c, 6), (esteso, 8), (pre, 6))))
-        embed = TA.componenti()[0].get_input_embeddings().weight.detach()
+        embed = FV.componenti()[0].get_input_embeddings().weight.detach()
         rows = embed[[modeling.VISION_START_ID, modeling.VISION_END_ID]].float()
         attesi = torch.randn(rows.shape, generator=torch.Generator().manual_seed(1)) * rows.square().mean().sqrt()
         check("seme 0: delimitatori casuali dalla scala delle due righe di Violetto, snapshot intatti",

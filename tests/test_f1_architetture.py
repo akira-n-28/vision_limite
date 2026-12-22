@@ -30,7 +30,6 @@ I controlli della preparazione storica (config_variante ed estendi_stato) si leg
 Importa torch e transformers: in un job CPU o sul portatile."""
 from __future__ import annotations
 
-import copy
 import gzip
 import io
 import json
@@ -38,37 +37,35 @@ import math
 import os
 import shutil
 import sys
-import tarfile
 import tempfile
 from argparse import Namespace
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 
-import numpy as np
 import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
-import f1_architetture as FA  # noqa: E402
 import f1_livello as FL  # noqa: E402
 import f1_mm_verifiche as MV  # noqa: E402
 import pilota1_addestramento as trainer  # noqa: E402
-import test_pilota1_addestramento as tpa  # noqa: E402
-from limite_vl import f1_dati, inizializzazione, limite_code, modeling, processing, provenance  # noqa: E402
+import fixture_vl as FV  # noqa: E402
+from limite_vl import inizializzazione, modeling, provenance  # noqa: E402
 from limite_vl import pilota1_dati as dati  # noqa: E402
-from limite_vl.processing import EOS_ID, IGNORE, IMAGE_PAD_ID, VISION_END_ID, VISION_START_ID, Example  # noqa: E402
+from limite_vl.processing import IMAGE_PAD_ID  # noqa: E402
 
 FAILS: list[str] = []
 RICETTA = ROOT / "config/runs/f1-mm-1-collaudo.json"
 CONFIG_RUNS = ROOT / "config/runs"
+AFF = "layernorm-affine"
 
 
-def config_registrata(x: str, serie: str = FA.NOME, **over) -> dict:
-    """Config registrata della variante (config/runs/<serie>-<X>.json), coi campi dati cambiati e validata di nuovo."""
-    return trainer.valida_config({**trainer.carica_config(CONFIG_RUNS / FA.nome_config(x, serie)), **over})
+def config_registrata(x: str, serie: int = 1, **over) -> dict:
+    """Config registrata della variante (serie 1 o 2), coi campi dati cambiati e validata di nuovo."""
+    return trainer.valida_config({**trainer.carica_config(CONFIG_RUNS / f"f1-architetture-{serie}-{x}.json"), **over})
 
 
 def check(name, cond, detail=""):
@@ -80,193 +77,6 @@ def check(name, cond, detail=""):
 raises = FL.raises
 
 
-# ---------------------------------------------------------------- modelli piccoli veri
-
-BASE: dict = {}
-
-
-def violetto_piccolo():
-    ml = limite_code.load()
-    from limite_modeling.configuration_limite import LimiteConfig
-
-    n = 48
-    cfg = LimiteConfig(hidden_size=64, intermediate_size=128, num_hidden_layers=n, num_attention_heads=2,
-                       num_key_value_heads=1, head_dim=32, global_layers=list(range(3, n, 4)),
-                       ve_layers=list(range(1, n, 3)), ve_dim=32, ve_stored_heads=1, xsa=True, xsa_layers=list(range(n)),
-                       mudd=True, mudd_at=[24, 47], mudd_taps=3, mudd_inter=8,
-                       mudd_tap_idx={"24": [0, 12, 24], "47": [0, 23, 47]}, mudd_mlp=True, mudd_r_site="resid",
-                       attn_gate_channels=16, sliding_window=1024)
-    cfg._attn_implementation = "sdpa"
-    torch.manual_seed(0)
-    lm = ml.LimiteForCausalLM(cfg)
-    with torch.no_grad():  # MUDD, gate e xSA lontani dai valori iniziali, così ogni tap conta
-        for name, p in lm.named_parameters():
-            if p.dtype == torch.float32 and ("mudd" in name or "gate" in name or "xsa" in name):
-                p.normal_(0, 0.2)
-        lm.model.mudd.bias.add_(0.4)
-        lm.model.mudd.bias_mlp.add_(0.4)
-    return lm.to(torch.bfloat16).eval()
-
-
-def siglip_piccolo():
-    from transformers import Siglip2VisionConfig, Siglip2VisionModel
-
-    vcfg = Siglip2VisionConfig(hidden_size=32, intermediate_size=64, num_hidden_layers=27, num_attention_heads=4,
-                               num_patches=256, patch_size=16, vision_use_head=False)
-    vcfg._attn_implementation = "sdpa"
-    torch.manual_seed(1)
-    return Siglip2VisionModel(vcfg).eval()
-
-
-def componenti():
-    """Violetto e SigLIP2 piccoli condivisi da tutte le varianti di un test (come nel collaudo GPU)."""
-    if not BASE:
-        BASE["lm"], BASE["vision"] = violetto_piccolo(), siglip_piccolo()
-        BASE["lm_intatto"] = copy.deepcopy(BASE["lm"])  # prima di qualsiasi hook
-    return BASE["lm"], BASE["vision"]
-
-
-def decoder_nuovo():
-    """Un decoder per modello, uguale a quello condiviso, per i test che usano più modelli o li costruiscono in più
-    funzioni: nei job ogni modello carica il suo (trainer.modello_reale, from_pretrained), mentre due modelli VL attivi
-    sullo stesso decoder sono rifiutati da forward e generate. Copia della versione intatta presa alla creazione:
-    copy.deepcopy del decoder condiviso copierebbe anche gli hook dei modelli già costruiti, e con essi i modelli."""
-    componenti()
-    return copy.deepcopy(BASE["lm_intatto"])
-
-
-def rami(x):
-    return [{"blocco_vit": b, "inserimento": d} for b, d in FA.VARIANTI[x][1]] or None
-
-
-def vl_config(x, **over):
-    kw = dict(decoder_path="-", vision_path="-", projector_hidden=48, projector_input_norm="layernorm",
-              vision_precision="fp32", vision_feature_block=FA.VARIANTI[x][0], vision_aux=rami(x), aux_hidden=40,
-              aux_norm_order=modeling.AUX_NORM_ORDER_LEGACY)  # serie 1 e 2: norm dei rami per patch (scheda §23)
-    kw.update(over)
-    return modeling.VLConfig(**kw)
-
-
-def variante(x, lm=None, vision=None, **over):
-    """Modello della variante sui componenti condivisi; principale e delimitatori uguali in tutte (seme 2)."""
-    clm, cvis = componenti()
-    torch.manual_seed(2)
-    return modeling.LimiteVLForConditionalGeneration(vl_config(x, **over), lm or clm, vision or cvis)
-
-
-class ProcessoreFinto:
-    """Interfaccia di LimiteVLProcessor.encode con più immagini (PIL o (patch, griglia)) o solo testo."""
-
-    def __init__(self, order: str = "rows"):
-        self.patch_order = order
-        self.tokenizer = tpa.FakeTokenizer()
-
-    def encode(self, messages, images, max_patches=None, add_generation_prompt=False, prefill=""):
-        user = messages[0]["content"]
-        parts = [{"type": "text", "text": user}] if isinstance(user, str) else user
-        pats = [im if isinstance(im, tuple) else processing.image_to_patches(
-            im, max_patches or processing.exact_patches(im.height, im.width), self.patch_order) for im in images]
-        ids, k = [151644], 0
-        for x in parts:
-            if x["type"] == "image":
-                ids += [VISION_START_ID] + [IMAGE_PAD_ID] * processing.image_tokens(pats[k][1]) + [VISION_END_ID]
-                k += 1
-            else:
-                ids += tpa.FakeProcessor.text_ids(x["text"])
-        assert k == len(pats)
-        ids += [151645, 151644]
-        pre = prefill if add_generation_prompt else messages[-1].get("prefill", "")
-        pre_ids = [151665, 151666] if pre == "<think></think>" else []
-        if add_generation_prompt:
-            all_ids, labels = ids + pre_ids, [IGNORE] * (len(ids) + len(pre_ids))
-        else:
-            answer = tpa.FakeProcessor.text_ids(messages[-1]["content"]) + [EOS_ID]
-            all_ids, labels = ids + pre_ids + answer, [IGNORE] * (len(ids) + len(pre_ids)) + answer
-        return Example(np.asarray(all_ids, np.int32), np.asarray(labels, np.int32), [p for p, _ in pats],
-                       [g for _, g in pats])
-
-
-def png(h, w, seed):
-    return tpa.png(h, w, seed)
-
-
-def lotto_diagnostico():
-    """Riga 1: un'immagine rettangolare (4×6 patch); riga 2: due immagini (2×4 e 4×4 patch) e risposta più corta."""
-    proc = ProcessoreFinto()
-    ex1 = dati.esempio(proc, png(64, 96, 1), "Where is L?", "first", "f1-prefill-vuoto")
-    ex2 = FA.esempio_due_immagini(proc, png(32, 64, 2), png(64, 64, 3), "Two?", "ok", "f1-prefill-vuoto")
-    batch = trainer.collate([ex1, ex2])
-    return {k: v for k, v in batch.items() if torch.is_tensor(v)}, ex1, ex2
-
-
-def gamma_beta_casuali(p, seme=20261206):
-    """Copia con γ e β non banali, senza avanzare il generatore globale."""
-    copia = copy.deepcopy(p)
-    norm = copia.block_norm if copia.block_norm is not None else copia.norm
-    g = torch.Generator().manual_seed(seme)
-    with torch.no_grad():
-        norm.weight.copy_(1 + 0.5 * torch.randn(norm.weight.shape, generator=g))
-        norm.bias.copy_(torch.randn(norm.bias.shape, generator=g))
-    return copia
-
-
-def ingresso_fc1_float64(p, feat, shapes):
-    """Ingresso FP64 di fc1 con norm per patch o sul blocco, indici 2×2 ed epsilon indipendenti dal modello."""
-    assert p.order == "rows" and p.merge == 2, (p.order, p.merge)
-
-    def ln(x, affine):
-        var = x.var(-1, unbiased=False, keepdim=True)
-        y = (x - x.mean(-1, keepdim=True)) / torch.sqrt(var + 1e-6)
-        return y if affine is None else y * affine.weight.double() + affine.bias.double()
-
-    token = []
-    for i, (h, w) in enumerate(shapes.tolist()):
-        x = feat[i, :h * w].double()
-        if p.block_norm is None and p.input_norm != "none":
-            x = ln(x, p.norm)
-        inizi = (r * w + c for r in range(0, h, 2) for c in range(0, w, 2))
-        indici = torch.tensor([[a, a + 1, a + w, a + w + 1] for a in inizi])
-        token.append(x[indici].flatten(1))
-    x = torch.cat(token)
-    return x if p.block_norm is None else ln(x, p.block_norm)
-
-
-def scala_rms(h):
-    return h.float().square().mean(dim=-1, keepdim=True).sqrt()
-
-
-@contextmanager
-def reiniezioni(model, batch, modo):
-    """Confronta l'intero stato di ogni blocco con la somma attesa sulle sole posizioni immagine.
-    Il lotto di prova deve distinguere le due formule anche dopo l'arrotondamento."""
-    img = batch["input_ids"] == IMAGE_PAD_ID
-    righe, colonne = img.nonzero(as_tuple=True)
-    attesi, esiti = {}, {}
-
-    def prima(d, m, a, o):
-        (rows, cols), r = model._armed[d]  # prima che l'hook del modello consumi il residuo
-        h = o[0][img].float()
-        if r.dtype != torch.float32 or r.shape != h.shape or not torch.equal(rows, righe) or not torch.equal(cols, colonne):
-            return
-        diretta = (h + r).to(o[0].dtype)
-        rms = (h + scala_rms(h) * r).to(o[0].dtype)
-        if not torch.equal(rms, diretta):
-            attesi[d] = o[0].clone()
-            attesi[d][img] = rms if modo == "rms" else diretta
-
-    def dopo(d, m, a, o):
-        esiti[d] = (model.config.aux_reinjection == modo and d in attesi
-                    and o[0].dtype == attesi[d].dtype and torch.equal(o[0], attesi[d]))
-
-    with ExitStack() as hooks:
-        for _, d in model.aux:
-            if d != "ingresso":
-                layer = model.language_model.model.layers[d]
-                hooks.enter_context(layer.register_forward_hook(partial(prima, d), prepend=True))
-                hooks.enter_context(layer.register_forward_hook(partial(dopo, d)))
-        yield esiti
-
-
 # ---------------------------------------------------------------- aux_spec e modello
 
 def test_aux_spec():
@@ -275,9 +85,8 @@ def test_aux_spec():
     check("aux_spec: rami ordinati per blocco", ok == ((8, 0), (16, 1)), ok)
     check("aux_spec: None, lista vuota e aux_json inverso", spec(None) == () and spec([]) == ()
           and spec(modeling.aux_json(ok)) == ok and modeling.aux_json(()) is None)
-    check("aux_spec: E con l'ausiliario 24 e il principale 26", spec(rami("E"), 27, None, 48) == ((8, "ingresso"),
-                                                                                                 (16, "ingresso"),
-                                                                                                 (24, "ingresso")))
+    check("aux_spec: E con l'ausiliario 24 e il principale 26",
+          spec(FV.rami("E"), 27, None, 48) == FV.VARIANTI["E"][1])
     bad = [[{"blocco_vit": 8}], [{"blocco_vit": 8, "inserimento": 0, "x": 1}], [{"blocco_vit": True, "inserimento": 0}],
            [{"blocco_vit": 8.0, "inserimento": 0}], [{"blocco_vit": 25, "inserimento": 0}],
            [{"blocco_vit": -1, "inserimento": 0}], [{"blocco_vit": 8, "inserimento": 48}],
@@ -288,33 +97,32 @@ def test_aux_spec():
            ["8"]]
     check("aux_spec: campi, tipi, blocco oltre il principale (25 con 24), inserimento fuori dal decoder, ripetizioni "
           "rifiutati", all(raises(lambda b=b: spec(b, 27, 24, 48), ValueError) for b in bad))
-    lm, vision = componenti()
     check("modello: rami rifiutati con un blocco oltre il principale e con un inserimento fuori dal decoder",
-          raises(lambda: variante("A", vision_aux=[{"blocco_vit": 25, "inserimento": 0}]), ValueError)
-          and raises(lambda: variante("D", vision_aux=[{"blocco_vit": 8, "inserimento": 48}]), ValueError))
+          raises(lambda: FV.variante("A", vision_aux=[{"blocco_vit": 25, "inserimento": 0}]), ValueError)
+          and raises(lambda: FV.variante("D", vision_aux=[{"blocco_vit": 8, "inserimento": 48}]), ValueError))
 
 
 def test_modello():
-    m = {x: variante(x) for x in FA.VARIANTI}
+    m = {x: FV.variante(x) for x in FV.VARIANTI}
     base = {"projector.fc1.weight", "projector.fc1.bias", "projector.fc2.weight", "projector.fc2.bias",
             "vision_token_embeds"}
     ok = True
     for x, model in m.items():
-        want = base | {f"aux_projectors.{b}.{t}" for b, _ in FA.VARIANTI[x][1]
+        want = base | {f"aux_projectors.{b}.{t}" for b, _ in FV.VARIANTI[x][1]
                        for t in ("fc1.weight", "fc1.bias", "fc2.weight", "fc2.bias")}
         ok &= set(model.adapter_state_dict()) == want == model.adapter_parameter_names()
     check("modello: tensori dell'adapter delle sei varianti (principale, delimitatori, quattro per ramo)", ok)
     zeri = all(not model.aux_projectors[str(b)].fc2.weight.any() and not model.aux_projectors[str(b)].fc2.bias.any()
                and model.aux_projectors[str(b)].fc1.weight.any() and model.aux_projectors[str(b)].fc1.bias.any()
-               for x, model in m.items() for b, _ in FA.VARIANTI[x][1])
+               for x, model in m.items() for b, _ in FV.VARIANTI[x][1])
     check("modello: seconda matrice e bias d'uscita a zero, prima matrice e primo bias casuali", zeri)
     forme = all(tuple(model.aux_projectors[str(b)].fc1.weight.shape) == (40, 128)
                 and tuple(model.aux_projectors[str(b)].fc2.weight.shape) == (64, 40)
                 and model.aux_projectors[str(b)].input_norm == "layernorm"
-                for x, model in m.items() for b, _ in FA.VARIANTI[x][1])
+                for x, model in m.items() for b, _ in FV.VARIANTI[x][1])
     check("modello: rami 4·larghezza ViT → aux_hidden → larghezza del decoder, LayerNorm per patch", forme)
     stessi = all(torch.equal(m[x].projector.fc1.weight, m["A"].projector.fc1.weight)
-                 and torch.equal(m[x].vision_token_embeds, m["A"].vision_token_embeds) for x in FA.VARIANTI)
+                 and torch.equal(m[x].vision_token_embeds, m["A"].vision_token_embeds) for x in FV.VARIANTI)
     check("modello: principale e delimitatori uguali in tutte (rami costruiti dopo, il seme del principale non cambia)",
           stessi)
     hooks = {x: len(model._hooks) for x, model in m.items()}
@@ -325,27 +133,27 @@ def test_modello():
 
 
 def test_ricarica(tmp: Path):
-    b = variante("B")
+    b = FV.variante("B")
     with torch.no_grad():
         b.aux_projectors["8"].fc2.weight.normal_()
     b.save_adapter(str(tmp / "B"))
     vl = json.loads((tmp / "B" / modeling.ADAPTER_CONFIG).read_text())
-    check("ricarica: vl_config registra rami e aux_hidden", vl["vision_aux"] == rami("B") and vl["aux_hidden"] == 40)
+    check("ricarica: vl_config registra rami e aux_hidden", vl["vision_aux"] == FV.rami("B") and vl["aux_hidden"] == 40)
     b.remove_hooks()
-    nuovo = variante("B")
+    nuovo = FV.variante("B")
     nuovo.load_adapter(str(tmp / "B"))
     check("ricarica: adapter della stessa variante riletto uguale", FL.adapter_uguali(FL.adapter_cpu(nuovo), FL.adapter_cpu(b)))
     nuovo.remove_hooks()
     rifiuti = {}
     for x in ("A", "C", "E"):
-        m = variante(x)
+        m = FV.variante(x)
         before = FL.adapter_cpu(m)
         rifiuti[x] = raises(lambda m=m: m.load_adapter(str(tmp / "B"), check_block=False), ValueError) \
             and FL.adapter_uguali(before, FL.adapter_cpu(m))
         m.remove_hooks()
     check("ricarica: A, C ed E rifiutano l'adapter di B senza toccare i pesi (anche senza controllo del blocco)",
           all(rifiuti.values()), rifiuti)
-    m = variante("B", aux_hidden=24)
+    m = FV.variante("B", aux_hidden=24)
     check("ricarica: aux_hidden diverso rifiutato", raises(lambda: m.load_adapter(str(tmp / "B")), ValueError))
     m.remove_hooks()
     from safetensors.torch import load_file, save_file
@@ -357,7 +165,7 @@ def test_ricarica(tmp: Path):
         d.mkdir()
         shutil.copy(tmp / "B" / modeling.ADAPTER_CONFIG, d / modeling.ADAPTER_CONFIG)
         save_file(mod, str(d / modeling.ADAPTER_WEIGHTS))
-        m = variante("B")
+        m = FV.variante("B")
         check(f"ricarica: tensore {nome} rifiutato", raises(lambda m=m, d=d: m.load_adapter(str(d)), ValueError))
         m.remove_hooks()
 
@@ -366,7 +174,7 @@ def test_ricarica(tmp: Path):
 
 def traccia_iniziale(x, model, batch, riferimenti):
     """Solo al passo zero osserva il ViT e gli ingressi dei proiettori. A–F condividono SigLIP2 in eval e FP32."""
-    main, rami = FA.VARIANTI[x]
+    main, rami = FV.VARIANTI[x]
     vision = model.vision
     layers = vision.encoder.layers
     ingressi, blocchi = [], []
@@ -385,14 +193,14 @@ def traccia_iniziale(x, model, batch, riferimenti):
             hooks.enter_context(layer.register_forward_hook(partial(blocco, i)))
         for nome, p in moduli.items():
             hooks.enter_context(p.register_forward_pre_hook(lambda m, a, k=nome: proiettori[k].append(a[0])))
-        zero = FA.cattura(model, batch, x)
+        zero = FV.cattura(model, batch, x)
 
     gruppi = len(ingressi)
     check(f"{x}: ViT 0..{main} una volta per gruppo ed encoder ripristinato",
           gruppi > 0 and blocchi == list(range(main + 1)) * gruppi
           and vision.encoder.layers is layers and len(layers) == model.vision_blocks == 27
           and all(len(v) == gruppi for v in (*uscite.values(), *proiettori.values())))
-    check(f"{x}: stesso encoder FP32 in valutazione", vision is componenti()[1] and not vision.training
+    check(f"{x}: stesso encoder FP32 in valutazione", vision is FV.componenti()[1] and not vision.training
           and model.config.vision_precision == "fp32" and next(vision.parameters()).dtype == torch.float32)
     if x == "A":
         with torch.no_grad():
@@ -431,7 +239,7 @@ def errore_perturbazione(zero, prova, dest, img):
     if not FL.uguali(a[i][~img], b[i][~img]) or torch.equal(a[i][img], b[i][img]):
         return f"x{i} deve cambiare solo nelle posizioni immagine"
     # La cattura ha già verificato x0 e ogni altro tap nei due forward.
-    for sito, tap in FA.SITI_MUDD.items():
+    for sito, tap in FV.SITI_MUDD.items():
         for t in tap[1:]:
             if torch.equal(a[t], b[t]):
                 return f"MUDD {sito}, x{t} invariato"
@@ -445,8 +253,8 @@ def verifica_fusione(x, model, uno):
     moduli = model.projector_modules()
     moduli["embedding"] = model.language_model.get_input_embeddings()
     uscite = {k: [] for k in moduli}
-    fusi = [b for b, _ in FA.VARIANTI[x][1]]
-    with torch.no_grad(), FA.perturbato(model, fusi, sigma=0.1), ExitStack() as hooks:
+    fusi = [b for b, _ in FV.VARIANTI[x][1]]
+    with torch.no_grad(), FV.perturbato(model, fusi, sigma=0.1), ExitStack() as hooks:
         for k, modulo in moduli.items():
             hooks.enter_context(modulo.register_forward_hook(lambda m, a, o, k=k: uscite[k].append(o)))
         model.eval()
@@ -465,7 +273,7 @@ def verifica_fusione(x, model, uno):
 
 
 def test_passo_zero_e_mudd():
-    batch, ex1, ex2 = lotto_diagnostico()
+    batch, ex1, ex2 = FV.lotto_diagnostico()
     check("lotto: griglia rettangolare, padding e una riga con due immagini",
           batch["spatial_shapes"].tolist() == [[4, 6], [2, 4], [4, 4]] and len(ex1) != len(ex2) and len(ex2.grids) == 2,
           batch["spatial_shapes"].tolist())
@@ -473,16 +281,15 @@ def test_passo_zero_e_mudd():
     n_img = int(img.sum())
     uno = {k: v for k, v in trainer.collate([ex1]).items() if torch.is_tensor(v) and k != "labels"}
     riferimenti = []
-    for x, (_, rami) in FA.VARIANTI.items():
-        model = variante(x)
-        try:
+    for x, (_, rami) in FV.VARIANTI.items():
+        with FV.adapter_attivo(FV.variante(x)) as model:
             prima = FL.adapter_cpu(model)
             zero = traccia_iniziale(x, model, batch, riferimenti)
-            train = FA.logit_su(model, batch, "train")
+            train = FV.logit_su(model, batch, "train")
             if not rami:  # A precede B e C, D precede E e F
                 base, rif, train_rif = x, zero, train
             else:
-                FA.verifica_passo_zero(check, f"{x} al passo zero rispetto a {base}", rif, zero)
+                FV.verifica_passo_zero(check, f"{x} al passo zero rispetto a {base}", rif, zero)
                 check(f"{x}: logit uguali a {base} in addestramento", FL.uguali(train, train_rif))
             del train
             attese = [(d, n_img) for _, d in rami if d != "ingresso"]
@@ -490,8 +297,8 @@ def test_passo_zero_e_mudd():
                   model.reinjection_log == attese * 2)
             for b, dest in rami:
                 caso = f"{x}: ramo {b}, inserimento {dest}"
-                with FA.perturbato(model, [b]):
-                    prova = FA.cattura(model, batch, caso)
+                with FV.perturbato(model, [b]):
+                    prova = FV.cattura(model, batch, caso)
                 errore = errore_perturbazione(zero, prova, dest, img)
                 check(caso, not errore, errore)
                 if (x, b) == ("C", 8):
@@ -505,52 +312,37 @@ def test_passo_zero_e_mudd():
             if x in ("B", "E"):
                 verifica_fusione(x, model, uno)
             check(f"{x}: adapter invariato dopo le perturbazioni", FL.adapter_uguali(model.adapter_state_dict(), prima))
-        finally:
-            model.remove_hooks()
 
 
 def test_testo_cache_e_residui():
-    lm, _ = componenti()
-    proc = ProcessoreFinto()
-    testo = {"input_ids": torch.as_tensor(FA.esempio_testo(proc, FA.DOMANDA_TESTO, "f1-prefill-vuoto").input_ids,
-                                          dtype=torch.long)[None]}
-    violetto = FA.logit_su_lm(lm, testo)
-    prompt = FA.esempio_due_immagini(proc, png(32, 64, 2), png(64, 64, 3), "Two?", None, "f1-prefill-vuoto")
-    for x in FA.VARIANTI:
-        model = variante(x)
-        check(f"{x}: solo testo, logit uguali a Violetto senza hook", torch.equal(FA.logit_su(model, testo, "eval"), violetto))
-        with FA.perturbato(model, [b for b, _ in model.aux]):
-            p = FA.parita_cache(model, prompt, "cpu", nuovi=6)
-        reinj = sorted(d for _, d in model.aux if d != "ingresso")
-        once = all(sorted(r[0] for r in p[k]) == reinj and all(r[1] == p["token_immagine_prompt"] for r in p[k])
-                   for k in ("reiniezioni_generazione", "reiniezioni_forward"))
-        check(f"{x}: cache contro forward completo con residui non nulli (Δ max {p['diff_max']:.3g}, token uguali salvo "
-              "quasi-pareggi), reiniezione una volta nel prefill", p["entro_tolleranza"]
-              and p["token_uguali_salvo_quasi_pareggi"] and once, {k: p[k] for k in ("diff_max", "token_diversi",
-                                                                                   "reiniezioni_generazione")})
-        model.remove_hooks()
-    check("hook tolti: Violetto da solo di nuovo uguale a prima", torch.equal(FA.logit_su_lm(lm, testo), violetto))
-    m = variante("C")
-    m._armed = {0: ((torch.zeros(1, dtype=torch.long), torch.zeros(1, dtype=torch.long)), torch.zeros(1, 64))}
-    check("residuo armato e non consumato: errore e stato ripulito", raises(m._check_consumed, RuntimeError) and not m._armed)
-    batch, _, _ = lotto_diagnostico()
-    stub = copy.deepcopy(batch)
-    stub["input_ids"] = stub["input_ids"].masked_fill(stub["input_ids"] == IMAGE_PAD_ID, 1000)
-    check("token <|image_pad|> diversi dalle feature: errore", raises(lambda: m(**stub), ValueError))
-    m.remove_hooks()
+    testo, prompt = FV.prompt_generazione()
+    violetto = FV.logit_su_lm(testo)
+    for x in FV.VARIANTI:
+        with FV.adapter_attivo(FV.variante(x)) as model:
+            check(f"{x}: solo testo, logit uguali a Violetto senza hook",
+                  FL.uguali(FV.logit_su(model, testo, "eval"), violetto))
+            FV.verifica_cache(check, x, model, prompt, sigma=0.02, nuovi=6)
+    check("hook tolti: Violetto da solo di nuovo uguale a prima", FL.uguali(FV.logit_su_lm(testo), violetto))
+    with FV.adapter_attivo(FV.variante("C")) as m:
+        m._armed = {0: ((torch.zeros(1, dtype=torch.long), torch.zeros(1, dtype=torch.long)), torch.zeros(1, 64))}
+        check("residuo armato e non consumato: errore e stato ripulito",
+              raises(m._check_consumed, RuntimeError) and not m._armed)
+        stub = FV.lotto_diagnostico()[0]
+        stub["input_ids"] = stub["input_ids"].masked_fill(stub["input_ids"] == IMAGE_PAD_ID, 1000)
+        check("token <|image_pad|> diversi dalle feature: errore", raises(lambda: m(**stub), ValueError))
 
 
 # ---------------------------------------------------------------- trainer
 
 def test_config_f1_4():
     ricetta = trainer.carica_config(RICETTA)
-    cfgs = {x: config_registrata(x) for x in FA.VARIANTI}
-    cfgs2 = {x: config_registrata(x, FA.NOME_LN) for x in FA.VARIANTI}
+    cfgs = {x: config_registrata(x) for x in FV.VARIANTI}
+    cfgs2 = {x: config_registrata(x, serie=2) for x in FV.VARIANTI}
     check("config F1/4 registrate delle sei varianti nelle due serie valide, col blocco e i rami della variante",
-          all(c["formato"] == trainer.FORMATO_F1_4 and c["vision_feature_block"] == FA.VARIANTI[x][0]
-              and c["rami_ausiliari"] == FA.rami_json(x) for cs in (cfgs, cfgs2) for x, c in cs.items()))
+          all(c["formato"] == trainer.FORMATO_F1_4 and c["vision_feature_block"] == FV.VARIANTI[x][0]
+              and c["rami_ausiliari"] == FV.rami(x) for cs in (cfgs, cfgs2) for x, c in cs.items()))
     check("config F1/4: NorMuon sulle due matrici del principale e di ogni ramo",
-          cfgs["F"]["ottimizzatore"]["normuon"]["tensori"] == trainer.matrici_adapter(rami("F"))
+          cfgs["F"]["ottimizzatore"]["normuon"]["tensori"] == trainer.matrici_adapter(FV.rami("F"))
           and len(cfgs["F"]["ottimizzatore"]["normuon"]["tensori"]) == 8
           and cfgs["A"]["ottimizzatore"]["normuon"]["tensori"] == ["projector.fc1.weight", "projector.fc2.weight"])
     diverse = FL.chiavi_diverse(cfgs)
@@ -562,23 +354,24 @@ def test_config_f1_4():
           and len(altri_ottimizzatore) == 1, diverse)
     check("config F1/4: serie 2 uguale alla serie 1 salvo la LayerNorm con γ e β e i pesi iniziali",
           all(FL.chiavi_diverse({"1": cfgs[x], "2": cfgs2[x]}) == ["inizializzazione", "projector_input_norm"]
-              and cfgs2[x]["projector_input_norm"] == FA.NORM_SERIE[FA.NOME_LN] for x in FA.VARIANTI))
+              and cfgs[x]["projector_input_norm"] == "layernorm" and cfgs2[x]["projector_input_norm"] == AFF
+              for x in FV.VARIANTI))
     c = cfgs["C"]
     bad = [{**c, "rami_ausiliari": [{"blocco_vit": 26, "inserimento": 0}]},
            {**c, "rami_ausiliari": [{"blocco_vit": 8, "inserimento": 48}]},
            {**c, "ottimizzatore": {**c["ottimizzatore"], "normuon": {**c["ottimizzatore"]["normuon"],
                                                                      "tensori": trainer.matrici_adapter(None)}}},
            {**c, "ottimizzatore": {**c["ottimizzatore"], "normuon": {**c["ottimizzatore"]["normuon"],
-                                                                     "tensori": trainer.matrici_adapter(rami("B"))[:-1]}}},
+                                                                     "tensori": trainer.matrici_adapter(FV.rami("B"))[:-1]}}},
            {k: v for k, v in c.items() if k != "rami_ausiliari"},
-           {**ricetta, "rami_ausiliari": rami("B")}]
+           {**ricetta, "rami_ausiliari": FV.rami("B")}]
     check("config F1/4 rifiutate: blocco oltre il principale, inserimento fuori, NorMuon senza le matrici dei rami o con "
           "una mancante, campo assente; F1/3 col campo", all(raises(lambda b=b: trainer.valida_config(b), ValueError)
                                                              for b in bad))
 
 
 def test_gruppi_effettivi():
-    model = variante("C")
+    model = FV.variante("C")
     model.set_trainable("f1")
     trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
     cfg = config_registrata("C")
@@ -587,7 +380,7 @@ def test_gruppi_effettivi():
     muon, adam = opt.ottimizzatori["normuon"], opt.ottimizzatori["adamw"]
     check("gruppi effettivi: ogni tensore una volta, NorMuon sulle sei matrici, AdamW sul resto",
           eff["una_volta"] and eff["per_ottimizzatore"] == {"normuon": 6, "adamw": 7}
-          and sorted(n for n, o in groups.items() if o == "normuon") == sorted(trainer.matrici_adapter(rami("C"))), eff)
+          and sorted(n for n, o in groups.items() if o == "normuon") == sorted(trainer.matrici_adapter(FV.rami("C"))), eff)
     check("gruppi della serie 1: un solo gruppo AdamW, nessuna norm appresa",
           len(adam.param_groups) == 1 and eff["norm_apprese"] == {})
     p0 = adam.param_groups[0]["params"][0]
@@ -609,35 +402,12 @@ def test_gruppi_effettivi():
     model.remove_hooks()
 
 
-def scene_finte(n: int = 160, root: Path | None = None):
-    """Scene nel formato 2 della selezione: geometria, grafici, formule e pagine; PNG di 4-6 patch per lato."""
-    fams = [("pilota1-31880", "coord/quadrant", "coord"), ("mm-1", "grafici/valore", "grafici"),
-            ("mm-1", "formule/trascrizione", "formule"), ("mm-1", "pagine/cella", "pagine")]
-    scenes, pngs = [], {}
-    for i in range(n):
-        orig, comp, fam = fams[i % 4]
-        h, w = ((64, 96), (96, 64), (32, 96), (64, 64))[i % 4]
-        data = png(h, w, 500 + i)
-        scene = f"s{i:04d}"
-        pair = orig == "pilota1-31880"
-        scenes.append({"scena": scene, "origine": orig, "coppia": f"c{i // 8}" if pair else None,
-                       "variante": "ab"[(i // 4) % 2] if pair else None, "famiglia": fam, "compito": comp,
-                       "capacita": __import__("limite_vl.f1_mix", fromlist=["CAPACITA_DI"]).CAPACITA_DI[comp],
-                       "domanda": f"Question {i % 7}?", "risposta": "first", "opzioni": [], "membro": f"{scene}.png",
-                       "sha256": dati.sha256_bytes(data), "dimensioni": [w, h]})
-        pngs[scene] = data
-    return scenes, pngs
-
-
 # ---------------------------------------------------------------- LayerNorm appresa (serie 2, scheda §19)
-
-AFF = "layernorm-affine"
-
 
 def nomi_norm(x: str) -> list[str]:
     """γ e β (norm.weight, norm.bias) della LayerNorm appresa del principale e dei rami della variante."""
     return ["projector.norm.weight", "projector.norm.bias"] + [
-        f"aux_projectors.{b}.norm.{t}" for b, _ in FA.VARIANTI[x][1] for t in ("weight", "bias")]
+        f"aux_projectors.{b}.norm.{t}" for b, _ in FV.VARIANTI[x][1] for t in ("weight", "bias")]
 
 
 @torch.no_grad()
@@ -646,19 +416,19 @@ def verifica_effetto_norm(m, batch, base):
     ramo = m.aux_projectors["8"].norm
     try:
         principale.weight.mul_(2.0)
-        g_cambia = not torch.equal(base, FA.logit_su(m, batch, "eval"))
+        g_cambia = not torch.equal(base, FV.logit_su(m, batch, "eval"))
         principale.weight.fill_(1.0)
         principale.bias.fill_(0.1)
-        b_cambia = not torch.equal(base, FA.logit_su(m, batch, "eval"))
+        b_cambia = not torch.equal(base, FV.logit_su(m, batch, "eval"))
         principale.bias.zero_()
         ramo.weight.mul_(3.0)
         ramo.bias.fill_(0.5)
-        ramo_zero = torch.equal(base, FA.logit_su(m, batch, "eval"))
-        with FA.perturbato(m, [8], sigma=0.1):
-            con = FA.logit_su(m, batch, "eval")
+        ramo_zero = torch.equal(base, FV.logit_su(m, batch, "eval"))
+        with FV.perturbato(m, [8], sigma=0.1):
+            con = FV.logit_su(m, batch, "eval")
             ramo.weight.fill_(1.0)
             ramo.bias.zero_()
-            senza = FA.logit_su(m, batch, "eval")
+            senza = FV.logit_su(m, batch, "eval")
     finally:
         for norm in (principale, ramo):
             norm.weight.fill_(1.0)
@@ -668,85 +438,72 @@ def verifica_effetto_norm(m, batch, base):
 
 
 def test_norm_appresa():
-    batch, _, _ = lotto_diagnostico()
+    batch, _, _ = FV.lotto_diagnostico()
 
     def con_rami(m):
-        with FA.perturbato(m, [b for b, _ in m.aux], sigma=0.1):
-            return FA.logit_su(m, batch, "eval")
+        with FV.perturbato(m, [b for b, _ in m.aux], sigma=0.1):
+            return FV.logit_su(m, batch, "eval")
 
     for x in ("B", "C", "F"):
-        old = variante(x)
-        sd_old = FL.adapter_cpu(old)
-        logit_old = {m: FA.logit_su(old, batch, m) for m in ("eval", "train")}
-        if x in ("B", "C"):
-            logit_old["perturbati"] = con_rami(old)
-        old.remove_hooks()
-        new = variante(x, projector_input_norm=AFF)
-        sd_new = FL.adapter_cpu(new)
-        nomi = nomi_norm(x)
-        check(f"norm appresa {x}: tensori della serie 1 uguali, più γ e β del principale e di ogni ramo",
-              sorted(set(sd_new) - set(sd_old)) == sorted(nomi) and set(sd_old) <= set(sd_new)
-              and all(FL.uguali(sd_new[k], sd_old[k]) for k in sd_old), sorted(set(sd_new) - set(sd_old)))
-        check(f"norm appresa {x}: γ = 1 e β = 0 in float32, un elemento per canale dell'encoder (32)",
-              all(sd_new[n].dtype == torch.float32 and tuple(sd_new[n].shape) == (32,)
-                  and bool((sd_new[n] == (1.0 if n.endswith("weight") else 0.0)).all()) for n in nomi))
-        check(f"norm appresa {x}: i rami usano la norm del principale",
-              new.projector.input_norm == AFF and all(new.aux_projectors[str(b)].input_norm == AFF for b, _ in new.aux))
-        base = FA.logit_su(new, batch, "eval")
-        check(f"norm appresa {x}: logit uguali bit per bit alla norm senza parametri, in valutazione e in addestramento",
-              FL.uguali(logit_old["eval"], base) and FL.uguali(logit_old["train"], FA.logit_su(new, batch, "train")))
-        if x in ("B", "C"):
-            check(f"norm appresa {x}: con residui non nulli γ = 1 e β = 0 danno ancora gli stessi logit",
-                  FL.uguali(logit_old["perturbati"], con_rami(new)))
-        del logit_old
-        if x == "C":
-            verifica_effetto_norm(new, batch, base)
-        new.remove_hooks()
+        with FV.adapter_attivo(FV.variante(x)) as old:
+            sd_old = FL.adapter_cpu(old)
+            logit_old = {m: FV.logit_su(old, batch, m) for m in ("eval", "train")}
+            if x in ("B", "C"):
+                logit_old["perturbati"] = con_rami(old)
+        with FV.adapter_attivo(FV.variante(x, projector_input_norm=AFF)) as new:
+            sd_new = FL.adapter_cpu(new)
+            nomi = nomi_norm(x)
+            check(f"norm appresa {x}: tensori della serie 1 uguali, più γ e β del principale e di ogni ramo",
+                  sorted(set(sd_new) - set(sd_old)) == sorted(nomi) and set(sd_old) <= set(sd_new)
+                  and all(FL.uguali(sd_new[k], sd_old[k]) for k in sd_old), sorted(set(sd_new) - set(sd_old)))
+            check(f"norm appresa {x}: γ = 1 e β = 0 in float32, un elemento per canale dell'encoder (32)",
+                  all(sd_new[n].dtype == torch.float32 and tuple(sd_new[n].shape) == (32,)
+                      and bool((sd_new[n] == (1.0 if n.endswith("weight") else 0.0)).all()) for n in nomi))
+            check(f"norm appresa {x}: i rami usano la norm del principale",
+                  new.projector.input_norm == AFF and all(new.aux_projectors[str(b)].input_norm == AFF for b, _ in new.aux))
+            base = FV.logit_su(new, batch, "eval")
+            check(f"norm appresa {x}: logit uguali bit per bit alla norm senza parametri, in valutazione e in addestramento",
+                  FL.uguali(logit_old["eval"], base) and FL.uguali(logit_old["train"], FV.logit_su(new, batch, "train")))
+            if x in ("B", "C"):
+                check(f"norm appresa {x}: con residui non nulli γ = 1 e β = 0 danno ancora gli stessi logit",
+                      FL.uguali(logit_old["perturbati"], con_rami(new)))
+            del logit_old
+            if x == "C":
+                verifica_effetto_norm(new, batch, base)
     check("norm appresa: i rami non accettano la norm assente",
           raises(lambda: modeling.aux_projector(8, 8, 8, "rows", "none"), ValueError))
 
 
-def controlla_primi_passi(check, caso, adapter, fermi, passi):
-    """Con fc2 a zero restano fermi solo fc1 e la norm dei rami. Usa il check della suite chiamante."""
-    primo, secondo = passi
-    for campo, nome in (("norme_gradiente_tensori", "gradiente"), ("norma_aggiornamento_tensori", "aggiornamento")):
-        for i, (passo, zeri) in enumerate(((primo, fermi), (secondo, set()))):
-            valori = passo[campo]
-            errati = [n for n in zeri if valori.get(n) != 0]
-            errati += [n for n in adapter - zeri if valori.get(n) is None or not valori[n] > 0]
-            check(f"trainer {caso}: {nome} atteso per ogni tensore al passo {i}", not errati, sorted(errati) or "")
-
-
 def test_trainer_norm(tmp: Path):
     """Fusione all'ingresso con norm per patch. Il caso reiniettato con block_norm è in test_f1_architetture_3."""
-    cfg = config_registrata("E", FA.NOME_LN, esempi_per_passo=2)
-    model = variante("E", projector_input_norm=AFF)
+    cfg = config_registrata("E", serie=2, esempi_per_passo=2)
+    model = FV.variante("E", projector_input_norm=AFF)
     prima = FL.adapter_cpu(model)
-    out = trainer.addestra(model, ProcessoreFinto(), *scene_finte(4), cfg, tmp, "cpu")
+    out = trainer.addestra(model, FV.ProcessoreFinto(), *FV.scene_finte(4), cfg, tmp, "cpu")
     check("trainer E: fusione senza reiniezioni, backbone invariati",
           out["ok"] and not model.reinjection_log and out["congelati_identici"] == {"vision": True, "language_model": True})
     fermi = {f"aux_projectors.{b}.{m}.{t}" for b in (8, 16, 24) for m in ("fc1", "norm") for t in ("weight", "bias")}
-    controlla_primi_passi(check, "E", model.adapter_parameter_names(), fermi, dati.leggi_jsonl(tmp / "passi.jsonl"))
+    FV.controlla_primi_passi(check, "E", model.adapter_parameter_names(), fermi, dati.leggi_jsonl(tmp / "passi.jsonl"))
     dopo = FL.adapter_cpu(model)
 
-    batch = lotto_diagnostico()[0]
-    logit = FA.logit_su(model, batch, "eval")
+    batch = FV.lotto_diagnostico()[0]
+    logit = FV.logit_su(model, batch, "eval")
     model.remove_hooks()
     ck = trainer.ultimo_checkpoint(tmp)
     vl = json.loads((ck / modeling.ADAPTER_CONFIG).read_text())
 
     # Stessi rami, ma senza γ e β nella serie 1. Entrambi i rifiuti devono lasciare i pesi intatti.
-    vecchio = variante("E")
+    vecchio = FV.variante("E")
     vecchio.save_adapter(str(tmp / "vecchio"))
     stato = FL.adapter_cpu(vecchio)
     check("serie 1: checkpoint con norm appresa rifiutato senza toccare i pesi",
           raises(lambda: vecchio.load_adapter(str(ck)), ValueError) and FL.adapter_uguali(FL.adapter_cpu(vecchio), stato))
     vecchio.remove_hooks()
-    nuovo = variante("E", projector_input_norm=AFF)
+    nuovo = FV.variante("E", projector_input_norm=AFF)
     nuovo.load_adapter(str(ck))
     check("norm appresa: checkpoint ricaricato con la stessa norm, gli stessi pesi e logit",
           vl["projector_input_norm"] == AFF and FL.adapter_uguali(FL.adapter_cpu(nuovo), dopo)
-          and torch.equal(logit, FA.logit_su(nuovo, batch, "eval")))
+          and torch.equal(logit, FV.logit_su(nuovo, batch, "eval")))
     check("serie 2: adapter senza norm appresa rifiutato senza toccare i pesi",
           raises(lambda: nuovo.load_adapter(str(tmp / "vecchio")), ValueError) and FL.adapter_uguali(FL.adapter_cpu(nuovo), dopo))
     nuovo.load_adapter_state(prima, "iniziale")
@@ -758,12 +515,12 @@ def test_trainer_norm(tmp: Path):
 
 
 def test_gruppi_norm():
-    model = variante("C", projector_input_norm=AFF)
+    model = FV.variante("C", projector_input_norm=AFF)
     model.set_trainable("f1")
     trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
     norms = set(nomi_norm("C"))
     for wd in (0.0, 0.1):  # la config registrata ha weight decay zero; 0.1 è la controprova
-        cfg = config_registrata("C", FA.NOME_LN, weight_decay=wd)
+        cfg = config_registrata("C", serie=2, weight_decay=wd)
         opt, _, groups = trainer.costruisci_ottimizzatore(cfg, trainable, 10, "cpu")
         eff = trainer.gruppi_effettivi(opt, trainable, groups)
         adam = opt.ottimizzatori["adamw"]
@@ -799,73 +556,6 @@ def test_pesi_ausiliari():
     again = inizializzazione.pesi_ausiliario(16, 4608, 1280, 1280)
     check("rami: stessi tensori dal seme, seconda matrice e bias a zero", all(torch.equal(w[k], again[k]) for k in w)
           and not w["fc2.weight"].any() and not w["fc2.bias"].any() and w["fc1.weight"].dtype == torch.float32)
-
-
-# ---------------------------------------------------------------- mix finto nel formato di data/f1/mm-1
-
-def mm_finto(root: Path, scenes, pngs) -> tuple[Path, Path]:
-    """Cartella nel formato di data/f1/mm-1: selezione, tar, ordine, esempi-mm, pacchetti (mm-sviluppo,
-    mm-sviluppo-stile-nuovo, supplemento-32090, f1-addestramento-campione) e manifest; insiemi finti con lo sviluppo."""
-    import test_f1_livello as tll
-
-    out = root / "mm-1"
-    (out / "png").mkdir(parents=True)
-    with tarfile.open(out / "png/addestramento.tar", "w") as tar:
-        for s in scenes:
-            tpa.tar_add(tar, s["membro"], pngs[s["scena"]])
-    with open(out / "selezione.jsonl", "w") as fh:
-        fh.writelines(json.dumps(s) + "\n" for s in scenes)
-    batches = dati.lotti(dati.ordine(scenes, 0, 1), 16)
-    with open(out / "ordine.tsv", "w") as fh:
-        fh.write("passo\tposizione\tscena\tsha256_png\n")
-        for i, b in enumerate(batches):
-            for j, n in enumerate(b):
-                fh.write(f"{i}\t{j}\t{n}\t{next(s['sha256'] for s in scenes if s['scena'] == n)}\n")
-    esempi = []
-    from limite_vl import decontam as D
-
-    for s in scenes:
-        if s["origine"] == "mm-1":
-            esempi.append({"scena": s["scena"], "origine": "mm-1", "istanza": s["scena"], "famiglia": s["famiglia"],
-                           "split": "addestramento", "condizione": "addestramento", "sha256": s["sha256"],
-                           "pixel_sha256": D.hash_image_bytes(pngs[s["scena"]])[1]})
-    pacchetti = {"mm-sviluppo": ("sviluppo-stili-noti", 6), "mm-sviluppo-stile-nuovo": ("sviluppo-stile-nuovo", 4),
-                 "supplemento-32090": (None, 5), "f1-addestramento-campione": (None, 6)}
-    files = ["selezione.jsonl", "png/addestramento.tar", "ordine.tsv", "esempi-mm.jsonl.gz"]
-    for nome, (cond, n) in pacchetti.items():
-        d = out / "valutazione" / nome
-        d.mkdir(parents=True)
-        rows = []
-        with tarfile.open(d / "immagini.tar", "w") as tar:
-            for i in range(n):
-                if nome == "f1-addestramento-campione":
-                    s = scenes[i * 3]  # stessa immagine; la riga 0 con un'altra domanda, la 5 assente
-                    data = pngs[s["scena"]] if i < 5 else png(64, 64, 9000 + i)
-                    dom = s["domanda"] if i else "Another question?"
-                else:
-                    data = png(*((64, 96), (128, 160))[i % 2], 7000 + 100 * len(nome) + i)
-                    dom = "What is shown?"
-                rid = f"{nome[:2].upper()}{i:03d}"
-                tpa.tar_add(tar, f"immagini/{rid}.png", data)
-                rows.append({"id": rid, "immagine": f"immagini/{rid}.png", "domanda": dom})
-                if cond:
-                    esempi.append({"scena": f"{nome}-{i}", "origine": "mm-1", "istanza": f"{nome}-{i}",
-                                   "famiglia": ("grafici", "formule", "pagine")[i % 3], "split": "sviluppo",
-                                   "condizione": cond, "sha256": dati.sha256_bytes(data),
-                                   "pixel_sha256": D.hash_image_bytes(data)[1]})
-        (d / "ingressi.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-        files += [f"valutazione/{nome}/ingressi.jsonl", f"valutazione/{nome}/immagini.tar"]
-    with gzip.open(out / "esempi-mm.jsonl.gz", "wt") as fh:
-        fh.writelines(json.dumps(e) + "\n" for e in esempi)
-    manifest = {"esito": "conforme", "job_id": "prova",
-                "file": [{"file": f, "sha256": provenance.sha256_file(out / f)} for f in files],
-                "ordine": {"seme": 0, "epoche": 1, "esempi_per_passo": 16, "sha256_flusso": f1_dati.flusso_sha256(scenes, 0, 1)},
-                "ingressi": {"pannello": {"index_sha256": "da-sostituire"}},
-                "decontaminazione": {"evidenze_phash_negli_esempi": []}}
-    (out / "manifest.json").write_text(json.dumps(manifest))
-    sets = tpa.fake_sets(root)
-    tll.sviluppo_finto(sets, tpa)
-    return out, sets
 
 
 # ---------------------------------------------------------------- verifiche dati
@@ -909,7 +599,7 @@ def test_verifiche_funzioni():
           and motivi.count("termine di confronto (esito noto)") <= 1 and len({id(r) for r in scelte}) == len(scelte))
     scelte2 = MV.scegli_da_guardare([dict(r) for r in many], vicini=3, strati=4)
     check("da guardare: scelta riproducibile col seme", [r["scena"] for r in scelte2] == [r["scena"] for r in scelte[:len(scelte2)]])
-    data_a, data_b, data_c = png(32, 32, 1), png(32, 32, 2), png(32, 32, 3)
+    data_a, data_b, data_c = FV.png(32, 32, 1), FV.png(32, 32, 2), FV.png(32, 32, 3)
     training = [{"sha256": dati.sha256_bytes(data_a), "domanda": "Q1?", "origine": "pilota1-31880", "compito": "coord/quadrant"},
                 {"sha256": dati.sha256_bytes(data_b), "domanda": "Q2?", "origine": "elenco-ampio-1", "compito": "coord/elenco"}]
     righe_c = [{"id": "1", "immagine": "a", "domanda": "Q1?"}, {"id": "2", "immagine": "b", "domanda": "Q9?"},
@@ -929,8 +619,8 @@ def test_verifiche_funzioni():
 
 
 def test_verifiche_job(tmp: Path):
-    scenes, pngs = scene_finte(40)
-    data, _ = mm_finto(tmp, scenes, pngs)
+    scenes, pngs = FV.scene_finte(40)
+    data, _ = FV.mm_finto(tmp, scenes, pngs)
     ex = [json.loads(x) for x in gzip.open(data / "esempi-mm.jsonl.gz", "rt")]
     nostra = next(e for e in ex if e["split"] == "addestramento")
     h = MV.hash_immagine(pngs[nostra["scena"]])[0]
@@ -958,7 +648,7 @@ def test_verifiche_job(tmp: Path):
 
         def risolvi(items):  # immagini dei benchmark finte, una per voce
             chieste.extend(items)
-            return [png(48, 48, 300 + i) for i, _ in enumerate(items)], []
+            return [FV.png(48, 48, 300 + i) for i, _ in enumerate(items)], []
 
         out = tmp / "verifiche"
         code = MV.esegui(Namespace(dati=data, pannello=pannello, out=out, workers=1), risolvi=risolvi)
@@ -1001,7 +691,7 @@ def test_verifiche_job(tmp: Path):
         extra_tsv.write_text("\t".join(campi) + "\n" + "\t".join(riga[c] for c in campi) + "\n")
 
         def risolvi_x(items):
-            return [pngs[nostra["scena"]] if (it["item"], it["pos"]) == ("d:2", 0) else png(48, 48, 7) for it in items], []
+            return [pngs[nostra["scena"]] if (it["item"], it["pos"]) == ("d:2", 0) else FV.png(48, 48, 7) for it in items], []
 
         out_x = tmp / "extra"
         args_x = Namespace(dati=data, pannello=pannello_x, out=out_x, workers=1, extra_da=extra_tsv,
