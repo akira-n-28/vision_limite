@@ -15,7 +15,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from limite_vl.optim import NorMuon, normuon_direction, polar_express  # noqa: E402
-from limite_vl.optim.groups import assign_groups, build_optimizers, describe  # noqa: E402
+from limite_vl.optim.groups import assign_groups, describe  # noqa: E402
 
 
 # ---- riferimento upstream (modded-nanogpt), copiato senza modifiche sostanziali ----
@@ -158,12 +158,18 @@ def test_groups_on_toy_model():
     m = Toy()
     groups = assign_groups(m)
     print(describe(groups))
-    check("gruppi: matrici nascoste in NorMuon", len(groups["hidden_matrices"]) == 4)
-    check("gruppi: attn_gate in AdamW", len(groups["gates_xsa"]) == 2)
+    check("gruppi: matrici nascoste", len(groups["hidden_matrices"]) == 4)
+    check("gruppi: attn_gate", len(groups["gates_xsa"]) == 2)
     check("gruppi: lambda scalari nel gruppo residual_lambdas", len(groups["residual_lambdas"]) == 2)
-    muon, adam = build_optimizers(m, phase_scale=0.15)
-    lrs = {g["name"]: g["lr"] for g in muon.param_groups + adam.param_groups}
-    check("LR al 15% del picco", abs(lrs["hidden_matrices"] - 0.0027) < 1e-12, str(lrs))
+    names = [name for group in groups.values() for name, _ in group]
+    check("partizione univoca", sorted(names) == sorted(dict(m.named_parameters())))
+    m.extra = torch.nn.Parameter(torch.zeros(2, 2))
+    try:
+        assign_groups(m)
+    except ValueError as exc:
+        check("matrice sconosciuta segnalata", "extra" in str(exc))
+    else:
+        check("matrice sconosciuta rifiutata", False)
 
 
 def test_groups_on_violetto_names():

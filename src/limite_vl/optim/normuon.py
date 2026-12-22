@@ -151,13 +151,3 @@ class NorMuon(torch.optim.Optimizer):
                     p.sub_(p * mask, alpha=lam * eta * eta)
                 p.sub_(delta, alpha=eta)
         return loss
-
-
-def sync_adamw_weight_decay(optimizer: torch.optim.Optimizer, base_lambda: float = 0.005) -> None:
-    """Weight decay di AdamW come nel report: λ·η²·mult (torch applica lr·wd, quindi wd = λ·η·mult).
-
-    Da chiamare prima di ogni `optimizer.step()` quando il learning rate cambia con lo scheduler.
-    Ogni gruppo deve avere la chiave `wd_mult` (0 = nessun decay).
-    """
-    for group in optimizer.param_groups:
-        group["weight_decay"] = base_lambda * group["lr"] * group.get("wd_mult", 0.0)

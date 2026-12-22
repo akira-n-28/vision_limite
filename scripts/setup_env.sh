@@ -94,7 +94,7 @@ cmd_status() {
   echo "venv:      $(readlink "$ENV_LINK" 2> /dev/null || echo "nessun link $ENV_LINK"); build presenti: $(find "$VENVS_DIR" -maxdepth 1 -name "${BUILD_PREFIX}-*" -printf '%f ' 2> /dev/null)"
   [[ -L $ENV_LINK ]] || next=${next:-"ENV_NAME=$ENV_NAME scripts/setup_env.sh install, poi leggere il log e con l'ok dell'utente: ln -sfn ${BUILD_PREFIX}-<jobid> $ENV_LINK"}
   echo "job:       $(squeue -u "$USER" -h -o '%i %j %T' 2> /dev/null | tr '\n' ';')"
-  echo "PROSSIMO PASSO: ${next:-ambiente pronto; lanciare slurm/f0_checks.sbatch}"
+  echo "PROSSIMO PASSO: ${next:-ambiente pronto}"
 }
 
 cmd_uv() {

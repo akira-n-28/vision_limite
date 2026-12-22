@@ -1,5 +1,4 @@
-from .groups import TABLE_1, assign_groups, build_optimizers, describe
-from .normuon import NorMuon, normuon_direction, polar_express, sync_adamw_weight_decay
+from .groups import TABLE_1, assign_groups, describe
+from .normuon import NorMuon, normuon_direction, polar_express
 
-__all__ = ["NorMuon", "normuon_direction", "polar_express", "sync_adamw_weight_decay", "TABLE_1", "assign_groups",
-           "build_optimizers", "describe"]
+__all__ = ["NorMuon", "normuon_direction", "polar_express", "TABLE_1", "assign_groups", "describe"]
