@@ -19,6 +19,9 @@ from limite_vl.generation import decode_until_eos
 def leggi_piano(pre, sha):
     base = run.OUT / pre
     piano = cpu.leggi(base / "diagnosi-piano.json")
+    if pre == "33455":
+        esigi(P.sha256_file(base / "diagnosi-piano.json") == DIGEST, "piano congelato")
+        sha = ORIGINALE
     esigi(piano["job_id"] == pre and piano["codice"]["commit"] == sha, "revisione piano")
     dati = {k: json.loads(run.verificati(base / (k+".json"), piano["file"][k])) for k in ("ingressi", "target")}
     dati["ingressi"] = E.indice_esatto(dati["ingressi"], dati["ingressi"])
@@ -123,11 +126,16 @@ def valida(out, sha, pre, *jobs):
     esigi(len(fig) == 144 and len(nt) == 32 and len(keys) == 208, "campioni")
     storici = {(m, r["id"]): r for m in "RBC" for r in D.predizioni(m)}
     tabella, punteggi, coppie = {}, [], []
+    recupero = {}
+    if pre == "33455":
+        esigi(jobs[:3] == ("33456", "33457", "33458") and len(jobs) == 6, "ripresa")
+        jobs, aggiunta = jobs[:-1], jobs[-1]
     for blocco, job in zip(piano["blocchi"], jobs, strict=True):
+        eseguito = ORIGINALE if pre == "33455" and blocco.startswith("figure-") else sha
         base = run.OUT / job
         rep = cpu.leggi(base / "diagnosi-gpu.json")
         esigi(rep["job_id"] == job and rep["pre"] == pre and rep["blocco"] == blocco and rep["piano"] == digest
-              and rep["codice"]["commit"] == sha and (blocco != "figure-R" or len(rep["collaudo"]) == 4), job)
+              and rep["codice"]["commit"] == eseguito and (blocco != "figure-R" or len(rep["collaudo"]) == 4), job)
         rows = S.jsonl(run.verificati(base / "misure.jsonl", rep["misure"]))
         copertura(piano, blocco, rows)
         for row in rows:
@@ -168,6 +176,11 @@ def valida(out, sha, pre, *jobs):
                     esigi(g["arresto"] != "sonda", "NT lungo")
                     s["libera"] = vota(keys[x, V.NT], g)
                 punteggi.append(s)
+    if pre == "33455":
+        extra, recupero = verifica_segni(sha, pre, aggiunta, tabella)
+        for f, info in extra.items():
+            piano["coppie"][f].pop("motivo")
+            piano["coppie"][f].update(info, recupero=aggiunta)
     for f, r in piano["coppie"].items():
         for m in "RBC":
             s = dict(famiglia=f, modello=m, **r)
@@ -182,8 +195,125 @@ def valida(out, sha, pre, *jobs):
         file = out / (nome+".jsonl")
         cpu.W.scrivi(file, righe)
         files[nome] = P.sha256_file(file)
-    return dict(pre=pre, piano=digest, blocchi=dict(zip(piano["blocchi"], jobs)), file=files,
+    return dict(pre=pre, piano=digest, blocchi=dict(zip(piano["blocchi"], jobs)), file=files, recupero=recupero,
                 figure=len(fig)*3, nt=len(nt)*16, testo=len(nt), contrasti=len(contr))
+
+
+# Completamento del solo margine BPE escluso dal filtro iniziale. Il piano originale rimane immutato.
+ORIGINALE = "31d400c7d3b589fcb9a1d5a0bd27b6ab66fe5034"
+DIGEST = "bda8e3df58bacd0782e2332a9bca11d4741f3779c445365300a8ccb6cfd75bef"
+
+
+def piano_segni(pre):
+    piano, digest, dati = leggi_piano(pre, ORIGINALE)
+    esigi(pre == "33455" and digest == DIGEST, "piano di origine")
+    ist = S.jsonl(run.verificati(Path(run.indice()["origine"]) / "istanze.jsonl", S.ISTANZE))
+    fig = {(r["famiglia"], r["membro"]): r for r in ist if r["split"] == "fig"}
+    mancanti = {}
+    for fam, c in piano["coppie"].items():
+        if c["allineata"]:
+            continue
+        a, b = [D.G.da_specifica(fig[fam, i]["specifica"]) for i in (0, 1)]
+        ta, tb = [dati["target"][x] for x in c["ids"]]
+        info = D.alternativa(a, b, c["tipo"], ta, tb)
+        esigi(info["allineata"] and set(info["token"]) == {220, 481}, "confine del segno")
+        mancanti[fam] = dict(info, ids=c["ids"], tipo=c["tipo"])
+    esigi(len(mancanti) == 21, "copertura delle sole omissioni")
+    return piano, dati, mancanti
+
+
+def controllo_b(model, proc, piano, dati):
+    """Solo il primo bivio dopo il medesimo prefisso spontaneo o imposto. Nessun testo nuovo."""
+    base = run.OUT / "33457"
+    gpu = cpu.leggi(base / "diagnosi-gpu.json")
+    esigi(gpu["piano"] == DIGEST and gpu["codice"]["commit"] == ORIGINALE, "B")
+    righe = S.jsonl(run.verificati(base / "misure.jsonl", gpu["misure"]))
+    copertura(piano, "figure-B", righe)
+    vecchie = {r["id"]: r for r in D.predizioni("B") if r["condizione"] == "figura"}
+    pref = piano["prefisso"]
+    prove = []
+    for r in righe:
+        x = r["id"]
+        h = r.get("imposta", {})
+        if not h.get("stessa_partenza") or h["suffisso_identico"]:
+            continue
+        a, b = vecchie.get(x, r["libera"])["token_ids"], pref+h["token_ids"]
+        j = next(i for i, (l, k) in enumerate(zip(a, b)) if l != k)
+        esigi(j >= len(pref), "storia comune B")
+        batch = A.lotto(proc, dati["ingressi"][x, "figura"])
+        ultimi = []
+        def leggi(mod, args, output):
+            ultimi[:] = [output.logits[0, -1].float().clone()]
+        logits = []
+        for f, ids in (([], a), (pref, b)):
+            with model.language_model.register_forward_hook(leggi):
+                g = D.pilota.genera(model, A.estendi(batch, f), True, j+1-len(f), proc.tokenizer)
+            esigi(f+g["token_ids"] == ids[:j+1] and int(ultimi[0].argmax()) == ids[j], "stesso percorso B")
+            logits.append(ultimi[0])
+        full = N.prefill(model, A.estendi(batch, a[:j]))
+        prove.append(dict(id=x, indice=j, prefisso=a[:j], percorsi=A.confronto(*logits),
+                          libera=A.confronto(logits[0], full), imposta=A.confronto(logits[1], full)))
+    return prove
+
+
+@torch.no_grad()
+def segni(out, pre):
+    esigi(torch.cuda.device_count() == 1 and "H100 NVL" in torch.cuda.get_device_name(), "GPU")
+    piano, dati, mancanti = piano_segni(pre)
+    P.write_new_json(out / "segni.json", mancanti)
+    esigi(S.caricamento.pesi(run.definitiva("C")[0]["modello"]) == piano["pesi"], "pesi")
+    path = out / "margini.jsonl"
+    with path.open("x") as fh:
+        for m in "RBC":
+            model, proc = D.carica(m, piano)
+            for k, (f, info) in enumerate(mancanti.items()):
+                j = info["indice"]
+                a, b = info["token"]
+                for i, x in enumerate(info["ids"]):
+                    batch = A.lotto(proc, dati["ingressi"][x, "figura"])
+                    ids = dati["target"][x]["ids"]
+                    h, proj = A.stati(model, A.estendi(batch, ids), True)
+                    # Stessa forma della proiezione originale per confrontare la NLL a parità di kernel.
+                    start = (j // 32)*32
+                    pos = batch["input_ids"].shape[1]-1+start
+                    z = proj(h[:, pos:pos+32])[0, j-start].float().clone()
+                    row = dict(id=x, famiglia=f, modello=m, membro=i, logit=z[[a, b]].tolist(),
+                               margine=float(z[a]-z[b]), nll=float(-z.log_softmax(-1)[ids[j]]))
+                    if k == 0:
+                        h, proj = A.stati(model, A.estendi(batch, ids[:j]), True)
+                        q = proj(h[:, -1:])[0, 0].float()
+                        row.update(troncato=A.confronto(z, q), margine_troncato=float(q[a]-q[b]))
+                    print(json.dumps(row, allow_nan=False), file=fh, flush=True)
+            esigi(D.tech.impronta_adapter(model) == piano["modelli"][m]["tensori"], "pesi")
+            print("Segni", m, len(mancanti))
+            if m == "B":
+                prove = controllo_b(model, proc, piano, dati)
+            del model, proc, proj, h
+    return dict(pre=pre, piano=DIGEST, origine=ORIGINALE, controllo_b=prove, misure=P.sha256_file(path),
+                selezione=P.sha256_file(out / "segni.json"), picco=torch.cuda.max_memory_allocated(),
+                riservata=torch.cuda.max_memory_reserved())
+
+
+def verifica_segni(sha, pre, job, tabella):
+    _, _, mancanti = piano_segni(pre)
+    rep = cpu.leggi(run.OUT / job / "diagnosi-gpu.json")
+    esigi(rep["job_id"] == job and rep["codice"]["commit"] == sha and rep["piano"] == DIGEST
+          and json.loads(run.verificati(run.OUT / job / "segni.json", rep["selezione"])) == mancanti, "origine")
+    rows = S.jsonl(run.verificati(run.OUT / job / "margini.jsonl", rep["misure"]))
+    attesi = [(m, f, i, x) for m in "RBC" for f, c in mancanti.items() for i, x in enumerate(c["ids"])]
+    esigi([(r["modello"], r["famiglia"], r["membro"], r["id"]) for r in rows] == attesi, "copertura")
+    discordanti = [x for (x, m, _), r in tabella.items()
+                   if m == "B" and r.get("imposta", {}).get("suffisso_identico") is False]
+    esigi([r["id"] for r in rep["controllo_b"]] == discordanti, "controprova B")
+    scarti = []
+    for r in rows:
+        ref = tabella[r["id"], r["modello"], None]["riferimento"]
+        j = mancanti[r["famiglia"]]["indice"]
+        scarti.append(abs(r["nll"]-ref["nll"][j]))
+        esigi("margine" not in ref, "margine già presente")
+        ref.update(margine=r["margine"], logit=r["logit"])
+    esigi(len(scarti) == 126 and max(scarti) < 1e-5, "NLL del token già misurato")
+    return mancanti, dict(job=job, scarto_max=max(scarti), controllo_b=len(discordanti))
 
 
 def main(op, path, *args):
@@ -196,7 +326,9 @@ def main(op, path, *args):
     esigi(gpu or not os.environ.get("SLURM_JOB_GPUS"), "solo CPU")
     sha = P.code_identity()["commit"]
     start = time.perf_counter()
-    if op == "diagnosi-piano":
+    if gpu and args == ("33455", "segni"):
+        rep = segni(out, args[0])
+    elif op == "diagnosi-piano":
         esigi(not args, "argomenti")
         rep = D.piano_cpu(out)
     else:

@@ -13,7 +13,7 @@ from limite_vl.processing import IMAGE_PAD_ID as PAD, VISION_START_ID as START, 
 
 
 @contextmanager
-def intervento(model, cella):
+def intervento(model, cella, *, passate=1):
     """Una cella per chiamata. Il modello continua a preparare e consumare patch e rami normalmente."""
     esigi(cella in D.CELLE and model.feature_block() == 24 and model.aux == ((8, 0), (16, 1))
           and model.config.aux_reinjection == "rms" and model.config.image_value_embeds == "zero"
@@ -84,6 +84,11 @@ def intervento(model, cella):
         if j in attesi:
             esigi(j not in model._armed and torch.equal(out[0], attesi.pop(j)), "somma RMS o posizioni estranee")
             audit[f"rms{j}"] = True
+            if j == 1:
+                # Fine del prefill. Un eventuale forward completo di controllo
+                # ricostruirà maschere, embedding e residui da zero.
+                esigi(audit["patch"] == audit["value_zero"] > 0 and not attesi, "patch e valori")
+                stato.clear()
 
     try:
         with ExitStack() as stack:
@@ -95,8 +100,9 @@ def intervento(model, cella):
                 stack.enter_context(layer.register_forward_hook(partial(prima_ramo, j), prepend=True))
                 stack.enter_context(layer.register_forward_hook(partial(dopo_ramo, j)))
             yield audit
-            esigi(audit["patch"] == audit["value_zero"] > 0 and audit["rms0"] and audit["rms1"]
-                  and model.reinjection_log[n:] == [(0, audit["patch"]), (1, audit["patch"])], "inserimento")
+            esigi(not stato and audit["rms0"] and audit["rms1"]
+                  and model.reinjection_log[n:] == [(0, audit["patch"]), (1, audit["patch"])]*passate,
+                  "inserimento")
     finally:
         model._clear_staged()
         del model.reinjection_log[n:]
@@ -158,10 +164,11 @@ def neutre(model, proc, piano, ingressi, target, m):
         for cella in r["celle"]:
             with intervento(model, cella) as audit:
                 nll = A.condizionata(model, batch, target[x], verifica=j == 0)
-            with intervento(model, cella) as seconda:
+            verifica = j == 0 and cella in ("000", "111")
+            with intervento(model, cella, passate=2 if verifica else 1) as seconda:
                 # Per 111 tutte le risposte storiche terminano già entro 8 decisioni.
                 g = A.osserva(model, batch, proc.tokenizer, 8 if cella == "111" else r["limite"], 8,
-                              verifica=j == 0 and cella in ("000", "111"))
+                              verifica=verifica)
             esigi(audit == seconda and all(torch.equal(v, snapshot[k]) for k, v in batch.items()), "batch NT")
             if cella == "111":
                 A.riscontro(g, archivio[x])

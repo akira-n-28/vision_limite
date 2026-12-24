@@ -91,6 +91,20 @@ class Avvio(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shift"):
             A.allineati(h, 1, [0, 1, 1], lambda v: v)
 
+    def test_alternativa_segno(self):
+        a = D.G.Istanza((1, -4), (4, 5), (0, -1), (2, 3))
+        b = D.G.controfattuale(a, "pendenza", -2)
+        def tokens(i):
+            prima, dopo = D.V.parziali(i, "retta_2").split("?")
+            pezzi = [prima[:-1], " -" if i.B[1] < 0 else " ", str(abs(i.B[1])), dopo]
+            return dict(ids=[5, 481 if i.B[1] < 0 else 220, abs(i.B[1]), 6],
+                        segmenti=["premesse"]*4, pezzi=pezzi)
+        for x, y in ((a, b), (b, a)):
+            r = D.alternativa(x, y, "pendenza", tokens(x), tokens(y))
+            self.assertTrue(r["allineata"])
+            self.assertEqual(r["indice"], 1)
+            self.assertEqual(r["token"], [tokens(x)["ids"][1], tokens(y)["ids"][1]])
+
     def test_confini(self):
         class Tok:
             p = ["f", " is", " a", ".\n", "a", " =", " \\", "boxed", "{1}"]
@@ -173,8 +187,10 @@ class Inferenza(unittest.TestCase):
         with F.perturbato(model, (8, 16)):
             partenze = {}
             for cella in D.CELLE:
-                with N.intervento(model, cella), patch.object(torch.cuda, "synchronize"):
-                    g = A.osserva(model, batch, self.tok, 2, 2)
+                verifica = cella in ("000", "111")
+                with N.intervento(model, cella, passate=2 if verifica else 1), patch.object(torch.cuda, "synchronize"):
+                    g = A.osserva(model, batch, self.tok, 2, 2, verifica=verifica)
+                self.assertEqual("cache" in g, verifica)
                 self.assertTrue(g["decisioni"])
                 with N.intervento(model, cella):
                     partenze[cella] = N.prefill(model, batch)

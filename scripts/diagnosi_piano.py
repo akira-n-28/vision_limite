@@ -113,10 +113,16 @@ def alternativa(a, b, tipo, ta, tb):
     j = next(j for j, (x, y) in enumerate(zip(ta["ids"], tb["ids"])) if x != y)
     pref = "".join(ta["pezzi"][:j])
     esigi(ta["ids"][:j] == tb["ids"][:j] and pref == "".join(tb["pezzi"][:j]), "prefisso comune")
+    # Il segno meno può essere fuso con lo spazio. L'alternativa non negativa
+    # ha uno spazio da solo, prima della cifra. Il confine comune è la virgola.
+    segno = (pref+" " == prima and {ta["pezzi"][j], tb["pezzi"][j]} == {" ", " -"})
     for i, t in ((a, ta), (b, tb)):
         y = str(i.punti()[punto][1])
         esigi(prima + y + dopo == G.premesse(i), "ordinata")
-        if (len(pref) >= len(prima)+len(y) or len(pref+t["pezzi"][j]) <= len(prima)
+        esigi(G.premesse(i).startswith(pref+t["pezzi"][j]), "token del dato")
+        if segno:
+            esigi((t["pezzi"][j] == " -") == y.startswith("-"), "segno")
+        if (len(pref) >= len(prima)+len(y) or (not segno and len(pref+t["pezzi"][j]) <= len(prima))
                 or t["segmenti"][j] != "premesse"):
             return dict(allineata=False, motivo="token fuori dall'ordinata")
     return dict(allineata=True, indice=j, token=[ta["ids"][j], tb["ids"][j]],
