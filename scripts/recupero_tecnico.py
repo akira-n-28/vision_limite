@@ -26,7 +26,7 @@ def impronta_adapter(model):
         torch.uint8).numpy().tobytes()).hexdigest() for k, v in model.adapter_state_dict().items()})
 
 
-def carica(nome, ck, sha, cfg, device):
+def carica(nome, ck, sha, cfg, device, *, job=None):
     """Stesso percorso per checkpoint identificati. Per R sono obbligatori i controlli storici."""
     file = ck / "vl_adapter.safetensors"
     digest = P.sha256_file(file)
@@ -39,19 +39,20 @@ def carica(nome, ck, sha, cfg, device):
         if nome == "I":
             esigi(ck == cpu.I and cfg == R.config_valutazione()[0], "iniziale")
         else:
-            run = ck.parent.parent
-            esigi(nome in VARIANTI and ck.parent.name == "checkpoint" and
-                  cpu.leggi(run / "config.json") == cfg and
-                  cfg["inizializzazione"]["adapter_sha256"] == R.ADAPTER_SHA256 and
-                  digest not in (R.ADAPTER_SHA256, cpu.SHA_I), "config del run")
-            r = ricetta.carica(run / "ricetta.json")
-            esigi(ricetta.config_trainer(r) == cfg and ricetta.percorsi(r)["destinazione"] == run and
-                  r["corpus"] == ricetta.carica(cpu.ricette()[VARIANTI.index(nome)])["corpus"], "variante")
+            from recupero_run import verifica_produzione
+            esigi(nome in VARIANTI and job and job.isdecimal(), "job di produzione")
+            prova, _, _ = verifica_produzione(nome, job)
+            esigi(str(ck) == prova["checkpoint"] and digest == prova["adapter"]
+                  and R.sha256_config(cfg) == prova["config"], "identità alla produzione")
         model, proc, info = caricamento.costruisci(cfg, device, adapter=ck)
         model.eval()
     prec = caricamento.precisione_effettiva(model)
     esigi(all(R.controlli_precisione(model, info, prec).values()), "precisioni")
     ident = E.identita(nome, cfg, sha, digest, trainer.impronta_file_adapter(file), impronta_adapter(model), cpu.SHA_I)
+    if nome in VARIANTI:
+        esigi(ident["tensori"] == prova["tensori"] and P.sha256_file(ck/"vl_config.json") == prova["vl_config"],
+              "tensori o configurazione alla produzione")
+        ident.update(job=job, ricetta=prova["ricetta"])
     return model, proc, dict(**ident, percorso=str(ck), precisioni=prec, vl_config=P.sha256_file(ck/"vl_config.json"))
 
 
@@ -64,11 +65,20 @@ def programma(ingressi):
     return {"Violetto": testo, "I": nt + testo[:2], "R": nt + figure + testo[:2]}
 
 
-def predici(model, lm, proc, ident, r, device):
+def predici(model, lm, proc, ident, r, device, sorgente=TECNICO):
     """Il forward hook osserva i logit del prefill. Non altera scores o criteri di stop."""
     visuale = r["condizione"] != V.T
-    batch_model, batch, vis = pilota.lotto_modello(
-        {"c3": model, "processor": proc, "violetto": lm}, TECNICO, r, device)
+    if isinstance(sorgente, Path):
+        batch_model, batch, vis = pilota.lotto_modello(
+            {"c3": model, "processor": proc, "violetto": lm}, sorgente, r, device)
+    else:
+        # Sviluppo: i byte già verificati includono i membri del TAR mm-1.
+        from limite_vl.generation import left_pad
+        vis = visuale
+        batch_model = model if vis else lm
+        ex = pilota.esempio_c3(proc, sorgente[r["immagine"]], r["testo"]) if vis else pilota.esempio_violetto(
+            proc, r["testo"])
+        batch = {k: t.to(device) for k, t in left_pad([ex]).items()}
     esigi(vis == visuale, "condizione")
     first = []
 

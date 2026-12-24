@@ -53,10 +53,23 @@ echo "venvs/current -> $(readlink "$VENVS_DIR/current")"
 nvidia-smi --query-gpu=pci.bus_id,name,uuid --format=csv,noheader || true
 echo "destinazione: $dest"
 
+if [[ $ricetta == config/runs/recupero-c3-[abc].json ]]; then
+  [[ $(git rev-parse HEAD) == "${C3_SHA:?}" && $limite == " --fino-al-passo 256" ]]
+  git diff --exit-code HEAD -- . ':(exclude)runs/ledger.tsv'
+  [[ -z $(git ls-files --others --exclude-standard) ]]
+  nvidia-smi --query-gpu=name --format=csv,noheader | grep -q 'H100 NVL'
+fi
 set +e
 srun "$RUN_PYTHON" -u -B scripts/pilota1_addestramento.py ricetta "$@"
 code=$?
 set -e
+if [[ $code == 0 && $ricetta == config/runs/recupero-c3-[abc].json ]]; then
+  # Evidenza indipendente, nello stesso job, prima di liberare le dipendenze.
+  srun "$RUN_PYTHON" -u -B scripts/recupero_run.py "$ricetta" || {
+    ledger_note failed "training $ricetta completato, errore di registrazione del checkpoint -> $dest"
+    exit 1
+  }
+fi
 descrizione="training dalla ricetta $ricetta$limite"
 case $code in
   0) ledger_note ok "$descrizione (sha256 $(sha256sum "$ricetta" | cut -c1-16)): conforme -> $dest" ;;

@@ -34,9 +34,17 @@ case "$op" in
   tecnico) [[ $# == 1 && $1 =~ ^[0-9]+$ ]] || exit 2
            modo=gpu
            args=(scripts/recupero_tecnico.py "$out" "$OUTPUT_ROOT/recupero-c3/$1") ;;
+  pannelli|ricette|esito|inferenza|punteggio)
+      [[ $op != inferenza ]] || modo=gpu
+      args=(scripts/recupero_sviluppo.py "$op" "$out" "$@") ;;
   *) exit 2 ;;
 esac
 export SEED=20261223 CONFIG_PATH=src/limite_vl/recupero_c3.py
+if [[ ${args[0]} == scripts/recupero_sviluppo.py ]]; then
+  export CONFIG_PATH=scripts/recupero_sviluppo.py
+  [[ $op != punteggio && $op != pannelli ]] || export SEED=20261224
+  [[ -z $(git ls-files --others --exclude-standard) ]]
+fi
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
 trap 'code=$?; stato=failed; if [[ $code == 0 ]]; then stato=ok; fi; ledger_note "$stato" "recupero C3 $sha ${args[*]} (uscita $code)"' EXIT
