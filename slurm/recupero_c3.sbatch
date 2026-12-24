@@ -29,6 +29,11 @@ case "$op" in
   pacchetti) [[ $# == 1 && $1 =~ ^[0-9]+$ ]] || exit 2
              out="$DATA_ROOT/recupero-c3/pacchetti-$SLURM_JOB_ID"
              args=(scripts/recupero_pacchetti.py "$DATA_ROOT/recupero-c3/$1" "$out") ;;
+  verifica) [[ $# == 3 && $1 =~ ^[0-9]+$ && $2 =~ ^[0-9]+$ && $3 =~ ^[0-9]+$ ]] || exit 2
+            args=(scripts/recupero_verifica.py "$out" "$1" "$2" "$3") ;;
+  tecnico) [[ $# == 1 && $1 =~ ^[0-9]+$ ]] || exit 2
+           modo=gpu
+           args=(scripts/recupero_tecnico.py "$out" "$OUTPUT_ROOT/recupero-c3/$1") ;;
   *) exit 2 ;;
 esac
 export SEED=20261223 CONFIG_PATH=src/limite_vl/recupero_c3.py
