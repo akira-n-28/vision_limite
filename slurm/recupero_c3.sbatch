@@ -26,6 +26,9 @@ case "$op" in
   dati) [[ $# == 0 ]] || exit 2
         out="$DATA_ROOT/recupero-c3/$SLURM_JOB_ID"
         args=(scripts/recupero_dati.py "$out") ;;
+  pacchetti) [[ $# == 1 && $1 =~ ^[0-9]+$ ]] || exit 2
+             out="$DATA_ROOT/recupero-c3/pacchetti-$SLURM_JOB_ID"
+             args=(scripts/recupero_pacchetti.py "$DATA_ROOT/recupero-c3/$1" "$out") ;;
   *) exit 2 ;;
 esac
 export SEED=20261223 CONFIG_PATH=src/limite_vl/recupero_c3.py

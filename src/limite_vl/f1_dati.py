@@ -33,7 +33,9 @@ CAMPI_SELEZIONE_2 = ("scena", "origine", "coppia", "variante", "famiglia", "comp
 # Mix multimodale (scripts/f1_mm.py, limite_vl.mm_mix): grafici, formule e pagine nuovi (mm-1, a coppie mm-coppie-1) e
 # gli esempi di addestramento del campione 32078 (campione-mm-32078, a coppie campione-mm-32078-coppie).
 ORIGINI_COPPIE = ("pilota1-31880", "lettere-1", "elenco-lettere-1", "mm-coppie-1", "campione-mm-32078-coppie")
-ORIGINI = ORIGINI_COPPIE + ("f1-proiettore-1", "elenco-ampio-1", "mm-1", "campione-mm-32078")
+ALGEBRA = "recupero-c3-1"
+COMPITI_ALGEBRA = ("algebra/somma", "algebra/prodotto")
+ORIGINI = ORIGINI_COPPIE + ("f1-proiettore-1", "elenco-ampio-1", "mm-1", "campione-mm-32078", ALGEBRA)
 PACCHETTI_MM = ("mm-sviluppo", "mm-sviluppo-stile-nuovo", "supplemento-32090")
 PACCHETTI_F1 = ("f1-addestramento-campione", "f1-sviluppo-campione", "f1-sviluppo", "pilota-sviluppo-scambiate",
                 "lettere-sviluppo", "elenco-sviluppo") + PACCHETTI_MM
@@ -62,9 +64,14 @@ def scene_selezione(path: Path) -> tuple[list[dict], dict]:
             if row["scena"] in seen:
                 problems.append(f"riga {n}: scena {row['scena']} ripetuta")
             seen.add(row["scena"])
-            if row["compito"] in f1_mix.ESCLUSI or row["compito"] not in f1_mix.CAPACITA_DI:
+            capacita = f1_mix.CAPACITA_DI.get(row["compito"])
+            if row.get("origine") == ALGEBRA:
+                capacita = "algebra dal grafico" if row["compito"] in COMPITI_ALGEBRA else None
+                if row["famiglia"] != "algebra-grafico" or row["variante"] is not None or row["opzioni"] is not None:
+                    problems.append(f"riga {n}: metadati algebra incoerenti")
+            if row["compito"] in f1_mix.ESCLUSI or capacita is None:
                 problems.append(f"riga {n}: compito {row['compito']}")
-            if row["membro"] != f"{row['scena']}.png" or row["capacita"] != f1_mix.CAPACITA_DI.get(row["compito"]):
+            if row["membro"] != f"{row['scena']}.png" or row["capacita"] != capacita:
                 problems.append(f"riga {n}: membro o capacità incoerenti")
             if "origine" in row:
                 pair = row["origine"] in ORIGINI_COPPIE
