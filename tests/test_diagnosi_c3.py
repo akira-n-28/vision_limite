@@ -15,6 +15,7 @@ import diagnosi_avvio as A
 import diagnosi_nt as N
 import diagnosi_c3 as J
 import diagnosi_rami as B
+import diagnosi_esiti as Z
 from recupero_sviluppo import P, R, run, tech
 
 
@@ -107,6 +108,56 @@ class PianoRami(unittest.TestCase):
         for mali in (rows[:-1], rows+rows[:1], [r for r in rows if r["id"] != "1"], rows[:1]+rows[:-1]):
             with self.assertRaisesRegex(ValueError, "copertura"):
                 B.copertura(rows, mali)
+
+
+class VerificaRami(unittest.TestCase):
+    def test_effetti(self):
+        nomi = B.CONTRASTI["interazione"]
+        dati = {k: dict(zip("abc", seq)) for k, seq in zip(nomi, ([1, 0, 0], [1, 1, 1], [0, 1, 0], [0, 1, 0]))}
+        r = Z.appaiati(dati, nomi)
+        self.assertEqual(r["differenze"], dict(a=0, b=-1, c=-1))
+        self.assertAlmostEqual(r["punti"], -200/3)
+        r = Z.appaiati(dati, [B.P8, B.COMPLETO])
+        self.assertEqual((r["guadagni"], r["perdite"]), (2, 0))
+        del dati[B.P8]["b"]
+        with self.assertRaisesRegex(ValueError, "incompleto"):
+            Z.appaiati(dati, nomi)
+
+    def test_sonda_non_finale(self):
+        k = dict(condizione=D.V.NT, gold="2")
+        g = dict(arresto="limite", token_generati=8, testo="f(3) = 2", eos=False, token_ids=[1]*8, tempo_s=1.)
+        with self.assertRaisesRegex(ValueError, "incompleta"):
+            Z.riepilogo(k, g)
+        v = Z.riepilogo(k, dict(g, token_generati=3072, token_ids=[1]*3072))
+        self.assertTrue(v["ok"] and v["limite"])
+        self.assertEqual(v["forma"], "da esaminare")
+
+    def test_audit(self):
+        a = dict(principale=True, ramo8=True, ramo16=False, delimitatori=True, rms0=True, rms1=True,
+                 patch=4, value_zero=4)
+        i = dict(prompt=dict(prompt_ids=[N.PAD]*4))
+        r = dict(assetto=B.P8, griglia=[[4, 4]], audit=a)
+        Z.verifica_audit(r, i)
+        with self.assertRaisesRegex(ValueError, "rami"):
+            Z.verifica_audit(dict(r, assetto=B.P16), i)
+
+    def test_launcher(self):
+        import subprocess
+        launcher = (R.ROOT / "slurm/recupero_c3.sbatch").read_text()
+        body = launcher[launcher.index("op=$1"):launcher.index("export SEED=")]
+        script = 'set -eu; OUTPUT_ROOT=out; SLURM_JOB_ID=42; '+body+'echo "$modo" "${args[@]}"'
+        def prova(op, *args):
+            return subprocess.run(["bash", "-c", script, "fixture", "rami-"+op, "sha", *args],
+                                  capture_output=True, text=True)
+        for op, args in [("piano", []), ("gpu", ["1", "collaudo"]), ("gpu", ["1", "grafici-C-0"]),
+                         ("gpu", ["1", "nt-R-3"]), ("verifica", list(map(str, range(1, 19))))]:
+            r = prova(op, *args)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.split(), ["gpu" if op=="gpu" else "cpu", "scripts/diagnosi_c3.py",
+                                                "rami-"+op, "out/recupero-c3/42", *args])
+        for op, args in [("piano", ["1"]), ("gpu", ["x", "collaudo"]), ("gpu", ["1", "nt-A-0"]),
+                         ("gpu", ["1", "grafici-R-4"]), ("verifica", ["1"])]:
+            self.assertEqual(prova(op, *args).returncode, 2)
 
 
 class Avvio(unittest.TestCase):

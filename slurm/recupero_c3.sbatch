@@ -34,8 +34,14 @@ case "$op" in
   tecnico) [[ $# == 1 && $1 =~ ^[0-9]+$ ]] || exit 2
            modo=gpu
            args=(scripts/recupero_tecnico.py "$out" "$OUTPUT_ROOT/recupero-c3/$1") ;;
-  diagnosi-piano|diagnosi-gpu|diagnosi-verifica)
-      [[ $op != diagnosi-gpu ]] || modo=gpu
+  diagnosi-piano|diagnosi-gpu|diagnosi-verifica|rami-piano|rami-gpu|rami-verifica)
+      case "$op" in
+        rami-piano) [[ $# == 0 ]] || exit 2 ;;
+        rami-gpu) [[ $# == 2 && $1 =~ ^[0-9]+$ && $2 =~ ^(collaudo|(grafici|nt)-[CR]-[0-3])$ ]] || exit 2 ;;
+        rami-verifica) [[ $# == 18 ]] || exit 2
+                       for id in "$@"; do [[ $id =~ ^[0-9]+$ ]] || exit 2; done ;;
+      esac
+      [[ $op != *-gpu ]] || modo=gpu
       args=(scripts/diagnosi_c3.py "$op" "$out" "$@") ;;
   pannelli|ricette|esito|inferenza|punteggio)
       [[ $op != inferenza ]] || modo=gpu
@@ -45,6 +51,7 @@ esac
 export SEED=20261223 CONFIG_PATH=src/limite_vl/recupero_c3.py
 if [[ ${args[0]} == scripts/diagnosi_c3.py ]]; then
   export CONFIG_PATH=config/diagnosi_c3.json
+  [[ $op != rami-* ]] || export CONFIG_PATH=config/diagnosi_rami.json
   [[ -z $(git ls-files --others --exclude-standard) ]]
 elif [[ ${args[0]} == scripts/recupero_sviluppo.py ]]; then
   export CONFIG_PATH=scripts/recupero_sviluppo.py

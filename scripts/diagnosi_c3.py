@@ -342,14 +342,22 @@ def verifica_segni(sha, pre, job, tabella):
 def main(op, path, *args):
     D.pilota.nel_job(op)
     out = Path(path)
+    gpu = op in ("diagnosi-gpu", "rami-gpu")
     esigi(out == run.OUT / os.environ["SLURM_JOB_ID"] and all(a.isdecimal() for a in
-          (args[:1] if op == "diagnosi-gpu" else args)), "parametri")
+          (args[:1] if gpu else args)), "parametri")
     out.mkdir(parents=True)
-    gpu = op == "diagnosi-gpu"
     esigi(gpu or not os.environ.get("SLURM_JOB_GPUS"), "solo CPU")
     sha = P.code_identity()["commit"]
     start = time.perf_counter()
-    if gpu and args == ("33455", "segni"):
+    if op == "rami-piano":
+        esigi(not args, "argomenti")
+        rep = B.piano_cpu(out)
+    elif op == "rami-gpu":
+        rep = misura(out, sha, *args, rami=True)
+    elif op == "rami-verifica":
+        from diagnosi_esiti import valida as verifica_rami
+        rep = verifica_rami(out, sha, *args)
+    elif gpu and args == ("33455", "segni"):
         rep = segni(out, args[0])
     elif op == "diagnosi-piano":
         esigi(not args, "argomenti")
