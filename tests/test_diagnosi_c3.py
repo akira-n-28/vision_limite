@@ -14,6 +14,7 @@ import diagnosi_piano as D
 import diagnosi_avvio as A
 import diagnosi_nt as N
 import diagnosi_c3 as J
+import diagnosi_rami as B
 from recupero_sviluppo import P, R, run, tech
 
 
@@ -68,6 +69,44 @@ class Provenienza(unittest.TestCase):
             self.assertEqual(sorted(r["celle"][j] for r in piano), sorted(D.CELLE*4))
         with self.assertRaises(ValueError):
             D.ordine_nt(keys[:-1])
+
+
+class PianoRami(unittest.TestCase):
+    def test_scambio(self):
+        a = D.G.Istanza((1, -4), (4, 5), (0, -1), (2, 3))
+        u = dict(testo=D.G.domanda(a, "somma"), prompt=dict(png="a"))
+        v = dict(testo=f"What is the y-coordinate of point {a.lettera('retta_2')}?", prompt=dict(png="a"))
+        B.verifica_membro(u, v, "a", a, "pendenza", "retta_2", "3")
+        for err in (dict(v, prompt=dict(png="b")), u):
+            with self.assertRaisesRegex(ValueError, "abbinamento"):
+                B.verifica_membro(u, err, "a", a, "pendenza", "retta_2", "3")
+
+    def test_alterato(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "dati"
+            f.write_bytes(b"{}")
+            sha = P.sha256_file(f)
+            self.assertEqual(run.verificati(f, sha), b"{}")
+            f.write_bytes(b"{} ")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                run.verificati(f, sha)
+
+    def test_blocchi(self):
+        coppie = [dict(figura=[f"f{j}-0", f"f{j}-1"], ordinata=[f"o{j}-0", f"o{j}-1"]) for j in range(64)]
+        nt = [dict(id=str(j), lunga=j < 4) for j in range(32)]
+        blocchi, rows = B.elenco(coppie, nt)
+        self.assertEqual(len(blocchi), 17)
+        self.assertEqual(len(rows), 5376)
+        for m in "RC":
+            for gruppo in (B.ASSETTI, B.ASSETTI[1:], B.ASSETTI[1:3]):
+                for i in range(len(gruppo)):
+                    self.assertCountEqual([B.ordine(j, m, gruppo)[i] for j in range(2*len(gruppo))], gruppo*2)
+            for pair in coppie:
+                self.assertEqual(len({r["blocco"] for r in rows if r["modello"] == m and r["blocco"]
+                                      and r["id"] in pair["figura"]+pair["ordinata"]}), 1)
+        for mali in (rows[:-1], rows+rows[:1], [r for r in rows if r["id"] != "1"], rows[:1]+rows[:-1]):
+            with self.assertRaisesRegex(ValueError, "copertura"):
+                B.copertura(rows, mali)
 
 
 class Avvio(unittest.TestCase):

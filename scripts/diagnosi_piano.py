@@ -21,21 +21,24 @@ def storico(job, nome):
     return S.jsonl(raw) if nome.endswith(".jsonl") else json.loads(raw)
 
 
-def verifica_modelli():
+def verifica_modelli(nomi=INFERENZE):
     ids = S.storico()["modelli"]
     esigi(run.riferimento() == ids["R"]["tensori"], "tensori R")
     for m, job in run.TRAINING.items():
+        if m not in nomi:
+            continue
         prova, _, _ = run.verifica_produzione(m, job, storica=True)
         ids[m] = dict(nome=m, percorso=prova["checkpoint"], precisioni=ids["R"]["precisioni"],
                       **{k: prova[k] for k in ("job", "ricetta", "adapter", "config", "vl_config", "tensori")})
     r = run.definitiva("C")[0]
     pesi = S.caricamento.pesi(r["modello"])
     S.ricetta.controlla_pesi(r, pesi)
-    for m, job in INFERENZE.items():
+    for m in nomi:
+        job = INFERENZE[m]
         rep = storico(job, "inferenza.json")
         esigi(rep["job_id"] == job and rep["pre"] == "33404" and rep["modello"] == ids[m]
               and rep["codice"]["commit"] == run.STORICO and rep["pesi"] == pesi, "modello " + m)
-    return {m: ids[m] for m in INFERENZE}, pesi
+    return {m: ids[m] for m in nomi}, pesi
 
 
 def carica(m, piano, device="cuda"):
