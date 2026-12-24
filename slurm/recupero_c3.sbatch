@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+#SBATCH --job-name=lvl-recupero
+#SBATCH --partition=mat
+#SBATCH --account=castelnuovo
+#SBATCH --qos=castelnuovo_qos
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=10
+#SBATCH --mem=24G
+#SBATCH --time=02:00:00
+#SBATCH --no-requeue
+#SBATCH --output=/home/lebone/vision_limite/outputs/logs/%x-%j.out
+#SBATCH --error=/home/lebone/vision_limite/outputs/logs/%x-%j.err
+
+set -euo pipefail
+: "${SLURM_JOB_ID:?Submit through SLURM}"
+source /home/lebone/vision_limite/config/paths.env
+cd "$PROJECT_ROOT"
+source slurm/prologue.sh
+op=$1
+sha=$2
+shift 2
+out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
+modo=cpu
+case "$op" in
+  dati) [[ $# == 0 ]] || exit 2
+        out="$DATA_ROOT/recupero-c3/$SLURM_JOB_ID"
+        args=(scripts/recupero_dati.py "$out") ;;
+  *) exit 2 ;;
+esac
+export SEED=20261223 CONFIG_PATH=src/limite_vl/recupero_c3.py
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
+trap 'code=$?; stato=failed; if [[ $code == 0 ]]; then stato=ok; fi; ledger_note "$stato" "recupero C3 $sha ${args[*]} (uscita $code)"' EXIT
+lagrange_prologue "$modo"
+[[ $(git rev-parse HEAD) == "$sha" ]]
+git diff --exit-code HEAD -- . ':(exclude)runs/ledger.tsv'
+test -x "$RUN_PYTHON"
+test ! -e "$out"
+mkdir -p "$MPLCONFIGDIR"
+echo "venvs/current -> $(readlink "$VENVS_DIR/current")"
+printf ' %q' srun "$RUN_PYTHON" -u -B "${args[@]}"
+echo
+srun "$RUN_PYTHON" -u -B "${args[@]}"
