@@ -12,6 +12,8 @@ from safetensors.torch import save_file
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import diagnosi_piano as D
 import diagnosi_avvio as A
+import diagnosi_nt as N
+import diagnosi_c3 as J
 from recupero_sviluppo import P, R, run, tech
 
 
@@ -109,6 +111,31 @@ class Avvio(unittest.TestCase):
             A.riscontro(dict(token_ids=[1, D.EOS], eos=True, decisioni=[d]), p)
 
 
+class Copertura(unittest.TestCase):
+    def test_piano_indipendente(self):
+        piano = dict(nt=[dict(id=x, celle=D.CELLE) for x in ("a", "b")], testo="nt-R")
+        for m in "RC":
+            rows = [dict(id=x, modello=m, cella=c) for x in ("a", "b") for c in D.CELLE]
+            if m == "R":
+                rows.extend(dict(id=x, modello="Violetto", cella="T") for x in ("a", "b"))
+            J.copertura(piano, "nt-"+m, rows)
+            for err in (rows[8:], rows+rows[:1], rows[:1]+rows[:-1], list(reversed(rows))):
+                with self.assertRaisesRegex(ValueError, "copertura"):
+                    J.copertura(piano, "nt-"+m, err)
+
+    def test_contrasti(self):
+        piano = dict(nt=[dict(id="x", tipo="somma")], bit=["P", "R", "D"])
+        dati = {("x", m, c): dict(breve=c[0]=="1", libera=dict(token_ids=[1], decisioni=[], arresto="sonda"),
+                                 riferimento=dict(segmenti=dict(totale=dict(media=int(c, 2)))))
+                for m in "RC" for c in D.CELLE}
+        effetti = J.contrasti(dati, piano)
+        self.assertEqual(len(effetti), 24)
+        self.assertEqual({e["delta_nll"] for e in effetti if e["componente"] == "P"}, {-4})
+        dati["x", "R", "000"]["libera"]["token_ids"].append(2)
+        with self.assertRaisesRegex(ValueError, "000"):
+            J.contrasti(dati, piano)
+
+
 class Inferenza(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -123,6 +150,8 @@ class Inferenza(unittest.TestCase):
             g = A.osserva(self.model, self.batch, self.tok, 5, 5, f=69, verifica=True)
             h = A.osserva(self.model, self.batch, self.tok, 8, 3, prefisso=[69, 2, 3])
         self.assertIn(g["arresto"], ("sonda", "eos"))
+        J.verifica_generazione(g, self.tok, 5, 5, [])
+        J.verifica_generazione(h, self.tok, 8, 3, [69, 2, 3])
         self.assertEqual(len(g["cache"]), len(g["decisioni"]))
         self.assertEqual(h["token_prompt"], g["token_prompt"]+3)
         self.assertLessEqual(len(h["token_ids"]), 5)
@@ -132,6 +161,28 @@ class Inferenza(unittest.TestCase):
         self.assertLess(y["ce_scarto"], 1e-5)
         self.assertEqual(y["segmenti"]["totale"]["n"], 4)
         print("Fixture C3, scarti cache e prefisso", g["cache"], y["troncato"])
+
+    @torch.no_grad()
+    def test_interventi(self):
+        import fixture_vl as F
+        model, batch = self.model, self.batch
+        prima = D.tech.impronta_adapter(model)
+        ref, spento, audit = N.collaudo(model, batch)
+        self.assertEqual(audit, dict(patch=4, value_zero=4, rms0=True, rms1=True))
+        self.assertFalse(torch.equal(ref, spento))
+        with F.perturbato(model, (8, 16)):
+            partenze = {}
+            for cella in D.CELLE:
+                with N.intervento(model, cella), patch.object(torch.cuda, "synchronize"):
+                    g = A.osserva(model, batch, self.tok, 2, 2)
+                self.assertTrue(g["decisioni"])
+                with N.intervento(model, cella):
+                    partenze[cella] = N.prefill(model, batch)
+            self.assertTrue(torch.equal(partenze["000"], spento))
+            self.assertFalse(torch.equal(partenze["111"], partenze["101"]))
+            self.assertTrue(torch.equal(partenze["111"], N.prefill(model, batch)))
+        self.assertEqual(prima, D.tech.impronta_adapter(model))
+        self.assertTrue(torch.equal(ref, N.prefill(model, batch)))
 
 
 if __name__ == "__main__":

@@ -34,13 +34,19 @@ case "$op" in
   tecnico) [[ $# == 1 && $1 =~ ^[0-9]+$ ]] || exit 2
            modo=gpu
            args=(scripts/recupero_tecnico.py "$out" "$OUTPUT_ROOT/recupero-c3/$1") ;;
+  diagnosi-piano|diagnosi-gpu|diagnosi-verifica)
+      [[ $op != diagnosi-gpu ]] || modo=gpu
+      args=(scripts/diagnosi_c3.py "$op" "$out" "$@") ;;
   pannelli|ricette|esito|inferenza|punteggio)
       [[ $op != inferenza ]] || modo=gpu
       args=(scripts/recupero_sviluppo.py "$op" "$out" "$@") ;;
   *) exit 2 ;;
 esac
 export SEED=20261223 CONFIG_PATH=src/limite_vl/recupero_c3.py
-if [[ ${args[0]} == scripts/recupero_sviluppo.py ]]; then
+if [[ ${args[0]} == scripts/diagnosi_c3.py ]]; then
+  export CONFIG_PATH=config/diagnosi_c3.json
+  [[ -z $(git ls-files --others --exclude-standard) ]]
+elif [[ ${args[0]} == scripts/recupero_sviluppo.py ]]; then
   export CONFIG_PATH=scripts/recupero_sviluppo.py
   [[ $op != punteggio && $op != pannelli ]] || export SEED=20261224
   [[ -z $(git ls-files --others --exclude-standard) ]]
