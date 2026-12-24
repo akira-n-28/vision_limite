@@ -1,6 +1,7 @@
 """Sonde su logit effettivi e storie imposte. Nessuna modifica alla generazione."""
 from __future__ import annotations
 
+import hashlib
 import math
 from collections import defaultdict
 
@@ -9,6 +10,21 @@ import torch
 import diagnosi_piano as D
 from diagnosi_piano import EOS, S, V, esigi, impronta, pilota, run
 from limite_vl.generation import decode_until_eos, left_pad
+
+
+def digest(x):
+    return hashlib.sha256(x.detach().contiguous().view(torch.uint8).cpu().numpy().tobytes()).hexdigest()
+
+
+def locale(model, batch, target):
+    """Una sola posizione dopo la storia comune, con l'intero vocabolario della testa ordinaria."""
+    h, proj = stati(model, estendi(batch, target["storia"]), True)
+    z = proj(h[:, -1:])[0, 0].float()
+    a, b = target["token"]
+    giusto = target["token"][target["membro"]]
+    d = decisione(z, giusto)
+    return dict(logit=z[[a, b]].tolist(), margine=float(z[a]-z[b]), pari=bool(z[a] == z[b]),
+                corretto=giusto, preferenza=d.pop("f"), vincitore=d, vocabolario=digest(z))
 
 
 def lotto(proc, ingresso, device="cuda"):
@@ -120,7 +136,7 @@ def riscontro(g, storico):
           and math.isclose(d["eos"]["p"], storico["p_eos"], rel_tol=1e-6), "prefill diverso")
 
 
-def osserva(model, batch, tok, budget, passi, *, prefisso=(), f=None, verifica=False):
+def osserva(model, batch, tok, budget, passi, *, prefisso=(), f=None, verifica=False, controlla_cache=False):
     """Un'unica generate anche per i casi lunghi. Si osservano al più 'passi' decisioni."""
     prompt = estendi(batch, prefisso) if prefisso else batch
     lm = model.language_model
@@ -128,7 +144,13 @@ def osserva(model, batch, tok, budget, passi, *, prefisso=(), f=None, verifica=F
     def hook(mod, args, output):
         if len(sample) < passi:
             sample.append(output.logits[0, -1].detach().float().clone())
-    with lm.register_forward_hook(hook):
+    def inizio(mod, args, kwargs):
+        if controlla_cache and not sample:
+            cache = kwargs.get("past_key_values")
+            esigi(cache is None or int(cache.get_seq_length()) == 0, "cache non vuota")
+            ids = kwargs.get("input_ids", args[0] if args else None)
+            esigi(torch.equal(ids, batch["input_ids"]) and not prefisso, "prefill libero")
+    with lm.register_forward_hook(hook), lm.register_forward_pre_hook(inizio, with_kwargs=True):
         g = pilota.genera(model, prompt, True, budget-len(prefisso), tok)
     ids = g["token_ids"]
     esigi(len(sample) == min(passi, len(ids)) and len(ids) == g["passi"] and ids

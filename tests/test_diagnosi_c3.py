@@ -216,6 +216,73 @@ class Inferenza(unittest.TestCase):
         print("Fixture C3, scarti cache e prefisso", g["cache"], y["troncato"])
 
     @torch.no_grad()
+    def test_rami(self):
+        import fixture_vl as F
+        from contextlib import ExitStack
+        m, batch = self.model, self.batch
+        prima = D.tech.impronta_adapter(m)
+        pad = batch["input_ids"] == N.PAD
+        attivi = {B.P8: {0}, B.P16: {1}, B.COMPLETO: {0, 1}, B.SOLO: set(),
+                  B.RAMI: {0, 1}, B.NULLO: set()}
+        with F.perturbato(m, (8, 16)), ExitStack() as stack:
+            # Osservatori estranei alla diagnostica, installati prima e dopo l'intervento.
+            residui, pre, post = {}, {}, {}
+            def salva(d, j):
+                def hook(mod, args, out):
+                    d[j] = (out if d is residui else out[0]).clone()
+                return hook
+            for b, j in m.aux:
+                stack.enter_context(m.aux_projectors[str(b)].register_forward_hook(salva(residui, j)))
+                stack.enter_context(m.language_model.model.layers[j].register_forward_hook(salva(pre, j), prepend=True))
+                stack.enter_context(m.language_model.model.layers[j].register_forward_hook(salva(post, j)))
+            def hooks():
+                return [(tuple(mod._forward_hooks), tuple(mod._forward_pre_hooks)) for mod in m.modules()]
+            ref = N.prefill(m, batch)
+            iniziali = hooks()
+            for c, on in attivi.items():
+                with N.intervento(m, c, passate=2):
+                    z = N.prefill(m, batch)
+                    self.assertTrue(torch.equal(z, N.prefill(m, batch)))
+                self.assertEqual(hooks(), iniziali)
+                self.assertFalse(torch.equal(residui[0], residui[1]))
+                for j in (0, 1):
+                    self.assertTrue(residui[j].count_nonzero())
+                    atteso = pre[j].clone()
+                    if j in on:
+                        atteso[pad] = F.modeling.reinjection_sum(pre[j][pad], residui[j], "rms")
+                    self.assertTrue(torch.equal(atteso, post[j]))
+                    self.assertEqual(torch.equal(post[j], pre[j]), j not in on)
+                self.assertTrue(torch.equal(ref, N.prefill(m, batch)))
+            def scambia(mod, args, output):
+                m._armed[0], m._armed[1] = m._armed[1], m._armed[0]
+            with self.assertRaisesRegex(ValueError, "residuo scambiato"):
+                with N.intervento(m, B.P8), m.language_model.get_input_embeddings().register_forward_hook(scambia):
+                    N.prefill(m, batch)
+            self.assertEqual(hooks(), iniziali)
+            self.assertTrue(torch.equal(ref, N.prefill(m, batch)))
+        self.assertEqual(prima, D.tech.impronta_adapter(m))
+
+    @torch.no_grad()
+    def test_percorsi_nuovi(self):
+        with patch.object(torch.cuda, "synchronize"):
+            for c in B.ASSETTI:
+                for q, t in (("figura", None), ("locale", dict(storia=[1, 2], token=[7, 8], membro=0)),
+                             ("nll", dict(ids=[1, 2], segmenti=["We", "2-16"]))):
+                    a, b = [B.misura_singola(self.model, self.batch, self.tok, c, q, 10, t) for _ in range(2)]
+                    if q == "figura":
+                        self.assertEqual(a["valore"]["token_ids"], b["valore"]["token_ids"])
+                        J.verifica_generazione(a["valore"], self.tok, 10, 8, [])
+                    else:
+                        self.assertEqual(a, b)
+                    if c == B.NULLO and q != "nll":
+                        for r in (a, b):
+                            r.update(assetto=c, compito=q, modello="C")
+                        B.negativo(a, b)
+                        b["valore"].update(token_ids=[-1], vocabolario="alterato")
+                        with self.assertRaisesRegex(ValueError, "001"):
+                            B.negativo(a, b)
+
+    @torch.no_grad()
     def test_interventi(self):
         import fixture_vl as F
         model, batch = self.model, self.batch

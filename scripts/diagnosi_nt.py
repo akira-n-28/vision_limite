@@ -8,14 +8,24 @@ import torch
 
 import diagnosi_avvio as A
 import diagnosi_piano as D
+import diagnosi_rami as B
 from diagnosi_piano import V, esigi
 from limite_vl.processing import IMAGE_PAD_ID as PAD, VISION_START_ID as START, VISION_END_ID as END
+
+
+def percorso(cella):
+    if cella in D.CELLE:
+        return cella[0] == "1", (cella[1] == "1",)*2, cella[2] == "1"
+    esigi(cella in B.ASSETTI, "assetto")
+    return (cella not in (B.RAMI, B.NULLO),
+            (cella in (B.COMPLETO, B.RAMI, B.P8), cella in (B.COMPLETO, B.RAMI, B.P16)), True)
 
 
 @contextmanager
 def intervento(model, cella, *, passate=1):
     """Una cella per chiamata. Il modello continua a preparare e consumare patch e rami normalmente."""
-    esigi(cella in D.CELLE and model.feature_block() == 24 and model.aux == ((8, 0), (16, 1))
+    principale, rami, delimitatori = percorso(cella)
+    esigi(model.feature_block() == 24 and model.aux == ((8, 0), (16, 1))
           and model.config.aux_reinjection == "rms" and model.config.image_value_embeds == "zero"
           and not model.training and not torch.is_grad_enabled(), "percorso diagnostico")
     esigi(model._image_features is None and model._aux_residuals is None and not model._armed, "stato iniziale")
@@ -23,7 +33,12 @@ def intervento(model, cella, *, passate=1):
     decoder = model.language_model.model
     native = embed.weight.detach()
     stato, attesi, audit = {}, {}, {}
+    originali = {}
     n = len(model.reinjection_log)
+
+    def registra(j, mod, args, out):
+        esigi(j not in originali, "doppia proiezione")
+        originali[j] = out.clone()
 
     def prima(mod, args, out):
         # _stage_images ha già depositato l'uscita di _encode_checked. Il passo con cache non la ripete.
@@ -33,10 +48,12 @@ def intervento(model, cella, *, passate=1):
         pad = ids == PAD
         esigi(not stato and int((ids == START).sum()) == int((ids == END).sum()) == 1
               and set(model._aux_residuals) == {0, 1}, "prefill")
-        if cella[0] == "0":
+        esigi(ids.shape[0] == 1 and set(originali) == {0, 1} and
+              all(torch.equal(originali[j], model._aux_residuals[j]) for j in (0, 1)), "origine residui")
+        if not principale:
             model._image_features = native[PAD].expand_as(model._image_features).contiguous()
-        if cella[1] == "0":
-            model._aux_residuals = {k: torch.zeros_like(v) for k, v in model._aux_residuals.items()}
+        model._aux_residuals = {j: v if rami[j] else torch.zeros_like(v)
+                                for j, v in model._aux_residuals.items()}
         stato.update(pad=pad, attivo=True, originale=out, patch=model._image_features.to(out.dtype))
 
     def dopo(mod, args, out):
@@ -51,12 +68,17 @@ def intervento(model, cella, *, passate=1):
         for j, t in enumerate((START, END)):
             atteso[ids == t] = model.vision_token_embeds[j].to(out.dtype)
         esigi(torch.equal(out, atteso), "embedding appresi o posizioni estranee")
-        if cella[2] == "0":
+        if not delimitatori:
             out = out.clone()
             for t in (START, END):
                 out[ids == t] = native[t]
                 atteso[ids == t] = native[t]
         esigi(torch.equal(out, atteso), "delimitatori nativi")
+        if cella in B.ASSETTI:
+            audit.update(principale=principale, ramo8=rami[0], ramo16=rami[1], delimitatori=delimitatori)
+            if cella == B.NULLO:
+                audit["embedding"] = A.digest(out)
+                audit["ids"] = A.digest(ids)
         audit["patch"] = int(pad.sum())
         return out
 
@@ -74,11 +96,13 @@ def intervento(model, cella, *, passate=1):
         esigi(all(torch.equal(a, b) for a, b in zip(pos, pad.nonzero(as_tuple=True), strict=True)), "posizioni")
         h = out[0]
         attesi[j] = h.clone()
-        if cella[1] == "0":
+        originale = originali.pop(j)
+        if not rami[j]:
             esigi(not torch.count_nonzero(residuo), "ramo attivo")
         else:
+            esigi(torch.equal(residuo, originale), "residuo scambiato")
             x = h[pad].float()
-            attesi[j][pad] = (x + x.square().mean(-1, keepdim=True).sqrt()*residuo.float()).to(h.dtype)
+            attesi[j][pad] = (x + x.square().mean(-1, keepdim=True).sqrt()*originale.float()).to(h.dtype)
 
     def dopo_ramo(j, mod, args, out):
         if j in attesi:
@@ -88,6 +112,7 @@ def intervento(model, cella, *, passate=1):
                 # Fine del prefill. Un eventuale forward completo di controllo
                 # ricostruirà maschere, embedding e residui da zero.
                 esigi(audit["patch"] == audit["value_zero"] > 0 and not attesi, "patch e valori")
+                esigi(not originali, "residuo non consumato")
                 stato.clear()
 
     try:
@@ -95,7 +120,8 @@ def intervento(model, cella, *, passate=1):
             stack.enter_context(embed.register_forward_hook(prima, prepend=True))
             stack.enter_context(embed.register_forward_hook(dopo))
             stack.enter_context(decoder.value_embeds.register_forward_hook(valori))
-            for j in (0, 1):
+            for b, j in model.aux:
+                stack.enter_context(model.aux_projectors[str(b)].register_forward_hook(partial(registra, j)))
                 layer = decoder.layers[j]
                 stack.enter_context(layer.register_forward_hook(partial(prima_ramo, j), prepend=True))
                 stack.enter_context(layer.register_forward_hook(partial(dopo_ramo, j)))

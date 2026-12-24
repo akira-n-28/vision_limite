@@ -11,6 +11,7 @@ import torch
 
 import diagnosi_avvio as A
 import diagnosi_nt as N
+import diagnosi_rami as B
 import diagnosi_piano as D
 from diagnosi_piano import E, EOS, P, S, V, cpu, esigi, impronta, run
 from limite_vl.generation import decode_until_eos
@@ -41,22 +42,39 @@ def copertura(piano, blocco, rows):
 
 
 @torch.no_grad()
-def misura(out, sha, pre, blocco):
+def misura(out, sha, pre, blocco, *, rami=False):
     esigi(torch.cuda.device_count() == 1 and "H100 NVL" in torch.cuda.get_device_name(), "GPU")
-    piano, digest, dati = leggi_piano(pre, sha)
+    piano, digest, dati = (B.leggi_piano if rami else leggi_piano)(pre, sha)
     esigi(blocco in piano["blocchi"], "blocco")
-    m = blocco.split("-")[1]
     esigi(S.caricamento.pesi(run.definitiva("C")[0]["modello"]) == piano["pesi"], "pesi")
     torch.cuda.reset_peak_memory_stats()
+    prove, impronte = [], {}
+    if rami:
+        ingressi = E.indice_esatto(dati["ingressi"], dati["ingressi"])
+        attesi = [r for r in dati["attesi"] if r["blocco"] == blocco]
+        if blocco == "collaudo":
+            for m in "CR":
+                model, proc = D.carica(m, piano)
+                impronte[m] = B.impronte(model, piano["modelli"][m])
+                prove.extend(B.collaudo(model, proc, piano, ingressi, m))
+                esigi(impronte[m] == B.impronte(model, piano["modelli"][m]), "pesi collaudo")
+                del model, proc
+            return dict(pre=pre, piano=digest, blocco=blocco, collaudo=prove, impronte=impronte,
+                        picco=torch.cuda.max_memory_allocated(), riservata=torch.cuda.max_memory_reserved())
+    m = blocco.split("-")[1]
     model, proc = D.carica(m, piano)
-    prove = []
     if blocco == "figure-R":
         prove = N.pilota(model, proc, piano, dati["ingressi"])
         P.write_new_json(out / "collaudo.json", prove)
         print("Conforme il ripristino e l'identità di 000 su R e C", len(prove))
-    f = A.figure if blocco.startswith("figure") else N.neutre
-    gruppi = [f(model, proc, piano, **dati, m=m)]
-    if blocco == piano["testo"]:
+    if rami:
+        impronte[m] = B.impronte(model, piano["modelli"][m])
+        esigi(attesi and all(r["modello"] == m for r in attesi), "partizione")
+        gruppi = [B.misure(model, proc, piano, ingressi, dati["target"], attesi)]
+    else:
+        f = A.figure if blocco.startswith("figure") else N.neutre
+        gruppi = [f(model, proc, piano, **dati, m=m)]
+    if not rami and blocco == piano["testo"]:
         gruppi.append(N.solo_testo(piano, **dati))
     path = out / "misure.jsonl"
     rows = []
@@ -69,11 +87,16 @@ def misura(out, sha, pre, blocco):
                 row.update(secondi=time.perf_counter()-t, picco=torch.cuda.max_memory_allocated())
                 print(json.dumps(row, ensure_ascii=False, allow_nan=False), file=fh, flush=True)
                 rows.append(row)
-                print(blocco, row["id"], row.get("cella"), row.get("libera", {}).get("arresto"), row["secondi"])
+                print(blocco, row["id"], row.get("assetto", row.get("cella")), row.get("compito"),
+                      row.get("valore", row.get("libera", {})).get("arresto"), row["secondi"])
                 t = time.perf_counter()
-    copertura(piano, blocco, rows)
-    esigi(D.tech.impronta_adapter(model) == piano["modelli"][m]["tensori"], "pesi mutati")
-    return dict(pre=pre, piano=digest, blocco=blocco, righe=len(rows), misure=P.sha256_file(path),
+    if rami:
+        B.copertura(attesi, rows)
+        esigi(impronte[m] == B.impronte(model, piano["modelli"][m]), "pesi mutati")
+    else:
+        copertura(piano, blocco, rows)
+        esigi(D.tech.impronta_adapter(model) == piano["modelli"][m]["tensori"], "pesi mutati")
+    return dict(pre=pre, piano=digest, blocco=blocco, righe=len(rows), misure=P.sha256_file(path), impronte=impronte,
                 collaudo=prove, picco=torch.cuda.max_memory_allocated(), riservata=torch.cuda.max_memory_reserved())
 
 

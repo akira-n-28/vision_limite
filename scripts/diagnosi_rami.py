@@ -266,3 +266,114 @@ def piano_cpu(out):
     for k, v in dati.items():
         P.write_new_json(out / (k+".json"), v)
     return dict(piano, file={k: P.sha256_file(out / (k+".json")) for k in dati})
+
+
+def leggi_piano(pre, sha, *, finale=False):
+    import hashlib
+    base = run.OUT / pre
+    raw = (base / "rami-piano.json").read_bytes()
+    piano = json.loads(raw)
+    esigi(piano["job_id"] == pre and piano["codice"]["commit"] == sha and piano["origini"] == ORIGINI,
+          "identità piano rami")
+    nomi = ["ingressi", "attesi", "target"] + (["chiavi"] if finale else [])
+    dati = {k: json.loads(run.verificati(base / (k+".json"), piano["file"][k])) for k in nomi}
+    esigi(elenco(piano["coppie"], piano["nt"]) == (piano["blocchi"], dati["attesi"]), "piano rami")
+    return piano, hashlib.sha256(raw).hexdigest(), dati
+
+
+def ingresso(r):
+    _, _, q, x = chiave(r)
+    return x, {"locale": "figura", "nll": V.NT}.get(q, q)
+
+
+def impronte(model, atteso):
+    adapter = D.tech.impronta_adapter(model)
+    esigi(adapter == atteso["tensori"], "tensori adapter")
+    congelati = {k: cpu.trainer.impronta_sintetica(cpu.trainer.impronta(getattr(model, k)))
+                 for k in ("vision", "language_model")}
+    return dict(adapter=adapter, **congelati)
+
+
+def collaudo(model, proc, piano, ingressi, m):
+    import torch
+    import diagnosi_avvio as A
+    import diagnosi_nt as N
+    scelte = piano["collaudo"]
+    pred = {(i["id"], i["condizione"]): i for i in D.storico(D.INFERENZE[m], "sviluppo.jsonl")}
+    job = NT_JOB[m]
+    path = job+"/misure.jsonl"
+    raw = run.verificati(run.OUT / path, piano["diagnosi"]["file"][path])
+    nt = {(r["id"], r["cella"]): r["libera"] for r in S.jsonl(raw) if r["modello"] == m}
+    prove = []
+    casi = list(zip(scelte["grafici"], GRAFICI, strict=True)) + [(x, V.NT) for x in scelte["nt"]]
+    for k in casi:
+        x, q = k
+        batch = A.lotto(proc, ingressi[k])
+        ref = N.prefill(model, batch)
+        libero = A.osserva(model, batch, proc.tokenizer, V.LIMITI[q], 8, controlla_cache=True)
+        A.riscontro(libero, pred[k])
+        esigi(libero["token_ids"] == pred[k]["token_ids"] and libero["eos"], "ordinario")
+        confronti = {}
+        for c in ASSETTI:
+            with N.intervento(model, c):
+                z = N.prefill(model, batch)
+            if c == COMPLETO:
+                esigi(torch.equal(ref, z), "completo vs ordinario")
+            if c == COMPLETO or (q == V.NT and c in CELLE):
+                with N.intervento(model, c):
+                    g = A.osserva(model, batch, proc.tokenizer, 8, 8, controlla_cache=True)
+                storico = nt[x, CELLE[c]] if q == V.NT else libero
+                esigi(g["token_ids"] == storico["token_ids"] and g["decisioni"] == storico["decisioni"],
+                      "parità "+x+" "+c)
+                confronti[c] = g["token_ids"]
+            esigi(torch.equal(ref, N.prefill(model, batch)), "ripristino dopo "+c)
+        prove.append(dict(id=x, compito=q, modello=m, archivio=impronta(pred[k]), token=confronti,
+                          ordinario=A.digest(ref), ripristini=len(ASSETTI)))
+    return prove
+
+
+def misura_singola(model, batch, tok, c, compito, limite, target):
+    import diagnosi_avvio as A
+    import diagnosi_nt as N
+    with N.intervento(model, c) as audit:
+        if compito == "locale":
+            valore = A.locale(model, batch, target)
+        elif compito == "nll":
+            valore = A.condizionata(model, batch, target, verifica=True)
+        else:
+            esigi(target is None and compito in (*GRAFICI, V.NT), "libera")
+            valore = A.osserva(model, batch, tok, limite, 8, controlla_cache=True)
+        if c == NULLO:
+            audit["maschera"] = A.digest(batch["attention_mask"])
+    return dict(valore=valore, audit=audit, griglia=batch["spatial_shapes"].tolist())
+
+
+def negativo(a, b):
+    esigi(a["griglia"] == b["griglia"] and a["audit"] == b["audit"] and a["assetto"] == b["assetto"] == NULLO
+          and a["compito"] == b["compito"] and a["modello"] == b["modello"], "ingressi 001")
+    u, v = a["valore"], b["valore"]
+    if a["compito"] == "locale":
+        esigi(all(u[k] == v[k] for k in ("vocabolario", "logit", "margine", "vincitore")), "logit 001")
+    else:
+        esigi(u["token_ids"] == v["token_ids"], "greedy 001")
+
+
+def misure(model, proc, piano, ingressi, target, attesi):
+    import diagnosi_avvio as A
+    precedente = None
+    for r in attesi:
+        m, c, q, x = chiave(r)
+        i = ingressi[ingresso(r)]
+        batch = A.lotto(proc, i)
+        t = target[q][x] if q in target else None
+        row = dict(r, prompt=impronta(i["prompt"]), png=i["prompt"]["png"], limite=i["limite"],
+                   riferimento=impronta(t) if t else None, modello_sha=impronta(piano["modelli"][m]),
+                   **misura_singola(model, batch, proc.tokenizer, c, q, i["limite"], t))
+        if c == NULLO and q in (*GRAFICI, "locale"):
+            if precedente is None:
+                precedente = row
+            else:
+                negativo(precedente, row)
+                precedente = None
+        yield row
+    esigi(precedente is None, "controllo 001 incompleto")
