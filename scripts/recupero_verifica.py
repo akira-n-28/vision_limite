@@ -117,17 +117,31 @@ def misure(rows):
     return out
 
 
-def main(out, *jobs):
+def verifica_bozze(out):
+    """Solo il ramo di ricetta --verifica. Nessun dispatcher o ingresso di training."""
+    job = os.environ["SLURM_JOB_ID"]
+    for v, path in zip(VARIANTI, ricette(), strict=True):
+        run = ricetta.percorsi(ricetta.carica(path))["destinazione"]
+        P.refuse_existing(run)
+        print("Verifica CPU", path, "in", out / v)
+        esigi(trainer.verifica_ricetta(path, job, out / v) == 0, f"preparazione {v}")
+        P.refuse_existing(run)
+    return job
+
+
+def main(out):
     from safetensors.torch import load_file
 
     W.D.pilota.nel_job("controlli")
+    esigi(not os.environ.get("SLURM_JOB_GPUS") and not torch.cuda.is_initialized(), "solo CPU")
     out.mkdir(parents=True)
     prima = integrita()
+    job = verifica_bozze(out)
     piano_bytes = []
     per_id = {}
-    for v, path, job in zip(VARIANTI, ricette(), jobs, strict=True):
+    for v, path in zip(VARIANTI, ricette(), strict=True):
         ric, cfg, sha = trainer.carica_ricetta(path)
-        root = R.ROOT / "outputs/ricette-verifica" / job
+        root = out / v
         rep = leggi(root / f"verifica-{job}.json")
         esigi(rep["esito"] == "conforme" and not rep["cuda_inizializzata"] and
               rep["ricetta"]["sha256"] == sha and rep["codice"]["commit"] == P.code_identity()["commit"],
@@ -164,10 +178,10 @@ def main(out, *jobs):
     W.scrivi(out / "per_id.jsonl", risultati)
     W.scrivi(out / "tecnici.jsonl", tecnici)
     esigi(integrita() == prima and not torch.cuda.is_initialized(), "integrità CPU")
-    P.write_new_json(out / "cpu.json", dict(**prima, verifiche=jobs, piano=pn.identita(), gruppi=eff,
+    P.write_new_json(out / "cpu.json", dict(**prima, verifica_cpu=job, piano=pn.identita(), gruppi=eff,
                                             misure=misure(risultati), tecnici=misure(tecnici), codice=P.code_identity()))
     print("Conforme", misure(risultati))
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), *sys.argv[2:])
+    main(Path(sys.argv[1]))

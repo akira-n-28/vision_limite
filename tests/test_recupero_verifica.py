@@ -1,7 +1,9 @@
 """Prove mirate, senza alcun passo sui parametri del modello."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import torch
 
@@ -16,6 +18,18 @@ cpu = tech.cpu
 
 
 class Verifica(unittest.TestCase):
+    def test_sola_verifica(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(cpu.os.environ, {
+                "OUTPUT_ROOT": tmp, "DATA_ROOT": tmp, "SLURM_JOB_ID": "fixture"}), \
+                patch.object(tech.trainer, "verifica_ricetta", return_value=0) as check, \
+                patch.object(tech.trainer, "esegui_ricetta", side_effect=AssertionError), \
+                patch.object(tech.trainer, "addestra", side_effect=AssertionError):
+            out = Path(tmp) / "verifiche"
+            cpu.verifica_bozze(out)
+            self.assertEqual([x.args for x in check.call_args_list],
+                             [(p, "fixture", out/v) for p, v in zip(cpu.ricette(), "ABC")])
+            self.assertFalse((Path(tmp) / "runs").exists())
+
     def test_collazione(self):
         proc = f.FakeProcessor("rows")
         proc.tokenizer = lambda t, **kw: {"input_ids": proc.text_ids(t)}
