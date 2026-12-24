@@ -1,0 +1,88 @@
+{
+ "formato": "limite-vl-ricetta/1",
+ "nome": "recupero-c3-c",
+ "scopo": "Recupero C3 C con premesse visive, derivazione esatta e conclusione. Un'epoca da R fino al passo 256.",
+ "modello": {
+  "encoder": "siglip2",
+  "pesi_sha256": {
+   "violetto": "9dc7e89e30acf473629f98ac3ade535fb05cc044fe7e399b78d0bc957283a5f5",
+   "siglip2": "11a61a2068800d5f4f35cb041c1fea25de86ce87725e4c97a9ed046d0b22c076"
+  },
+  "vision_precision": "bf16",
+  "prodotti_proiettori": "bf16",
+  "projector_input_norm": "layernorm-affine",
+  "vision_feature_block": 24,
+  "rami_ausiliari": [
+   {
+    "blocco_vit": 8,
+    "inserimento": 0
+   },
+   {
+    "blocco_vit": 16,
+    "inserimento": 1
+   }
+  ],
+  "reiniezione": "rms",
+  "norma_rami": "post-shuffle",
+  "adapter_iniziale": {
+   "percorso": "${OUTPUT_ROOT}/f1-architetture-3/run/C/checkpoint/passo-003605",
+   "sha256": "8b5e5c19c8c887cc49478161c2ae2f36750bfde7164979472cc2b265f7603e80",
+   "origine": "R 32194 passo 3605, soli pesi"
+  }
+ },
+ "corpus": {
+  "percorso": "${DATA_ROOT}/recupero-c3/pacchetti-33401/C",
+  "manifest_sha256": "f1fb14e6831d23d85bdceaa0892c6332bc153c892180ceb88fcb9cc9b4eeb834"
+ },
+ "piano": {
+  "seme": 20261223,
+  "epoche": 1,
+  "esempi_per_passo": 8,
+  "esempi_per_riga": 1
+ },
+ "addestramento": {
+  "contratto": "f1-prefill-vuoto",
+  "risoluzione": "nativa",
+  "coda": "nuova",
+  "loss": "chunked_ce",
+  "lr": 0.0001,
+  "warmup_passi": 13,
+  "schedule": "coseno",
+  "betas": [
+   0.9,
+   0.95
+  ],
+  "eps": 1e-08,
+  "weight_decay": 0.0,
+  "grad_clip": 1.0,
+  "ottimizzatore": {
+   "tipo": "normuon",
+   "normuon": {
+    "tensori": [
+     "projector.fc1.weight",
+     "projector.fc2.weight",
+     "aux_projectors.8.fc1.weight",
+     "aux_projectors.8.fc2.weight",
+     "aux_projectors.16.fc1.weight",
+     "aux_projectors.16.fc2.weight"
+    ],
+    "momentum": 0.95,
+    "beta2": 0.9,
+    "weight_decay": 0.0,
+    "reduce": "auto",
+    "shape_lr_mult": false,
+    "lr": 0.0012
+   }
+  },
+  "checkpoint_ogni_passi": 256
+ },
+ "valutazione": {
+  "insiemi": null,
+  "valuta_ai_passi": [],
+  "intermedie": [],
+  "finali": [],
+  "max_nuovi_token": 32,
+  "generazione_batch": 1
+ },
+ "destinazione": "${OUTPUT_ROOT}/runs/recupero-c3-c"
+}
