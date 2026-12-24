@@ -26,7 +26,7 @@ def impronta_adapter(model):
         torch.uint8).numpy().tobytes()).hexdigest() for k, v in model.adapter_state_dict().items()})
 
 
-def carica(nome, ck, sha, cfg, device, *, job=None):
+def carica(nome, ck, sha, cfg, device, *, job=None, storica=False):
     """Stesso percorso per checkpoint identificati. Per R sono obbligatori i controlli storici."""
     file = ck / "vl_adapter.safetensors"
     digest = P.sha256_file(file)
@@ -41,7 +41,7 @@ def carica(nome, ck, sha, cfg, device, *, job=None):
         else:
             from recupero_run import verifica_produzione
             esigi(nome in VARIANTI and job and job.isdecimal(), "job di produzione")
-            prova, _, _ = verifica_produzione(nome, job)
+            prova, _, _ = verifica_produzione(nome, job, storica=storica)
             esigi(str(ck) == prova["checkpoint"] and digest == prova["adapter"]
                   and R.sha256_config(cfg) == prova["config"], "identità alla produzione")
         model, proc, info = caricamento.costruisci(cfg, device, adapter=ck)

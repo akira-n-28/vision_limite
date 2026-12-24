@@ -20,6 +20,21 @@ OUT = R.ROOT / "outputs/recupero-c3"
 PIANO = "a94d5b2a122e053eda8bf8ef5d1ba7c6af447539aa1a1e463f8430a48e863c67"
 TOKEN = dict(A=13804, B=108012, C=387878)
 PASSO = "passo-000256"
+STORICO = "e444e9e7fc14a8d3ee0700293aeeaf2016276d9d"
+TRAINING = dict(B="33411", C="33413")
+
+
+def archivio(job, nome):
+    """Sottoinsieme di SHA256SUMS del rapporto accettato, fissato nel checkout."""
+    key = f"{job}/{nome}"
+    return verificati(OUT / key, cpu.leggi(R.ROOT / "config/diagnosi_c3.json")["file"][key])
+
+
+def revisione(v, job, storica):
+    if not storica:
+        return P.code_identity()["commit"]
+    esigi(v in TRAINING and job == TRAINING[v], "origine storica")
+    return STORICO
 
 
 def verificati(path, sha):
@@ -51,9 +66,9 @@ def definitiva(v):
     return r, cfg, sha, dest
 
 
-def rapporto(rep, v, job, origine):
+def rapporto(rep, v, job, origine, *, storica=False):
     r, cfg, sha, dest = definitiva(v)
-    esigi(rep["job_id"] == job and rep["codice"]["commit"] == P.code_identity()["commit"]
+    esigi(rep["job_id"] == job and rep["codice"]["commit"] == revisione(v, job, storica)
           and rep["ricetta"]["contenuto"] == r and rep["ricetta"]["sha256"] == sha
           and rep["config"] == cfg and rep["percorsi"]["destinazione"] == str(dest)
           and rep["dati_f1"] == indice()["corpus"][v] and rep["piano"]["passi"] == 256
@@ -98,7 +113,7 @@ def impronte(ck):
                 vl_config=P.sha256_file(ck / "vl_config.json"), stato=P.sha256_file(ck / "stato.pt"))
 
 
-def produzione(v, job):
+def produzione(v, job, *, storica=False):
     """Legge solo il risultato del job indicato, con configurazione del checkout eseguibile."""
     r, cfg, sha, run = definitiva(v)
     reg = VR.registri(run)
@@ -108,7 +123,7 @@ def produzione(v, job):
     e = next(e for f, _, e in reg["esiti"] if f == f"esito-{job}.json")
     a = e["addestramento"]
     origine = riferimento()
-    rapporto(reg["manifest"][int(job)], v, job, origine)
+    rapporto(reg["manifest"][int(job)], v, job, origine, storica=storica)
     esigi(e["job_id"] == job and e["ricetta"] == r["nome"] and e["destinazione"] == str(run)
           and e["fino_al_passo"] == 256 and a["passo_iniziale"] == 0 and a["inizializzazione_verificata"]
           and a["impronta_addestrabili_iniziale"] == origine and a["piano_registrato"]
@@ -120,13 +135,21 @@ def produzione(v, job):
     stato = torch.load(ck / "stato.pt", weights_only=True, map_location="meta", mmap=True)
     esigi(type(stato["passo"]) is int and stato["passo"] == 256, "stato.pt")
     return dict(variante=v, job=job, ricetta=sha, corpus=r["corpus"], config=R.sha256_config(cfg),
-                commit=P.code_identity()["commit"], checkpoint=str(ck), registri=reg["file"],
+                commit=revisione(v, job, storica), checkpoint=str(ck), registri=reg["file"],
                 **impronte(ck)), a, reg["passi"]
 
 
-def verifica_produzione(v, job):
-    prova = cpu.leggi(OUT / job / "produzione.json")
-    attuale, a, passi = produzione(v, job)
+def verifica_produzione(v, job, *, storica=False):
+    if storica:
+        commit = revisione(v, job, True)
+        prova = json.loads(archivio(job, "produzione.json"))
+        esigi((prova["variante"], prova["job"], prova["commit"]) == (v, job, commit), "origine depositata")
+        for nome in ("piano.tsv", "consumati.tsv"):
+            verificati(definitiva(v)[3] / nome, PIANO)
+        attuale, a, passi = produzione(v, job, storica=True)
+    else:
+        prova = cpu.leggi(OUT / job / "produzione.json")
+        attuale, a, passi = produzione(v, job)
     esigi(prova == attuale, "checkpoint o registri diversi dalla produzione")
     return prova, a, passi
 
