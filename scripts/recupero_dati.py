@@ -79,10 +79,10 @@ def prova(arg):
     return "nessuna variante ammessa", [], scarti
 
 
-def candidati(split, tipo, lato, storico):
+def candidati(split, tipo, lato, storico, seme=C.SEME, limite=LIMITE, coda=None):
     scarti = Counter()
-    for n in range(LIMITE):
-        chiave = f"recupero/{C.SEME}/{split}/{tipo}/{n}"
+    for n in range(limite):
+        chiave = f"recupero/{seme}/{split}/{tipo}/{n}"
         i = G.campiona(chiave, True if tipo == "pendenza" else None)
         if i is None:
             scarti["estrazione"] += 1
@@ -97,17 +97,22 @@ def candidati(split, tipo, lato, storico):
         else:
             yield n+1, chiave, i, scarti
             scarti = Counter()
+    if coda is not None:
+        coda.update(scarti)
 
 
-def genera(out, pool, quota, storico, usati, idx, parziale=False):
+def genera(out, pool, quota, storico, usati, idx, parziale=False, *, seme=C.SEME, limite=LIMITE, massimo=False):
     split, tipo, obiettivo, lato = quota
-    flusso = candidati(split, tipo, lato, storico)
+    coda = Counter()
+    flusso = candidati(split, tipo, lato, storico, seme, limite, coda)
     scarti, varianti, righe = Counter(), Counter(), []
     start = time.monotonic()
     n = presi = 0
     while presi < obiettivo:
         blocco = list(islice(flusso, min(64, max(8, (obiettivo-presi)*4))))
         if not blocco:
+            scarti.update(coda)
+            n = limite
             break
         risultati = pool.map(prova, [(i, tipo) for _, _, i, _ in blocco])
         for (n, key, _, saltati), (why, gruppo, rifiuti) in zip(blocco, risultati):
@@ -144,7 +149,7 @@ def genera(out, pool, quota, storico, usati, idx, parziale=False):
     if not parziale:
         pilota.scrivi_jsonl(out / f"{split}-{tipo}.jsonl", righe)
         P.write_new_json(out / f"{split}-{tipo}.json", stat)
-    C.esigi(presi == obiettivo and n == presi + sum(scarti.values()), f"quota {quota} incompleta")
+    C.esigi((massimo or presi == obiettivo) and n == presi + sum(scarti.values()), f"quota {quota} incompleta")
     return righe, stat
 
 

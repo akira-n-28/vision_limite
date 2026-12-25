@@ -1,0 +1,110 @@
+{
+ "seme": 20261225,
+ "riserve": [
+  [
+   "tecnica",
+   "singola",
+   8,
+   512
+  ],
+  [
+   "tecnica",
+   "lunga",
+   8,
+   608
+  ],
+  [
+   "traiettoria",
+   "pendenza",
+   4,
+   512
+  ],
+  [
+   "traiettoria",
+   "apertura",
+   4,
+   512
+  ],
+  [
+   "finale",
+   "pendenza",
+   32,
+   512
+  ],
+  [
+   "finale",
+   "apertura",
+   32,
+   512
+  ]
+ ],
+ "blocchi": [
+  [
+   2048,
+   200000
+  ],
+  [
+   4096,
+   500000
+  ],
+  [
+   8192,
+   1200000
+  ]
+ ],
+ "sonda": {
+  "resa_min": 0.005,
+  "nuove_parabole_min": 50,
+  "nuovi_termini_min": 20
+ },
+ "criteri": "Primo ammissibile verificato, ordine di indice, interi gruppi. Al più 10 CPU, 90 minuti produzione. Sonda solo per disponibilità.",
+ "assegnazione": "Blocchi di 512 per estensioni annidate. Stile, segno di h, ruolo di f e hash con seme. Coppie adiacenti a ordine opposto e stesse letture, rotazione di ruoli e formati indipendente.",
+ "passi": [
+  0,
+  64,
+  256,
+  512,
+  1024,
+  2048,
+  4096,
+  8192
+ ],
+ "lunghe_traiettoria": [
+  0,
+  1024,
+  4096,
+  8192
+ ],
+ "limiti": {
+  "soluzione": 3072,
+  "estrazione": 128,
+  "ordinata": 64,
+  "mm": 32
+ },
+ "principali": [
+  "successi Violetto_testo mantenuti con bianco sui successi di riferimento, null se nessuno",
+  "entrambe le ordinate corrette per coppia"
+ ],
+ "contrasti": [
+  "VT-S",
+  "V-T",
+  "V-S",
+  "T-S",
+  "VT-V",
+  "VT-T",
+  "VT-V-T+S"
+ ],
+ "analisi": "Bootstrap appaiato di famiglie entro tipo, 10000 repliche, percentili 2.5/97.5. Stesso indice per condizioni, bracci, membri e tappe. Astensione = insuccesso sul totale. Separare copertura, correttezza, guadagni, perdite, arresti, costi e soluzione implicata.",
+ "matrice": "Prime due coppie 33400, singole tecniche 0 e 1, sistema e quadratica. Contenuto sui due nuovi, griglia sulle stesse due, parità e lettura su entrambe. Revisione passaggi su queste due e sul sistema.",
+ "copie_lr": [
+  [
+   0.012,
+   0.001
+  ],
+  [
+   0.0012,
+   0.0001
+  ]
+ ],
+ "warmup_frazione": 0.05
+}
