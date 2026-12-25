@@ -22,7 +22,7 @@ def percorso(cella):
 
 
 @contextmanager
-def intervento(model, cella, *, passate=1):
+def intervento(model, cella, *, passate=1, iniziale=False):
     """Una cella per chiamata. Il modello continua a preparare e consumare patch e rami normalmente."""
     principale, rami, delimitatori = percorso(cella)
     esigi(model.feature_block() == 24 and model.aux == ((8, 0), (16, 1))
@@ -50,6 +50,13 @@ def intervento(model, cella, *, passate=1):
               and set(model._aux_residuals) == {0, 1}, "prefill")
         esigi(ids.shape[0] == 1 and set(originali) == {0, 1} and
               all(torch.equal(originali[j], model._aux_residuals[j]) for j in (0, 1)), "origine residui")
+        if iniziale:
+            esigi(all(not torch.count_nonzero(v) for v in originali.values()), "residui iniziali")
+            def rms(x):
+                return float(x.float().square().mean().sqrt())
+            audit.update(residui_nulli=True, principale_rms=rms(model._image_features),
+                         pad_rms=rms(native[PAD]), nativi_rms=[rms(native[t]) for t in (START, END)],
+                         delimitatori_rms=[rms(v) for v in model.vision_token_embeds])
         if not principale:
             model._image_features = native[PAD].expand_as(model._image_features).contiguous()
         model._aux_residuals = {j: v if rami[j] else torch.zeros_like(v)
@@ -80,6 +87,9 @@ def intervento(model, cella, *, passate=1):
                 audit["embedding"] = A.digest(out)
                 audit["ids"] = A.digest(ids)
         audit["patch"] = int(pad.sum())
+        if iniziale:
+            audit["embedding"] = A.digest(out)
+            audit["ids"] = A.digest(ids)
         return out
 
     def valori(mod, args, out):
@@ -103,6 +113,8 @@ def intervento(model, cella, *, passate=1):
             esigi(torch.equal(residuo, originale), "residuo scambiato")
             x = h[pad].float()
             attesi[j][pad] = (x + x.square().mean(-1, keepdim=True).sqrt()*originale.float()).to(h.dtype)
+        if iniziale:
+            esigi(torch.equal(h, attesi[j]), "variazione prima dell'inserimento")
 
     def dopo_ramo(j, mod, args, out):
         if j in attesi:

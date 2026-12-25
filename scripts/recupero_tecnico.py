@@ -160,14 +160,17 @@ def inferenza(out, device, pesi):
     P.write_new_json(out / "punteggi.json", dict(per_id=scores, confronti=sintesi))
 
 
-def stima_copie(cfg, params):
+def stima_copie(cfg, params, *, orizzonte=256):
     copie = []
     for nome, p in params:
         q = torch.nn.Parameter(p.detach().clone())
         q.grad = p.grad.detach().clone()
         esigi(q.data_ptr() != p.data_ptr() and q.grad.data_ptr() != p.grad.data_ptr(), "alias")
         copie.append((nome, q))
-    opt, _, groups = trainer.costruisci_ottimizzatore(cfg, copie, 256, copie[0][1].device)
+    ptr = [q.data_ptr() for _,p in copie for q in (p,p.grad)]
+    esigi(len(set(ptr)) == len(ptr) and
+          not set(ptr).intersection(q.data_ptr() for _,p in params for q in (p,p.grad)), "alias fra tensori")
+    opt, _, groups = trainer.costruisci_ottimizzatore(cfg, copie, orizzonte, copie[0][1].device)
     cpu.gruppi(opt, copie, groups)
     esigi(all(not o.state for o in opt.ottimizzatori.values()), "stati non freschi")
     lrs = trainer.lr_per_tensore(opt, copie)
@@ -177,7 +180,7 @@ def stima_copie(cfg, params):
         w = float(p.detach().norm())
         delta = float((q.detach()-p.detach()).norm())
         picco = cfg["lr"] if groups[nome] == "adamw" else cfg["ottimizzatore"]["normuon"]["lr"]
-        esigi(math.isfinite(delta) and math.isclose(lrs[nome], picco/13), "variazione o LR")
+        esigi(math.isfinite(delta) and math.isclose(lrs[nome], picco/max(1,cfg["warmup_passi"])), "variazione o LR")
         righe.append(dict(nome=nome, gruppo=groups[nome], lr=lrs[nome], picco=picco,
                           norma=w, delta=delta, rapporto=delta/w if w else None))
     return righe

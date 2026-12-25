@@ -119,5 +119,60 @@ class Piano(unittest.TestCase):
         self.assertEqual(l.piano.costruisci(storico,42,2,8).flusso(),l.dati.ordine(storico,42,2))
 
 
+class Tecnica(unittest.TestCase):
+    def test_interventi_a_zero(self):
+        import torch
+        import fixture_vl as f
+        import prevenzione_zero as z
+        import prevenzione_esito as e
+        model = f.variante("C",lm=f.decoder_nuovo(),aux_reinjection="rms",
+                           projector_input_norm="layernorm-affine",aux_norm_order="post-shuffle").eval()
+        try:
+            prima = z.T.impronta_adapter(model)
+            proc = f.FakeProcessor("rows")
+            b = z.left_pad([z.T.pilota.esempio_c3(proc,f.png(64,64,3),"Test?")])
+            with torch.no_grad():
+                x,_,_ = z.N.collaudo(model,b)
+                for c in ("111","101","100","001","000"):
+                    with z.N.intervento(model,c,iniziale=True) as a:
+                        y = z.N.prefill(model,b)
+                    self.assertTrue(a["residui_nulli"])
+                    if c in ("111","101"):
+                        self.assertTrue(torch.equal(x,y))
+            self.assertEqual(e.effetti({"000":1,"001":2,"100":3,"101":5,z.TESTO:4})["interazione"],1)
+            model.set_trainable("f1")
+            params = [(n,p) for n,p in model.named_parameters() if p.requires_grad]
+            for n,p in params:
+                p.grad = torch.zeros_like(p) if "fc1" in n else torch.randn_like(p)
+            torch.nn.utils.clip_grad_norm_([p for _,p in params],1)
+            cfg = z.T.trainer.carica_ricetta(z.H.ricette()[0])[1]
+            cfg["warmup_passi"] = 410
+            for mu,adam in R.configurazione()["copie_lr"]:
+                cfg["lr"] = adam
+                cfg["ottimizzatore"]["normuon"]["lr"] = mu
+                stime = z.T.stima_copie(cfg,params,orizzonte=8192)
+                self.assertEqual(len(stime),19)
+                self.assertTrue(all(abs(s["lr"]-s["picco"]/410)<1e-10 for s in stime))
+                self.assertTrue(any(s["rapporto"] is None for s in stime))
+                self.assertEqual(prima,z.T.impronta_adapter(model))
+        finally:
+            model.remove_hooks()
+
+    def test_launcher(self):
+        import subprocess
+        import prevenzione_calibrazione
+        launcher = (ROOT/"slurm/recupero_c3.sbatch").read_text()
+        corpo = launcher[launcher.index("op=$1"):launcher.index("export SEED=")]
+        for op in ("riserve","dati","pacchetti","verifica","tecnica","zero","calibra","esito","training"):
+            r = subprocess.run(["bash","-c",'set -eu; OUTPUT_ROOT=y; SLURM_JOB_ID=42; '+corpo+
+                                'echo "$modo" "${args[@]}"',"fixture","prev-"+op,"sha","123"],
+                               capture_output=True,text=True)
+            if op=="training":
+                self.assertEqual(r.returncode,2)
+            else:
+                self.assertEqual(r.stdout.split()[:2],["gpu" if op in ("zero","calibra") else "cpu",
+                                                      "scripts/prevenzione_c3.py"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -23,6 +23,10 @@ shift 2
 out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
 modo=cpu
 case "$op" in
+  prev-riserve|prev-dati|prev-pacchetti|prev-verifica|prev-tecnica|prev-zero|prev-calibra|prev-esito)
+      for id in "$@"; do [[ $id =~ ^[0-9]+$ ]] || exit 2; done
+      case "$op" in prev-zero|prev-calibra) modo=gpu ;; esac
+      args=(scripts/prevenzione_c3.py "$op" "$out" "$@") ;;
   dati) [[ $# == 0 ]] || exit 2
         out="$DATA_ROOT/recupero-c3/$SLURM_JOB_ID"
         args=(scripts/recupero_dati.py "$out") ;;
@@ -49,7 +53,10 @@ case "$op" in
   *) exit 2 ;;
 esac
 export SEED=20261223 CONFIG_PATH=src/limite_vl/recupero_c3.py
-if [[ ${args[0]} == scripts/diagnosi_c3.py ]]; then
+if [[ ${args[0]} == scripts/prevenzione_c3.py ]]; then
+  export SEED=20261225 CONFIG_PATH=config/prevenzione_c3.json TOKENIZERS_PARALLELISM=false
+  [[ -z $(git ls-files --others --exclude-standard) ]]
+elif [[ ${args[0]} == scripts/diagnosi_c3.py ]]; then
   export CONFIG_PATH=config/diagnosi_c3.json
   [[ $op != rami-* ]] || export CONFIG_PATH=config/diagnosi_rami.json
   [[ -z $(git ls-files --others --exclude-standard) ]]
