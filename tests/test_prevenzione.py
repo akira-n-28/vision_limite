@@ -88,5 +88,36 @@ class Fattori(unittest.TestCase):
         self.assertIn({s["scena"] for s in sel[:3]},[set("012"),set("345")])
 
 
+class Piano(unittest.TestCase):
+    def test_confine(self):
+        import tempfile
+        import prevenzione_piano as l
+        from prevenzione_cpu import H
+        from dataclasses import replace
+        rows = [dict(scena=str(j),passaggio=1+j//64,sha256=str(j%8),
+                     origine="mm-1" if j%64<32 else l.F.PREVENZIONE,
+                     compito=l.F.COMPITI_PREVENZIONE[(j//8)%4]) for j in range(128)]
+        pn = l.piano.costruisci(rows,42,1,8)
+        i = {r["scena"]:r for r in rows}
+        with tempfile.TemporaryDirectory() as t:
+            res = l.confine(pn,i,Path(t))
+            self.assertEqual(res["registri"][9]["tenute"],72)
+            for v in A.VARIANTI:
+                ric = l.bozza(v,Path(t),"0"*64,8192)
+                cfg = H.trainer.valida_config(l.ricetta.config_trainer(ric))
+                self.assertEqual(cfg["inizializzazione"]["adapter_sha256"],H.SHA_I)
+                self.assertEqual(cfg["warmup_passi"],410)
+        self.assertEqual(pn,l.piano.costruisci(rows[::-1],42,1,8))
+        with self.assertRaisesRegex(ValueError,"epoca"):
+            l.piano.costruisci(rows,42,2,8)
+        misti = [list(b) for b in pn.lotti]
+        j = next(j for j in range(1,8) if l.tipo(i[misti[j][0]])!=l.tipo(i[misti[0][0]]))
+        misti[j][0],misti[0][0] = misti[0][0],misti[j][0]
+        with self.assertRaisesRegex(ValueError,"misto"):
+            l.verifica_gruppi(replace(pn,lotti=misti),i)
+        storico = [dict(scena=r["scena"]) for r in rows]
+        self.assertEqual(l.piano.costruisci(storico,42,2,8).flusso(),l.dati.ordine(storico,42,2))
+
+
 if __name__ == "__main__":
     unittest.main()

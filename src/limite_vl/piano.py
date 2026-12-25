@@ -83,9 +83,43 @@ def costruisci(scenes: list[dict], seme: int, epoche: int, esempi_per_passo: int
     names = [s["scena"] for s in scenes]
     if not names or len(set(names)) != len(names):
         raise ValueError(f"piano: {len(names)} scene, {len(set(names))} distinte: servono scene distinte e non nessuna")
+    if any("passaggio" in s for s in scenes):
+        if epoche != 1:
+            raise ValueError("passaggi: richiesta una sola epoca")
+        return Piano(seme, epoche, esempi_per_passo, esempi_per_riga,
+                     tuple(_passaggi(scenes, seme, esempi_per_passo)))
     flow = dati.ordine(scenes, seme, epoche)
     return Piano(seme, epoche, esempi_per_passo, esempi_per_riga,
                  tuple(tuple(b) for b in dati.lotti(flow, esempi_per_passo)))
+
+
+def _passaggi(scenes, seme, batch):
+    """Formato opzionale del corpus. Nessuna informazione d'ordine nei nomi."""
+    import random
+    from .f1_dati import COMPITI_PREVENZIONE, PREVENZIONE
+    tipi = ("mm",)*4 + COMPITI_PREVENZIONE
+    if len(scenes) % (16*batch):
+        raise ValueError("passaggi: gruppo incompleto")
+    for p in (1, 2):
+        rng = random.Random(f"passaggi/{seme}/{p}")
+        gruppi = {t: [] for t in tipi}
+        for s in scenes:
+            if s.get("passaggio") == p:
+                t = s["compito"] if s["origine"] == PREVENZIONE else "mm"
+                if t not in gruppi:
+                    raise ValueError("passaggi: compito")
+                gruppi[t].append(s["scena"])
+        n = len(scenes)//(16*batch)
+        for t, ids in gruppi.items():
+            if len(ids) != n * batch * tipi.count(t):
+                raise ValueError(f"passaggi: quota {p}/{t}")
+            ids.sort()
+            rng.shuffle(ids)
+        for _ in range(n):
+            ordine = list(tipi)
+            rng.shuffle(ordine)
+            for t in ordine:
+                yield tuple(gruppi[t].pop() for _ in range(batch))
 
 
 def leggi_tsv(path: Path) -> list[tuple[int, str]]:

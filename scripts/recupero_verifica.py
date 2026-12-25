@@ -71,10 +71,10 @@ def riepilogo(valori):
                 massimo=max(valori))
 
 
-def controlla_lotto(proc, righe, png, passo):
+def controlla_lotto(proc, righe, png, passo, varianti=VARIANTI, osserva=None):
     out = []
     prompts = [D.esempio(proc, png[r["scena"]], r["domanda"], None, CONTRATTO) for r in righe]
-    for v in VARIANTI:
+    for v in varianti:
         esempi = [D.esempio(proc, png[r["scena"]], r["domanda"], r["target"][v], CONTRATTO) for r in righe]
         batch = trainer.collate(esempi, "nuova")
         width = batch["input_ids"].size(1)
@@ -100,6 +100,8 @@ def controlla_lotto(proc, righe, png, passo):
                             patch=patches, padding=pad, padding_patch=batch["pixel_values"].size(1)-patches,
                             oltre_1024=n > 1024, larghezza=width, sha_prefisso=impronta(prefix)))
             n_tok += len(target)
+            if osserva:
+                osserva(r, v, prefix, target, out[-1])
         esigi(train_utils.token_supervisionati(batch["labels"]) == n_tok, "denominatore")
     return out
 

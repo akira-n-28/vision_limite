@@ -34,6 +34,9 @@ CAMPI_SELEZIONE_2 = ("scena", "origine", "coppia", "variante", "famiglia", "comp
 # gli esempi di addestramento del campione 32078 (campione-mm-32078, a coppie campione-mm-32078-coppie).
 ORIGINI_COPPIE = ("pilota1-31880", "lettere-1", "elenco-lettere-1", "mm-coppie-1", "campione-mm-32078-coppie")
 ALGEBRA = "recupero-c3-1"
+PREVENZIONE = "prevenzione-c3"
+COMPITI_PREVENZIONE = ("algebra/lettura", "algebra/estrazione", "algebra/figura", "algebra/premesse")
+CAMPI_PASSAGGI = CAMPI_SELEZIONE_2 + ("passaggio",)
 COMPITI_ALGEBRA = ("algebra/somma", "algebra/prodotto")
 ORIGINI = ORIGINI_COPPIE + ("f1-proiettore-1", "elenco-ampio-1", "mm-1", "campione-mm-32078", ALGEBRA)
 PACCHETTI_MM = ("mm-sviluppo", "mm-sviluppo-stile-nuovo", "supplemento-32090")
@@ -56,7 +59,8 @@ def scene_selezione(path: Path) -> tuple[list[dict], dict]:
                 continue
             row = json.loads(line)
             keys = tuple(sorted(row))
-            if fields is None and keys in (tuple(sorted(CAMPI_SELEZIONE)), tuple(sorted(CAMPI_SELEZIONE_2))):
+            if fields is None and keys in (tuple(sorted(CAMPI_SELEZIONE)), tuple(sorted(CAMPI_SELEZIONE_2)),
+                                           tuple(sorted(CAMPI_PASSAGGI))):
                 fields = keys
             if keys != fields:
                 problems.append(f"riga {n}: campi {sorted(row)}")
@@ -65,6 +69,15 @@ def scene_selezione(path: Path) -> tuple[list[dict], dict]:
                 problems.append(f"riga {n}: scena {row['scena']} ripetuta")
             seen.add(row["scena"])
             capacita = f1_mix.CAPACITA_DI.get(row["compito"])
+            if "passaggio" in row:
+                if type(row["passaggio"]) is not int or row["passaggio"] not in (1, 2):
+                    problems.append(f"riga {n}: passaggio")
+                if row["origine"] == PREVENZIONE:
+                    if (row["compito"] in COMPITI_PREVENZIONE and row["famiglia"] == "algebra-grafico"
+                            and row["variante"] is None and row["opzioni"] is None):
+                        capacita = "algebra dal grafico"
+                    else:
+                        problems.append(f"riga {n}: metadati prevenzione")
             if row.get("origine") == ALGEBRA:
                 capacita = "algebra dal grafico" if row["compito"] in COMPITI_ALGEBRA else None
                 if row["famiglia"] != "algebra-grafico" or row["variante"] is not None or row["opzioni"] is not None:
@@ -75,7 +88,8 @@ def scene_selezione(path: Path) -> tuple[list[dict], dict]:
                 problems.append(f"riga {n}: membro o capacità incoerenti")
             if "origine" in row:
                 pair = row["origine"] in ORIGINI_COPPIE
-                if row["origine"] not in ORIGINI or pair != (row["coppia"] is not None) \
+                origini = ORIGINI + (PREVENZIONE,) if "passaggio" in row else ORIGINI
+                if row["origine"] not in origini or pair != (row["coppia"] is not None) \
                         or (row["variante"] in ("a", "b")) != pair:
                     problems.append(f"riga {n}: origine {row['origine']!r} con coppia {row['coppia']!r} e variante "
                                     f"{row['variante']!r}")
@@ -89,7 +103,7 @@ def scene_selezione(path: Path) -> tuple[list[dict], dict]:
     if fields == tuple(sorted(CAMPI_SELEZIONE)):
         counts["gruppi"] = len({s["gruppo"] for s in scenes})
     else:
-        counts["formato"] = 2
+        counts["formato"] = 3 if fields == tuple(sorted(CAMPI_PASSAGGI)) else 2
         counts["per_origine"] = dict(sorted(Counter(s["origine"] for s in scenes).items()))
         counts["coppie"] = dict(sorted(Counter(s["origine"] for s in scenes if s["variante"] == "a").items()))
     return scenes, counts
@@ -107,7 +121,11 @@ def verifica_ordine(cartella: Path, scenes: list[dict], cfg: dict) -> dict:
     nel campo `ordine` di manifest.json: stessi minibatch nello stesso ordine in ogni run che usa la cartella."""
     manifest = json.loads((cartella / "manifest.json").read_text(encoding="utf-8"))
     rec = manifest.get("ordine") or {}
-    got = flusso_sha256(scenes, cfg["seme"], cfg["epoche"])
+    if scenes and "passaggio" in scenes[0]:
+        from . import piano
+        got = piano.costruisci(scenes, cfg["seme"], cfg["epoche"], cfg["esempi_per_passo"]).identita()["sha256_flusso"]
+    else:
+        got = flusso_sha256(scenes, cfg["seme"], cfg["epoche"])
     want = {"seme": cfg["seme"], "epoche": cfg["epoche"], "esempi_per_passo": cfg["esempi_per_passo"]}
     if any(rec.get(k) != v for k, v in want.items()) or rec.get("sha256_flusso") != got:
         raise ValueError(f"{cartella}: ordine registrato {rec} diverso da quello della config ({want}, sha256 {got[:16]})")
