@@ -101,12 +101,19 @@ def candidati(split, tipo, lato, storico, seme=C.SEME, limite=LIMITE, coda=None)
         coda.update(scarti)
 
 
+def prova_cronometrata(arg):
+    t = time.process_time()
+    risultato = prova(arg)
+    return risultato, time.process_time()-t
+
+
 def genera(out, pool, quota, storico, usati, idx, parziale=False, *, seme=C.SEME, limite=LIMITE, massimo=False):
     split, tipo, obiettivo, lato = quota
     coda = Counter()
     flusso = candidati(split, tipo, lato, storico, seme, limite, coda)
     scarti, varianti, righe = Counter(), Counter(), []
     start = time.monotonic()
+    cpu = 0.
     n = presi = 0
     while presi < obiettivo:
         blocco = list(islice(flusso, min(64, max(8, (obiettivo-presi)*4))))
@@ -114,7 +121,12 @@ def genera(out, pool, quota, storico, usati, idx, parziale=False, *, seme=C.SEME
             scarti.update(coda)
             n = limite
             break
-        risultati = pool.map(prova, [(i, tipo) for _, _, i, _ in blocco])
+        args = [(i, tipo) for _, _, i, _ in blocco]
+        if massimo:
+            risultati, costi = zip(*pool.map(prova_cronometrata, args))
+            cpu += sum(costi)
+        else:
+            risultati = pool.map(prova, args)
         for (n, key, _, saltati), (why, gruppo, rifiuti) in zip(blocco, risultati):
             scarti.update(saltati)
             varianti.update(rifiuti)
@@ -146,6 +158,8 @@ def genera(out, pool, quota, storico, usati, idx, parziale=False, *, seme=C.SEME
     stat = dict(split=split, tipo=tipo, tentativi=n, ammesse=presi, scarti=scarti, scarti_varianti=varianti,
                 secondi=round(time.monotonic()-start, 2))
     print(split, tipo, presi, "/", n, stat["secondi"], flush=True)
+    if massimo:
+        stat["cpu_prove_incluse_speculative"] = cpu
     if not parziale:
         pilota.scrivi_jsonl(out / f"{split}-{tipo}.jsonl", righe)
         P.write_new_json(out / f"{split}-{tipo}.json", stat)

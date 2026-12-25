@@ -62,5 +62,31 @@ class Fatti(unittest.TestCase):
         self.assertEqual(p[0]["casi"]["estrazione"], q[0]["casi"]["estrazione"])
 
 
+class Fattori(unittest.TestCase):
+    def test_otto(self):
+        import prevenzione_dati as d
+        from random import Random
+        i = G.Istanza((1,-4), (4,5), (0,-1), (2,3), stile=G.stile(Random(42)))
+        r = dict(geometria="g",png="sha",famiglia="f",split="test",problema="p",specifica=G.specifica(i))
+        for j in range(24):
+            rows = list(d.viste(r,j,j%2))
+            d.verifica_viste(rows)
+        rows[7]["meta"]["operazione"] = rows[3]["meta"]["operazione"]
+        with self.assertRaisesRegex(ValueError,"operazione"):
+            d.verifica_viste(rows)
+        rows[7]["meta"]["operazione"] = rows[6]["meta"]["operazione"]
+        rows[4]["meta"]["ruolo"] = rows[0]["meta"]["ruolo"]
+        with self.assertRaisesRegex(ValueError,"punto ripetuto"):
+            d.verifica_viste(rows)
+
+    def test_componenti(self):
+        import prevenzione_dati as d
+        rr = [dict(scena=str(j),sha256=h,coppia=c,famiglia="formule") for j,(h,c) in
+              enumerate([("a","c"),("b","c"),("b",None),("d",None),("e",None),("f",None)])]
+        self.assertEqual(sorted(map(len,d.componenti(rr))), [1,1,1,3])
+        sel = list(d.annidate(rr,dict(formule=3),2))
+        self.assertIn({s["scena"] for s in sel[:3]},[set("012"),set("345")])
+
+
 if __name__ == "__main__":
     unittest.main()
