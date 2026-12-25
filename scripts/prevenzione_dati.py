@@ -88,7 +88,7 @@ def distribuzione(rows):
                          prodotto_termini=(i.h,i.k-i.c,i.a), stile=i.stile, colori=G.colori(i.stile),
                          ruolo=i.nome_parabola, finestra=r["finestra"], griglia=(i.stile["width"],i.stile["height"]),
                          forma_s=(i.h,i.m/i.a), forma_p=(i.h*i.h,(i.k-i.c)/i.a)).items():
-            t[k][str(v)] += 1
+            t[k][G.canonico(v) if k == "stile" else str(v)] += 1
         for ruolo, lettera in zip(G.RUOLI,i.lettere):
             t[ruolo+"_lettere"][lettera] += 1
         for op, val in r["gold"].items():

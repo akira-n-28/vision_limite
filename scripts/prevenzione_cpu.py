@@ -89,6 +89,11 @@ def sintetizza(lotti, misure, v):
                 denominatori=H.riepilogo([p["denominatore"] for p in passi])), passi
 
 
+def problemi_distinti(alg):
+    """Un prefisso può contenere una sola delle due viste, in qualunque ordine."""
+    return len({r["meta"]["problema"] for r in alg if tipo(r) in ("figura", "premesse")})
+
+
 def dimensioni(out, rows, pn, misure, cfg):
     n = len(rows)//16
     piani = {}
@@ -109,14 +114,13 @@ def dimensioni(out, rows, pn, misure, cfg):
         subset = [indice[x] for b in lotti for x in b]
         mm = [r for r in subset if tipo(r)=="mm"]
         alg = [r for r in subset if tipo(r)!="mm"]
-        problemi = {r["meta"]["problema"] for r in alg if tipo(r)=="figura"}
         t = len(lotti)
         warm = math.ceil(t*.05)
         sched = {s:{j:H.trainer.lr_lambda(dict(cfg,schedule=s,warmup_passi=warm),t)(j-1)
                     for j in sorted({1,warm,t,*[i for i in L.configurazione()["passi"] if 0<i<=t]})}
                  for s in ("coseno","costante")} if nome.isdecimal() else {}
         ris = dict(mm=len(mm), png_mm=len({r["sha256"] for r in mm}), geometrie=len({r["sha256"] for r in alg}),
-                   problemi=len(problemi), ripetizioni_estrazione=sum(tipo(r)=="estrazione" for r in alg)
+                   problemi=problemi_distinti(alg), ripetizioni_estrazione=sum(tipo(r)=="estrazione" for r in alg)
                    -len({r["sha256"] for r in alg if tipo(r)=="estrazione"}), moltiplicatori=sched,
                    sequenza=C.impronta(lotti))
         denominatori = {}

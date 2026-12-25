@@ -63,6 +63,23 @@ class Fatti(unittest.TestCase):
 
 
 class Fattori(unittest.TestCase):
+    def test_stile_indipendente_dall_ordine_dei_campi(self):
+        import prevenzione_dati as d
+        from random import Random
+        stile = G.stile(Random(42))
+        def riga(s):
+            i = G.Istanza((1,-4), (4,5), (0,-1), (2,3), stile=s)
+            return dict(specifica=G.specifica(i), finestra=0, gold={})
+        righe = [riga(stile), riga(dict(reversed(list(stile.items()))))]
+        self.assertEqual(d.distribuzione(righe)["stile"], {G.canonico(stile): 2})
+
+    def test_prefisso_viste_spaiate(self):
+        import prevenzione_cpu as cpu
+        righe = [dict(origine=cpu.F.PREVENZIONE, compito="a/"+t, meta=dict(problema=p))
+                 for t,p in [("lettura","x"), ("premesse","a"), ("figura","b"),
+                             ("figura","a"), ("premesse","c")]]
+        self.assertEqual([cpu.problemi_distinti(righe[:i]) for i in range(6)], [0,0,1,2,2,3])
+
     def test_otto(self):
         import prevenzione_dati as d
         from random import Random
