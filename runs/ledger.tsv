@@ -1858,3 +1858,8 @@ time	job_id	job_name	status	note
 2026-12-26T19:51:00+01:00	33543	sp-VT	ok	recupero C3 d6beb61f2ff98cbbd1aa046d1a58ff61d6bddab0 scripts/sensibilita_c3.py pv-premesse-gpu /home/lebone/vision_limite/outputs/recupero-c3/33543 33537 VT (uscita 0)
 2026-12-26T19:53:13+01:00	33544	sp-cpu	ok	recupero C3 d6beb61f2ff98cbbd1aa046d1a58ff61d6bddab0 scripts/sensibilita_c3.py pv-premesse-cpu /home/lebone/vision_limite/outputs/recupero-c3/33544 33537 33538 33539 33540 33541 33542 33543 (uscita 0)
 2026-12-26T19:53:28+01:00	33545	sp-rapporto	ok	recupero C3 d6beb61f2ff98cbbd1aa046d1a58ff61d6bddab0 scripts/sensibilita_c3.py pv-premesse-rapporto /home/lebone/vision_limite/outputs/recupero-c3/33545 33544 (uscita 0)
+2026-12-26T21:13:54+01:00	33546	vd-pre	ok	recupero C3 4e39c46c9b87023593ac51f2bd158a0c493519a8 scripts/valori_c3.py pv-valori-pre /home/lebone/vision_limite/outputs/recupero-c3/33546 (uscita 0)
+2026-12-26T22:07:09+01:00	33547	vd-I	ok	recupero C3 4e39c46c9b87023593ac51f2bd158a0c493519a8 scripts/valori_c3.py pv-valori-gpu /home/lebone/vision_limite/outputs/recupero-c3/33547 33546 I (uscita 0)
+2026-12-26T22:09:53+01:00	33548	vd-T	ok	recupero C3 4e39c46c9b87023593ac51f2bd158a0c493519a8 scripts/valori_c3.py pv-valori-gpu /home/lebone/vision_limite/outputs/recupero-c3/33548 33546 T (uscita 0)
+2026-12-26T22:12:41+01:00	33549	vd-VT	ok	recupero C3 4e39c46c9b87023593ac51f2bd158a0c493519a8 scripts/valori_c3.py pv-valori-gpu /home/lebone/vision_limite/outputs/recupero-c3/33549 33546 VT (uscita 0)
+2026-12-26T22:13:42+01:00	33550	vd-cpu	ok	recupero C3 4e39c46c9b87023593ac51f2bd158a0c493519a8 scripts/valori_c3.py pv-valori-cpu /home/lebone/vision_limite/outputs/recupero-c3/33550 33546 33547 33548 33549 (uscita 0)
