@@ -12,17 +12,10 @@ from PIL import Image
 import prevenzione_calibrazione as M
 import prevenzione_run as U
 import prevenzione_zero as Z
-from prevenzione_run import (A, B, H, L, OUT, P, Q, R, T, controlla, esigi, leggi, scrivi,
+from prevenzione_run import (A, B, H, L, OUT, P, Q, R, T, indice_job, esigi, leggi, scrivi,
                              sigilla, trainer, verificato)
 
 FORME = {364: ("figura", 691, 1512), 2630: ("premesse", 691, 1188), 3064: ("mm", 470, 52)}
-
-
-def indice_job(job):
-    esigi(job.isdecimal(), "job")
-    idx = controlla(OUT/job)
-    esigi(idx["codice"]["commit"] == os.environ["C3_SHA"], "revisione")
-    return idx
 
 
 def basi(v):

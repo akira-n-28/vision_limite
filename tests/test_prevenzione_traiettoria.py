@@ -29,6 +29,20 @@ def record(r, c, testo):
 
 
 class Traiettoria(unittest.TestCase):
+    def test_rilettura_json_solver_attivo(self):
+        import json
+        for r,k in coppia():
+            for c, fonte, risposta in [("parziale","ordinata",k["ordinata"]),
+                                        ("estratta","estrazione",k["fatti"])]:
+                prec = {fonte: record(r, fonte, risposta)}
+                x = Q.prepara(r, c, prec)
+                self.assertEqual(x["prompt"], r["casi"][Q.TESTO])
+                self.assertEqual(x["soluzione"][k["operazione"]], k["gold"])
+                copia = json.loads(json.dumps(x))
+                self.assertEqual(copia, x)
+                copia["soluzione"]["curve"][0] = "alterato"
+                self.assertNotEqual(copia, x)
+
     def test_rilettura_cieca_e_riuso(self):
         import tempfile
         from unittest.mock import patch

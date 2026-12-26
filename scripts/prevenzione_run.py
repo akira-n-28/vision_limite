@@ -27,6 +27,30 @@ TOKEN = dict(S=1046494, V=2167399, T=2167399, VT=3288304)
 SALVATI = (64, 256, 512, *range(1024, 8193, 1024))
 LR = dict(normuon=.006, adamw=.0005)
 
+# Materiali già prodotti e riscontrati con stdout prima della correzione del replay.
+PRODUTTORE = "37cd47d49a37ffb0cb0d5aa4a0fad15ab3488014"
+DEPOSITATI = {
+    "33498": "2b7c0b1aca9b67ac82c0d408450769643d8da67038b2b108218c20cf9cf117b0",
+    "33499": "6d35eb6271b00272b21a5f4df51297d5e48e842736b39fe58e50f0bd2f9349da",
+    "33500": "aee770a4374267cd0c611615c6bc0fd357e569227cd9e114cc577ee23387f6b2",
+    "33502": "42f03cf3c06649aec6371ad1e996e537875c1bf2211ec2b27d81d295f24152ee",
+    "33503": "84cf709f9238a05d5241d2b48e2e0d65b75dfa3e24f26ef0424fe6460110aa4b",
+    "33504": "52bdf24d6d268f04737d8ce8c0d07ce7e36a9d7e6a7f04cf089c540306e1b67b",
+    "33505": "f2407118d3e2d6713fa498611070472e90523a961f5650318af4316d5c1e5831",
+    "33506": "a8e0f612aa5f5d43a84819458d118f183ad25d156579044733028ad3c2c62bf1",
+}
+
+
+def indice_job(job):
+    esigi(job.isdecimal(), "job")
+    atteso = os.environ["C3_SHA"]
+    if job in DEPOSITATI:
+        B.verificati(OUT/job/"indice.json", DEPOSITATI[job])
+        atteso = PRODUTTORE
+    idx = controlla(OUT/job)
+    esigi(idx["codice"]["commit"] == atteso, "revisione produttore")
+    return idx
+
 
 def indice(n):
     idx = json.loads(B.verificati(OUT/n/"indice.json", INDICI[n]))
@@ -172,11 +196,11 @@ def passi_validi(v, cfg, nomi, passi, registro):
     esigi(sum(p["token_con_label"] for p in passi) == TOKEN[v], "totale consumato")
 
 
-def identifica(v, passo, job, ck, sha, cfg):
+def identifica(v, passo, job, ck, sha, cfg, commit):
     esigi(ck.resolve() == ck and ck.name == f"passo-{passo:06d}" and
           R.architettura(H.leggi(ck/"vl_config.json")) == R.ARCHITETTURA, "checkpoint")
     return dict(braccio=v, passo=passo, job=job, percorso=str(ck), ricetta=sha, config=R.sha256_config(cfg),
-                commit=os.environ["C3_SHA"], **B.impronte(ck))
+                commit=commit, **B.impronte(ck))
 
 
 def produzione(out, v, job):
@@ -206,7 +230,7 @@ def produzione(out, v, job):
           trainer.ultimo_checkpoint(run) == cartelle[-1], "calendario/ULTIMO")
     indici, delta = {}, []
     for p, ck in zip(SALVATI, cartelle, strict=True):
-        indici[str(p)] = identifica(v, p, job, ck, sha, cfg)
+        indici[str(p)] = identifica(v, p, job, ck, sha, cfg, os.environ["C3_SHA"])
         stato = torch.load(ck/"stato.pt", weights_only=True, map_location="cpu", mmap=True)
         w = load_file(str(ck/"vl_adapter.safetensors"))
         esigi(type(stato["passo"]) is int and stato["passo"] == p and B.finiti(stato) and B.finiti(w)
@@ -231,10 +255,10 @@ def checkpoint(v, p, job):
         esigi(p == 0 and job == "32191", "passo zero")
         return iniziale()
     esigi(p in Q.TAPPE and job.isdecimal(), "tappa")
-    idx = controlla(OUT/job)
-    esigi(idx["completo"] and idx["braccio"] == v and idx["codice"]["commit"] == os.environ["C3_SHA"], "produttore")
+    idx = indice_job(job)
+    esigi(idx["completo"] and idx["braccio"] == v, "produttore")
     prova = H.leggi(OUT/job/"produzione.json")
     _, cfg, sha, run = definitiva(v)
-    eff = identifica(v, p, job, run/"checkpoint"/f"passo-{p:06d}", sha, cfg)
+    eff = identifica(v, p, job, run/"checkpoint"/f"passo-{p:06d}", sha, cfg, idx["codice"]["commit"])
     esigi(prova["checkpoint"][str(p)] == eff, "scambio checkpoint")
     return eff

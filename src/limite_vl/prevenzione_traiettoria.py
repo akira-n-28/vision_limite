@@ -52,7 +52,9 @@ def prepara(r, condizione, precedenti):
             testo, sol = A.completa(caso["premesse"], letta, caso["domanda"])
         else:
             testo, sol = A.ingresso(letta, caso["domanda"])
-        return dict(prompt=testo, soluzione=sol, fonte=impronta(fonte))
+        # La tupla dei cinque coefficienti viene scritta come array JSON.
+        # Mantieni la stessa rappresentazione anche nel confronto dopo la rilettura.
+        return dict(prompt=testo, soluzione=dict(sol, curve=list(sol["curve"])), fonte=impronta(fonte))
     except (ValueError, ZeroDivisionError) as err:
         return dict(astensione=str(err), fonte=impronta(fonte))
 
