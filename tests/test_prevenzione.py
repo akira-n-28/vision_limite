@@ -37,6 +37,32 @@ class Fatti(unittest.TestCase):
         with self.assertRaises(ValueError):
             A.integra(par, "1. Answer 3", "q")
 
+    def test_ordinata_esatta(self):
+        par = V.parziali(self.i, "retta_2")
+        for testo, numero in [("y = -2", "-2"), ("-2.0", "-2"), (r"\boxed{\frac{-4}{2}}", "-2"),
+                              ("0.00", "0"), (r"\frac{2}{4}", "1/2")]:
+            self.assertEqual(A.completa(par, testo, "q"), A.integra(par, numero, "q"))
+        for testo in ("", "1/0", "y = 3 or 2", "<think>3", "100000000"):
+            with self.assertRaisesRegex(ValueError, "^lettura:"):
+                A.completa(par, testo, "q")
+        with self.assertRaisesRegex(ValueError, "degeneri"):
+            A.completa(V.parziali(self.i, "parabola"), "-4", "q")
+
+    def test_ordinata_errata_al_solver_senza_gold(self):
+        from unittest.mock import patch
+        from contextlib import nullcontext
+        import prevenzione_zero as z
+        par = V.parziali(self.i, "retta_2")
+        r = dict(id="a", grafico="a", domanda="q", ordinata="y?", parziale=par)
+        for gold in ("3", "99"):
+            with patch.object(z.N, "intervento", return_value=nullcontext()), \
+                    patch.object(z, "batch", side_effect=lambda proc, q, *args: q), \
+                    patch.object(z, "libero", side_effect=[dict(testo=t) for t in
+                                 ("", self.f, "y = 1.0", "4", "3")]) as solver:
+                res = z.percorso(None, None, None, ROOT, r, {"ordinata": gold})
+                self.assertEqual(solver.call_args.args[2], A.integra(par, "1", "q")[0])
+                self.assertEqual(res["solver"]["ordinata"]["implicata"]["somma"], "3")
+
     def test_rifiuti(self):
         for t in (self.f.split(". ")[1], self.f+" x=2", self.f.replace("B(2", "B(0"),
                   self.f.replace("P(4", "P(1"), self.f.replace("4, 5", "4, -4"),

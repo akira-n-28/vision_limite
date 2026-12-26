@@ -6,7 +6,7 @@ from fractions import Fraction as Q
 from itertools import combinations
 from math import comb
 
-from . import algebra_grafico as G, recupero_pannelli as V
+from . import algebra_grafico as G, algebra_grafico_correttore as correttore, recupero_pannelli as V
 from .recupero_c3 import esigi
 
 SEME = 20261225
@@ -61,6 +61,17 @@ def ingresso(testo, domanda):
 def integra(parziale, valore, domanda):
     esigi(parziale.count("?") == 1 and re.fullmatch(NUM, valore.strip()), "dato mancante")
     return ingresso(parziale.replace("?", str(Q(valore.strip()))), domanda)
+
+
+def completa(parziale, generata, domanda):
+    """Usa soltanto l'ordinata prodotta, anche quando il suo valore è zero."""
+    risposta, motivo = correttore.P.finale(generata)
+    esigi(risposta is not None, f"lettura: {motivo}")
+    valore, motivo = correttore.valore_razionale(risposta)
+    esigi(valore is not None, f"lettura: {motivo}")
+    canonico = str(valore)
+    esigi(re.fullmatch(NUM, canonico), "lettura: fuori formato")
+    return integra(parziale, canonico, domanda)
 
 
 def valuta(testo, op, vera, risposta=None):

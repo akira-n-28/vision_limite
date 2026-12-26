@@ -141,9 +141,7 @@ def percorso(model,lm,proc,pre,r,chiave):
         letta = result[campo]["testo"]
         try:
             if campo=="ordinata":
-                valore = T.E.correttore.P.finale(letta)[0]
-                esigi(bool(valore),"ordinata mancante")
-                prompt,sol = A.integra(r["parziale"],valore,r["domanda"])
+                prompt,sol = A.completa(r["parziale"],letta,r["domanda"])
             else:
                 prompt,sol = A.ingresso(letta,r["domanda"])
         except (ValueError,ZeroDivisionError) as err:
