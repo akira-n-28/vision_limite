@@ -51,3 +51,65 @@ class Piano(unittest.TestCase):
             dati[j] = dict(dati[j], **{k:v})
             with self.assertRaisesRegex(ValueError, "riuso"):
                 S.rinvio(dict(a,identita=S.identita(*dati)), r)
+
+
+class Misure(unittest.TestCase):
+    def test_shift_cache_contaminazione(self):
+        import torch
+        from types import SimpleNamespace
+        import sensibilita_misure as M
+        b = dict(input_ids=torch.tensor([[3,4]]), attention_mask=torch.tensor([[1,1]]))
+        M.limite_libero(b,b["input_ids"],None)
+        for err,ids,cache in (("contaminato",torch.tensor([[3,4,5]]),None),
+                              ("residua",b["input_ids"],SimpleNamespace(get_seq_length=lambda:1))):
+            with self.assertRaisesRegex(ValueError,err):
+                M.limite_libero(b,ids,cache)
+        with self.assertRaisesRegex(ValueError,"shift"):
+            M.stato(None,b,False,[5],3)
+        lm = SimpleNamespace(model=lambda **kw:SimpleNamespace(last_hidden_state=kw["input_ids"][:,:,None]),
+                             _softcapped_logits=lambda h:h*2)
+        self.assertEqual(M.stato(lm,b,False,[5],2).item(),10)
+
+    def test_libera_e_sonda(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import torch
+        import sensibilita_c3 as R
+        M = R.M
+        z = torch.zeros(M.EOS+10)
+        z[42] = z[43] = 4
+        z[M.EOS] = 9
+        b = dict(input_ids=torch.tensor([[3,4]]), attention_mask=torch.tensor([[1,1]]))
+        g = dict(testo="",eos=True,token_ids=[M.EOS],arresto="eos",token_generati=0,token_prompt=2,
+                 passi=1,argmax=M.EOS,prompt_ids=[3,4],tempo_s=1,ttft_s=1,picco_byte=1,riservata_byte=2,
+                 prodotti={},p_eos=M.decisione(z)["eos"]["p"],rango_eos=1)
+
+        class Emissione(torch.nn.Module):
+            def forward(self,input_ids):
+                return SimpleNamespace(logits=z[None,None])
+
+        def chiamata(model,lm,proc,batch,vis,limite):
+            self.assertIsNone(model)
+            self.assertFalse(vis)
+            self.assertEqual(limite,8)
+            self.assertIs(batch,b)
+            lm(input_ids=batch["input_ids"])
+            return g
+
+        lm = Emissione().eval()
+        with torch.no_grad(), patch.object(M.G,"genera_una",chiamata):
+            r,zz = M.libera(lm,None,b,"testo",False,8,True)
+        self.assertFalse(lm._forward_hooks or lm._forward_pre_hooks)
+        self.assertTrue(torch.equal(zz[0],z))
+        t = dict(allineata=True,token=[42,43],storia=[],shift=1)
+        s = r["sonda"] = dict(M.preferenza(z,t["token"],True),storia=[],shift=1,prodotti={},audit={})
+        self.assertTrue(s["pareggio"])
+        self.assertEqual(s["ranghi"],[2,2])
+        x = dict(ids=[3,4])
+        a = dict(limite=8,assetto="testo",blocco="rif")
+        M.valida(r,a,x,t,Cifre())
+        for err in (dict(margine=1),dict(logp=[0,0]),dict(shift=2)):
+            with self.assertRaisesRegex(ValueError,"sonda"):
+                M.valida(dict(r,sonda=dict(s,**err)),a,x,t,Cifre())
+        with self.assertRaisesRegex(ValueError,"arresto"):
+            M.valida(dict(r,g=dict(g,token_ids=[M.EOS,42])),a,x,t,Cifre())
