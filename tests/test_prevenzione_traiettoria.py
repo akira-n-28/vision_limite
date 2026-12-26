@@ -29,6 +29,59 @@ def record(r, c, testo):
 
 
 class Traiettoria(unittest.TestCase):
+    def test_rilettura_cieca_e_riuso(self):
+        import tempfile
+        from unittest.mock import patch
+        import torch
+        import fixture_vl as f
+        import prevenzione_traiettoria as g
+        proc = f.ProcessoreFinto()
+        proc.tokenizer.chat_template = "fixture"
+        proc.tokenizer.get_vocab = lambda: {"x":1}
+        model = f.variante("C", lm=f.decoder_nuovo(), aux_reinjection="rms",
+                           projector_input_norm="layernorm-affine", aux_norm_order="post-shuffle").eval()
+        calls = []
+
+        def simula(m, proc, b, vis, budget):
+            calls.append(vis)
+            if vis:
+                for module in m.projector_modules().values():
+                    for layer in (module.fc1, module.fc2):
+                        layer(torch.zeros(1,layer.in_features))
+            ids = [2]*min(132,budget-1)
+            prompt = b["input_ids"][0].tolist()
+            return dict(testo=proc.tokenizer.decode(ids), token_ids=ids+[g.H.processing.EOS_ID],
+                        arresto="eos", eos=True, token_generati=len(ids), passi=len(ids)+1,
+                        argmax=2, p_eos=.01, rango_eos=2, prompt_ids=prompt, token_prompt=len(prompt), tempo_s=1.)
+
+        try:
+            with tempfile.TemporaryDirectory() as td, patch.object(g,"OUT",Path(td)), \
+                    patch.object(g.Z,"libero",side_effect=simula), patch.object(g.torch.cuda,"max_memory_reserved",return_value=1):
+                r, _ = coppia()[0]
+                r.update(dimensioni=[64,64],bianco="bianco.png")
+                png = Path(td)/"33485/png"
+                png.mkdir(parents=True)
+                (png/(r["png"]+".png")).write_bytes(f.png(64,64,3))
+                (png.parent/r["bianco"]).write_bytes(f.png(64,64,4))
+                originali = {}
+                for p,v in [(0,"I"),(1024,"S")]:
+                    attese = [dict(record(r,c,"1")["richiesta"], passo=p, braccio=v) for c in Q.LIMITI]
+                    out = Path(td)/v
+                    out.mkdir()
+                    args = proc,[r],attese,dict(passo=p,braccio=v),"d","1",originali
+                    with patch.object(g,"verificato",side_effect=AssertionError("accesso alla chiave")):
+                        rr = g.tappa(*args,modelli=(model,None),out=out)
+                    arch = [g.H.leggi(x) for x in sorted(out.glob("*.json"))]
+                    self.assertEqual(g.tappa(*args,archivio=arch),rr)
+                    self.assertEqual(sum(x["g"] is None for x in rr),2)
+                    originali[r["id"]] = next(x for x in rr if x["richiesta"]["condizione"] == Q.TESTO)
+                    arch[0]["g"]["token_ids"][0] = 3
+                    with self.assertRaises(ValueError):
+                        g.tappa(*args,archivio=arch)
+                self.assertEqual((len(calls),sum(calls)),(9,8))
+        finally:
+            model.remove_hooks()
+
     def test_coppia_e_discordanza(self):
         for errore in (False, True):
             esiti = []

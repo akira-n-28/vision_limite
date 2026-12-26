@@ -53,7 +53,16 @@ echo "venvs/current -> $(readlink "$VENVS_DIR/current")"
 nvidia-smi --query-gpu=pci.bus_id,name,uuid --format=csv,noheader || true
 echo "destinazione: $dest"
 
-if [[ $ricetta == config/runs/recupero-c3-[abc].json ]]; then
+prevenzione=""
+if [[ $ricetta =~ ^config/runs/prevenzione-c3-(s|v|t|vt)\.json$ ]]; then
+  prevenzione=${BASH_REMATCH[1]^^}
+  export TOKENIZERS_PARALLELISM=false
+  trap 'ledger_note failed "controlli iniziali training $ricetta"' ERR
+  [[ $seme == 20261225 && $limite == " --fino-al-passo 8192" && ! -e $dest ]]
+  "$RUN_PYTHON" -B scripts/prevenzione_guardia.py train
+  "$RUN_PYTHON" -B -c 'import torch; assert torch.cuda.device_count()==1 and "H100 NVL" in torch.cuda.get_device_name()'
+  trap - ERR
+elif [[ $ricetta == config/runs/recupero-c3-[abc].json ]]; then
   [[ $(git rev-parse HEAD) == "${C3_SHA:?}" && $limite == " --fino-al-passo 256" ]]
   git diff --exit-code HEAD -- . ':(exclude)runs/ledger.tsv'
   [[ -z $(git ls-files --others --exclude-standard) ]]
@@ -63,6 +72,13 @@ set +e
 srun "$RUN_PYTHON" -u -B scripts/pilota1_addestramento.py ricetta "$@"
 code=$?
 set -e
+if [[ $code == 0 && -n $prevenzione ]]; then
+  srun "$RUN_PYTHON" -u -B scripts/prevenzione_traiettoria.py produzione \
+    "$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID" "$prevenzione" || {
+    ledger_note failed "training $ricetta terminato, verifica di produzione fallita -> $dest"
+    exit 1
+  }
+fi
 if [[ $code == 0 && $ricetta == config/runs/recupero-c3-[abc].json ]]; then
   # Evidenza indipendente, nello stesso job, prima di liberare le dipendenze.
   srun "$RUN_PYTHON" -u -B scripts/recupero_run.py "$ricetta" || {

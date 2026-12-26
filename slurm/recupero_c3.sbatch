@@ -23,6 +23,15 @@ shift 2
 out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
 modo=cpu
 case "$op" in
+  pv-fonti|pv-controllo|pv-memoria|pv-genera|pv-punteggio)
+      case "$op" in
+        pv-fonti) [[ $# == 0 ]] || exit 2 ;;
+        pv-controllo) [[ $# == 5 ]] || exit 2 ;;
+        pv-memoria) [[ $# == 1 ]] || exit 2; modo=gpu ;;
+        pv-genera) [[ $# == 5 && $3 =~ ^(I|S|V|T|VT)$ ]] || exit 2; modo=gpu ;;
+        pv-punteggio) [[ $# == 1 ]] || exit 2 ;;
+      esac
+      args=(scripts/prevenzione_traiettoria.py "$op" "$out" "$@") ;;
   prev-riserve|prev-dati|prev-pacchetti|prev-verifica|prev-tecnica|prev-zero|prev-calibra|prev-esito)
       for id in "$@"; do [[ $id =~ ^[0-9]+$ ]] || exit 2; done
       case "$op" in prev-zero|prev-calibra) modo=gpu ;; esac
@@ -53,7 +62,7 @@ case "$op" in
   *) exit 2 ;;
 esac
 export SEED=20261223 CONFIG_PATH=src/limite_vl/recupero_c3.py
-if [[ ${args[0]} == scripts/prevenzione_c3.py ]]; then
+if [[ ${args[0]} == scripts/prevenzione_c3.py || $op == pv-* ]]; then
   export SEED=20261225 CONFIG_PATH=config/prevenzione_c3.json TOKENIZERS_PARALLELISM=false
   [[ -z $(git ls-files --others --exclude-standard) ]]
 elif [[ ${args[0]} == scripts/diagnosi_c3.py ]]; then
@@ -69,6 +78,10 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
 trap 'code=$?; stato=failed; if [[ $code == 0 ]]; then stato=ok; fi; ledger_note "$stato" "recupero C3 $sha ${args[*]} (uscita $code)"' EXIT
 lagrange_prologue "$modo"
+if [[ $op == pv-* ]]; then
+  [[ $sha == "${C3_SHA:?}" ]]
+  "$RUN_PYTHON" -B scripts/prevenzione_guardia.py "$op"
+fi
 [[ $(git rev-parse HEAD) == "$sha" ]]
 git diff --exit-code HEAD -- . ':(exclude)runs/ledger.tsv'
 test -x "$RUN_PYTHON"

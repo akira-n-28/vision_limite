@@ -13,16 +13,19 @@ from prevenzione_zero import H, T, P, esigi, inizio, pesi, sigilla, sorgenti, co
 from limite_vl import train_utils as U
 
 
-def misura(cfg, passi, params, model, proc, pre, lotto, batch, scenari):
+def misura(cfg, passi, params, model, proc, pre, lotto, batch, scenari, *, png=None):
     torch.manual_seed(cfg["seme"])
     model.zero_grad(set_to_none=True)
     esigi(all(p.grad is None for p in model.parameters()),"residui")
     righe = lotto["righe"]
-    esempi = [H.D.esempio(proc,(pre/"png"/(r["sha256"]+".png")).read_bytes(),r["domanda"],
+    def immagine(r):
+        return (pre/"png"/(r["sha256"]+".png")).read_bytes() if png is None else png[r["scena"]]
+    esempi = [H.D.esempio(proc,immagine(r),r["domanda"],
                           r["target"][lotto["v"]],cfg["contratto"]) for r in righe]
     indici = U.dividi_microbatch(list(map(len,esempi)),batch) if batch<8 else [list(range(8))]
     micro = [T.trainer.collate([esempi[j] for j in js],cfg["coda"]) for js in indici]
     den = [U.token_supervisionati(b["labels"]) for b in micro]
+    esigi(all((b["labels"][:,0] == -100).all() for b in micro), "prima posizione")
     esigi(sum(den)==lotto["denominatore"]>0 and max(map(len,esempi))==lotto["larghezza"],"forme")
     maschere = Counter()
     def osserva(mod,args,kw):

@@ -42,6 +42,13 @@ test -x "$RUN_PYTHON"
 if (( confronta )) && [[ ! -f $riferimento ]]; then echo "file non trovato: consumati.tsv $riferimento" >&2; exit 2; fi
 export SEED=- CONFIG_PATH="$ricetta"
 source slurm/prologue.sh
+if [[ $ricetta =~ ^config/runs/prevenzione-c3-(s|v|t|vt)\.json$ ]]; then
+  export SEED=20261225 TOKENIZERS_PARALLELISM=false
+  trap 'ledger_note failed "controlli iniziali CPU $ricetta"' ERR
+  [[ $criterio == coppie ]]
+  "$RUN_PYTHON" -B scripts/prevenzione_guardia.py verifica
+  trap - ERR
+fi
 lagrange_prologue cpu
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"

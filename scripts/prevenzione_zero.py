@@ -36,11 +36,11 @@ def pesi(model, info):
     return {n:float(p.norm()) for n,p in eff.items()}
 
 
-def batch(proc, testo, file=None):
+def batch(proc, testo, file=None, device="cuda"):
     ex = T.pilota.esempio_violetto(proc,testo) if file is None else T.pilota.esempio_c3(proc,file.read_bytes(),testo)
     b = left_pad([ex])
     esigi(b["input_ids"][0,-2:].tolist()==[151665,151666] and b["attention_mask"].all(),"prefill")
-    return {k:x.to("cuda") for k,x in b.items()}
+    return {k:x.to(device) for k,x in b.items()}
 
 
 def libero(model, proc, b, vis, budget):
