@@ -37,7 +37,11 @@ def pesi(model, info):
 
 
 def batch(proc, testo, file=None, device="cuda"):
-    ex = T.pilota.esempio_violetto(proc,testo) if file is None else T.pilota.esempio_c3(proc,file.read_bytes(),testo)
+    return batch_byte(proc, testo, file.read_bytes() if file is not None else None, device)
+
+
+def batch_byte(proc, testo, raw, device="cpu"):
+    ex = T.pilota.esempio_violetto(proc, testo) if raw is None else T.pilota.esempio_c3(proc, raw, testo)
     b = left_pad([ex])
     esigi(b["input_ids"][0,-2:].tolist()==[151665,151666] and b["attention_mask"].all(),"prefill")
     return {k:x.to(device) for k,x in b.items()}

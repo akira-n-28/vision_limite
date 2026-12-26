@@ -13,6 +13,13 @@ VISIVE = (*BREVI, "integrata", "bianco")
 LIMITI = dict(ordinata=64, estrazione=128, **dict.fromkeys(SOLUZIONI, 3072))
 
 
+def dipendenze(casi):
+    esigi(casi["bianco"] == casi[TESTO] and casi["parziale"]["premesse"].count("?") == 1
+          and casi["parziale"]["domanda"] == casi["estratta"]["domanda"] == casi["integrata"]
+          and casi["estratta"]["da"] == "estrazione" and casi["parziale"]["da"] == "ordinata",
+          "dipendenze")
+
+
 def programma(ingressi):
     esigi(len(ingressi) == len({r["id"] for r in ingressi}) == len({r["png"] for r in ingressi}) == 16,
           "16 ingressi distinti")
@@ -20,10 +27,7 @@ def programma(ingressi):
         casi = r["casi"]
         esigi(casi["estrazione"] == A.LETTURA and set(casi) in (set(BREVI), set(LIMITI)), "casi")
         if "integrata" in casi:
-            esigi(casi["bianco"] == casi[TESTO] and casi["parziale"]["premesse"].count("?") == 1
-                  and casi["parziale"]["domanda"] == casi["estratta"]["domanda"] == casi["integrata"]
-                  and casi["estratta"]["da"] == "estrazione" and casi["parziale"]["da"] == "ordinata",
-                  "dipendenze")
+            dipendenze(casi)
     piano = [dict(braccio=v, passo=p, id=r["id"], png=r["png"], condizione=c, limite=LIMITI[c])
              for v in ("I", *A.VARIANTI) for p in ((0,) if v == "I" else TAPPE) for r in ingressi
              for c in (*BREVI, *SOLUZIONI) if c in r["casi"] and (c in BREVI or p in LUNGHE)]
@@ -82,6 +86,14 @@ def estrazione(testo, k):
         "equivalente": v.get("equivalente")}
 
 
+def arresto(r):
+    g = r["g"]
+    return dict(eos=g["eos"], limite_raggiunto=not g["eos"], immediato=g["eos"] and g["passi"] == 1,
+                entro_quattro=g["eos"] and g["passi"] <= 4, contenuto_breve=g["eos"] and g["token_generati"] <= 4,
+                ripetizioni=r["ripetizioni_8grammi"], lunghezza=g["token_generati"], passi=g["passi"],
+                p_eos=g["p_eos"], rango_eos=g["rango_eos"], secondi=None if r["riuso"] else g["tempo_s"])
+
+
 def correggi(r, k):
     a, g = r["richiesta"], r["g"]
     c = a["condizione"]
@@ -91,10 +103,7 @@ def correggi(r, k):
     if g is None:
         esigi(c in ("estratta", "parziale") and base["astensione"], "assenza ingiustificata")
         return dict(**base, corretto=False, corretto_eos=False, gold=k["gold"], valore=None)
-    base.update(eos=g["eos"], limite_raggiunto=not g["eos"], immediato=g["eos"] and g["passi"] == 1,
-                entro_quattro=g["eos"] and g["passi"] <= 4, contenuto_breve=g["eos"] and g["token_generati"] <= 4,
-                ripetizioni=r["ripetizioni_8grammi"], lunghezza=g["token_generati"], passi=g["passi"],
-                p_eos=g["p_eos"], rango_eos=g["rango_eos"], secondi=None if r["riuso"] else g["tempo_s"])
+    base.update(arresto(r))
     if c == "estrazione":
         x = estrazione(g["testo"], k)
         base.update(estrazione=x, corretto=x["fedele"])
