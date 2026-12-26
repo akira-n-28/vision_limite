@@ -23,6 +23,18 @@ shift 2
 out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
 modo=cpu
 case "$op" in
+  pv-finale-pre|pv-finale-genera|pv-finale-rileggi|pv-finale-voti)
+      case "$op" in
+        pv-finale-pre) [[ $# == 0 ]] || exit 2 ;;
+        pv-finale-genera)
+            [[ ( $# == 3 || $# == 4 ) && $1 =~ ^[0-9]+$ && $2 =~ ^(rif|I|S|V|T|VT)$ &&
+               $3 =~ ^[0-9]+$ && ${4:-0} =~ ^[0-9]+$ ]] || exit 2
+            modo=gpu ;;
+        pv-finale-rileggi) [[ $# == 1 && $1 =~ ^[0-9]+$ ]] || exit 2 ;;
+        pv-finale-voti) [[ $# == 7 ]] || exit 2
+            for id in "$@"; do [[ $id =~ ^[0-9]+$ ]] || exit 2; done ;;
+      esac
+      args=(scripts/prevenzione_finale.py "$op" "$out" "$@") ;;
   pv-fonti|pv-controllo|pv-memoria|pv-genera|pv-punteggio)
       case "$op" in
         pv-fonti) [[ $# == 0 ]] || exit 2 ;;
@@ -78,6 +90,13 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
 trap 'code=$?; stato=failed; if [[ $code == 0 ]]; then stato=ok; fi; ledger_note "$stato" "recupero C3 $sha ${args[*]} (uscita $code)"' EXIT
 lagrange_prologue "$modo"
+if [[ $op == pv-finale-* ]]; then
+  assegnazione=$(scontrol show job -o "$SLURM_JOB_ID")
+  [[ " $assegnazione " == *" Partition=mat "* && " $assegnazione " == *" Account=castelnuovo "* &&
+     " $assegnazione " == *" QOS=castelnuovo_qos "* ]]
+  (( SLURM_CPUS_ON_NODE <= 12 && SLURM_MEM_PER_NODE > 0 && SLURM_MEM_PER_NODE <= 153600 ))
+  [[ $HF_HUB_OFFLINE == 1 && $TRANSFORMERS_OFFLINE == 1 ]]
+fi
 if [[ $op == pv-* ]]; then
   [[ $sha == "${C3_SHA:?}" ]]
   "$RUN_PYTHON" -B scripts/prevenzione_guardia.py "$op"

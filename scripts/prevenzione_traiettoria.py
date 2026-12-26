@@ -136,6 +136,16 @@ def rileggi(r, tok):
           and all(r[k] == x for k,x in dettagli_json(g,tok).items()), "token, arresto o prompt")
 
 
+def genera_una(model, lm, proc, b, vis, limite):
+    from contextlib import nullcontext
+    dispositivo = next((model if vis or lm is None else lm).parameters()).device
+    b = {k: t.to(dispositivo) for k, t in b.items()}
+    with (trainer.sonda_prodotti(model) if model is not None else nullcontext({})) as prodotti:
+        g = Z.libero(model if vis else lm, proc, b, vis, limite)
+    esigi(prodotti == ({"fp32": 6} if vis else {}), "C3 completo o decoder puro")
+    return dict(g, riservata_byte=torch.cuda.max_memory_reserved(), prodotti=prodotti)
+
+
 def tappa(proc, rows, attese, ck, decoder, zero, originali, *, modelli=None, archivio=None, out=None):
     """Stesso percorso per emissione e replay CPU, senza lettura del registro di correzione."""
     if archivio is not None:
@@ -158,13 +168,7 @@ def tappa(proc, rows, attese, ck, decoder, zero, originali, *, modelli=None, arc
                 originale = originali[i]
                 record.update(riuso=Q.riutilizza(a,x,originale,zero), g=originale["g"])
             elif archivio is None:
-                model, lm = modelli
-                b = {k:t.to(next(model.parameters()).device) for k,t in b.items()}
-                with trainer.sonda_prodotti(model) as prodotti:
-                    g = Z.libero(model if vis else lm, proc, b, vis, a["limite"])
-                esigi(prodotti == ({"fp32":6} if vis else {}), "C3 completo o decoder puro")
-                g.update(riservata_byte=torch.cuda.max_memory_reserved(), prodotti=prodotti)
-                record["g"] = g
+                record["g"] = genera_una(*modelli, proc, b, vis, a["limite"])
             else:
                 record["g"] = archivio[j]["g"]
                 esigi(record["g"] is not None and record["g"]["prodotti"] == ({"fp32":6} if vis else {}),
