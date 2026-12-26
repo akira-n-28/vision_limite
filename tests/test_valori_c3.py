@@ -61,6 +61,11 @@ class Hook(unittest.TestCase):
                 r = C.libera(self.m,F.FakeProcessor("rows"),self.b,a)
                 self.assertEqual(r["g"]["prompt_ids"],self.b["input_ids"][0].tolist())
                 self.assertEqual(r["audit"]["politica"],pol)
+            a = dict(blocco="T",assetto="completo",politica="zero",limite=2)
+            r = C.libera(self.m,F.FakeProcessor("rows"),self.b,a)
+            self.assertEqual(r["audit"]["sostituzioni"],0)
+            with self.assertRaisesRegex(ValueError,"B ordinario"):
+                C.libera(self.m,None,self.b,dict(a,politica="token"))
 
 
 class Piano(unittest.TestCase):

@@ -122,7 +122,17 @@ def libera(model,proc,b,a):
         r["audit"] = audit
     else:
         esigi(a["politica"] == "zero" and a["assetto"] == "completo", "B ordinario")
-        r,_ = M.libera(model,proc,b,"completo",False,a["limite"],False)
+        osservato = {}
+
+        def verifica_zero(mod,args,out):
+            if not osservato:
+                esigi(torch.equal(args[0],b["input_ids"]), "prefill B")
+                osservato.update(N.verifica_valori(mod,args[0],out,"zero"))
+
+        with model.language_model.model.value_embeds.register_forward_hook(verifica_zero):
+            r,_ = M.libera(model,proc,b,"completo",False,a["limite"],False)
+        esigi(osservato.get("politica") == "zero", "valori B")
+        r["audit"] = osservato
     r["pad_emessi"] = [j+1 for j,t in enumerate(r["g"]["token_ids"]) if t == N.PAD]
     return r
 
@@ -178,6 +188,7 @@ def confronta(a, r, storico):
 
 
 def rileggi(out,pre,*jobs):
+    from limite_vl.derivazioni_c3 import tabelle as analisi
     esigi(os.environ["C3_PRIOR"].split(":")[1:] == [pre,*jobs], "catena")
     idx,piano,dati = congelato(pre)
     proc = T.pilota.processore_cpu()
@@ -211,6 +222,9 @@ def rileggi(out,pre,*jobs):
             valida(r,a,x,proc.tokenizer)
             if v == "I":
                 audit_valori(a,r["audit"],x)
+            else:
+                esigi(r["audit"]["politica"] == "zero" and not r["audit"]["sostituzioni"]
+                      and r["audit"]["ids_valori"] == x["tensori"]["input_ids"][2], "prefill B")
             if a["politica"] == "zero":
                 confronti.append(confronta(a,r,vecchi[a["ordine"]]))
         record.extend(blocco)
@@ -237,7 +251,7 @@ def rileggi(out,pre,*jobs):
     scrivi(out/"record.jsonl",record)
     riletti = leggi(out/"record.jsonl")
     esigi(record == riletti and len(record) == len(piano), "registro unificato")
-    tabelle = dict(costi=costi,riscontri=confronti)
+    tabelle = dict(analisi(riletti,dati["visibili"],k),costi=costi,riscontri=confronti)
     for nome,rows in tabelle.items():
         scrivi(out/(nome+".jsonl"),rows)
         esigi(leggi(out/(nome+".jsonl")) == rows,nome)
