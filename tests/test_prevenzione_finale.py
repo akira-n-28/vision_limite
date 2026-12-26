@@ -109,5 +109,43 @@ class Finale(unittest.TestCase):
             print("Ripresa di due record, due rinvii diretti, solver su ordinata zero", chiamate)
 
 
+    def test_bootstrap(self):
+        from limite_vl.prevenzione_analisi import bootstrap
+        dati = {v: {(t,j): (int(v=="VT" and t=="pendenza"),1) for t in ("pendenza","apertura")
+                  for j in range(3)} for v in F.A.VARIANTI}
+        b = bootstrap(dati)
+        self.assertEqual(b["contrasti"][0]["ic95_pp"], [50,50])
+        self.assertEqual(b["contrasti"][0]["stima_pp"], 50)
+        nullo = bootstrap({v: dict.fromkeys(d, (0,0)) for v,d in dati.items()})
+        self.assertEqual(b["indici"], nullo["indici"])
+        for c in nullo["contrasti"]:
+            self.assertEqual((c["ic95_pp"], c["stima_pp"], c["indefinite"]), ([None,None],None,10000))
+        parziale = bootstrap({v:{k: (int(v=="VT"),1) if k==("pendenza",1) else (0,0) for k in d}
+                               for v,d in dati.items()})["contrasti"][0]
+        self.assertTrue(0 < parziale["indefinite"] < 10000)
+        self.assertEqual(parziale["ic95_pp"], [100,100])
+        print("Differenza nota, riferimento nullo e parziale", b["contrasti"][0], nullo["contrasti"][0], parziale)
+        dati["V"].pop(("pendenza", 0))
+        with self.assertRaises(ValueError):
+            bootstrap(dati)
+
+    def test_passaggi(self):
+        from limite_vl.prevenzione_diagnosi import analizza
+        from limite_vl.recupero_c3 import risposte
+        i = F.A.G.Istanza((4,0),(2,-4),(-5,0),(-3,-4), nome_parabola="g", lettere=("W","L","R","H"))
+        t = risposte(i, "prodotto")["C"]
+        k = dict(fatti=t.splitlines()[0], operazione="prodotto", gold="6")
+        def valuta(testo):
+            return analizza(testo, k, dict(valore="6"))
+        errato = valuta(t.replace("discriminant 76","discriminant 88"))
+        self.assertEqual((errato["delta_atteso"], errato["delta_scritto"], errato["viete"]), ("76","88","esatto"))
+        self.assertFalse(errato["delta_coerente"])
+        doppio = t.replace("(-1)x^2 + (10)x + (-6)", "2x^2-20x+12").replace("76 >","304 >")
+        self.assertEqual(valuta(doppio)["discriminante"], "esatto")
+        self.assertEqual(valuta(doppio)["polinomio"], "esatto")
+        self.assertEqual(valuta(t.replace("76 >", "test >"))["discriminante"], "non interpretabile")
+        self.assertEqual(valuta("")["fatti"], "assente")
+
+
 if __name__ == "__main__":
     unittest.main()

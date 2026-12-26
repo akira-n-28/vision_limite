@@ -269,6 +269,44 @@ def punteggio(out, pre, *certificati_cpu):
     sigilla(out, pre=pre, origini=origini, completo=True, logiche=len(voti), digest=impronta(voti))
 
 
+def analisi(out, job):
+    from limite_vl import prevenzione_analisi as L, prevenzione_diagnosi as D
+    sha = "90db05d54646fc56383e831b9e5025226d592f02bfdfcae747dc4902e9f718fe"
+    import json
+    idx = json.loads(B.verificati(OUT/"33486/indice.json", sha))
+    esigi(idx["job"] == "33486" and idx["riserve"] == U.INDICI["33485"] and idx["piano"] == 4096, "33486")
+    geom = OUT/"33486/geometrie.jsonl"
+    esigi(P.sha256_file(geom) == idx["file"][geom.name], "geometrie")
+    chiavi = leggi(U.verificato("33485", "chiavi/finale.jsonl"))
+    lunghi = {r["id"] for r in leggi(U.verificato("33485", "finale.jsonl")) if "integrata" in r["casi"]}
+    strati = L.novita(leggi(geom), chiavi, lunghi)
+    scrivi(out/"novita.jsonl", strati)
+    info = indice_job(job)
+    voti = leggi(OUT/job/"esiti.jsonl")
+    esigi(info["completo"] and info["digest"] == impronta(voti) and len(voti) == 3680, "esiti CPU")
+    pairs = list(L.coppie(voti, {r["famiglia"]:r for r in strati}))
+    scrivi(out/"coppie.jsonl", pairs)
+    scrivi(out/"confronti.jsonl", L.confronti(voti))
+    scrivi(out/"percorsi.jsonl", L.percorsi(voti))
+    scrivi(out/"riepilogo.jsonl", L.riepilogo(voti))
+    primari = L.primari(voti, pairs)
+    P.write_new_json(out/"primari.json", primari)
+    esiti = {(r["braccio"],r["id"]):r for r in voti if r["condizione"] == "integrata"}
+    k = {r["id"]:r for r in chiavi}
+    verifiche = []
+    for v in F.A.VARIANTI:
+        _, rr = certificati(info["origini"][v]["cpu"], info["pre"], v)
+        for r in rr:
+            a = r["richiesta"]
+            if a["condizione"] == "integrata":
+                i = a["id"]
+                d = D.analizza(r["g"]["testo"], k[i], esiti[v,i])
+                verifiche.append(dict(braccio=v, id=i, job=r["job"], record=impronta(r), **d))
+    esigi(len(verifiche) == 256, "diagnosi")
+    scrivi(out/"passaggi.jsonl", verifiche)
+    sigilla(out, punteggio=job, geometrie=sha, logiche=len(voti), completo=True)
+
+
 def main(op, destinazione, *args):
     out = Path(destinazione)
     esigi(out == OUT/os.environ["SLURM_JOB_ID"] and P.code_identity()["commit"] == os.environ["C3_SHA"]
@@ -279,7 +317,7 @@ def main(op, destinazione, *args):
         print(torch.cuda.get_device_properties(0))
     out.mkdir(parents=True)
     {"pv-finale-pre": prepara, "pv-finale-genera": genera, "pv-finale-rileggi": rileggi,
-     "pv-finale-voti": punteggio}[op](out, *args)
+     "pv-finale-voti": punteggio, "pv-finale-analisi": analisi}[op](out, *args)
 
 
 if __name__ == "__main__":
