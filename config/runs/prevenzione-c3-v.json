@@ -1,0 +1,93 @@
+{
+ "formato": "limite-vl-ricetta/1",
+ "nome": "prevenzione-c3-v",
+ "scopo": "Prevenzione C3 da I, braccio V, derivazione da figura",
+ "modello": {
+  "encoder": "siglip2",
+  "pesi_sha256": {
+   "violetto": "9dc7e89e30acf473629f98ac3ade535fb05cc044fe7e399b78d0bc957283a5f5",
+   "siglip2": "11a61a2068800d5f4f35cb041c1fea25de86ce87725e4c97a9ed046d0b22c076"
+  },
+  "vision_precision": "bf16",
+  "prodotti_proiettori": "bf16",
+  "projector_input_norm": "layernorm-affine",
+  "vision_feature_block": 24,
+  "rami_ausiliari": [
+   {
+    "blocco_vit": 8,
+    "inserimento": 0
+   },
+   {
+    "blocco_vit": 16,
+    "inserimento": 1
+   }
+  ],
+  "reiniezione": "rms",
+  "norma_rami": "post-shuffle",
+  "adapter_iniziale": {
+   "percorso": "${OUTPUT_ROOT}/f1-architetture-3/iniziale/C",
+   "sha256": "3fe9a1ae9ca74a28ec52511cfc73e00642f1e7cb6c06d26f6a7a5ccd7ac76e0e",
+   "origine": "outputs/f1-architetture-3/iniziale/C (job 32191, commit f45a5e0, sola lettura): pesi iniziali del passo zero outputs/f1-architetture-2/iniziale/C (job 32112, 5f357725…) coi tensori compatibili copiati; norm per patch dei rami tolta; block_norm dei rami γ = 1 e β = 0 (float32, 4608 elementi)"
+  }
+ },
+ "corpus": {
+  "percorso": "${OUTPUT_ROOT}/recupero-c3/33487/V",
+  "manifest_sha256": "39159bbf9b1cec5ad4818b19ae1e8690d04fdac3adc882b9fccdcba697b7cb05"
+ },
+ "piano": {
+  "seme": 20261225,
+  "epoche": 1,
+  "esempi_per_passo": 8,
+  "esempi_per_riga": 1
+ },
+ "addestramento": {
+  "contratto": "f1-prefill-vuoto",
+  "risoluzione": "nativa",
+  "coda": "nuova",
+  "loss": "chunked_ce",
+  "lr": 0.0005,
+  "warmup_passi": 410,
+  "schedule": "coseno",
+  "betas": [
+   0.9,
+   0.95
+  ],
+  "eps": 1e-08,
+  "weight_decay": 0.0,
+  "grad_clip": 1.0,
+  "ottimizzatore": {
+   "tipo": "normuon",
+   "normuon": {
+    "tensori": [
+     "projector.fc1.weight",
+     "projector.fc2.weight",
+     "aux_projectors.8.fc1.weight",
+     "aux_projectors.8.fc2.weight",
+     "aux_projectors.16.fc1.weight",
+     "aux_projectors.16.fc2.weight"
+    ],
+    "momentum": 0.95,
+    "beta2": 0.9,
+    "weight_decay": 0.0,
+    "reduce": "auto",
+    "shape_lr_mult": false,
+    "lr": 0.006
+   }
+  },
+  "checkpoint_ogni_passi": 1024,
+  "diagnostica_tensori_ogni_passi": 16
+ },
+ "valutazione": {
+  "insiemi": null,
+  "valuta_ai_passi": [
+   64,
+   256,
+   512
+  ],
+  "intermedie": [],
+  "finali": [],
+  "max_nuovi_token": 32,
+  "generazione_batch": 1
+ },
+ "destinazione": "${OUTPUT_ROOT}/runs/prevenzione-c3-v"
+}
