@@ -21,10 +21,25 @@ def percorso(cella):
             (cella in (B.COMPLETO, B.RAMI, B.P8), cella in (B.COMPLETO, B.RAMI, B.P16)), True)
 
 
+def verifica_valori(mod, ids, out, politica):
+    """Lookup senza hook. Anche delimitatori e testo devono coincidere bit per bit."""
+    pad = ids == PAD
+    atteso = mod.forward(ids)
+    if politica == "zero":
+        atteso[pad] = 0
+    esigi(politica in ("zero", "token") and out.dtype == atteso.dtype and
+          torch.isfinite(out).all() and torch.equal(out, atteso), "valori effettivi")
+    return dict(politica=politica, dtype=str(out.dtype), posizioni=pad.nonzero()[:, 1].tolist(),
+                sostituzioni=int(pad.sum()) if politica == "token" else 0,
+                esterni=A.digest(out[~pad]), effettivi=A.digest(out), ids_valori=A.digest(ids))
+
+
 @contextmanager
-def intervento(model, cella, *, passate=1, iniziale=False):
+def intervento(model, cella, *, passate=1, iniziale=False, valori_patch=None):
     """Una cella per chiamata. Il modello continua a preparare e consumare patch e rami normalmente."""
     principale, rami, delimitatori = percorso(cella)
+    esigi(valori_patch is None or (iniziale and cella in ("000", "111") and passate == 1
+                                  and valori_patch in ("zero", "token")), "politica diagnostica")
     esigi(model.feature_block() == 24 and model.aux == ((8, 0), (16, 1))
           and model.config.aux_reinjection == "rms" and model.config.image_value_embeds == "zero"
           and not model.training and not torch.is_grad_enabled(), "percorso diagnostico")
@@ -97,6 +112,15 @@ def intervento(model, cella, *, passate=1, iniziale=False):
             pad = args[0] == PAD
             esigi(not torch.count_nonzero(out[pad]), "value embedding")
             audit["value_zero"] = int(pad.sum())
+            if valori_patch == "token":
+                out = out.clone()
+                out[pad] = mod.weight[PAD]
+                return out
+
+    def effettivi(mod, args, out):
+        if not stato and model._image_features is not None:
+            esigi("politica" not in audit, "prefill ripetuto")
+            audit.update(verifica_valori(mod, args[0], out, valori_patch))
 
     def prima_ramo(j, mod, args, out):
         if j not in model._armed:
@@ -132,12 +156,16 @@ def intervento(model, cella, *, passate=1, iniziale=False):
             stack.enter_context(embed.register_forward_hook(prima, prepend=True))
             stack.enter_context(embed.register_forward_hook(dopo))
             stack.enter_context(decoder.value_embeds.register_forward_hook(valori))
+            if valori_patch is not None:
+                stack.enter_context(decoder.value_embeds.register_forward_hook(effettivi))
             for b, j in model.aux:
                 stack.enter_context(model.aux_projectors[str(b)].register_forward_hook(partial(registra, j)))
                 layer = decoder.layers[j]
                 stack.enter_context(layer.register_forward_hook(partial(prima_ramo, j), prepend=True))
                 stack.enter_context(layer.register_forward_hook(partial(dopo_ramo, j)))
             yield audit
+            if valori_patch is not None:
+                esigi(audit["ids_valori"] == audit["ids"], "posizioni dei valori")
             esigi(not stato and audit["rms0"] and audit["rms1"]
                   and model.reinjection_log[n:] == [(0, audit["patch"]), (1, audit["patch"])]*passate,
                   "inserimento")

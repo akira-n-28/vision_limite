@@ -23,6 +23,17 @@ shift 2
 out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
 modo=cpu
 case "$op" in
+  pv-valori-pre|pv-valori-gpu|pv-valori-cpu)
+      case "$op" in
+        pv-valori-pre) [[ $# == 0 ]] || exit 2 ;;
+        pv-valori-gpu)
+            [[ $# == 2 && $1 =~ ^[0-9]+$ && $2 =~ ^(I|T|VT)$ ]] || exit 2
+            modo=gpu ;;
+        pv-valori-cpu)
+            [[ $# == 4 ]] || exit 2
+            for id in "$@"; do [[ $id =~ ^[0-9]+$ ]] || exit 2; done ;;
+      esac
+      args=(scripts/valori_c3.py "$op" "$out" "$@") ;;
   pv-premesse-pre|pv-premesse-gpu|pv-premesse-cpu|pv-premesse-rapporto)
       case "$op" in
         pv-premesse-pre) [[ $# == 0 ]] || exit 2 ;;
@@ -103,7 +114,7 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
 trap 'code=$?; stato=failed; if [[ $code == 0 ]]; then stato=ok; fi; ledger_note "$stato" "recupero C3 $sha ${args[*]} (uscita $code)"' EXIT
 lagrange_prologue "$modo"
-if [[ $op == pv-finale-* || $op == pv-premesse-* ]]; then
+if [[ $op == pv-finale-* || $op == pv-premesse-* || $op == pv-valori-* ]]; then
   assegnazione=$(scontrol show job -o "$SLURM_JOB_ID")
   [[ " $assegnazione " == *" Partition=mat "* && " $assegnazione " == *" Account=castelnuovo "* &&
      " $assegnazione " == *" QOS=castelnuovo_qos "* ]]
