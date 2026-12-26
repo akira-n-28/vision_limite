@@ -113,3 +113,32 @@ class Misure(unittest.TestCase):
                 M.valida(dict(r,sonda=dict(s,**err)),a,x,t,Cifre())
         with self.assertRaisesRegex(ValueError,"arresto"):
             M.valida(dict(r,g=dict(g,token_ids=[M.EOS,42])),a,x,t,Cifre())
+
+
+class Analisi(unittest.TestCase):
+    def test_segni(self):
+        from limite_vl import sensibilita_analisi as L
+        for z,atteso in [((2,2,-1,-1),(3,0)), ((2,-1,2,-1),(0,3)), ((-2,-2,1,1),(-3,0))]:
+            x = L.quadrato(*z)
+            self.assertEqual((x["testo"],x["figura"]),atteso)
+        self.assertTrue(L.effetti(0,-1)["pari"])
+        e = L.effetti(4,1)
+        self.assertEqual(e["delta"],3)
+        self.assertFalse(e["inversione"])
+
+    def test_vuoti_troncati(self):
+        from limite_vl import sensibilita_analisi as L
+
+        def prova(ids,eos,testo=""):
+            g = dict(token_ids=ids,eos=eos,passi=len(ids),testo=testo)
+            a = L.breve(g)
+            return a,L.libere(a,a)
+
+        a,r = prova([151643],True)
+        self.assertTrue(r["due_vuoti"] and a["immediato"])
+        self.assertFalse(r["stesso_numero"])
+        a,r = prova([1]*8,False,"4")
+        self.assertTrue(r["incompleti_uguali"] and a["valore"] is None)
+        self.assertFalse(r["terminate_uguali"])
+        a,r = prova([1,2,3,4,151643],True,"-4")
+        self.assertTrue(a["contenuto4"] and not a["entro4"] and r["stesso_numero"])

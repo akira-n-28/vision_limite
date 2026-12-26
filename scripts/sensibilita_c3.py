@@ -184,6 +184,32 @@ def rileggi(out, pre, *jobs):
     F.sigilla(out,pre=pre,fonti=fonti,nativo=list(nativi.pop()),digest=impronta(records),totale=len(records))
 
 
+def rapporto(out, cpu):
+    from limite_vl.sensibilita_analisi import tabelle
+    indice = F.indice_job(cpu)
+    pre = indice["pre"]
+    _, piano, _, _, _, ss = leggi_piano(pre)
+    rr = leggi(OUT/cpu/"record.jsonl")
+    esigi(indice["digest"] == impronta(rr) and [r["richiesta"] for r in rr] == piano, "certificato")
+    dati = tabelle(rr,F.H.leggi(OUT/pre/"chiavi.json"),ss)
+    costi = []
+    for v in S.BLOCCHI:
+        fisiche = [r for r in rr if r["richiesta"]["blocco"] == v and "g" in r]
+        sonde = [r["sonda"] for r in fisiche if r["sonda"]]
+        costi.append(dict(indice["fonti"][v], blocco=v, fisiche=len(fisiche), sonde=len(sonde),
+                          passi=sum(r["g"]["passi"] for r in fisiche),
+                          libera_s=sum(r["g"]["tempo_s"] for r in fisiche),
+                          sonda_s=sum(s["secondi"] for s in sonde),
+                          picco_byte=max(r["g"]["picco_byte"] for r in fisiche)))
+    dati["costi"] = costi
+    for nome,rows in dati.items():
+        file = out/(nome+".jsonl")
+        scrivi(file,rows)
+        esigi(leggi(file)==rows,nome)
+        print(nome,len(rows),P.sha256_file(file))
+    F.sigilla(out,pre=pre,cpu=cpu,origine=indice["digest"],completo=True,logiche=len(rr),costi=costi)
+
+
 def main(op, destinazione, *args):
     out = Path(destinazione)
     esigi(out == OUT/os.environ["SLURM_JOB_ID"] and P.code_identity()["commit"] == os.environ["C3_SHA"]
@@ -196,7 +222,8 @@ def main(op, destinazione, *args):
     P.write_new_json(out/"comando.json",dict(argv=sys.argv,eseguibile=sys.executable,prior=os.environ["C3_PRIOR"],
                      seme=S.A.SEME,sha=os.environ["C3_SHA"],torch=torch.__version__,cuda=torch.version.cuda,
                      determinismo=torch.are_deterministic_algorithms_enabled()))
-    {"pv-premesse-pre":D.prepara, "pv-premesse-gpu":genera, "pv-premesse-cpu":rileggi}[op](out,*args)
+    {"pv-premesse-pre":D.prepara, "pv-premesse-gpu":genera, "pv-premesse-cpu":rileggi,
+     "pv-premesse-rapporto":rapporto}[op](out,*args)
 
 
 if __name__ == "__main__":

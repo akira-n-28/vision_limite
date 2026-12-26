@@ -23,9 +23,10 @@ shift 2
 out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
 modo=cpu
 case "$op" in
-  pv-premesse-pre|pv-premesse-gpu|pv-premesse-cpu)
+  pv-premesse-pre|pv-premesse-gpu|pv-premesse-cpu|pv-premesse-rapporto)
       case "$op" in
         pv-premesse-pre) [[ $# == 0 ]] || exit 2 ;;
+        pv-premesse-rapporto) [[ $# == 1 && $1 =~ ^[0-9]+$ ]] || exit 2 ;;
         pv-premesse-gpu)
             [[ ( $# == 2 || $# == 3 ) && $1 =~ ^[0-9]+$ && $2 =~ ^(rif|I|S|V|T|VT)$ &&
                ${3:-0} =~ ^[0-9]+$ ]] || exit 2
