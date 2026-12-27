@@ -1,6 +1,7 @@
 """Verifica di ingresso con processor originale, senza costruire un modello o registrare un run."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -99,6 +100,12 @@ def controlla_lotto(proc, righe, png, passo, varianti=VARIANTI, osserva=None):
             out.append(dict(variante=v, passo=passo, id=r["scena"], lunghezza=n, prefisso=l, token=len(target),
                             patch=patches, padding=pad, padding_patch=batch["pixel_values"].size(1)-patches,
                             oltre_1024=n > 1024, larghezza=width, sha_prefisso=impronta(prefix)))
+            if getattr(proc,"memory",False):
+                esigi(pr.memory_start==e.memory_start and batch["memory_layout"][j].tolist()==
+                      [pr.memory_start,n,0],"associazione Memoria")
+                out[-1]["confine_memoria"] = pr.memory_start
+            if varianti and varianti[0]=="compatta":
+                out[-1]["sha_patch"] = hashlib.sha256(pr.patches[0]).hexdigest()
             n_tok += len(target)
             if osserva:
                 osserva(r, v, prefix, target, out[-1])

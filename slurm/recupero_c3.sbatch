@@ -23,6 +23,17 @@ shift 2
 out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
 modo=cpu
 case "$op" in
+  mv-pre|mv-cpu|mv-c3|mv-diretto|mv-memoria)
+      for id in "$@"; do [[ $id =~ ^[0-9]+$ ]] || exit 2; done
+      case "$op" in
+        mv-pre) [[ $# == 0 ]] || exit 2 ;;
+        mv-cpu) [[ $# == 1 ]] || exit 2 ;;
+        mv-c3) [[ $# == 2 ]] || exit 2; modo=gpu ;;
+        mv-diretto) [[ $# == 3 ]] || exit 2; modo=gpu ;;
+        mv-memoria) [[ $# == 4 ]] || exit 2; modo=gpu ;;
+      esac
+      [[ $sha == "${C3_SHA:?}" ]]
+      args=(scripts/memoria_cpu.py "$op" "$out" "$@") ;;
   pv-valori-pre|pv-valori-gpu|pv-valori-cpu)
       case "$op" in
         pv-valori-pre) [[ $# == 0 ]] || exit 2 ;;
@@ -98,7 +109,9 @@ case "$op" in
   *) exit 2 ;;
 esac
 export SEED=20261223 CONFIG_PATH=src/limite_vl/recupero_c3.py
-if [[ ${args[0]} == scripts/prevenzione_c3.py || $op == pv-* ]]; then
+if [[ $op == mv-* ]]; then
+  export SEED=20261225 CONFIG_PATH=config/runs/prevenzione-c3-vt.json TOKENIZERS_PARALLELISM=false
+elif [[ ${args[0]} == scripts/prevenzione_c3.py || $op == pv-* ]]; then
   export SEED=20261225 CONFIG_PATH=config/prevenzione_c3.json TOKENIZERS_PARALLELISM=false
   [[ -z $(git ls-files --others --exclude-standard) ]]
 elif [[ ${args[0]} == scripts/diagnosi_c3.py ]]; then
@@ -114,7 +127,7 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
 trap 'code=$?; stato=failed; if [[ $code == 0 ]]; then stato=ok; fi; ledger_note "$stato" "recupero C3 $sha ${args[*]} (uscita $code)"' EXIT
 lagrange_prologue "$modo"
-if [[ $op == pv-finale-* || $op == pv-premesse-* || $op == pv-valori-* ]]; then
+if [[ $op == mv-* || $op == pv-finale-* || $op == pv-premesse-* || $op == pv-valori-* ]]; then
   assegnazione=$(scontrol show job -o "$SLURM_JOB_ID")
   [[ " $assegnazione " == *" Partition=mat "* && " $assegnazione " == *" Account=castelnuovo "* &&
      " $assegnazione " == *" QOS=castelnuovo_qos "* ]]
