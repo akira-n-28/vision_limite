@@ -127,11 +127,14 @@ def osserva(m, record):
     def salva(site, r, args, out):
         h, (k,v), mask = args
         o = record.pop(site)
-        c = r.alpha.tanh()*o
+        raw = r.alpha.tanh()*o.float()
+        scale = (h.detach().float().square().mean(-1, keepdim=True).sqrt()
+                 if A.memoria.scala_rms(r) else torch.ones_like(raw[..., :1]))
+        c = raw * scale
         s = h.float()+c
         esigi(mask[0,-1].all() and torch.equal(out, torch.where(mask.any(-1, keepdim=True),
                                                                 s.to(h.dtype), h)), "somma lettore")
-        record[site] = dict(H=h, K=k, V=v, O=o, correzione=c, somma=s, cast=out, mask=mask)
+        record[site] = dict(H=h, K=k, V=v, O=o, r=raw, s=scale, correzione=c, somma=s, cast=out, mask=mask)
     with ExitStack() as stack:
         for site, r in m.readers.items():
             stack.enter_context(r.o.register_forward_hook(lambda mod,a,o,s=site:record.update({s:o})))

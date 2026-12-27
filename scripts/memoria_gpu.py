@@ -255,7 +255,11 @@ def sonda(m,record):
         a = r.alpha.detach()
         with torch.no_grad():
             x = h.float()*valid
-            residual = raw[site]*a.tanh()*valid
+            residual = raw[site].float()*a.tanh()*valid
+            if A.memoria.scala_rms(r):
+                residual = residual * x.square().mean(-1,keepdim=True).sqrt()
+            esigi(torch.equal(out, torch.where(valid, (h.float()+residual).to(h.dtype), h)),
+                  "residuo osservato")
             record[site] = {"alpha":float(a),"tanh":float(a.tanh()),"kv":str(kv[0].dtype),
                             "stato":str(h.dtype),"rms_relativo":float(residual.norm()/x.norm()),
                             "cambiati":float(((out!=h)&valid).sum()/(valid.sum()*h.size(-1)))}

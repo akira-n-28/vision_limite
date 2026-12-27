@@ -1,4 +1,6 @@
 """Lettura esterna dopo il residuo del blocco. Nessuno stato tra richieste."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 import torch
@@ -6,6 +8,26 @@ from torch import nn
 import torch.nn.functional as F
 
 SITI = (3,15,27,39)
+
+
+_tecnici = ContextVar("lettori_rms", default=frozenset())
+
+
+@contextmanager
+def calibrazione(model, modo):
+    """Override locale alle copie tecniche. Nessuno stato nel modello o nella ricetta."""
+    if modo not in ("originale", "rms") or tuple(model.readers) != tuple(map(str, SITI)):
+        raise ValueError("calibrazione Memoria")
+    readers = frozenset(model.readers.values())
+    token = _tecnici.set((_tecnici.get() - readers) | (readers if modo == "rms" else frozenset()))
+    try:
+        yield
+    finally:
+        _tecnici.reset(token)
+
+
+def scala_rms(reader):
+    return reader in _tecnici.get()
 
 
 def siti(value):
@@ -52,7 +74,12 @@ class Reader(nn.Module):
         y = F.scaled_dot_product_attention(q,k,v,attn_mask=allowed[:,None],dropout_p=0.,
                                            is_causal=False,enable_gqa=True)
         branch = self.o(y.transpose(1,2).flatten(2).float())
-        return torch.where(valid,(h.float()+self.alpha.tanh()*branch).to(h.dtype),h)
+        residual = self.alpha.tanh() * branch.float()
+        if scala_rms(self):
+            # modeling importa memoria all'avvio.
+            from .modeling import reinjection_sum
+            return torch.where(valid, reinjection_sum(h, residual, "rms"), h)
+        return torch.where(valid, (h.float() + residual).to(h.dtype), h)
 
 
 @dataclass(frozen=True)

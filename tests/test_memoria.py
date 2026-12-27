@@ -35,11 +35,22 @@ def memoria():
 
 class Formula(unittest.TestCase):
     def test_fp64_grad_scala_gruppi_padding(self):
+        for mode in ("originale", "rms"):
+            for alpha in (-.43, .32):
+                with self.subTest(mode=mode, alpha=alpha), ExitStack() as stack:
+                    self.riferimento(mode, alpha, stack)
+
+    def riferimento(self, mode, alpha, stack):
         torch.manual_seed(123)
         torch.backends.cuda.matmul.allow_tf32 = False
         r = M.Reader(40,V.ProjectorLinear)
-        r.alpha.data.fill_(-.43)
+        model = type("Copia", (), {"readers":{str(i):M.Reader(40,V.ProjectorLinear) for i in M.SITI}})()
+        model.readers["3"] = r
+        stack.enter_context(M.calibrazione(model, mode))
+        r.alpha.data.fill_(alpha)
         h,z = [torch.randn(2,n,40,requires_grad=True) for n in (5,4)]
+        with torch.no_grad():
+            h.mul_(torch.tensor([.5,.25,1.,2.,4.])[None,:,None])
         mask = torch.tensor([[[0,0,0,0],[1,0,0,0],[1,1,1,0],[0,1,1,0],[1,0,1,0]]]*2).bool()
         y = r(h,r.project(z),mask)
         def norm(t):
@@ -52,11 +63,15 @@ class Formula(unittest.TestCase):
         logits = q@k.transpose(-1,-2)/2
         w = logits.masked_fill(~mask[:,None],-1e30).softmax(-1)*mask[:,None]
         branch = (w@v).transpose(1,2).flatten(2)@r.o.weight.double().T
-        ref = h.double()+r.alpha.double().tanh()*branch
+        scale = (h.double().norm(dim=-1,keepdim=True)/40**.5 if mode=="rms" else torch.ones(()))
+        ref = h.double()+scale.detach()*r.alpha.double().tanh()*branch
         params = (h,z,*r.parameters())
         g = torch.randn_like(y)
         got = torch.autograd.grad(y,params,g,retain_graph=True)
-        gt = torch.autograd.grad(ref,params,g.double())
+        gt = torch.autograd.grad(ref,params,g.double(),retain_graph=True)
+        if mode=="rms":
+            wrong = h.double()+scale*r.alpha.double().tanh()*branch
+            self.assertGreater(float((torch.autograd.grad(wrong,h,g.double())[0]-gt[0]).abs().max()),1e-3)
         print("FP64 max forward",float((ref-y).detach().abs().max()),"grad",
               max(float((a-b).abs().max()) for a,b in zip(got,gt)))
         for a,b in zip((y,*got),(ref,*gt)):
@@ -69,8 +84,10 @@ class Formula(unittest.TestCase):
         for t in torch.autograd.grad(y[:,1].sum(),(r.q.weight,r.k.weight)):
             self.assertLess(float(t.abs().max()),1e-6)
         r.alpha.data.zero_()
-        r(h,r.project(z),mask).backward(g)
-        torch.testing.assert_close(r.alpha.grad.double(),(branch*g).sum(),atol=1e-5,rtol=1e-4)
+        identity = r(h,r.project(z),mask)
+        self.assertTrue(torch.equal(identity,h))
+        identity.backward(g)
+        torch.testing.assert_close(r.alpha.grad.double(),(branch*g*scale.detach()).sum(),atol=1e-5,rtol=1e-4)
         self.assertTrue(all(not t.grad.count_nonzero() for t in [z,r.q.weight,r.k.weight,r.v.weight,r.o.weight]))
 
 
@@ -167,6 +184,47 @@ class Integrazione(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             m(**self.batch)
         self.assertTrue(torch.equal(base,m.language_model.model(**plain,use_cache=False).last_hidden_state))
+
+    @torch.no_grad()
+    def test_rms_isole_cache_bf16_sonde(self):
+        import segnale_memoria as S
+        import memoria_gpu as G
+        m = self.m
+        self.apri(-.43)
+        p = m.readers["3"]
+        h = (torch.randn(1,3,p.q.weight.size(1))*4).bfloat16()
+        z = torch.randn(1,4,h.size(-1))
+        mask = torch.tensor([[[0]*4,[1,1,0,0],[1]*4]]).bool()
+        kv = p.project(z)
+        with S.osserva(m, rec := {}):
+            direct = p(h,kv,mask)
+        raw = p.alpha.tanh()*rec["3"]["O"]
+        self.assertTrue(torch.equal(direct,torch.where(mask.any(-1,True),(h.float()+raw).bfloat16(),h)))
+        plain = dict(input_ids=self.batch["input_ids"], attention_mask=self.batch["attention_mask"])
+        no_image = m(**plain).hidden_states
+        base = m(**self.batch).hidden_states
+        with self.assertRaises(RuntimeError), M.calibrazione(m,"rms"):
+            with S.osserva(m, rec := {}), G.sonda(m, probe := {}):
+                actual = p(h,kv,mask)
+            scale = h.float().square().mean(-1,True).sqrt()
+            self.assertTrue(torch.equal(actual,torch.where(mask.any(-1,True),
+                            (h.float()+scale*raw).bfloat16(),h)))
+            self.assertFalse(torch.equal(actual,direct))
+            self.assertAlmostEqual(probe["3"]["rms_relativo"],
+                float((raw*scale)[:,1:].norm()/h.float()[:,1:].norm()),places=6)
+            self.assertFalse(torch.equal(m(**self.batch).hidden_states,base))
+            self.assertTrue(torch.equal(m(**plain).hidden_states,no_image))
+            with M.calibrazione(m,"originale"):
+                self.assertTrue(torch.equal(m(**self.batch).hidden_states,base))
+            self.assertTrue(all(M.scala_rms(r) for r in m.readers.values()))
+            self.assertFalse(M.scala_rms(M.Reader(40,V.ProjectorLinear)))
+            with S.osserva(m, trace := {}):
+                generate_batch(m,type("Tok",(),{"decode":lambda *a,**k:""})(),[self.a],3,device="cpu")
+            self.assertEqual(list(trace),list(m.readers))
+            self.assertIsNone(m._bank)
+            raise RuntimeError("uscita")
+        self.assertTrue(torch.equal(m(**self.batch).hidden_states,base))
+        self.assertFalse(any(M.scala_rms(r) for r in m.readers.values()))
 
     def test_grad_f2_solo_fixture_e_coda(self):
         m = self.m
