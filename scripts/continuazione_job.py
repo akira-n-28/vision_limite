@@ -16,7 +16,7 @@ OPS = ["mv-cp-cpu",*TRAIN,*VAL,"mv-cp-fine"]
 
 
 def catena(sha,ids):
-    return legami(sha,ids,ops=OPS,firma=L.FIRMA_8192,ledger=O.LEDGER,righe=1901,limite=O.LIMITE)
+    return legami(sha,ids,ops=OPS,firma=L.FIRMA_8192,ledger=O.LEDGER,righe=1902,limite=O.LIMITE)
 
 
 def verifica(op,out,ids):

@@ -122,3 +122,28 @@ class Ingresso(unittest.TestCase):
                                       fino_al_passo=8192,continua=True)
             self.assertEqual(list(dest.iterdir()),[reg])
             self.assertEqual(reg.read_bytes(),b"originale")
+
+    def test_certificato_unico(self):
+        from unittest.mock import patch
+        from contextlib import ExitStack
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as st:
+            root = Path(tmp).resolve()
+            cpu = root/"123"
+            cpu.mkdir()
+            run = root/"run"
+            (run/"checkpoint").mkdir(parents=True)
+            (run/"checkpoint/ULTIMO").write_bytes(b"passo-004096\n")
+            x = dict(registri={},checkpoint={"4096":dict(adapter="fixture")})
+            for mod,n,v in ((S,"confronta_prefisso",None),(S.D,"verifica",None),(S,"autentica",None),
+                            (S,"prefisso",([],set())),(J,"destinazione",run),(O,"argomenti",None),
+                            (O,"origine",x),(O,"prefissi",None),(O,"permesso",dict(tentativo=2)),
+                            (O.subprocess,"run",None)):
+                st.enter_context(patch.object(mod,n,return_value=v))
+            check = st.enter_context(patch.object(O,"attestazione"))
+            O.certifica(root,cpu,"a"*40)
+            self.assertEqual(check.call_count,4)
+            for c in S.CELLE:
+                p = cpu/c/"permesso.json"
+                self.assertEqual(S.leggi_json(p),dict(tentativo=2))
+                with self.assertRaises(FileExistsError):
+                    S.P.write_new_json(p,{})

@@ -13,7 +13,8 @@ CHIUSURA = "472313c70e7d35b62c1fdc72dc92a4f847506497ab8e43bf33e5b6b703e4ae9c"
 BASE = "a7ddbc5d3da9646f2ddf7a914dc12f67d1be54f1"
 CONTINUA = "d2210fce385ff778b5b78f80e3db4e68e6f719ec"
 FINE = "6713a434c18c45aca3819d585100430932d85bf41272a5527651540e1cc96457"
-LEDGER = "489d9ffb18d8a31c31a3d855a0b57f1fa1922117f8f95550c140a02bcb48f2b2"
+STORICO_LEDGER = "489d9ffb18d8a31c31a3d855a0b57f1fa1922117f8f95550c140a02bcb48f2b2"
+LEDGER = "a882b4c905d8c02fe1d3d9ee8bed3cfedf9b85b8d572a7968403608b3548336c"
 INIZIO, LIMITE = U.CONFINI[-2:]
 PROD = dict(zip(CELLE,map(str,range(33599,33603))))
 OPS = ["mv-ct-cpu",*["mv-ct-t-"+c for c in CELLE],*["mv-ct-v-"+c for c in CELLE],"mv-ct-fine"]
@@ -24,8 +25,11 @@ APPEND = {"passi.jsonl","consumati.tsv","tentativi.jsonl"}
 
 def storico(root,base,ct=None):
     ct = ct or root
+    esigi(sha256(base).hexdigest()==LEDGER,"ledger dopo 33608")
     righe = base.splitlines(keepends=True)
-    esigi(len(righe)==1901 and sha256(base).hexdigest()==LEDGER and
+    fallito = righe.pop().decode().split("\t")
+    esigi(fallito[1:4]==["33608","mv-cp-cpu","failed"],"tentativo CPU")
+    esigi(len(righe)==1901 and sha256(b"".join(righe)).hexdigest()==STORICO_LEDGER and
           sha256(b"".join(righe[:1891])).hexdigest()==PRECEDENTE,"ledger storico")
     catena(root,33587,J.OPS,STORICO,L.FIRMA,1024,CHIUSURA,righe[-21:-10])
     catena(ct,33598,OPS,CONTINUA,L.FIRMA_4096,4096,FINE,righe[-10:])
@@ -92,7 +96,6 @@ def origine(root,c):
 
 def prefissi(run,copia,x,nuovo=None):
     ultimo = max(map(int,x["checkpoint"]))
-    ultimo = max(map(int,x["checkpoint"]))
     extra = {f"manifest-{nuovo}.json",f"esito-{nuovo}.json"} if nuovo else set()
     esigi({p.name for p in run.iterdir()}=={"checkpoint","predizioni",*x["registri"],*extra} and
           (copia/"checkpoint/ULTIMO").read_bytes()==f"passo-{ultimo:06d}\n".encode(),"inventario")
@@ -146,7 +149,6 @@ def certifica(root,cpu,sha):
             shutil.copyfile(run/n,copia/n)
         prefissi(run,copia,x)
         P.write_new_json(cpu/c/"origine.json",x)
-        P.write_new_json(cpu/c/"permesso.json",permesso(x,c,sha,cpu.name))
         P.write_new_json(cpu/c/"permesso.json",permesso(x,c,sha,cpu.name))
         attestazione(root,cpu,c,sha)
         print("Origine certificata",c,PROD[c],x["checkpoint"][str(INIZIO)]["adapter"],flush=True)
