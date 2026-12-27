@@ -60,3 +60,25 @@ class Origini(unittest.TestCase):
             x["registri"]["passi.jsonl"]["sha256"] = "0"*64
             with self.assertRaises(ValueError):
                 O.prefissi(run,copia,x)
+
+
+class Misure(unittest.TestCase):
+    def test_grafico_e_testo(self):
+        from sviluppo_piano import confronto, PURO
+        s = "f is a parabola with vertex P(3, 3) that also passes through W(1, -5). g is a line through A(0, 6) and U(2, 0)."
+        k = dict(fatti=s,operazione="somma",gold="15/2")
+        a = dict(domanda=s+"\n?",prompt=[1])
+        g = dict(a,immagine="a",sha256="a",forma=[1],pixel="a")
+        b = dict(g,immagine="b",sha256="b",pixel="b")
+        x = {PURO:a,"bianco":b,"coerente":g,"estrazione":g}
+        confronto(x,k)
+        for err in (dict(g,domanda="?"),dict(g,prompt=[2]),dict(g,immagine="altra"),dict(g,pixel="altro")):
+            with self.assertRaises(ValueError):
+                confronto(dict(x,coerente=err),k)
+
+    def test_vertice_non_basta(self):
+        from sviluppo_esiti import ruoli
+        s = "f is a parabola with vertex P(3, 3) that also passes through W(1, -5). g is a line through A(0, 6) and U(2, 0)."
+        r = ruoli(s.replace("-5","-4").replace("A(0, 6) and U(2, 0)","U(2, 0) and A(0, 6)"),dict(fatti=s))
+        self.assertTrue(all(r[n]["con_lettera"] for n in ("vertice","retta_1","retta_2")))
+        self.assertFalse(r["parabola"]["coordinate"])

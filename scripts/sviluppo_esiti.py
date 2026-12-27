@@ -1,5 +1,6 @@
 """Correzione a valle. Le risposte troncate restano nel denominatore."""
 import math
+from fractions import Fraction
 from statistics import mean
 
 from limite_vl import prevenzione_traiettoria as Q, prevenzione_analisi as B
@@ -20,6 +21,24 @@ def arresto(g,limite):
           and (g["eos"] or len(ids)==limite) and g["token_generati"]==len(ids)-int(g["eos"]),"arresto")
 
 
+def ruoli(s,k):
+    gold = V.estrai(k["fatti"])
+    try:
+        x = V.estrai(s)
+    except (ValueError,ZeroDivisionError):
+        x = None
+    return {n:dict(coordinate=x is not None and x.punti()[n]==xy,
+                   con_lettera=x is not None and x.punti()[n]==xy and x.lettera(n)==gold.lettera(n))
+            for n,xy in gold.punti().items()}
+
+
+def segno(v):
+    if v is None:
+        return "illeggibile"
+    y = Fraction(v)
+    return "-" if y<0 else "+" if y>0 else "0"
+
+
 def correggi(g,k,t,alt):
     eos = g["eos"]
     s = g["testo"]
@@ -33,12 +52,13 @@ def correggi(g,k,t,alt):
             fatti = {i.lettera(n):list(map(str,v)) for n,v in i.punti().items()}
             if x["sufficiente"]:
                 sol = V.risolvi(i)
-        r.update(**x,fatti=fatti,soluzione=sol,corretto=x["fedele"])
+        r.update(**x,ruoli=ruoli(s,k),fatti=fatti,soluzione=sol,corretto=x["fedele"])
     else:
         campo = "ordinata" if t=="ordinata" else "gold"
         voto = V.correttore.valuta(k["operazione"],s,k[campo])
         r.update(voto,corretto=voto["esito"]=="corretto",leggibile=voto["valore"] is not None)
         if t=="ordinata":
+            r.update(segno=segno(r["valore"]),segno_atteso=segno(k[campo]))
             r["incrociata"] = eos and V.correttore.valuta(k["operazione"],s,alt[campo])["esito"]=="corretto"
     return dict(r,successo=eos and r["corretto"],corretto_al_limite=not eos and r["corretto"])
 
@@ -107,12 +127,12 @@ def storico_puro(root,ids):
     return result
 
 
-def intervalli(famiglie):
+def intervalli(famiglie,termine=1024):
     # Le due differenze appaiate usano i medesimi indici del bootstrap comune.
     tab = {}
     for v,c in zip(B.A.VARIANTI,("oc","re","oe","rc"),strict=True):
         tab[v] = {(r["tipo"],r["famiglia"],*r["ids"]):(int(r["entrambe"]),1) for r in famiglie
-                  if r["cella"]==c and r["passo"]==1024 and r["compito"]=="ordinata"}
+                  if r["cella"]==c and r["passo"]==termine and r["compito"]=="ordinata"}
         esigi(len(tab[v])==64,"strati bootstrap")
     x = B.bootstrap(tab,seme=20261225)
     return dict(seme=x["seme"],indici=x["indici"],ordine=x["ordine"],repliche=10000,
@@ -120,7 +140,7 @@ def intervalli(famiglie):
                    for k,v in (("rc-oc","VT-S"),("re-oe","V-T"))})
 
 
-def punteggio(root,out,disegno,cartelle):
+def punteggio(root,out,disegno,cartelle,continua=False):
     rows,pairs,batches,proc,targets,keys,_ = disegno
     tutti = [r for d in cartelle for r in leggi(d/"libere.jsonl")]
     lib = copertura([x for x in rows if x["modo"]=="greedy"],tutti)
@@ -132,10 +152,8 @@ def punteggio(root,out,disegno,cartelle):
     for p in pairs:
         a,b = p["ids"]
         for c in ("puro",*CELLE):
-            for k,t in ([(0,PURO)] if c=="puro" else
-                        [(512,"ordinata"),(1024,"ordinata"),(1024,"estrazione"),(1024,"bianco")]):
-                if t in ("bianco",PURO) and not p["testo"]:
-                    continue
+            prove = sorted({(x[1],x[2]) for x in lib if x[0]==c and x[3]==a})
+            for k,t in prove:
                 voti = []
                 meta = dict(cella=c,passo=k,compito=t,**p)
                 for i,j in ((a,b),(b,a)):
@@ -153,7 +171,7 @@ def punteggio(root,out,disegno,cartelle):
                     per_id.append(dict(meta,id=i,membro=keys[i]["membro"],**v))
                 fam.append(dict(meta,**coppia(p,t,voti,keys)))
         for c in CELLE:
-            for k in (256,512,1024):
+            for k in ((1024,2048,4096) if continua else (256,512,1024)):
                 numeri = [imp[c,k,"ordinata",i,"imposta"]["valori"] for i in (a,b)]
                 v = contrasto(numeri,[targets[a],targets[b]])
                 y.append(dict(p,cella=c,passo=k,solo_segno=int(keys[a]["ordinata"])==-int(keys[b]["ordinata"]),**v))
@@ -163,10 +181,19 @@ def punteggio(root,out,disegno,cartelle):
                         z = imp["puro",0,PURO,i,"imposta"]["valori"][0]
                         ref = lib["puro",0,PURO,i,"greedy"]["g"]
                         esigi(len(x)==ref["passi"],"censura")
-                        delta.append(dict(p,cella=c,passo=k,id=i,n=len(x),censura=not ref["eos"],**scarto(x,z)))
+                        confronti = [("bianco-puro",x,z)]
+                        if continua:
+                            h = imp[c,k,"coerente",i,"imposta"]["valori"][0]
+                            confronti.extend([("coerente-puro",h,z),("coerente-bianco",h,x)])
+                        for confronto,u,v in confronti:
+                            esigi(all(math.isfinite(n) and n>=0 for n in u+v),"NLL testo")
+                            delta.append(dict(p,cella=c,passo=k,id=i,n=len(x),censura=not ref["eos"],
+                                              confronto=confronto,**scarto(u,v)))
     for n,tab in (("per_id",per_id),("per_famiglia",fam),("vantaggi",y),("scarti",delta)):
         A.scrivi(out/(n+".jsonl"),tab)
-    P.write_new_json(out/"bootstrap.json",intervalli(fam))
+    P.write_new_json(out/"bootstrap.json",intervalli(fam,4096 if continua else 1024))
+    if continua:
+        return
     costi = {c:dict(richieste=len(v),passi=sum(r["g"]["passi"] for r in v),
                     prefill_s=sum(r["g"]["ttft_s"] for r in v),greedy_s=sum(r["g"]["tempo_s"] for r in v))
              for c in ("puro",*CELLE) for v in [[r for r in tutti if r["cella"]==c]]}
@@ -177,3 +204,68 @@ def punteggio(root,out,disegno,cartelle):
 def decodifica(proc,g):
     from limite_vl.generation import decode_until_eos
     return decode_until_eos(proc.tokenizer,g["token_ids"])
+
+
+def controlla_record(d,attese,proc):
+    lib = leggi(d/"libere.jsonl")
+    imp = leggi(d/"imposte.jsonl")
+    copertura(attese,lib+imp)
+    massimo = 0
+    for r,p in zip(lib,leggi(d/"prenotazioni.jsonl"),strict=True):
+        g = r["g"]
+        massimo += r["limite"]
+        esigi(p==dict(chiave=list(identita(r)),limite=r["limite"],massimo=massimo),"prenotazione")
+        arresto(g,r["limite"])
+        esigi(decodifica(proc,g)==(g["testo"],g["eos"],g["token_generati"]),"token")
+    info = leggi_json(d/"profilo.json")
+    esigi(info["richieste"]==len(lib) and info["passi"]==sum(x["g"]["passi"] for x in lib)<=massimo,"profilo")
+    return lib,imp
+
+
+def riuso(root,proc,basi):
+    piano = leggi_json(root/"33587/indice-valutazione.json")
+    dirs = [root/str(j) for j in (33588,33593,33594,33595,33596)]
+    for c,d in zip(("puro",*CELLE),dirs,strict=True):
+        attese = [r for r in piano if r["cella"]==c or c=="puro" and r["modo"]=="zero"]
+        lib,imp = controlla_record(d,attese,proc)
+        if c=="puro":
+            storie = {r["id"]:r["g"]["passi"] for r in lib}
+            esigi(len(storie)==16 and all(leggi_json(d/(s+".json"))["basi"]==basi
+                  for s in ("originale","rms")),"puro")
+        else:
+            x = leggi_json(root/str(int(d.name)-4)/"produzione.json")
+            m = leggi_json(d/"carico-1024.json")
+            esigi(m["adapter"]==x["checkpoint"]["1024"]["adapter"] and x["cella"]==c and
+                  m["basi"]==x["basi"]==basi and set(m["scala"].values())=={x["scala"]},"carico storico")
+        for r in imp:
+            if r["compito"]!="ordinata":
+                esigi(len(r["valori"])==1 and len(r["valori"][0])==storie[r["id"]],"storia pura")
+    return piano,dirs
+
+
+def chiudi(root,out,disegno,cartelle,basi):
+    rows,pairs,batches,proc,targets,keys,avvio = disegno
+    storiche,dirs = riuso(root,proc,basi)
+    costi = []
+    for c,d in zip(CELLE,cartelle,strict=True):
+        attese = [r for r in rows if r["cella"]==c]
+        lib,imp = controlla_record(d,attese,proc)
+        prove = leggi(d/"sentinelle.jsonl")
+        esigi(len(prove)==56 and {tuple(x["chiave"]) for x in prove}==
+              {identita(r) for r in imp if r["sentinella"]},"sentinelle")
+        for k in (1024,2048,4096):
+            carico = leggi_json(d/f"carico-{k}.json")
+            old = leggi_json(dirs[1+CELLE.index(c)]/"carico-1024.json")
+            esigi(dict(carico,adapter=old["adapter"])==old and
+                  (k!=1024 or carico==old),"precisione o modello")
+            for t in sorted({r["compito"] for r in lib if r["passo"]==k}):
+                g = [r["g"] for r in lib if r["compito"]==t and r["passo"]==k]
+                v = [r for r in imp if r["compito"]==t and r["passo"]==k]
+                costi.append(dict(cella=c,passo=k,compito=t,richieste=len(g),imposte=len(v),
+                             passi=sum(x["passi"] for x in g),prefill_s=sum(x["ttft_s"] for x in g),
+                             decode_s=sum(x["tempo_s"]-x["ttft_s"] for x in g),
+                             imposte_s=sum(x["secondi"] for x in v)))
+    esigi(sum(x["passi"] for x in costi)<=1179648 and sum(x["richieste"] for x in costi)==2368
+          and sum(x["imposte"] for x in costi)==1344,"costo")
+    P.write_new_json(out/"costi.json",costi)
+    punteggio(root,out,(storiche+rows,pairs,batches,proc,targets,keys,avvio),dirs+cartelle,continua=True)

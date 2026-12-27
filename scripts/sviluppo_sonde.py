@@ -22,6 +22,7 @@ def registra(f,r):
 class Registro:
     def __init__(self,out,rows,c):
         self.attese = {identita(r):r for r in rows if r["cella"]==c and r["modo"]=="greedy"}
+        self.massimo = sum(r["limite"] for r in self.attese.values())
         self.f = (out/"prenotazioni.jsonl").open("x")
         self.lib = (out/"libere.jsonl").open("x")
         self.n = 0
@@ -35,7 +36,7 @@ class Registro:
     def chiudi(self):
         self.f.close()
         self.lib.close()
-        esigi(not self.attese and self.n in (49152,81920),"greedy mancanti")
+        esigi(not self.attese and self.n==self.massimo,"greedy mancanti")
 
 
 def libera(m,proc,batch,r,reg):
@@ -129,7 +130,7 @@ def modello(c,ck,attese):
         m.remove_hooks()
 
 
-def imposte(m,richieste,batches,targets,puro,stream,zero=False):
+def imposte(m,richieste,batches,targets,puro,stream,zero=False,prove=None):
     """Confronto a storia identica. La replica è limitata alle quattro sentinelle."""
     sentinelle = []
     for r in richieste:
@@ -137,20 +138,26 @@ def imposte(m,richieste,batches,targets,puro,stream,zero=False):
         b = batches[i,t]
         storie = [targets[j] for j in r["riferimento"]] if t=="ordinata" else [puro[i]]
         controllo = zero or r["sentinella"]
+        t0 = G.ora()
         attivi = [pieno(m,b,x,True,controllo) for x in storie]
+        durata = G.ora()-t0
         if r["sentinella"]:
             esigi(attivi==[pieno(m,b,x,True,True) for x in storie],"replay")
-            sentinelle.append((b,storie))
+            sentinelle.append((b,storie,r,attivi,G.ora()-t0-durata))
         if zero:
             esigi(attivi==[pieno(m.language_model,b,x,False,True) for x in storie],"identità allo zero")
         registra(stream,dict(**r,richiesta=r,valori=[a["nll"] for a in attivi],
-                              logit=[a["logit"] for a in attivi],replica=r["sentinella"]))
-    esigi(len(sentinelle)==16,"sentinelle")
+                              logit=[a["logit"] for a in attivi],replica=r["sentinella"],secondi=durata))
+    esigi(len(sentinelle)==sum(r["sentinella"] for r in richieste),"sentinelle")
     if not zero:
         with R.S.apertura(m,0.):
-            for b,storie in sentinelle:
-                for x in storie:
-                    esigi(pieno(m,b,x,True,True)==pieno(m.language_model,b,x,False,True),"gate richiusi")
+            for b,storie,r,attivi,replica in sentinelle:
+                t0 = G.ora()
+                chiusi = [pieno(m,b,x,True,True) for x in storie]
+                esigi(chiusi==[pieno(m.language_model,b,x,False,True) for x in storie],"gate richiusi")
+                if prove is not None:
+                    registra(prove,dict(chiave=identita(r),replica_s=replica,controllo_s=G.ora()-t0,
+                                        replica=attivi,chiusi_uguali_puro=chiusi))
 
 
 def riferimento(out,disegno,attese):
@@ -202,8 +209,8 @@ def valuta(out,disegno,c,zero,produzione):
     puro = {r["id"]:r["g"]["token_ids"] for r in leggi(zero/"libere.jsonl")}
     reg = Registro(out,rows,c)
     tempi = {}
-    with (out/"imposte.jsonl").open("x") as f:
-        for k in S.TAPPE[1:]:
+    with (out/"imposte.jsonl").open("x") as f, (out/"sentinelle.jsonl").open("x") as prove:
+        for k in sorted({r["passo"] for r in rows if r["cella"]==c}):
             ck = produzione["checkpoint"][str(k)]
             t0 = G.ora()
             with modello(c,Path(ck["percorso"]),produzione["basi"]) as (m,info):
@@ -212,7 +219,8 @@ def valuta(out,disegno,c,zero,produzione):
                 P.write_new_json(out/f"carico-{k}.json",info)
                 req = [r for r in rows if r["cella"]==c and r["passo"]==k]
                 t0 = G.ora()
-                imposte(m,[r for r in req if r["modo"]=="imposta"],batches,targets,puro,f)
+                imposte(m,[r for r in req if r["modo"]=="imposta"],batches,targets,puro,f,prove=prove)
+                esigi(G.impronta(m)==info["adapter"],"ripristino")
                 tempi[f"pieni_{k}"] = G.ora()-t0
                 t0 = G.ora()
                 for r in req:

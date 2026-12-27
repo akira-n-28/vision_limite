@@ -2,9 +2,10 @@
 from collections import defaultdict
 from hashlib import sha256
 
+import torch
 import memoria_gpu as G
 from limite_vl import prevenzione as V, recupero_c3 as C, processing as PR
-from sviluppo_prefisso import A, CELLE, D, P, PREFISSO, SHA, esigi, leggi, leggi_json, prefisso
+from sviluppo_prefisso import A, CELLE, D, P, PREFISSO, PREFIX, SHA, esigi, leggi, leggi_json, prefisso
 
 INDICI = {"33521":"4d52c46122c271949fafd2df0b21e74cf64e2fd89aeb498be99b5a5f8cc79538",
           "33522":"0e0cccd2f475eaa6b7c99c8cddaff8d2c980b2bc8a114a37fce19b470d053aa3"}
@@ -27,7 +28,17 @@ def mappa(rows):
     return x
 
 
-def popolazione(pre,fin,esposte):
+def confronto(x,key):
+    a,b,c,g = (x[t] for t in (PURO,"bianco","coerente","estrazione"))
+    esigi(all(a[k]==b[k]==c[k] for k in ("domanda","prompt")) and b["forma"]==c["forma"]
+          and all(c[k]==g[k] for k in ("immagine","sha256","pixel","forma"))
+          and b["pixel"]!=c["pixel"] and b["sha256"]!=c["sha256"],"testo o grafico")
+    fatti = V.estrai(a["domanda"].split("\n")[0])
+    esigi(fatti==V.estrai(key["fatti"]) and V.risolvi(fatti)[key["operazione"]]==key["gold"],"premesse")
+
+
+def popolazione(pre,fin,esposte,continua=False):
+    limiti = dict(LIMITI,coerente=3072) if continua else LIMITI
     tipi = ("pendenza","apertura")
     d = pre/"33485"
     files = ["finale-"+t+".jsonl" for t in tipi]
@@ -97,10 +108,10 @@ def popolazione(pre,fin,esposte):
     for i in sorted(rows):
         r = rows[i]
         inputs[i] = {}
-        for c in LIMITI if i in white else ("ordinata","estrazione"):
+        for c in limiti if i in white else ("ordinata","estrazione"):
             x = old[i][c]
             nome = None if c==PURO else r["bianco"] if c=="bianco" else "png/"+r["png"]+".png"
-            esigi((i,c,nome,LIMITI[c]) in richieste and x["immagine"]==nome,c)
+            esigi((i,c,nome,limiti[c]) in richieste and x["immagine"]==nome,c)
             ids = x["ids"]
             if nome:
                 w,hgt = r["dimensioni"]
@@ -114,6 +125,8 @@ def popolazione(pre,fin,esposte):
             inputs[i][c] = dict(domanda=r["casi"][c],prompt=ids,immagine=nome,sha256=x["sha256"],
                                 pixel=x.get("pixel"),forma=x.get("dimensioni"))
         if i in white:
+            if continua:
+                confronto(inputs[i],keys[i])
             for k in ("domanda","prompt"):
                 esigi(inputs[i][PURO][k]==inputs[i]["bianco"][k],k)
     for p in pairs:
@@ -174,11 +187,46 @@ def disegno(mv,pre,fin):
 FIRMA = "c1308b034d571c50d5f8530b37b15ea72453433245185fac07f9d123f7729d3c"
 
 
-def prepara(root,cpu,crea=False):
+FIRMA_4096 = "5621d985cf293e6c4142be04286af323a7dea0eb288ccf0dae34fb3faa991e8d"
+
+
+def esteso(mv,pre,fin,old):
+    storiche,pairs,prima,keys,avvio,firma = disegno(mv,pre,fin)
+    esigi(firma==FIRMA and storiche==leggi_json(old/"indice-valutazione.json") and
+          pairs==leggi_json(old/"famiglie.json") and prima==leggi_json(old/"ingressi.json"),"storico")
+    for k in (2048,4096):
+        lotti,viste = prefisso(mv,pre,k)
+        fam,inputs,chiavi,v = popolazione(pre,fin,viste,True)
+        esigi(fam==pairs and chiavi==keys and v==avvio,"novità o popolazione")
+    rows = []
+    for r in storiche:
+        if r["passo"]!=1024:
+            continue
+        i,t = r["id"],r["compito"]
+        for k in (1024,2048,4096):
+            for nome in ([t,"coerente"] if t=="bianco" else [t]):
+                if k==1024 and nome!="coerente":
+                    continue
+                x = inputs[i][nome]
+                esigi(x["prompt"]==r["prompt"] and x["forma"]==r["forma"],"ingresso")
+                dep = [SHA[r["cella"]],f"passo-{k:06d}",PREFIX[k][0],*r["dipendenze"][3:]]
+                rows.append(dict(r,passo=k,compito=nome,immagine=x["immagine"],sha256=x["sha256"],dipendenze=dep))
+    esigi(len(set(map(identita,rows)))==len(rows)==3712,"indice")
+    for c in CELLE:
+        lib = [r for r in rows if r["cella"]==c and r["modo"]=="greedy"]
+        imp = [r for r in rows if r["cella"]==c and r["modo"]=="imposta"]
+        esigi(len(lib)==592 and sum(r["limite"] for r in lib)==294912 and len(imp)==336
+              and sum(r["sentinella"] for r in imp)==56,"budget "+c)
+    piano = [{k:v for k,v in x.items() if k!="lr"} for x in lotti]
+    firma = C.impronta([FIRMA,rows,pairs,inputs,keys,avvio,piano,leggi_json(old/"continuazioni.json")])
+    return rows,pairs,inputs,keys,avvio,firma
+
+
+def prepara(root,cpu,crea=False,continua=False):
     from prevenzione_ingressi import immagine, G as base
 
-    rows,pairs,inputs,keys,avvio,firma = disegno(root,root,root)
-    esigi(firma==FIRMA,"firma del disegno Mac")
+    rows,pairs,inputs,keys,avvio,firma = (esteso(root,root,root,root/"33587") if continua else disegno(root,root,root))
+    esigi(firma==(FIRMA_4096 if continua else FIRMA),"firma del disegno Mac")
     proc = A.caricamento.processore("siglip2",list(A.memoria.SITI))
     esigi(base.template(proc)==avvio["template"],"tokenizer")
     ctx = leggi_json(A.caricamento.snapshot_violetto()/"config.json")["max_position_embeddings"]
@@ -186,7 +234,7 @@ def prepara(root,cpu,crea=False):
     for i,compiti in inputs.items():
         for c,x in compiti.items():
             n = len(x["prompt"])
-            esigi(n+LIMITI[c]<=ctx,"contesto")
+            esigi(n+LIMITI.get(c,3072)<=ctx,"contesto")
             q = x["domanda"]
             plain = G.pilota.esempio_violetto(proc,q,A.CONTRATTO)
             esigi(plain.input_ids.tolist()==x["prompt"], "prefisso nativo")
@@ -211,12 +259,19 @@ def prepara(root,cpu,crea=False):
                           and 1<len(ids)<=64 and ids[-1]==PR.EOS_ID and PR.EOS_ID not in ids[:-1],"target")
                     targets[i] = ids
             batches[i,c] = b
+        if "coerente" in compiti:
+            b,g,e = [batches[i,t] for t in ("bianco","coerente","estrazione")]
+            esigi(all(torch.equal(b[k],g[k]) for k in b if k!="pixel_values") and
+                  torch.equal(g["pixel_values"],e["pixel_values"]) and
+                  not torch.equal(g["pixel_values"],b["pixel_values"]),"maschere e pixel")
+    if continua:
+        esigi(targets==leggi_json(root/"33587/continuazioni.json"),"target storici")
     for p in pairs:
         a,b = p["ids"]
         esigi(targets[a]!=targets[b] and len(p["invarianti"])==3,"bivio")
     record = dict(firma=firma,indice=C.impronta(rows),contesto=ctx,
                   massimo=max(len(x["prompt"])+x["limite"] for x in rows),storico=avvio,
-                  produttori=INDICI,ricette=SHA,iniziali=A.CPU_OK,prefisso=PREFISSO)
+                  produttori=INDICI,ricette=SHA,iniziali=A.CPU_OK,prefisso=PREFIX[4096][0] if continua else PREFISSO)
     for name,value in (("indice-valutazione",rows),("famiglie",pairs),("ingressi",inputs),
                        ("continuazioni",targets),("disegno",record)):
         f = cpu/(name+".json")
