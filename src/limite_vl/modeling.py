@@ -1092,6 +1092,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
             if previous is not None:
                 if previous.owner is not self or pixel_values is not None or not self._hooks:
                     raise ValueError("cache memoria incompatibile")
+                if self.training or cache is not True:
+                    raise ValueError("continuazione Memoria solo in eval con use_cache=True")
                 self._bank = previous
             if pixel_values is None:
                 if pixel_attention_mask is not None or spatial_shapes is not None:
@@ -1134,7 +1136,12 @@ class LimiteVLForConditionalGeneration(nn.Module):
                 labels: Tensor | None = None, position_ids: Tensor | None = None,
                 attention_mask: Tensor | None = None, past_key_values=None, use_cache: bool = False,
                 *, loss_fn=chunked_ce, memory_layout=None, **kwargs) -> VLOutput:
-        """Con labels, applica loss_fn agli stati finali (default chunked_ce). Logit con logits()."""
+        """Con labels, applica loss_fn agli stati finali (default chunked_ce). Logit con logits().
+
+        La cache visiva vale solo nella richiesta corrente a pesi invariati.
+        Ripetere il prefill dopo cambi di pesi o adapter o un forward interrotto.
+        Il controllo su training non rileva aggiornamenti precedenti a eval().
+        """
         kwargs.pop("num_examples", None)
         if kwargs:
             raise TypeError(f"argomenti inattesi: {sorted(kwargs)}")

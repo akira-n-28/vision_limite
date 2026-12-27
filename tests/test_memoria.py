@@ -194,6 +194,62 @@ class Integrazione(unittest.TestCase):
             m.set_trainable("f1")
 
     @torch.no_grad()
+    def test_continuazione_visiva(self):
+        m = self.m
+        self.apri()
+        b = left_pad([self.a])
+        token = torch.tensor([[42]])
+
+        def snapshot(past):
+            bank = past._limite_bank
+            lengths = [past.get_seq_length(i) for i in range(len(past.layers))]
+            tensors = [bank.layout, bank.cells]
+            for layer in past.layers:
+                tensors.extend((layer.keys, layer.values))
+            for kv in bank.kv.values():
+                tensors.extend(kv)
+            return lengths, [x.clone() for x in tensors]
+
+        def disarmato():
+            self.assertIsNone(m._bank)
+            self.assertIsNone(m._visible)
+            self.assertFalse(m._busy or m._pending_sites or m._armed)
+
+        for training, kwargs in ((True, dict(use_cache=True)), (False, {}), (False, dict(use_cache=False))):
+            with self.subTest(training=training, kwargs=kwargs):
+                m.training = False  # il decoder ridotto rimane in FP32
+                past, ref = [m(**b, use_cache=True).past_key_values for _ in range(2)]
+                bank = past._limite_bank
+                before = snapshot(past)
+                m.training = training
+                try:
+                    with self.assertRaisesRegex(ValueError, "use_cache=True"):
+                        m(input_ids=token, past_key_values=past, **kwargs)
+                finally:
+                    m.training = False
+                disarmato()
+                self.assertIs(bank, past._limite_bank)
+                torch.testing.assert_close(snapshot(past), before, rtol=0, atol=0)
+                for bad in (b, dict(input_ids=token, spatial_shapes=b["spatial_shapes"])):
+                    with self.assertRaises(ValueError):
+                        m(**bad, past_key_values=past, use_cache=True)
+                    disarmato()
+                got, expected = [m(input_ids=token, past_key_values=p, use_cache=True)
+                                 for p in (past, ref)]
+                self.assertTrue(torch.equal(got.hidden_states, expected.hidden_states))
+                torch.testing.assert_close(snapshot(past), snapshot(ref), rtol=0, atol=0)
+                disarmato()
+                plain = m(input_ids=token, use_cache=True)
+                self.assertFalse(hasattr(plain.past_key_values, "_limite_bank"))
+                self.assertTrue(torch.equal(plain.hidden_states, m.language_model.model(
+                    input_ids=token, use_cache=True).last_hidden_state))
+        m.train()
+        self.assertIsNone(m(**b).past_key_values)
+        with self.assertRaises(ValueError):
+            m(**b, use_cache=True)
+        disarmato()
+
+    @torch.no_grad()
     def test_cache_1025_et_2x2(self):
         m = self.m
         for items in ([self.a],[esempio(1025),self.b]):
