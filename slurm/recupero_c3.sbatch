@@ -23,6 +23,15 @@ shift 2
 out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
 modo=cpu
 case "$op" in
+  mv-ingressi|mv-segnale|mv-percorsi)
+      [[ $sha == "${C3_SHA:?}" && $sha =~ ^[0-9a-f]{40}$ && $op == "$SLURM_JOB_NAME" ]]
+      for id in "$@"; do [[ $id =~ ^[0-9]+$ ]] || exit 2; done
+      case "$op" in
+        mv-ingressi) [[ $# == 0 ]] || exit 2 ;;
+        mv-segnale) [[ $# == 1 ]] || exit 2; modo=gpu ;;
+        mv-percorsi) [[ $# == 2 ]] || exit 2; modo=gpu ;;
+      esac
+      args=(scripts/diagnosi_memoria.py "$op" "$out" "$@") ;;
   mv-pre|mv-cpu|mv-cache|mv-c3|mv-diretto|mv-memoria)
       for id in "$@"; do [[ $id =~ ^[0-9]+$ ]] || exit 2; done
       case "$op" in

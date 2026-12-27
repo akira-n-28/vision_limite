@@ -72,3 +72,67 @@ class Riscontro(unittest.TestCase):
         self.assertEqual(a.tolist(),[[42,5,1,2,3,1,2,3,1]])
         self.assertEqual(b.shape,(1,16))
         self.assertEqual(b[0,0],2)
+
+    def test_chiave_piu_vecchia_e_confine(self):
+        from sonda_cache import chiavi
+        for q,a in ((1023,0),(1024,0),(1025,1),(1405,381)):
+            mask = torch.arange(q+4).ge(a) & torch.arange(q+4).le(q)
+            self.assertEqual(chiavi(q,False,0,len(mask),mask,False,"cpu"),(a,q))
+            self.assertEqual(chiavi(q,False,a,q-a+1,None,False,"cpu"),(a,q))
+            self.assertEqual(chiavi(q,True,0,q+1,None,False,"cpu"),(0,q))
+            mask[a] = False
+            with self.assertRaisesRegex(ValueError,"chiavi"):
+                chiavi(q,False,0,len(mask),mask,False,"cpu")
+            with self.assertRaisesRegex(ValueError,"chiavi"):
+                chiavi(q,False,a+1,q-a,None,False,"cpu")
+
+    @torch.no_grad()
+    def test_tre_percorsi_cache_e_causalita(self):
+        from diagnosi_memoria import Registro
+        lm = f.violetto_piccolo(fp32_train=True)
+        b = dict(input_ids=torch.tensor([[77,88,99]]))
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            ref = K.traccia(lm,b,1024,[777],K.G.Contatori(out))
+            reg = Registro(out)
+            res = K.percorsi(lm,b,1024,[777],(0,1,2,16),reg,ref)
+            self.assertEqual(reg.n["decode"],16)
+            self.assertEqual(res["causalita"]["alternativa"]["massimo"],0)
+            self.assertEqual(res["punti"][0]["PC"]["massimo"],0)
+            self.assertEqual(res["punti"][-1]["PL"]["massimo"],0)
+            steps = [x["posizioni"][0]["locale"] for x in res["indici"] if x["via"] == "C"]
+            self.assertEqual([x["valide"] for x in steps[:3]],[[0,1023],[0,1024],[1,1025]])
+            self.assertEqual([x["buffer"] for x in steps[:3]],[1024]*3)
+            self.assertEqual(steps[2]["offerte"],1025)
+            self.assertEqual(steps[2]["assoluta"],1026)
+            self.assertFalse(steps[2]["mask"])
+            K.P.write_new_json(out/"prova.json",res)
+            with self.assertRaisesRegex(ValueError,"prefisso/coda"):
+                K.percorsi(lm,b,1024,[778],(0,16),reg,ref)
+
+    @torch.no_grad()
+    def test_sonde_anche_su_bf16_eval_e_interfacce(self):
+        from diagnosi_memoria import Registro
+        from test_memoria import memoria, esempio
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            for via in ("nativo","memoria","c3"):
+                m = None
+                if via == "nativo":
+                    lm = f.violetto_piccolo()
+                    b = dict(input_ids=torch.tensor([[77,88,99]]))
+                else:
+                    m = memoria() if via == "memoria" else f.modello()
+                    for r in m.readers.values():
+                        r.alpha.fill_(.5)
+                    lm = m.language_model
+                    item = esempio() if via == "memoria" else f.esempio(64,96,7,[22],[])
+                    b = f.left_pad([item])
+                try:
+                    args = lm,b,32,[777]
+                    ref = K.traccia(*args,K.G.Contatori(out),m)
+                    res = K.percorsi(*args,(0,1,2,16),Registro(out),ref,m)
+                    self.assertEqual(res["LC"],[ref["prefill"],*ref["passi"]])
+                finally:
+                    if m is not None:
+                        m.remove_hooks()

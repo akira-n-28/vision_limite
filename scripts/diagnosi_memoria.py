@@ -26,7 +26,7 @@ STREAM = {
     "compatta": "45c508a78f291c13704f037396d2b2775e8d42779a6b901cacd0ed47a3b1b3cb",
     "esplicita": "3834a91379096b74fa6d8e38b35733452be8ca68888d62c0145f53f4675d1db5",
 }
-OPERAZIONI = ("mv-ingressi", "mv-segnale")
+OPERAZIONI = ("mv-ingressi", "mv-segnale", "mv-percorsi")
 
 
 def autentica(root):
@@ -146,6 +146,9 @@ def main(op, out, ids):
     registro = Registro(out)
     if op == "mv-segnale":
         S.misura(root, out, lotti, piano, registro)
+    elif op == "mv-percorsi":
+        import memoria_cache
+        memoria_cache.diagnosi(root, out, lotti, registro)
     esigi(autentica(root) == (storico, crit) and controllo(sha, ids, root) == links, "originali")
     esigi(S.contrasti(root, proc, A.lotti_tecnici(root))[0] == piano, "originali PNG")
     files = {f.name:P.file_entry(f) for f in sorted(out.iterdir()) if f.is_file()}
