@@ -839,7 +839,7 @@ def forward_backward(model, batch, loss_fn, modo, visti_passo, dove, peso=None, 
 def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: dict, run: Path, device,
              log=print, riprendi: bool = False, max_passi: int | None = None, dopo_passo=None,
              tentativo_id: str | None = None, valuta=None, piano: piani.Piano | None = None,
-             profilo=None) -> dict:
+             profilo=None, verifica_lotto=None) -> dict:
     """Training sulle scene date (già filtrate all'addestramento). max_passi limita i passi aggiuntivi del tentativo.
     piano: il piano di consumo verificato e registrato dall'ingresso della ricetta (limite_vl.piano), consumato così
     com'è; senza piano (comandi storici) si costruisce dalla config con lo stesso costruttore (ordine e lotti). Il
@@ -932,6 +932,9 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
 
     adapter_start = impronta_sintetica({n: hashlib.sha256(p.detach().to("cpu").contiguous().reshape(-1).view(torch.uint8)
                                                           .numpy().tobytes()).hexdigest() for n, p in trainable})
+    if verifica_lotto is not None and (start!=1024 or end!=4096 or attempt!=1 or
+            adapter_start!=impronta_file_adapter(last/"vl_adapter.safetensors")):
+        raise ValueError("adapter o tentativo di ripresa")
     gruppi = descrivi_gruppi(opt, trainable, groups)
     effettivi = gruppi_effettivi(opt, trainable, groups)
     with open(tentativi_path, "a", encoding="utf-8") as fh:
@@ -972,7 +975,11 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
                 profilo.fase("lotti")
             if micro is None:  # percorso storico: il lotto intero nell'ordine del piano, un forward e un backward
                 parti = None
-                lotti = [{k: v.to(device) for k, v in collate(examples, coda).items() if torch.is_tensor(v)}]
+                lotto = collate(examples, coda)
+                if verifica_lotto is not None:
+                    verifica_lotto(step,names,examples,lotto["labels"])
+                lotti = [{k: v.to(device) for k, v in lotto.items() if torch.is_tensor(v)}]
+                del lotto
             else:  # passo accumulato: microbatch per lunghezza, ciascuno col proprio padding, esempi preparati una volta
                 parti = train_utils.dividi_microbatch([len(e) for e in examples], micro)
                 lotti = [{k: v.to(device) for k, v in collate([examples[i] for i in p], coda).items()
@@ -1626,7 +1633,7 @@ def verifica_ricetta(path: Path, job: str, out: Path, riferimento: Path | None =
 
 def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | None = None,
                    riferimento: Path | None = None, criterio: str | None = None, env=None, device=None,
-                   log=stampa, fino_al_passo: int | None = None, profilo=None) -> int:
+                   log=stampa, fino_al_passo: int | None = None, profilo=None, continua=False) -> int:
     """Ingresso unico del training (`ricetta RICETTA`) e sua verifica CPU (`--verifica`, verifica_ricetta).
 
     Avvio ordinario: ricetta validata; dispositivo CUDA (o `device`); esclusiva della destinazione (ricette.esclusiva),
@@ -1637,6 +1644,8 @@ def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | Non
     non conforme o interrotto da un errore registrato nell'esito, 4 se un altro processo tiene l'esclusiva: allora il
     job si ferma prima di ogni scrittura nella destinazione. Un controllo della preparazione fallito solleva ValueError
     prima del modello."""
+    if continua and (verifica or type(fino_al_passo) is not int or fino_al_passo!=4096):
+        raise ValueError("continuazione solo fino al passo 4096")
     if fino_al_passo is not None:
         if verifica:
             raise ValueError("--fino-al-passo non ammesso con --verifica")
@@ -1661,16 +1670,28 @@ def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | Non
         except ricette.DestinazioneOccupata as exc:
             print(f"DESTINAZIONE OCCUPATA: {exc}", file=sys.stderr, flush=True)
             return USCITA_OCCUPATA
+        if continua:
+            import continuazione_job as K
+            lotti = K.prima(path,fino_al_passo,caricata,job,dest,True)
+            cella = os.environ["SLURM_JOB_NAME"][-2:]
+            def controlla(step,names,examples,labels):
+                x = lotti[step]
+                K.esigi(1024<=step<4096 and list(names)==x["ids"],"passo")
+                K.S.controlla_label(examples,labels,x[cella[1]])
+            code = _addestra_ricetta(path, job, caricata, lock, env, device, log, t0, fino_al_passo, profilo, controlla)
+            if code==0:
+                K.conclusione(job)
+            return code
         if (path.name.startswith("mv-sviluppo-1024-") or dest.name.startswith("mv-sviluppo-1024-")
                 or caricata[0]["nome"].startswith("mv-sviluppo-1024-")
-                or os.environ.get("SLURM_JOB_NAME","").startswith("mv-sv-t-")):
+                or os.environ.get("SLURM_JOB_NAME","").startswith(("mv-sv-t-","mv-ct-t-"))):
             from sviluppo_job import prima
             prima(path,fino_al_passo,caricata,job)
         return _addestra_ricetta(path, job, caricata, lock, env, device, log, t0, fino_al_passo, profilo)
 
 
 def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, device, log, t0: float,
-                      fino_al_passo: int | None, profilo=None) -> int:
+                      fino_al_passo: int | None, profilo=None, verifica_lotto=None) -> int:
     """Corpo dell'avvio ordinario di esegui_ricetta, con l'esclusiva della destinazione già presa."""
     prep = prepara_ricetta(path, env, log, caricata=caricata)
     ric, cfg, paths, pn = prep["ricetta"], prep["cfg"], prep["percorsi"], prep["piano"]
@@ -1690,6 +1711,8 @@ def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, de
                 raise ValueError(f"checkpoint {ultimo} incoerente con il passo {inizio} di stato.pt")
         if fino_al_passo < inizio:
             raise ValueError(f"--fino-al-passo {fino_al_passo} precede il checkpoint al passo {inizio}")
+        if verifica_lotto is not None and (nuova or inizio!=1024 or fino_al_passo!=4096):
+            raise ValueError("stato di continuazione")
         max_passi = fino_al_passo - inizio
         log(f"--fino-al-passo {fino_al_passo} su {len(pn.lotti)} passi, ripartenza da {inizio}, "
             f"{max_passi} aggiornamenti previsti")
@@ -1721,7 +1744,7 @@ def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, de
         valuta = valutatore(model, processor, cfg, dest, paths["corpus"], paths["insiemi"], len(pn.lotti), device,
                             esito, log=log, manifest=prep["manifest"])
         a = addestra(model, processor, prep["scene"], prep["png"], cfg, dest, device, log=log, riprendi=not nuova,
-                     valuta=valuta, piano=pn, max_passi=max_passi, profilo=profilo)
+                     valuta=valuta, piano=pn, max_passi=max_passi, profilo=profilo, verifica_lotto=verifica_lotto)
         esito["addestramento"] = a
         if a["passo_iniziale"] == 0:
             a["inizializzazione_verificata"] = a["impronta_addestrabili_iniziale"] == report["inizializzazione"]["impronta_tensori"]
@@ -1760,6 +1783,7 @@ def main() -> int:
     r.add_argument("ricetta", type=Path, help="config/runs/<run>.json")
     r.add_argument("--fino-al-passo", type=int, metavar="N",
                    help="ferma il training dopo N aggiornamenti complessivi, con piano e schedule invariati")
+    r.add_argument("--continua-4096",action="store_true")
     r.add_argument("--verifica", action="store_true",
                    help="solo CPU: stessi caricamento, controlli e piano dell'avvio ordinario, poi stop prima di CUDA")
     r.add_argument("--out", type=Path, help="con --verifica: cartella nuova per verifica-<job>.json e piano.tsv")
@@ -1775,6 +1799,8 @@ def main() -> int:
         sys.exit("pilota1_addestramento.py va eseguito in un job SLURM")
     job = os.environ["SLURM_JOB_ID"]
     if args.cmd == "ricetta":
+        if args.continua_4096 and sys.argv[1:]!=["ricetta",str(args.ricetta),"--fino-al-passo","4096","--continua-4096"]:
+            ap.error("continuazione non canonica")
         if not args.verifica and (args.out or args.riferimento_consumati or args.criterio):
             sys.exit("--out, --riferimento-consumati e --criterio valgono solo con --verifica")
         if args.verifica and not args.out:
@@ -1784,7 +1810,7 @@ def main() -> int:
                      "per gli stessi ID con altri confini dei lotti")
         return esegui_ricetta(args.ricetta, job, verifica=args.verifica, out=args.out,
                               riferimento=args.riferimento_consumati, criterio=args.criterio,
-                              fino_al_passo=args.fino_al_passo)
+                              fino_al_passo=args.fino_al_passo,continua=args.continua_4096)
     if (args.pacchetto and (args.insiemi or args.insieme or args.neutre)) or (
             not args.pacchetto and not (args.insiemi and args.insieme)):
         sys.exit("servono --insiemi e --insieme, oppure solo --pacchetto (senza --neutre)")

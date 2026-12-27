@@ -30,6 +30,7 @@ class Origini(unittest.TestCase):
                 O.struttura(run,S.TAPPE)
             ck = run/"checkpoint"
             ck.mkdir(parents=True)
+            (run/"predizioni").mkdir()
             for k in S.TAPPE:
                 p = ck/f"passo-{k:06d}"
                 p.mkdir()
@@ -82,3 +83,42 @@ class Misure(unittest.TestCase):
         r = ruoli(s.replace("-5","-4").replace("A(0, 6) and U(2, 0)","U(2, 0) and A(0, 6)"),dict(fatti=s))
         self.assertTrue(all(r[n]["con_lettera"] for n in ("vertice","retta_1","retta_2")))
         self.assertFalse(r["parabola"]["coordinate"])
+
+
+class Ingresso(unittest.TestCase):
+    def test_cli(self):
+        import subprocess
+        import os
+        import sys
+        f = str(S.file_ricetta("oc"))
+        env = dict(os.environ,SLURM_JOB_ID="123",SLURM_JOB_NAME="mv-ct-t-oc",C3_SHA="f"*40,SV_PRIOR="122")
+        src = Path("slurm/train.sbatch").read_text().split("source /home/lebone/")[0]
+        def shell(*args):
+            return subprocess.run(["bash","-ec",src,"fixture",*args],env=env,capture_output=True).returncode
+        opt = ["--fino-al-passo","4096","--continua-4096"]
+        self.assertEqual(shell(f,*opt),0)
+        self.assertEqual(shell(str(S.file_ricetta("oe")),*opt),2)
+        for args in (["--continua-4096"],["--fino-al-passo","8192","--continua-4096"],opt[:-1]):
+            self.assertEqual(shell(f,*args),2)
+            if args[-1]=="--continua-4096":
+                cmd = [sys.executable,"-B","scripts/pilota1_addestramento.py","ricetta",f,*args]
+                r = subprocess.run(cmd,env=env,capture_output=True,text=True)
+                self.assertIn("continuazione non canonica",r.stderr)
+
+    def test_blocco_sotto_lock(self):
+        from unittest.mock import patch
+        import continuazione_job as K
+        import torch
+        with tempfile.TemporaryDirectory() as d,patch.object(J,"ROOT",Path(d).resolve()/"outputs/recupero-c3"):
+            env = dict(OUTPUT_ROOT=str(J.ROOT.parent))
+            dest = J.destinazione("oc")
+            dest.mkdir(parents=True)
+            reg = dest/"tentativi.jsonl"
+            reg.write_bytes(b"originale")
+            with patch.dict("os.environ",SLURM_JOB_ID="23",SLURM_JOB_NAME="mv-ct-t-oc",
+                            C3_SHA="a"*40,SV_PRIOR="22"),patch.object(K,"verifica",side_effect=ValueError("prova CPU")):
+                with self.assertRaisesRegex(ValueError,"prova CPU"):
+                    S.T.esegui_ricetta(S.file_ricetta("oc"),"23",env=env,device=torch.device("cpu"),
+                                      fino_al_passo=4096,continua=True)
+            self.assertEqual(list(dest.iterdir()),[reg])
+            self.assertEqual(reg.read_bytes(),b"originale")

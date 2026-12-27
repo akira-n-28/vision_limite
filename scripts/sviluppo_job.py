@@ -41,21 +41,21 @@ def argomenti(c,path,limite,caricata,sha,nuova=True):
         esigi(dest.resolve()==dest and not dest.exists() and not dest.is_symlink(),"ripresa non autorizzata")
 
 
-def legami(sha,ids):
+def legami(sha,ids,*,ops=OPS,firma=L.FIRMA,ledger=LEDGER,righe=1880,limite=1024):
     A.guardia.verifica(sha,ids)
     base = A.guardia.git("show","HEAD:runs/ledger.tsv")
-    esigi(hashlib.sha256(base).hexdigest()==LEDGER and len(base.splitlines())==1880,"ledger")
+    esigi(hashlib.sha256(base).hexdigest()==ledger and len(base.splitlines())==righe,"ledger")
     rows = Path("runs/ledger.tsv").read_bytes()[len(base):].decode().splitlines()
     links = {}
     for i,j in enumerate(ids):
         d = ROOT/j
         ix = d/"indice.json"
         digest = P.sha256_file(ix)
-        note = f"sviluppo 1024 {sha} indice {digest} (uscita 0)"
-        esigi(rows[i].split("\t")[1:]==[j,OPS[i],"ok",note],"nota ledger "+j)
+        note = f"sviluppo {limite} {sha} indice {digest} (uscita 0)"
+        esigi(rows[i].split("\t")[1:]==[j,ops[i],"ok",note],"nota ledger "+j)
         x = leggi_json(ix)
-        esigi(ix.resolve()==ix and x["ok"] is True and x["job"]==j and x["op"]==OPS[i]
-              and x["sha"]==sha and x["piano"]==L.FIRMA and x["precedenti"]==links,"catena")
+        esigi(ix.resolve()==ix and x["ok"] is True and x["job"]==j and x["op"]==ops[i]
+              and x["sha"]==sha and x["piano"]==firma and x["precedenti"]==links,"catena")
         esigi(x["files"]==prodotti(d),"prodotti "+j)
         links[j] = digest
     return links
@@ -70,19 +70,24 @@ def prodotti(d):
     return result
 
 
-def verifica(op,out,ids):
+def ambiente(op,out,ids,ops):
     e = os.environ
     sha = e["C3_SHA"]
-    esigi(op in OPS and e["SLURM_JOB_NAME"]==op and len(ids)==OPS.index(op) and
+    esigi(op in ops and e["SLURM_JOB_NAME"]==op and len(ids)==ops.index(op) and
           re.fullmatch("[0-9a-f]{40}",sha) and e["SEED"]=="20261225" and
           out==ROOT/e["SLURM_JOB_ID"] and out.resolve()==out and Path(e["OUTPUT_ROOT"])==ROOT.parent and
           len(set([*ids,out.name]))==len(ids)+1 and all(re.fullmatch("[1-9][0-9]*",x) for x in [*ids,out.name])
           and e["HF_HUB_OFFLINE"]==e["TRANSFORMERS_OFFLINE"]=="1","job")
-    gpu = op not in (OPS[0],OPS[-1])
+    gpu = op not in (ops[0],ops[-1])
     esigi(bool(e.get("SLURM_JOB_GPUS"))==gpu,"GPU")
     if gpu:
         esigi(torch.cuda.device_count()==1 and "H100 NVL" in torch.cuda.get_device_name(),"H100 NVL")
         print(A.caricamento.gpu(),flush=True)
+    return sha
+
+
+def verifica(op,out,ids):
+    sha = ambiente(op,out,ids,OPS)
     links = legami(sha,ids)
     A.assenti()
     S.celle(ROOT)

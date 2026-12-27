@@ -23,6 +23,19 @@ shift 2
 out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
 modo=cpu
 case "$op" in
+  mv-ct-cpu|mv-ct-v-oc|mv-ct-v-rc|mv-ct-v-re|mv-ct-v-oe|mv-ct-fine)
+      [[ $sha == "${C3_SHA:?}" && $sha =~ ^[0-9a-f]{40}$ && $op == "$SLURM_JOB_NAME" ]] || exit 2
+      for id in "$@"; do [[ $id =~ ^[1-9][0-9]*$ ]] || exit 2; done
+      case "$op" in
+        mv-ct-cpu) n=0 ;;
+        mv-ct-v-oc) n=5; modo=gpu ;;
+        mv-ct-v-rc) n=6; modo=gpu ;;
+        mv-ct-v-re) n=7; modo=gpu ;;
+        mv-ct-v-oe) n=8; modo=gpu ;;
+        mv-ct-fine) n=9 ;;
+      esac
+      [[ $# == "$n" ]] || exit 2
+      args=(scripts/continuazione_job.py "$op" "$out" "$@") ;;
   mv-sv-cpu|mv-sv-zero|mv-sv-v-oc|mv-sv-v-rc|mv-sv-v-re|mv-sv-v-oe|mv-sv-fine)
       [[ $sha == "${C3_SHA:?}" && $sha =~ ^[0-9a-f]{40}$ && $op == "$SLURM_JOB_NAME" ]] || exit 2
       for id in "$@"; do [[ $id =~ ^[1-9][0-9]*$ ]] || exit 2; done
@@ -143,7 +156,7 @@ case "$op" in
   *) exit 2 ;;
 esac
 export SEED=20261223 CONFIG_PATH=src/limite_vl/recupero_c3.py
-if [[ $op == mv-sv-* ]]; then
+if [[ $op == mv-sv-* || $op == mv-ct-* ]]; then
   export SEED=20261225 CONFIG_PATH=scripts/sviluppo_piano.py TOKENIZERS_PARALLELISM=false
 elif [[ $op == mv-* ]]; then
   export SEED=20261225 CONFIG_PATH=config/runs/prevenzione-c3-vt.json TOKENIZERS_PARALLELISM=false
@@ -162,7 +175,7 @@ fi
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
 trap 'code=$?; stato=failed; if [[ $code == 0 ]]; then stato=ok; fi; ledger_note "$stato" "recupero C3 $sha ${args[*]} (uscita $code)"' EXIT
-if [[ $op == mv-sv-* ]]; then
+if [[ $op == mv-sv-* || $op == mv-ct-* ]]; then
   source slurm/sviluppo.sh
   trap sviluppo_esito EXIT
 fi

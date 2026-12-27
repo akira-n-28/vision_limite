@@ -47,6 +47,7 @@ def struttura(run,tappe):
     dirs = [ck/f"passo-{k:06d}" for k in tappe]
     esigi(run.resolve()==run and ck.is_dir() and set(ck.iterdir())=={*dirs,ck/"ULTIMO"}
           and (ck/"ULTIMO").read_bytes()==(dirs[-1].name+"\n").encode(),"ULTIMO o coda")
+    esigi((run/"predizioni").is_dir() and not any((run/"predizioni").iterdir()),"predizioni interne")
     for d in dirs:
         esigi({p.name for p in d.iterdir()}=={"identita.json","vl_config.json",S.PESI_FILE,"stato.pt"},
               "file checkpoint")
@@ -57,14 +58,14 @@ def origine(root,c):
     run = J.destinazione(c)
     struttura(run,S.TAPPE)
     x = leggi_json(root/PROD[c]/"produzione.json")
-    esigi({p.name for p in run.iterdir()}=={"checkpoint",*x["registri"]} and
+    esigi({p.name for p in run.iterdir()}=={"checkpoint","predizioni",*x["registri"]} and
           x==U.produzione(root,root/"33587",c,PROD[c],revisione=STORICO),"origine "+c)
     return x
 
 
 def prefissi(run,copia,x,nuovo=None):
     extra = {f"manifest-{nuovo}.json",f"esito-{nuovo}.json"} if nuovo else set()
-    esigi({p.name for p in run.iterdir()}=={"checkpoint",*x["registri"],*extra} and
+    esigi({p.name for p in run.iterdir()}=={"checkpoint","predizioni",*x["registri"],*extra} and
           (copia/"checkpoint/ULTIMO").read_bytes()==b"passo-001024\n","inventario")
     for n,f in x["registri"].items():
         b = (copia/n).read_bytes()
