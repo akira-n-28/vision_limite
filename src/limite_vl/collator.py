@@ -39,6 +39,18 @@ def visual_tensors(patches: list[np.ndarray], grids: list[tuple[int, int]]) -> d
             "spatial_shapes": torch.tensor(grids, dtype=torch.long)}
 
 
+def memory_layout(rows, width, left=False):
+    """Una tripla per riga. In generazione la fine è aperta per la coda nuova."""
+    if not any(e.memory_start is not None for row in rows for e in row):
+        return {}
+    if any(len(row)!=1 or (row[0].patches and row[0].memory_start is None) for row in rows):
+        raise ValueError("Memoria: packing o modalità miste")
+    return {"memory_layout": torch.tensor([
+        [-1,0,0] if e.memory_start is None else
+        [e.memory_start, -1 if left else len(e), width-len(e) if left else 0]
+        for (e,) in rows], dtype=torch.long)}
+
+
 class PackedCollator:
     """Righe di esempi -> tensori: input_ids, labels, position_ids (B, max_len) e, se ci sono immagini,
     pixel_values uint8 (N, P, 768), pixel_attention_mask (N, P), spatial_shapes (N, 2). Le posizioni ripartono da 0 a
@@ -83,4 +95,5 @@ class PackedCollator:
         batch = {"input_ids": torch.from_numpy(input_ids), "labels": torch.from_numpy(labels),
                  "position_ids": torch.from_numpy(position_ids), "num_examples": torch.tensor(n_examples)}
         batch.update(visual_tensors(patches, grids))
+        batch.update(memory_layout(rows,self.max_len))
         return batch

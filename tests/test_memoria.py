@@ -1,0 +1,251 @@
+"""Controlli FP32 su CPU. Vincoli fissati prima del confronto cache.
+
+Stesso percorso: esatto. FP32 vs formula FP64: 1e-5 + 1e-4 relativo.
+Cache vs pieno: max assoluto logit nativo <= 1e-4 (48 residui FP32,
+riduzioni SDPA diverse), incremento massimo 1e-4. Nessuna deroga sui bypass.
+"""
+from contextlib import ExitStack
+from dataclasses import replace
+import tempfile
+import unittest
+
+import numpy as np
+import torch
+
+import fixture_vl as f
+from limite_vl import memoria as M, modeling as V
+from limite_vl.collator import PackedCollator
+from limite_vl.generation import left_pad, generate_batch
+
+
+def esempio(n=9, seed=3, w=96):
+    p = f.esempio(64,w,seed,[77],[1])
+    ids = np.arange(10,10+n,dtype=np.int32)
+    return replace(p,input_ids=ids,labels=np.full_like(ids,-100),memory_start=3)
+
+
+def memoria():
+    m = f.modello(vision_aux=[],aux_reinjection="diretta",vision_token_rows=False,
+                     memoria=list(M.SITI)).eval()
+    # MUDD in eval costruisce costanti BF16. Sulla fixture FP32 si usa il
+    # percorso nativo senza costanti, identico per controllo e candidato.
+    m.language_model.train()
+    return m
+
+
+class Formula(unittest.TestCase):
+    def test_fp64_grad_scala_gruppi_padding(self):
+        torch.manual_seed(123)
+        torch.backends.cuda.matmul.allow_tf32 = False
+        r = M.Reader(40,V.ProjectorLinear)
+        r.alpha.data.fill_(-.43)
+        h,z = [torch.randn(2,n,40,requires_grad=True) for n in (5,4)]
+        mask = torch.tensor([[[0,0,0,0],[1,0,0,0],[1,1,1,0],[0,1,1,0],[1,0,1,0]]]*2).bool()
+        y = r(h,r.project(z),mask)
+        def norm(t):
+            return t/(t.square().mean(-1,keepdim=True)+.000001).sqrt()
+        def proj(x,layer):
+            return (norm(x.double())@layer.weight.double().T).reshape(2,x.size(1),-1,4).transpose(1,2)
+        q = norm(proj(h,r.q))
+        k = norm(proj(z,r.k)).repeat_interleave(5,1)
+        v = proj(z,r.v).repeat_interleave(5,1)
+        logits = q@k.transpose(-1,-2)/2
+        w = logits.masked_fill(~mask[:,None],-1e30).softmax(-1)*mask[:,None]
+        branch = (w@v).transpose(1,2).flatten(2)@r.o.weight.double().T
+        ref = h.double()+r.alpha.double().tanh()*branch
+        params = (h,z,*r.parameters())
+        g = torch.randn_like(y)
+        got = torch.autograd.grad(y,params,g,retain_graph=True)
+        gt = torch.autograd.grad(ref,params,g.double())
+        print("FP64 max forward",float((ref-y).detach().abs().max()),"grad",
+              max(float((a-b).abs().max()) for a,b in zip(got,gt)))
+        for a,b in zip((y,*got),(ref,*gt)):
+            torch.testing.assert_close(a.double(),b.double(),atol=1e-5,rtol=1e-4)
+        self.assertTrue(torch.equal(y[:,0],h[:,0]))
+        self.assertFalse(got[1][:,-1].count_nonzero())
+        other = z.detach().clone()
+        other[:,-1].add_(100)
+        self.assertTrue(torch.equal(y,r(h,r.project(other),mask)))
+        for t in torch.autograd.grad(y[:,1].sum(),(r.q.weight,r.k.weight)):
+            self.assertLess(float(t.abs().max()),1e-6)
+        r.alpha.data.zero_()
+        r(h,r.project(z),mask).backward(g)
+        torch.testing.assert_close(r.alpha.grad.double(),(branch*g).sum(),atol=1e-5,rtol=1e-4)
+        self.assertTrue(all(not t.grad.count_nonzero() for t in [z,r.q.weight,r.k.weight,r.v.weight,r.o.weight]))
+
+
+    def test_confine_fusione(self):
+        class Tokenizer:
+            def apply_chat_template(self,history,**kw):
+                return "".join(m["role"]+" "+m["content"] for m in history)
+
+            def __call__(self,text,**kw):
+                # "user Q" ha un unico token per spazio + prima lettera.
+                end = text.index("user ")+4
+                return dict(input_ids=[5,6,7],offset_mapping=[(0,end),(end,end+2),(end+2,len(text))])
+        p = object.__new__(f.processing.LimiteVLProcessor)
+        p.memory,p.special_tokens,p.tokenizer = True,[],Tokenizer()
+        user = dict(role="user",content=[dict(type="image"),dict(type="text",text="Question")])
+        e = esempio()
+        x = p.encode([dict(role="system",content="history"),user],[(e.patches[0],e.grids[0])],
+                     add_generation_prompt=True)
+        self.assertEqual((x.memory_start,x.input_ids.tolist()),(1,[5,6,7]))
+        with self.assertRaises(ValueError):
+            p.render([user,user])
+
+    @torch.no_grad()
+    def test_c3_diretto(self):
+        b = left_pad([f.esempio(64,96,7,[22],[])])
+        c = f.modello()
+        try:
+            a = c(**b).hidden_states
+        finally:
+            c.remove_hooks()
+        d = f.modello(vision_aux=[],aux_reinjection="diretta")
+        try:
+            self.assertTrue(torch.equal(a,d(**b).hidden_states))
+        finally:
+            d.remove_hooks()
+
+
+class Integrazione(unittest.TestCase):
+    def setUp(self):
+        self.m = memoria()
+        self.addCleanup(self.m.remove_hooks)
+        self.m.set_trainable("f1")
+        self.a,self.b = esempio(),esempio(12,6,64)
+        self.batch = left_pad([self.a,self.b])
+
+    def apri(self,alpha=.5):
+        for r in self.m.readers.values():
+            r.alpha.data.fill_(alpha)
+
+    @torch.no_grad()
+    def test_identita_uso_isolamento_genera(self):
+        m = self.m
+        ids = self.batch["input_ids"]
+        plain = dict(input_ids=ids,attention_mask=self.batch["attention_mask"])
+        base = m.language_model.model(**plain,use_cache=False).last_hidden_state
+        self.assertTrue(torch.equal(base,m(**self.batch).hidden_states))
+        alt = left_pad([esempio(seed=87),self.b])
+        for r in m.readers.values():
+            self.apri(0)
+            r.alpha.fill_(.7)
+            h,k = [m(**x).hidden_states for x in (self.batch,alt)]
+            self.assertTrue(torch.equal(h[1],k[1]) and torch.equal(h[0,:6],k[0,:6]))
+            self.assertFalse(torch.equal(h[0,6:],k[0,6:]))
+        self.apri()
+        forced = torch.tensor([[f.IMAGE_PAD_ID,f.VISION_START_ID,f.VISION_END_ID]])
+        self.assertTrue(torch.equal(m(input_ids=forced).hidden_states,
+                                    m.language_model.model(input_ids=forced,use_cache=False).last_hidden_state))
+        ref = m(**alt).hidden_states
+        def fail(*args):
+            raise RuntimeError("interruzione")
+        with m.readers["15"].register_forward_hook(fail):
+            with self.assertRaisesRegex(RuntimeError,"interruzione"):
+                m(**self.batch)
+        self.assertIsNone(m._bank)
+        self.assertTrue(torch.equal(m(**alt).hidden_states,ref))
+        self.assertTrue(torch.equal(m(**plain).hidden_states,base))
+        calls = []
+        with ExitStack() as st:
+            for r in m.readers.values():
+                for x in (r.k,r.v,r.q):
+                    st.enter_context(x.register_forward_hook(lambda x,*_:calls.append(x)))
+            generate_batch(m,type("Tok",(),{"decode":lambda *a,**k:""})(),[self.a,self.b],3,device="cpu")
+        for r in m.readers.values():
+            self.assertEqual([calls.count(x) for x in (r.k,r.v,r.q)],[1,1,3])
+        self.assertIsNone(m._bank)
+        other = f.modello()
+        try:
+            for model in (m,other):
+                with self.assertRaisesRegex(RuntimeError,"altro modello"):
+                    model(**plain)
+        finally:
+            other.remove_hooks()
+        m.remove_hooks()
+        with self.assertRaises(RuntimeError):
+            m(**self.batch)
+        self.assertTrue(torch.equal(base,m.language_model.model(**plain,use_cache=False).last_hidden_state))
+
+    def test_grad_f2_solo_fixture_e_coda(self):
+        m = self.m
+        self.apri()
+        b = PackedCollator(14)([[self.a],[self.b]])
+        b.pop("labels")
+        with self.assertRaises(ValueError):
+            PackedCollator(30)([[self.a,self.b]])
+        with self.assertRaises(ValueError):
+            m(**dict(b,memory_layout=torch.zeros(2,3,dtype=torch.long)))
+        with self.assertRaises(ValueError):
+            m(**dict(b,spatial_shapes=torch.ones(2,2,dtype=torch.long)))
+        v = next(m.vision.encoder.layers[0].parameters())
+        d = next(m.language_model.model.layers[0].parameters())
+        v.requires_grad_(True)
+        d.requires_grad_(True)
+        try:
+            with m.readers["3"].register_forward_hook(lambda mod,a,o:self.assertFalse(a[2][0,9:].any())):
+                m(**b).hidden_states[:,8,0].sum().backward()
+            for name,p in m.named_parameters():
+                if p.requires_grad:
+                    self.assertTrue(p.grad is not None and p.grad.abs().max()>0,name)
+        finally:
+            m.zero_grad(set_to_none=True)
+            m.set_trainable("f1")
+
+    @torch.no_grad()
+    def test_cache_1025_et_2x2(self):
+        m = self.m
+        for items in ([self.a],[esempio(1025),self.b]):
+            b = left_pad(items)
+            ids,mask = b["input_ids"],b["attention_mask"]
+            token = ids[:,-1:]+1
+            full = dict(input_ids=torch.cat([ids,token],1),attention_mask=torch.cat([mask,mask[:,-1:]],1))
+            pre = dict(input_ids=ids,attention_mask=mask)
+            def step(with_image):
+                args = b if with_image else pre
+                past = m(**args,use_cache=True).past_key_values
+                return m(input_ids=token,attention_mask=full["attention_mask"],past_key_values=past,
+                         use_cache=True).hidden_states
+            def compare(with_image):
+                a = step(with_image)
+                c = m(**(dict(b,**full) if with_image else full)).hidden_states[:,-1:]
+                x,y = m.logits(a),m.logits(c)
+                t = x.topk(2).values
+                err = float((x-y).abs().max())
+                print("cache",ids.shape,with_image,err,"margine",(-t.diff()).tolist(),
+                      "top",x.argmax(-1).tolist(),y.argmax(-1).tolist())
+                return err
+            native = compare(False)
+            self.assertLessEqual(native,1e-4,"controllo nativo inconcludente")
+            self.apri()
+            self.assertLessEqual(compare(True),native+1e-4)
+        outputs = {}
+        for history in (False,True):
+            for current in (False,True):
+                self.apri(.5 if history else 0)
+                cache = m(**self.batch,use_cache=True)
+                if current:
+                    self.assertTrue(torch.equal(prior,cache.hidden_states))
+                prior = cache.hidden_states
+                self.apri(.5 if current else 0)
+                outputs[history,current] = m(input_ids=torch.tensor([[41],[42]]),
+                    attention_mask=torch.cat([self.batch["attention_mask"],torch.ones(2,1,dtype=torch.long)],1),
+                    past_key_values=cache.past_key_values,use_cache=True).hidden_states
+        for j in (0,1):
+            self.assertFalse(torch.equal(outputs[0,j],outputs[1,j]))
+            self.assertFalse(torch.equal(outputs[j,0],outputs[j,1]))
+
+    def test_rifiuta_corruzioni_prima_di_mutare(self):
+        m = self.m
+        prior = f.adapter_cpu(m)
+        with tempfile.TemporaryDirectory() as d:
+            m.save_adapter(d)
+            p = f.Path(d)/V.ADAPTER_CONFIG
+            p.write_text(p.read_text().replace("39","43"))
+            with self.assertRaises(ValueError):
+                m.load_adapter(d,check_block=False)
+        for v in (torch.tensor(float("nan")),torch.zeros(1),torch.ones((),dtype=torch.float64)):
+            with self.assertRaises(ValueError):
+                m.load_adapter_state({**prior,"readers.3.alpha":v,"projector.fc1.bias":prior["projector.fc1.bias"]+1})
+        self.assertTrue(f.stessi_tensori(prior,m.adapter_state_dict()))

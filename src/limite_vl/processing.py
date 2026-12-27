@@ -221,6 +221,13 @@ def check_example_images(example: "Example", where: str = "esempio") -> None:
     costruiti senza il processore."""
     if len(example.patches) != len(example.grids):
         raise ValueError(f"{where}: {len(example.patches)} insiemi di patch per {len(example.grids)} griglie")
+    if example.memory_start is not None:
+        if (len(example.patches) != 1 or type(example.memory_start) is not int
+                or not 0 <= example.memory_start < len(example)
+                or np.isin(example.input_ids, [VISION_START_ID, IMAGE_PAD_ID, VISION_END_ID]).any()):
+            raise ValueError(f"{where}: associazione memoria non valida")
+        check_patches(example.patches[0], example.grids[0], where)
+        return
     runs = image_pad_runs(example.input_ids)
     if len(runs) != len(example.grids):
         raise ValueError(f"{where}: {len(runs)} serie di <|image_pad|> {runs} per {len(example.grids)} immagini")
@@ -244,6 +251,8 @@ class Example:
     tasks: tuple = ()  # compiti svolti dal campione (data.Sample.tasks), per i contatori per compito
     blocked: dict = field(default_factory=dict)  # domande bloccate per compito non ammesso (data.Sample.blocked)
 
+    memory_start: int | None = None  # primo token che contiene testo dell'utente dopo la figura
+
     def __len__(self) -> int:
         return len(self.input_ids)
 
@@ -252,9 +261,10 @@ class LimiteVLProcessor:
     """Messaggi: {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": ...}]} oppure
     content stringa; {"role": "assistant", "content": ..., "reasoning_content": ... (facoltativo)}."""
 
-    def __init__(self, tokenizer, max_patches: int = DEFAULT_MAX_PATCHES, patch_order: str = "rows"):
+    def __init__(self, tokenizer, max_patches: int = DEFAULT_MAX_PATCHES, patch_order: str = "rows", memory: bool = False):
         if patch_order not in PATCH_ORDERS:
             raise ValueError(f"ordine delle patch {patch_order!r}, ammessi {PATCH_ORDERS}")
+        self.memory = memory
         self.tokenizer = tokenizer
         self.max_patches = max_patches
         self.patch_order = patch_order  # modeling.PATCH_ORDER dell'encoder
@@ -301,7 +311,10 @@ class LimiteVLProcessor:
                     if item["type"] == "image":
                         if seen_text:
                             raise ValueError("immagine dopo il testo: il piano vuole l'immagine prima della domanda")
-                        parts.append(IMAGE_PLACEHOLDER)
+                        if not self.memory:
+                            parts.append(IMAGE_PLACEHOLDER)
+                        elif n_images:
+                            raise ValueError("Memoria ammette una sola immagine")
                         n_images += 1
                     elif item["type"] == "text":
                         parts.append(self._check_text(item["text"]))
@@ -382,6 +395,31 @@ class LimiteVLProcessor:
                 p, g = image_to_patches(image, max_patches or self.max_patches, self.patch_order)
             patches.append(p)
             grids.append(g)
+        if self.memory and images:
+            j = next(j for j,m in enumerate(messages) if isinstance(m["content"],list)
+                     and any(x["type"]=="image" for x in m["content"]))
+            content = history[j]["content"]
+            if not content:
+                raise ValueError("Memoria richiede contenuto utente")
+            # Localizza il contenuto nel template effettivo. Il marcatore di
+            # controllo non entra mai nella tokenizzazione.
+            def chat(msg):
+                return self.tokenizer.apply_chat_template(msg,tokenize=False,
+                                                          add_generation_prompt=add_generation_prompt or final)
+            probe = list(history)
+            marker = "__limite_boundary__"
+            probe[j] = dict(history[j],content=marker)
+            prefix, suffix = chat(probe).split(marker)
+            text = chat(history)
+            if text != prefix+content+suffix:
+                raise ValueError("confine memoria ambiguo nel template")
+            tokens = self.tokenizer(text,add_special_tokens=False,return_offsets_mapping=True)
+            start = next(k for k,(_,end) in enumerate(tokens["offset_mapping"]) if end>len(prefix))
+            if tokens["input_ids"] != ids[:len(tokens["input_ids"])]:
+                raise ValueError("offset e token incoerenti")
+            e = Example(np.asarray(ids,np.int32), np.asarray(labels,np.int32), patches, grids, memory_start=start)
+            check_example_images(e)
+            return e
         if ids.count(IMAGE_PAD_ID) != len(grids) or ids.count(VISION_START_ID) != len(grids):
             raise ValueError("segnaposti delle immagini incoerenti dopo il chat template")
         out_ids, out_labels, k = [], [], 0

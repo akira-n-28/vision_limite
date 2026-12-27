@@ -81,7 +81,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from . import limite_code
+from . import limite_code, memoria
 from .processing import IMAGE_PAD_ID, MERGE, PATCH_DIM, PATCH_SIZE, VISION_END_ID, VISION_START_ID, image_pad_runs
 from .train_utils import chunked_ce
 
@@ -166,6 +166,7 @@ class VLConfig:
     # §22. Il principale non cambia. Si salva in vl_config.json; un vl_config.json senza il campo è "pre-shuffle"
     # (AUX_NORM_ORDER_LEGACY): i checkpoint storici si rileggono col comportamento originale. Senza rami non conta.
     aux_norm_order: str = AUX_NORM_ORDER_DEFAULT
+    memoria: list[int] | None = None
 
 
 def aux_spec(spec, vision_blocks: int | None = None, feature_block: int | None = None,
@@ -515,6 +516,9 @@ class LimiteVLForConditionalGeneration(nn.Module):
                                                config.projector_hidden, order=self.patch_order,
                                                input_norm=config.projector_input_norm)
         embed = language_model.get_input_embeddings()
+        self.sites = memoria.siti(config.memoria)
+        if self.sites and (config.vision_token_rows or config.vision_aux or self.patch_order!="rows"):
+            raise ValueError("Memoria incompatibile con delimitatori, rami o encoder")
         if config.vision_token_rows:
             rows = embed.weight.detach()[[VISION_START_ID, VISION_END_ID]].float().clone()
             self.vision_token_embeds = nn.Parameter(rows)
@@ -548,6 +552,22 @@ class LimiteVLForConditionalGeneration(nn.Module):
         self._aux_residuals: dict[int, Tensor] | None = None  # residui della reiniezione, per blocco del decoder
         self._armed: dict[int, tuple[tuple[Tensor, Tensor], Tensor]] = {}  # armati dall'hook degli embedding
         self.reinjection_log: list[tuple[int, int]] = []  # (blocco del decoder, token) di ogni somma applicata
+        self.readers = nn.ModuleDict()
+        self._bank = self._visible = None
+        self._pending_sites = set()
+        self._busy = False
+        if self.sites:
+            width = language_model.config.hidden_size
+            heads = (10,2) if width==1280 else (language_model.config.num_attention_heads,
+                                                 language_model.config.num_key_value_heads)
+            for s in self.sites:
+                if not layers or s>=len(layers) or language_model.config.layer_types[s]!="full_attention":
+                    raise ValueError("Memoria: sito non globale")
+                self.readers[str(s)] = memoria.Reader(width,ProjectorLinear,*heads)
+            self._hooks = [language_model.model.register_forward_pre_hook(self._begin_memory, with_kwargs=True)]
+            for s in self.sites:
+                self._hooks.append(layers[s].register_forward_hook(self._read_memory(str(s))))
+            return
         self._hooks = [embed.register_forward_hook(self._embed_hook)]
         if config.image_value_embeds == "zero":
             self._hooks.append(language_model.model.value_embeds.register_forward_hook(self._value_embed_hook))
@@ -585,6 +605,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
             state["vision_token_embeds"] = self.vision_token_embeds.detach()
         if self.aux_projectors is not None:
             state.update({f"aux_projectors.{k}": v for k, v in self.aux_projectors.state_dict().items()})
+        state.update({f"readers.{k}":v for k,v in self.readers.state_dict().items()})
         return state
 
     def adapter_parameter_names(self) -> set[str]:
@@ -594,6 +615,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
             names.add("vision_token_embeds")
         if self.aux_projectors is not None:
             names |= {f"aux_projectors.{n}" for n, _ in self.aux_projectors.named_parameters()}
+        names.update(f"readers.{k}" for k,_ in self.readers.named_parameters())
         return names
 
     def projector_modules(self) -> dict[str, PixelShuffleProjector]:
@@ -611,6 +633,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
         non si annulla (si ricarica il modello)."""
         if precision not in PROJECTOR_PRECISIONS:
             raise ValueError(f"precisione dei proiettori {precision!r}, ammesse {PROJECTOR_PRECISIONS}")
+        if self.sites and precision!="fp32":
+            raise ValueError("Memoria richiede master FP32")
         if precision == self.projector_precision:
             return
         if self.projector_precision != "fp32":
@@ -630,6 +654,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
             raise ValueError(f"prodotti dei proiettori {matmul!r}, ammessi {PROJECTOR_MATMULS}")
         self._require_fp32_projectors("set_projector_matmul")
         layers = [m for p in self.projector_modules().values() for m in (p.fc1, p.fc2)]
+        layers.extend(m for r in self.readers.values() for m in (r.q,r.k,r.v,r.o))
         if not all(isinstance(m, ProjectorLinear) and m.weight.dtype == torch.float32 for m in layers):
             raise ValueError("set_projector_matmul: fc1 e fc2 devono essere ProjectorLinear float32")
         for m in layers:
@@ -649,6 +674,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
         out.mkdir(parents=True, exist_ok=True)
         save_file({k: v.contiguous().cpu() for k, v in self.adapter_state_dict().items()}, str(out / ADAPTER_WEIGHTS))
         cfg = asdict(self.config)
+        if not self.sites:
+            cfg.pop("memoria",None)
         cfg["vision_aux"] = aux_json(self.aux)
         (out / ADAPTER_CONFIG).write_text(json.dumps(cfg, indent=1) + "\n")
 
@@ -671,6 +698,12 @@ class LimiteVLForConditionalGeneration(nn.Module):
 
         path = Path(directory) / ADAPTER_CONFIG
         saved_cfg = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        if memoria.siti(saved_cfg.get("memoria"))!=self.sites:
+            raise ValueError("siti Memoria diversi")
+        if self.sites:
+            check_block = True
+            if saved_cfg.get("vision_token_rows") is not False:
+                raise ValueError("delimitatori Memoria")
         if check_block:
             saved = saved_cfg.get("vision_feature_block")
             if saved is not None and (isinstance(saved, bool) or not isinstance(saved, int)):
@@ -714,6 +747,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
         mancanti o di forma diversa da quella del modello, controllati tutti prima di copiarne uno: un caricamento
         rifiutato lascia l'adapter com'era. load_adapter lo usa dopo i controlli di vl_config.json."""
         self._require_fp32_projectors("caricamento dell'adapter")
+        if any(not isinstance(v, Tensor) for v in state.values()):
+            raise ValueError(f"{origin}: tipo di tensore")
         expected = {k: tuple(v.shape) for k, v in self.adapter_state_dict().items()}
         if set(state) != set(expected):
             raise ValueError(f"{origin}: tensori in più {sorted(set(state) - set(expected))[:5]}, mancanti "
@@ -722,6 +757,10 @@ class LimiteVLForConditionalGeneration(nn.Module):
                  if tuple(state[k].shape) != shape]
         if wrong:
             raise ValueError(f"{origin}: {len(wrong)} tensori con forma diversa dal modello: {wrong[:5]}")
+        if any(v.dtype!=torch.float32 or not torch.isfinite(v).all()
+               for v in state.values()):
+            raise ValueError(f"{origin}: tensore non FP32 finito")
+        self.readers.load_state_dict({k.removeprefix("readers."):v for k,v in state.items() if k.startswith("readers.")})
         self.projector.load_state_dict({k[len("projector."):]: v for k, v in state.items() if k.startswith("projector.")})
         if self.aux_projectors is not None:
             self.aux_projectors.load_state_dict({k[len("aux_projectors."):]: v for k, v in state.items()
@@ -739,6 +778,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
         self.vision.requires_grad_(False)
         self.language_model.requires_grad_(phase == "f2")
         self.projector.requires_grad_(True)
+        self.readers.requires_grad_(True)
         if self.aux_projectors is not None:
             self.aux_projectors.requires_grad_(True)
         if self.vision_token_embeds is not None:
@@ -748,6 +788,9 @@ class LimiteVLForConditionalGeneration(nn.Module):
         """Toglie gli hook del modello da embedding, value embedding e blocchi del decoder: serve quando più modelli
         condividono encoder e decoder (collaudo), uno alla volta. Dopo, il modello non accetta più immagini e sullo
         stesso decoder se ne può costruire un altro."""
+        if self._busy:
+            raise RuntimeError("richiesta attiva")
+        self._clear_staged()
         for hook in self._hooks:
             hook.remove()
         self._hooks = []
@@ -792,6 +835,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
         """Dopo la chiamata al decoder: feature delle immagini inserite dall'hook degli embedding e residui dei rami
         sommati dopo i blocchi previsti. Se l'hook degli embedding non è entrato, feature e residui sono ancora qui."""
         problems = []
+        if self._bank is not None and (self._visible is None or self._pending_sites):
+            problems.append("lettori non eseguiti")
         if self._image_features is not None:
             problems.append("feature delle immagini non inserite (l'hook degli embedding non è entrato)")
         if self._aux_residuals is not None:
@@ -807,6 +852,10 @@ class LimiteVLForConditionalGeneration(nn.Module):
         Vale per entrambi: il primo si vedrebbe sostituire i delimitatori, il secondo subirebbe gli hook del primo (per
         esempio i value embedding azzerati sulle immagini)."""
         others = [m for m in vl_embed_hook_owners(self.language_model.get_input_embeddings()) if m is not self]
+        native = getattr(self.language_model,"model",None)
+        if native is not None:
+            others.extend(h.__self__ for h in native._forward_pre_hooks.values()
+                          if getattr(h,"__name__",None)=="_begin_memory" and h.__self__ is not self)
         if others:
             chi = "un altro modello VL" if len(others) == 1 else f"altri {len(others)} modelli VL"
             raise RuntimeError(f"sul decoder ci sono anche gli hook di {chi}: i delimitatori e gli hook dell'uno "
@@ -837,7 +886,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
         return self._encode_checked(lengths, grids, pixel_values, pixel_attention_mask, spatial_shapes, max_group_patches)
 
     def _check_visual_tensors(self, pixel_values: Tensor, pixel_attention_mask: Tensor,
-                              spatial_shapes: Tensor) -> tuple[list[int], list[tuple[int, int]]]:
+                              spatial_shapes: Tensor, layout=None, rows=None) -> tuple[list[int], list[tuple[int, int]]]:
         """Contratto degli ingressi tensoriali dell'encoder: pixel_values (immagini, patch, 768) uint8 oppure float già
         normalizzati, pixel_attention_mask (immagini, patch) con le patch valide all'inizio, spatial_shapes (immagini, 2)
         con righe e colonne positive e pari, e per ogni immagine tante patch valide quante righe·colonne. Maschera e
@@ -859,7 +908,11 @@ class LimiteVLForConditionalGeneration(nn.Module):
         valid = pixel_attention_mask != 0
         holes = valid[:, 1:] & ~valid[:, :-1]  # una patch valida dopo una di padding
         values = torch.cat([valid.sum(dim=1), holes.any(dim=1).long(),
-                            spatial_shapes.reshape(-1).to(valid.device, torch.long)]).tolist()
+                            spatial_shapes.reshape(-1).to(valid.device, torch.long)] +
+                           ([] if layout is None else [layout.flatten()])).tolist()
+        if layout is not None:
+            rows.extend(zip(*[iter(values[4*n:])]*3))
+            values = values[:4*n]
         lengths, gaps, flat = values[:n], values[n:2 * n], values[2 * n:]
         grids = list(zip(flat[0::2], flat[1::2]))
         merge = self.projector.merge
@@ -1013,7 +1066,52 @@ class LimiteVLForConditionalGeneration(nn.Module):
                 k += 1
         raise ValueError(f"{k} serie di <|image_pad|> per {len(tokens)} immagini ({n_pad} token, attesi {total})")
 
-    def _stage_images(self, input_ids: Tensor, pixel_values, pixel_attention_mask, spatial_shapes) -> None:
+    def _begin_memory(self, module, args, kwargs):
+        if self._bank is not None:
+            ids = kwargs.get("input_ids") if not args else args[0]
+            if self._pending_sites:
+                raise RuntimeError("lettori mancanti nel passo precedente")
+            self._visible = self._bank.visibility(ids,kwargs.get("past_key_values"))
+            self._pending_sites = set(self.readers)
+
+    def _read_memory(self, site):
+        def read(module, args, output):
+            if self._bank is None:
+                return None
+            self._pending_sites.remove(site)
+            h = self.readers[site](output[0],self._bank.kv[site],self._visible)
+            return (h,*output[1:])
+        return read
+
+    def _stage_images(self, input_ids: Tensor, pixel_values, pixel_attention_mask, spatial_shapes,
+                      layout=None, past=None, cache=False) -> None:
+        previous = getattr(past,"_limite_bank",None)
+        if layout is not None and (not self.sites or pixel_values is None):
+            raise ValueError("associazione memoria senza figura o lettori")
+        if self.sites:
+            if previous is not None:
+                if previous.owner is not self or pixel_values is not None or not self._hooks:
+                    raise ValueError("cache memoria incompatibile")
+                self._bank = previous
+            if pixel_values is None:
+                if pixel_attention_mask is not None or spatial_shapes is not None:
+                    raise ValueError("griglia senza figura")
+                return
+            if not self._hooks:
+                raise RuntimeError("Memoria dopo remove_hooks()")
+            if past is not None or (cache and self.training):
+                raise ValueError("Memoria: prefill iniziale, cache solo in inferenza")
+            if layout is None or layout.dtype!=torch.long or layout.shape!=(len(input_ids),3):
+                raise ValueError("layout Memoria")
+            rows = []
+            lengths, grids = self._check_visual_tensors(pixel_values,pixel_attention_mask,spatial_shapes,layout,rows)
+            if sum(s>=0 for s,_,_ in rows)!=len(lengths) or any(
+                (s,e,l)!=(-1,0,0) and not (0<=s<input_ids.size(1)-l and l>=0 and
+                 (e==-1 or (not l and s<e<=input_ids.size(1)))) for s,e,l in rows):
+                raise ValueError("associazione memoria non valida")
+            features,_ = self._encode_checked(lengths,grids,pixel_values,pixel_attention_mask,spatial_shapes)
+            self._bank = memoria.bank(self,features,lengths,layout,rows)
+            return
         if pixel_values is None:
             n_pad = int((input_ids == IMAGE_PAD_ID).sum())
             if n_pad:
@@ -1035,20 +1133,18 @@ class LimiteVLForConditionalGeneration(nn.Module):
                 pixel_attention_mask: Tensor | None = None, spatial_shapes: Tensor | None = None,
                 labels: Tensor | None = None, position_ids: Tensor | None = None,
                 attention_mask: Tensor | None = None, past_key_values=None, use_cache: bool = False,
-                *, loss_fn=chunked_ce, **kwargs) -> VLOutput:
+                *, loss_fn=chunked_ce, memory_layout=None, **kwargs) -> VLOutput:
         """Con labels, applica loss_fn agli stati finali (default chunked_ce). Logit con logits()."""
         kwargs.pop("num_examples", None)
         if kwargs:
             raise TypeError(f"argomenti inattesi: {sorted(kwargs)}")
-        self._check_shared_decoder()
-        self._stage_images(input_ids, pixel_values, pixel_attention_mask, spatial_shapes)
-        try:
+        with self._request(input_ids,pixel_values,pixel_attention_mask,spatial_shapes,
+                           memory_layout,past_key_values,use_cache):
             out = self.language_model.model(input_ids=input_ids, attention_mask=attention_mask,
                                             position_ids=position_ids, past_key_values=past_key_values,
                                             use_cache=use_cache, return_dict=True)
-            self._check_consumed()
-        finally:
-            self._clear_staged()
+            if self._bank is not None and use_cache:
+                out.past_key_values._limite_bank = self._bank
         hidden = out.last_hidden_state
         loss = loss_fn(self.language_model, hidden, labels) if labels is not None else None
         return VLOutput(loss=loss, hidden_states=hidden, past_key_values=out.past_key_values)
@@ -1060,16 +1156,30 @@ class LimiteVLForConditionalGeneration(nn.Module):
     def generate(self, input_ids: Tensor, pixel_values: Tensor | None = None,
                  pixel_attention_mask: Tensor | None = None, spatial_shapes: Tensor | None = None, **kwargs):
         """generate() di Limite; le feature delle immagini e i residui dei rami ausiliari entrano al prefill."""
+        if self.sites and (kwargs.get("num_beams",1)!=1 or kwargs.get("num_return_sequences",1)!=1
+                           or kwargs.get("past_key_values") is not None):
+            raise ValueError("Memoria: generazione con espansione o ripresa non supportata")
+        with self._request(input_ids,pixel_values,pixel_attention_mask,spatial_shapes,
+                           kwargs.pop("memory_layout",None),None,kwargs.get("use_cache",True)):
+            return self.language_model.generate(input_ids=input_ids, **kwargs)
+
+    @contextmanager
+    def _request(self,*args):
         self._check_shared_decoder()
-        self._stage_images(input_ids, pixel_values, pixel_attention_mask, spatial_shapes)
+        if self._busy:
+            raise RuntimeError("richiesta già attiva")
+        self._busy = True
         try:
-            out = self.language_model.generate(input_ids=input_ids, **kwargs)
+            self._stage_images(*args)
+            yield
             self._check_consumed()
-            return out
         finally:
             self._clear_staged()
 
     def _clear_staged(self) -> None:
+        self._busy = False
+        self._bank = self._visible = None
+        self._pending_sites = set()
         self._image_features = None
         self._aux_residuals = None
         self._armed = {}

@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from .collator import visual_tensors
+from .collator import visual_tensors, memory_layout
 from .processing import EOS_ID, Example, check_example_images
 
 
@@ -32,6 +32,7 @@ def left_pad(examples: list[Example], pad_id: int = EOS_ID) -> dict[str, torch.T
         grids.extend(e.grids)
     batch = {"input_ids": torch.from_numpy(input_ids), "attention_mask": torch.from_numpy(mask)}
     batch.update(visual_tensors(patches, grids))
+    batch.update(memory_layout([[e] for e in examples],width,left=True))
     return batch
 
 
@@ -46,7 +47,8 @@ def generate_batch(model, tokenizer, examples: list[Example], max_new_tokens: in
         kwargs = {"do_sample": True, "top_k": 0, **sampling}
     out = model.generate(batch["input_ids"], attention_mask=batch["attention_mask"],
                          pixel_values=batch.get("pixel_values"), pixel_attention_mask=batch.get("pixel_attention_mask"),
-                         spatial_shapes=batch.get("spatial_shapes"), max_new_tokens=max_new_tokens, use_cache=True,
+                         spatial_shapes=batch.get("spatial_shapes"),
+                         **({"memory_layout":batch["memory_layout"]} if "memory_layout" in batch else {}), max_new_tokens=max_new_tokens, use_cache=True,
                          pad_token_id=EOS_ID, **kwargs)
     results = []
     for row in out[:, batch["input_ids"].shape[1]:].tolist():

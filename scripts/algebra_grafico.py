@@ -738,6 +738,10 @@ def genera(model, batch: dict, con_immagine: bool, max_new: int, tokenizer) -> d
     extra = {}
     if con_immagine:
         extra = {k: batch.get(k) for k in ("pixel_values", "pixel_attention_mask", "spatial_shapes")}
+    if "memory_layout" in batch:
+        if not con_immagine:
+            raise ValueError("Memoria: immagine ignorata")
+        extra["memory_layout"] = batch["memory_layout"]
     torch.cuda.synchronize()
     t0 = time.perf_counter()
     with torch.no_grad():
