@@ -36,6 +36,13 @@ else
   exit 2
 fi
 ricetta="$1"
+sviluppo=""
+if [[ $ricetta == *mv-sviluppo-1024* || ${SLURM_JOB_NAME:-} == mv-sv-t-* ]]; then
+  [[ $ricetta =~ ^config/runs/mv-sviluppo-1024-(oc|rc|re|oe)\.json$ ]] || exit 2
+  sviluppo=${BASH_REMATCH[1]}
+  [[ $limite == " --fino-al-passo 1024" && ${C3_SHA:-} =~ ^[0-9a-f]{40}$ &&
+      ${SLURM_JOB_NAME:-} == mv-sv-t-"$sviluppo" && ${SV_PRIOR:-} =~ ^[0-9]+(:[0-9]+)+$ ]] || exit 2
+fi
 source /home/lebone/vision_limite/config/paths.env
 cd "$PROJECT_ROOT"
 test -x "$RUN_PYTHON"
@@ -45,6 +52,16 @@ read -r seme dest < <("$RUN_PYTHON" -I -c 'import json, os, sys; r = json.load(o
 print(r["piano"]["seme"], os.path.expandvars(r["destinazione"]))' "$ricetta")
 export SEED="$seme" CONFIG_PATH="$ricetta"
 source slurm/prologue.sh
+if [[ -n $sviluppo ]]; then
+  sha=$C3_SHA
+  out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
+  source slurm/sviluppo.sh
+  trap sviluppo_esito EXIT
+  [[ $seme == 20261225 && $dest == "$OUTPUT_ROOT/runs/mv-sviluppo-1024-$sviluppo" && ! -e $dest ]]
+  [[ $(git rev-parse HEAD) == "$sha" && ! -e $out ]]
+  git diff --exit-code HEAD -- . ':(exclude)runs/ledger.tsv'
+  export TOKENIZERS_PARALLELISM=false
+fi
 lagrange_prologue gpu
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
@@ -53,6 +70,16 @@ echo "venvs/current -> $(readlink "$VENVS_DIR/current")"
 nvidia-smi --query-gpu=pci.bus_id,name,uuid --format=csv,noheader || true
 echo "destinazione: $dest"
 
+if [[ -n $sviluppo ]]; then
+  assegnazione=$(scontrol show job -o "$SLURM_JOB_ID")
+  [[ " $assegnazione " == *" Partition=mat "* && " $assegnazione " == *" Account=castelnuovo "* &&
+     " $assegnazione " == *" QOS=castelnuovo_qos "* ]]
+  (( SLURM_CPUS_ON_NODE <= 12 && SLURM_MEM_PER_NODE > 0 && SLURM_MEM_PER_NODE <= 153600 ))
+  IFS=: read -r -a precedenti <<< "$SV_PRIOR"
+  srun "$RUN_PYTHON" -u -B scripts/pilota1_addestramento.py ricetta "$@"
+  srun "$RUN_PYTHON" -u -B scripts/sviluppo_job.py "$SLURM_JOB_NAME" "$out" "${precedenti[@]}"
+  exit 0
+fi
 prevenzione=""
 if [[ $ricetta =~ ^config/runs/prevenzione-c3-(s|v|t|vt)\.json$ ]]; then
   prevenzione=${BASH_REMATCH[1]^^}

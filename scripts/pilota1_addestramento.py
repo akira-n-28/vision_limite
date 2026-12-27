@@ -1661,6 +1661,11 @@ def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | Non
         except ricette.DestinazioneOccupata as exc:
             print(f"DESTINAZIONE OCCUPATA: {exc}", file=sys.stderr, flush=True)
             return USCITA_OCCUPATA
+        if (path.name.startswith("mv-sviluppo-1024-") or dest.name.startswith("mv-sviluppo-1024-")
+                or caricata[0]["nome"].startswith("mv-sviluppo-1024-")
+                or os.environ.get("SLURM_JOB_NAME","").startswith("mv-sv-t-")):
+            from sviluppo_job import prima
+            prima(path,fino_al_passo,caricata,job)
         return _addestra_ricetta(path, job, caricata, lock, env, device, log, t0, fino_al_passo, profilo)
 
 

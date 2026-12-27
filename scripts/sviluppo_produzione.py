@@ -1,0 +1,120 @@
+"""Certificazione in sola lettura dei run al confine tra training e valutazione."""
+from collections import Counter
+import os
+from pathlib import Path
+from statistics import mean
+
+import torch
+from safetensors.torch import load_file
+
+import recupero_run as B
+import sviluppo_prefisso as S
+from sviluppo_prefisso import A, P, T, leggi, leggi_json, esigi
+from sviluppo_piano import C, G, storico
+
+
+def basi(root):
+    ref = storico(root,"33521")["modello_cpu"]
+    return dict(language_model=ref["decoder"],vision=ref["vision"])
+
+
+def verifica_passi(passi,lotti,nomi,c):
+    esigi(len(passi)==len(lotti)==1024 and B.finiti(passi),"passi")
+    for j,(p,l) in enumerate(zip(passi,lotti)):
+        esigi(p["passo"]==j==l["passo"] and p["tentativo"]==0 and p["esempi"]==8 and
+              "microbatch" not in p and p["token_con_label"]==l[c[1]] and p["token_immagine"]==0 and
+              p["accessi_query_cella"]>0 and p["prodotti_proiettori"]=={"bf16":18} and
+              p["lr"]==l["lr"]["adamw"] and p["lr_tensori"]=={n:l["lr"][g] for n,g in nomi.items()},
+              f"registro {j}")
+        for campo in T.CHIAVI_DIAGNOSTICA:
+            esigi(p[campo] is None if (j+1)%16 else p[campo].keys()==nomi.keys(),campo)
+    tab = []
+    for lo,hi in ((0,256),(256,410),(410,512),(512,1024)):
+        for tipo in ("totale","mm","figura","premesse","lettura","estrazione"):
+            parte = [p for p in passi[lo:hi] if tipo in ("totale",lotti[p["passo"]]["tipo"])]
+            label = sum(p["token_con_label"] for p in parte)
+            nll = sum(p["token_con_label"]*p["loss"] for p in parte)
+            norme = [p["norma_gradiente"] for p in parte]
+            tab.append(dict(da=lo+1,a=hi,tipo=tipo,lotti=len(parte),label=label,nll=nll,ce=nll/label,
+                norma_media=mean(norme),massimo=max(norme),clip=sum(n>1 for n in norme),
+                fattore_medio=mean(min(1.,1/(n+1e-6)) for n in norme),
+                secondi=sum(p["secondi"] for p in parte),memoria=max(p["memoria_picco_byte"] for p in parte)))
+    return tab
+
+
+def verifica_stato(st,k,gruppi,cfg):
+    esigi(st["passo"]==k and B.finiti(st),"stato")
+    for g,n in (("normuon",18),("adamw",8)):
+        opt = st["ottimizzatore"]["composto"][g]
+        sch = st["schedule"]["composto"][g]
+        gs = opt["param_groups"]
+        esigi(len(opt["state"])==n and sch["last_epoch"]==k and
+              all(int(v["step"])==k for v in opt["state"].values()) and
+              [i for x in gs for i in x["params"]]==list(range(n)) and
+              [len(x["params"]) for x in gs]==[len(t) for t in (gruppi[:1] if g=="normuon" else gruppi[1:])]
+              and all(x["weight_decay"]==0 and x["lr"]==S.lr(k)[g] for x in gs) and
+              sch["_last_lr"]==[S.lr(k)[g]]*len(gs),g)
+        if g=="normuon":
+            esigi(all(gs[0][q]==cfg["ottimizzatore"]["normuon"][q]
+                      for q in ("momentum","beta2","reduce","shape_lr_mult")),g)
+        else:
+            esigi(all(list(x["betas"])==cfg["betas"] and x["eps"]==cfg["eps"] for x in gs),g)
+
+
+def produzione(root,cpu,c,job):
+    r,cfg,sha = T.carica_ricetta(S.file_ricetta(c))
+    run = root.parent/"runs"/S.nome(c)
+    esigi(sha==S.SHA[c] and run.resolve()==run and leggi_json(run/"config.json")==cfg and
+          leggi_json(run/"ricetta.json")==r and P.sha256_file(run/"piano.tsv")==S.D.PIANO,"run")
+    man = leggi_json(run/f"manifest-{job}.json")
+    ref = S.certificato(cpu,c)
+    esigi(man["job_id"]==job and man["codice"]["commit"]==os.environ["C3_SHA"]
+          and all(man[k]==ref[k] for k in ("config","ricetta","percorsi","piano","inizializzazione","dati_f1","pesi"))
+          and man["percorsi"]["destinazione"]==str(run) and man["modello"]["scala_lettori"]==
+          {str(i):S.scala(c) for i in A.memoria.SITI},"manifest")
+    e = leggi_json(run/f"esito-{job}.json")
+    a = e["addestramento"]
+    prima, fine = leggi(run/"tentativi.jsonl")
+    frozen = basi(root)
+    esigi(e["esito"]=="conforme" and a["ok"] and e["job_id"]==job and e["ricetta"]==r["nome"]
+          and e["fino_al_passo"]==a["passo_finale"]==prima["passo_finale_previsto"]==fine["passo_finale"]==1024
+          and a["passo_iniziale"]==prima["passo_iniziale"]==0 and a["passi_totali"]==8192
+          and not a["completo"] and a["inizializzazione_verificata"] and a["piano_registrato"]
+          and a["impronta_congelati"]=={k:dict(prima=v,dopo=v) for k,v in frozen.items()}
+          and a["diagnostica_tensori"]==dict(ogni_passi=16,passi_misurati=64),"esito")
+    lotti = leggi(cpu/"prefisso.jsonl")
+    esigi(T.leggi_consumati(run/"consumati.tsv",8193)==[(x["passo"],i) for x in lotti for i in x["ids"]]
+          and len((run/"consumati.tsv").read_bytes().splitlines())==8193, "consumati")
+    nomi = {t["tensore"]:t["ottimizzatore"] for t in a["gruppi"]}
+    nm = cfg["ottimizzatore"]["normuon"]["tensori"]
+    norm = ["projector.norm.weight","projector.norm.bias"]
+    gruppi = [nm, [n for n in nomi if n not in nm+norm], norm]
+    esigi(Counter(nomi.values())=={"normuon":18,"adamw":8} and set(nm)=={n for n,v in nomi.items() if v=="normuon"}
+          and a["gruppi_effettivi"]["una_volta"],"ottimizzatore")
+    passi = leggi(run/"passi.jsonl")
+    tab = verifica_passi(passi,lotti,nomi,c)
+    ck = run/"checkpoint"
+    dirs = [ck/f"passo-{k:06d}" for k in S.TAPPE]
+    esigi(sorted(ck.glob("passo-*"))==dirs and T.ultimo_checkpoint(run)==dirs[-1],"ULTIMO")
+    indice = {}
+    base = load_file(str(S.ricetta.percorsi(r)["adapter_iniziale"]/S.PESI_FILE))
+    for k,d in zip(S.TAPPE,dirs):
+        vl = leggi_json(d/"vl_config.json")
+        identity = leggi_json(d/"identita.json")
+        files = [d/"stato.pt",d/"vl_config.json",d/S.PESI_FILE,run/"config.json",run/"ricetta.json",run/"piano.tsv"]
+        esigi(d.resolve()==d and vl==dict(ref["inizializzazione"]["vl_config"],scala_lettori=S.scala(c))
+              and identity==dict(scala_lettori=man["modello"]["scala_lettori"],gruppi=gruppi,
+                file={str(p.relative_to(run)):P.sha256_file(p) for p in files}),"identità "+str(k))
+        stato = torch.load(d/"stato.pt",weights_only=True,map_location="cpu",mmap=True)
+        verifica_stato(stato,k,gruppi,cfg)
+        w = load_file(str(d/S.PESI_FILE))
+        esigi(w.keys()==nomi.keys()==base.keys() and B.finiti(w) and
+              all(t.shape==base[n].shape and t.dtype==torch.float32 for n,t in w.items()),"adapter")
+        indice[str(k)] = dict(percorso=str(d),passo=k,cella=c,job=job,scala=S.scala(c),ricetta=sha,
+            identita=P.file_entry(d/"identita.json"),file=identity["file"],
+            adapter=C.impronta({n:G.tensore(t) for n,t in w.items()}),
+            gate={n:float(t) for n,t in w.items() if n.endswith(".alpha")})
+    leggeri = {p.name:P.file_entry(p) for p in run.iterdir() if p.is_file()}
+    return dict(cella=c,job=job,sha=os.environ["C3_SHA"],scala=S.scala(c),ricetta=sha,supervisione=S.fonte(c),
+                basi=frozen,checkpoint=indice,registri=leggeri,statistiche=tab,
+                lr={str(i+1):lotti[i]["lr"] for i in (0,409,410,1023)},durata=e["durata_s"])

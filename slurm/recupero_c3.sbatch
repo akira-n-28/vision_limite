@@ -23,6 +23,20 @@ shift 2
 out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
 modo=cpu
 case "$op" in
+  mv-sv-cpu|mv-sv-zero|mv-sv-v-oc|mv-sv-v-rc|mv-sv-v-re|mv-sv-v-oe|mv-sv-fine)
+      [[ $sha == "${C3_SHA:?}" && $sha =~ ^[0-9a-f]{40}$ && $op == "$SLURM_JOB_NAME" ]] || exit 2
+      for id in "$@"; do [[ $id =~ ^[1-9][0-9]*$ ]] || exit 2; done
+      case "$op" in
+        mv-sv-cpu) n=0 ;;
+        mv-sv-zero) n=1; modo=gpu ;;
+        mv-sv-v-oc) n=6; modo=gpu ;;
+        mv-sv-v-rc) n=7; modo=gpu ;;
+        mv-sv-v-re) n=8; modo=gpu ;;
+        mv-sv-v-oe) n=9; modo=gpu ;;
+        mv-sv-fine) n=10 ;;
+      esac
+      [[ $# == "$n" ]] || exit 2
+      args=(scripts/sviluppo_job.py "$op" "$out" "$@") ;;
   mv-rms-cpu|mv-rms-fisso|mv-rms-compatta|mv-rms-esplicita)
       [[ $sha == "${C3_SHA:?}" && $sha =~ ^[0-9a-f]{40}$ && $op == "$SLURM_JOB_NAME" ]] || exit 2
       for id in "$@"; do [[ $id =~ ^[1-9][0-9]*$ ]] || exit 2; done
@@ -129,7 +143,9 @@ case "$op" in
   *) exit 2 ;;
 esac
 export SEED=20261223 CONFIG_PATH=src/limite_vl/recupero_c3.py
-if [[ $op == mv-* ]]; then
+if [[ $op == mv-sv-* ]]; then
+  export SEED=20261225 CONFIG_PATH=scripts/sviluppo_piano.py TOKENIZERS_PARALLELISM=false
+elif [[ $op == mv-* ]]; then
   export SEED=20261225 CONFIG_PATH=config/runs/prevenzione-c3-vt.json TOKENIZERS_PARALLELISM=false
 elif [[ ${args[0]} == scripts/prevenzione_c3.py || $op == pv-* ]]; then
   export SEED=20261225 CONFIG_PATH=config/prevenzione_c3.json TOKENIZERS_PARALLELISM=false
@@ -146,6 +162,10 @@ fi
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
 trap 'code=$?; stato=failed; if [[ $code == 0 ]]; then stato=ok; fi; ledger_note "$stato" "recupero C3 $sha ${args[*]} (uscita $code)"' EXIT
+if [[ $op == mv-sv-* ]]; then
+  source slurm/sviluppo.sh
+  trap sviluppo_esito EXIT
+fi
 lagrange_prologue "$modo"
 if [[ $op == mv-* || $op == pv-finale-* || $op == pv-premesse-* || $op == pv-valori-* ]]; then
   assegnazione=$(scontrol show job -o "$SLURM_JOB_ID")
