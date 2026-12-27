@@ -23,6 +23,16 @@ shift 2
 out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
 modo=cpu
 case "$op" in
+  mv-rms-cpu|mv-rms-fisso|mv-rms-compatta|mv-rms-esplicita)
+      [[ $sha == "${C3_SHA:?}" && $sha =~ ^[0-9a-f]{40}$ && $op == "$SLURM_JOB_NAME" ]] || exit 2
+      for id in "$@"; do [[ $id =~ ^[1-9][0-9]*$ ]] || exit 2; done
+      case "$op" in
+        mv-rms-cpu) [[ $# == 0 ]] || exit 2 ;;
+        mv-rms-fisso) [[ $# == 1 ]] || exit 2; modo=gpu ;;
+        mv-rms-compatta) [[ $# == 2 ]] || exit 2; modo=gpu ;;
+        mv-rms-esplicita) [[ $# == 3 ]] || exit 2; modo=gpu ;;
+      esac
+      args=(scripts/rms_memoria.py "$op" "$out" "$@") ;;
   mv-ingressi|mv-segnale|mv-percorsi)
       [[ $sha == "${C3_SHA:?}" && $sha =~ ^[0-9a-f]{40}$ && $op == "$SLURM_JOB_NAME" ]]
       for id in "$@"; do [[ $id =~ ^[0-9]+$ ]] || exit 2; done
