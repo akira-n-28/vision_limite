@@ -1873,3 +1873,7 @@ time	job_id	job_name	status	note
 2026-12-27T14:55:03+01:00	33569	mv-ingressi	ok	recupero C3 f94786e1f80ea6b9b6ec2aab656978fdfc32e667 scripts/diagnosi_memoria.py mv-ingressi /home/lebone/vision_limite/outputs/recupero-c3/33569 (uscita 0)
 2026-12-27T14:58:28+01:00	33570	mv-segnale	ok	recupero C3 f94786e1f80ea6b9b6ec2aab656978fdfc32e667 scripts/diagnosi_memoria.py mv-segnale /home/lebone/vision_limite/outputs/recupero-c3/33570 33569 (uscita 0)
 2026-12-27T15:01:09+01:00	33571	mv-percorsi	ok	recupero C3 f94786e1f80ea6b9b6ec2aab656978fdfc32e667 scripts/diagnosi_memoria.py mv-percorsi /home/lebone/vision_limite/outputs/recupero-c3/33571 33569 33570 (uscita 0)
+2026-12-27T15:37:03+01:00	33572	mv-rms-cpu	ok	recupero C3 333f10959dc62eb2a12a863fe56fda48b919417d scripts/rms_memoria.py mv-rms-cpu /home/lebone/vision_limite/outputs/recupero-c3/33572 (uscita 0)
+2026-12-27T15:39:15+01:00	33573	mv-rms-fisso	ok	recupero C3 333f10959dc62eb2a12a863fe56fda48b919417d scripts/rms_memoria.py mv-rms-fisso /home/lebone/vision_limite/outputs/recupero-c3/33573 33572 (uscita 0)
+2026-12-27T15:46:10+01:00	33574	mv-rms-compatta	ok	recupero C3 333f10959dc62eb2a12a863fe56fda48b919417d scripts/rms_memoria.py mv-rms-compatta /home/lebone/vision_limite/outputs/recupero-c3/33574 33572 33573 (uscita 0)
+2026-12-27T15:53:08+01:00	33575	mv-rms-esplicita	ok	recupero C3 333f10959dc62eb2a12a863fe56fda48b919417d scripts/rms_memoria.py mv-rms-esplicita /home/lebone/vision_limite/outputs/recupero-c3/33575 33572 33573 33574 (uscita 0)
