@@ -222,11 +222,76 @@ def esteso(mv,pre,fin,old):
     return rows,pairs,inputs,keys,avvio,firma
 
 
+FIRMA_8192 = "1f717d4682fc4e8096ea5705684dc8ff6ad43b840d55fd74c2006d847db69a6e"
+
+
+def scambio(i,j,p,inputs):
+    esigi(i!=j and set(p["ids"])=={i,j} and p["testo"],"donatore")
+    x,y = inputs[i]["coerente"],inputs[j]["coerente"]
+    esigi(x["forma"]==y["forma"] and x["pixel"]!=y["pixel"] and x["sha256"]!=y["sha256"],"grafici")
+    return dict(y,domanda=x["domanda"],prompt=x["prompt"],donatore=j,prefill=C.impronta(x["prompt"]))
+
+
+def verifica_scambio(x,i,j,p,inputs):
+    esigi(x==scambio(i,j,p,inputs) and inputs[j]["scambiato"]["donatore"]==i,"scambio reciproco")
+
+
+def verifica_lotto(x,ricevente,donatore):
+    esigi(x.keys()==ricevente.keys()==donatore.keys() and
+          all(torch.equal(x[n],ricevente[n]) for n in x if n!="pixel_values") and
+          all(torch.equal(x[n],donatore[n]) for n in ("pixel_values","spatial_shapes","pixel_attention_mask"))
+          and not torch.equal(x["pixel_values"],ricevente["pixel_values"]),"lotto scambiato")
+
+
+def completo(mv,pre,fin,old,ct):
+    precedenti,pairs,inputs,keys,avvio,firma = esteso(mv,pre,fin,old)
+    esigi(firma==FIRMA_4096 and precedenti==leggi_json(ct/"indice-valutazione.json") and
+          pairs==leggi_json(ct/"famiglie.json") and inputs==leggi_json(ct/"ingressi.json") and
+          leggi_json(ct/"continuazioni.json")==leggi_json(old/"continuazioni.json"),"storico 4096")
+    lotti,viste = prefisso(mv,pre,8192)
+    esigi(popolazione(pre,fin,viste,True)==(pairs,inputs,keys,avvio),"popolazione finale")
+    for p in pairs:
+        a,b = p["ids"]
+        for t in ("ordinata","estrazione"):
+            u,v = inputs[a][t],inputs[b][t]
+            esigi(u["forma"]==v["forma"] and u["pixel"]!=v["pixel"],"coppia visiva")
+        if p["testo"]:
+            esigi(keys[a]["gold"]!=keys[b]["gold"],"conclusioni")
+            for i,j in ((a,b),(b,a)):
+                inputs[i]["scambiato"] = scambio(i,j,p,inputs)
+            for i,j in ((a,b),(b,a)):
+                verifica_scambio(inputs[i]["scambiato"],i,j,p,inputs)
+    rows = []
+    for r in precedenti:
+        if r["passo"]!=4096:
+            continue
+        dep = [SHA[r["cella"]],"passo-008192",PREFIX[8192][0],*r["dipendenze"][3:]]
+        nuovo = dict(r,passo=8192,dipendenze=dep)
+        rows.append(nuovo)
+        if r["compito"]=="coerente":
+            x = inputs[r["id"]]["scambiato"]
+            for base in (r,nuovo):
+                rows.append(dict(base,compito="scambiato",**{k:x[k] for k in
+                                 ("immagine","sha256","pixel","donatore","prefill")}))
+    storia = leggi_json(old/"indice-valutazione.json")+precedenti
+    esigi(len(storia)==7360 and len(rows)==2048 and len(set(map(identita,storia+rows)))==9408,"copertura")
+    for c in CELLE:
+        lib = [r for r in rows if r["cella"]==c and r["modo"]=="greedy"]
+        imp = [r for r in rows if r["cella"]==c and r["modo"]=="imposta"]
+        esigi(len(lib)==320 and sum(r["limite"] for r in lib)==221184 and len(imp)==192 and
+              sum(r["sentinella"] for r in imp)==40 and sum(1+(r["compito"]=="ordinata") for r in imp)==320,
+              "budget "+c)
+    piano = [{k:v for k,v in x.items() if k!="lr"} for x in lotti]
+    firma = C.impronta([FIRMA_4096,rows,pairs,inputs,keys,avvio,piano,leggi_json(old/"continuazioni.json")])
+    return rows,pairs,inputs,keys,avvio,firma
+
+
 def prepara(root,cpu,crea=False,continua=False):
     from prevenzione_ingressi import immagine, G as base
 
-    rows,pairs,inputs,keys,avvio,firma = (esteso(root,root,root,root/"33587") if continua else disegno(root,root,root))
-    esigi(firma==(FIRMA_4096 if continua else FIRMA),"firma del disegno Mac")
+    dis = completo(root,root,root,root/"33587",root/"33598") if continua else disegno(root,root,root)
+    rows,pairs,inputs,keys,avvio,firma = dis
+    esigi(firma==(FIRMA_8192 if continua else FIRMA),"firma del disegno Mac")
     proc = A.caricamento.processore("siglip2",list(A.memoria.SITI))
     esigi(base.template(proc)==avvio["template"],"tokenizer")
     ctx = leggi_json(A.caricamento.snapshot_violetto()/"config.json")["max_position_embeddings"]
@@ -268,10 +333,13 @@ def prepara(root,cpu,crea=False,continua=False):
         esigi(targets==leggi_json(root/"33587/continuazioni.json"),"target storici")
     for p in pairs:
         a,b = p["ids"]
+        if continua and p["testo"]:
+            for i,j in ((a,b),(b,a)):
+                verifica_lotto(batches[i,"scambiato"],batches[i,"coerente"],batches[j,"coerente"])
         esigi(targets[a]!=targets[b] and len(p["invarianti"])==3,"bivio")
     record = dict(firma=firma,indice=C.impronta(rows),contesto=ctx,
                   massimo=max(len(x["prompt"])+x["limite"] for x in rows),storico=avvio,
-                  produttori=INDICI,ricette=SHA,iniziali=A.CPU_OK,prefisso=PREFIX[4096][0] if continua else PREFISSO)
+                  produttori=INDICI,ricette=SHA,iniziali=A.CPU_OK,prefisso=PREFIX[8192][0] if continua else PREFISSO)
     for name,value in (("indice-valutazione",rows),("famiglie",pairs),("ingressi",inputs),
                        ("continuazioni",targets),("disegno",record)):
         f = cpu/(name+".json")

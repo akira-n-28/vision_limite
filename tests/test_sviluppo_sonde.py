@@ -79,3 +79,20 @@ class Esiti(unittest.TestCase):
             finally:
                 reg.f.close()
                 reg.lib.close()
+
+    def test_scambiato(self):
+        from sviluppo_piano import verifica_lotto
+        a,b = [dict(operazione="somma",gold=v) for v in ("2","3")]
+        for s,fonte in (("2","testo"),("3","grafico"),("4","altro"),("?","illeggibile")):
+            v = E.correggi(esempio_g(s),a,"scambiato",b)
+            self.assertEqual(v["fonte"],fonte)
+            self.assertNotIn("successo",v)
+        self.assertEqual(E.correggi(esempio_g("2",False),a,"scambiato",b)["fonte"],"limite")
+        x = dict(pixel_values=torch.ones(2),spatial_shapes=torch.tensor([1,2]),pixel_attention_mask=torch.ones(2),
+                 attention_mask=torch.ones(3),memory_layout=torch.tensor([2,-1,0]),input_ids=torch.tensor([2,3,4]))
+        y = dict(x,pixel_values=torch.zeros(2),input_ids=torch.tensor([1]))
+        z = dict(x,pixel_values=y["pixel_values"])
+        verifica_lotto(z,x,y)
+        for k in z:
+            with self.assertRaises(ValueError):
+                verifica_lotto(dict(z,**{k:z[k]+1}),x,y)

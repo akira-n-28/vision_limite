@@ -65,12 +65,14 @@ def libera(m,proc,batch,r,reg):
         if vis:
             for reader in m.readers.values():
                 st.enter_context(reader.register_forward_pre_hook(controllo))
+        t0 = time.monotonic()
         reg.prenota(r)
+        prenota_s = time.monotonic()-t0
         g = G.pilota.genera(m,G.cuda(batch),vis,r["limite"],proc.tokenizer)
     arresto(g,r["limite"])
     esigi(first and (not vis or m._bank is None and lettori==list(m.readers.values())*g["passi"]),
           "ciclo di generazione")
-    registra(reg.lib,dict(**r,richiesta=r,g=g))
+    registra(reg.lib,dict(**r,richiesta=r,g=g,prenota_s=prenota_s))
     return g
 
 
@@ -137,6 +139,7 @@ def imposte(m,richieste,batches,targets,puro,stream,zero=False,prove=None):
         i,t = r["id"],r["compito"]
         b = batches[i,t]
         storie = [targets[j] for j in r["riferimento"]] if t=="ordinata" else [puro[i]]
+        esigi(all(ids and ids[-1]==PR.EOS_ID and PR.EOS_ID not in ids[:-1] for ids in storie),"storie")
         controllo = zero or r["sentinella"]
         t0 = G.ora()
         attivi = [pieno(m,b,x,True,controllo) for x in storie]
@@ -207,11 +210,16 @@ def riferimento(out,disegno,attese):
 def valuta(out,disegno,c,zero,produzione):
     rows,_,batches,proc,targets,_,_ = disegno
     puro = {r["id"]:r["g"]["token_ids"] for r in leggi(zero/"libere.jsonl")}
+    selezione = {str(k):produzione["checkpoint"][str(k)] for k in sorted({r["passo"] for r in rows if r["cella"]==c})}
+    P.write_new_json(out/"avvio-valutazione.json",selezione)
     reg = Registro(out,rows,c)
     tempi = {}
     with (out/"imposte.jsonl").open("x") as f, (out/"sentinelle.jsonl").open("x") as prove:
         for k in sorted({r["passo"] for r in rows if r["cella"]==c}):
             ck = produzione["checkpoint"][str(k)]
+            esigi(ck["cella"]==c and ck["passo"]==k and ck["ricetta"]==S.SHA[c] and
+                  ck["scala"]==S.scala(c) and P.file_entry(Path(ck["percorso"])/"identita.json")==ck["identita"],
+                  "checkpoint selezionato")
             t0 = G.ora()
             with modello(c,Path(ck["percorso"]),produzione["basi"]) as (m,info):
                 esigi(info["adapter"]==ck["adapter"],"impronta checkpoint")
@@ -227,6 +235,9 @@ def valuta(out,disegno,c,zero,produzione):
                     if r["modo"]=="greedy":
                         libera(m,proc,batches[r["id"],r["compito"]],r,reg)
                 tempi[f"greedy_{k}"] = G.ora()-t0
+            esigi(P.file_entry(Path(ck["percorso"])/"identita.json")==ck["identita"] and
+                  all(P.sha256_file(Path(ck["percorso"]).parents[1]/n)==h for n,h in ck["file"].items()),
+                  "mutazione checkpoint")
             del m
     reg.chiudi()
     return tempi

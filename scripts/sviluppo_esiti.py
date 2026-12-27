@@ -7,9 +7,13 @@ from limite_vl import prevenzione_traiettoria as Q, prevenzione_analisi as B
 from sviluppo_piano import V, PURO, PR, identita, esigi, CELLE, A, P, leggi, leggi_json, storico
 
 
+def coincide(x,r):
+    return x.get("richiesta")==r and all(x.get(k)==v for k,v in r.items())
+
+
 def copertura(attese,righe):
     tab = {identita(r):r for r in righe}
-    esigi(len(tab)==len(righe)==len(attese) and all(tab.get(identita(r),{}).get("richiesta")==r
+    esigi(len(tab)==len(righe)==len(attese) and all(coincide(tab.get(identita(r),{}),r)
                                                     for r in attese),"mancanze, duplicati o provenienza")
     return tab
 
@@ -56,6 +60,14 @@ def correggi(g,k,t,alt):
     else:
         campo = "ordinata" if t=="ordinata" else "gold"
         voto = V.correttore.valuta(k["operazione"],s,k[campo])
+        if t=="scambiato":
+            valore = voto["valore"]
+            esigi(k["gold"]!=alt["gold"],"conflitto senza contrasto")
+            fonte = ("illeggibile" if valore is None else "testo" if valore==k["gold"] else
+                     "grafico" if valore==alt["gold"] else "altro")
+            return dict(r,valore=valore,leggibile=valore is not None,estratta=voto["estratta"],
+                        motivo=voto["motivo"] if valore is None else "",fonte=fonte if eos else "limite",compatibilita=fonte,
+                        riferimento_testo=k["gold"],riferimento_grafico=alt["gold"])
         r.update(voto,corretto=voto["esito"]=="corretto",leggibile=voto["valore"] is not None)
         if t=="ordinata":
             r.update(segno=segno(r["valore"]),segno_atteso=segno(k[campo]))
@@ -65,6 +77,8 @@ def correggi(g,k,t,alt):
 
 def coppia(p,t,righe,keys):
     a,b = righe
+    if t=="scambiato":
+        return dict(fonti=[v["fonte"] for v in righe],limiti=sum(not v["eos"] for v in righe))
     r = dict(base=a["successo"],modifica=b["successo"],entrambe=a["successo"] and b["successo"],
              nessuna=not (a["successo"] or b["successo"]),limiti=sum(not v["eos"] for v in righe))
     if t=="ordinata":
@@ -171,7 +185,7 @@ def punteggio(root,out,disegno,cartelle,continua=False):
                     per_id.append(dict(meta,id=i,membro=keys[i]["membro"],**v))
                 fam.append(dict(meta,**coppia(p,t,voti,keys)))
         for c in CELLE:
-            for k in ((1024,2048,4096) if continua else (256,512,1024)):
+            for k in ((1024,2048,4096,8192) if continua else (256,512,1024)):
                 numeri = [imp[c,k,"ordinata",i,"imposta"]["valori"] for i in (a,b)]
                 v = contrasto(numeri,[targets[a],targets[b]])
                 y.append(dict(p,cella=c,passo=k,solo_segno=int(keys[a]["ordinata"])==-int(keys[b]["ordinata"]),**v))
@@ -185,13 +199,16 @@ def punteggio(root,out,disegno,cartelle,continua=False):
                         if continua:
                             h = imp[c,k,"coerente",i,"imposta"]["valori"][0]
                             confronti.extend([("coerente-puro",h,z),("coerente-bianco",h,x)])
+                        if continua and k>=4096:
+                            sc = imp[c,k,"scambiato",i,"imposta"]["valori"][0]
+                            confronti.extend([("scambiato-puro",sc,z),("scambiato-coerente",sc,h)])
                         for confronto,u,v in confronti:
                             esigi(all(math.isfinite(n) and n>=0 for n in u+v),"NLL testo")
                             delta.append(dict(p,cella=c,passo=k,id=i,n=len(x),censura=not ref["eos"],
                                               confronto=confronto,**scarto(u,v)))
     for n,tab in (("per_id",per_id),("per_famiglia",fam),("vantaggi",y),("scarti",delta)):
         A.scrivi(out/(n+".jsonl"),tab)
-    P.write_new_json(out/"bootstrap.json",intervalli(fam,4096 if continua else 1024))
+    P.write_new_json(out/"bootstrap.json",intervalli(fam,8192 if continua else 1024))
     if continua:
         return
     costi = {c:dict(richieste=len(v),passi=sum(r["g"]["passi"] for r in v),
@@ -222,7 +239,7 @@ def controlla_record(d,attese,proc):
     return lib,imp
 
 
-def riuso(root,proc,basi):
+def riuso(root,proc,basi,ct=None):
     piano = leggi_json(root/"33587/indice-valutazione.json")
     dirs = [root/str(j) for j in (33588,33593,33594,33595,33596)]
     for c,d in zip(("puro",*CELLE),dirs,strict=True):
@@ -230,7 +247,7 @@ def riuso(root,proc,basi):
         lib,imp = controlla_record(d,attese,proc)
         if c=="puro":
             storie = {r["id"]:r["g"]["passi"] for r in lib}
-            esigi(len(storie)==16 and all(leggi_json(d/(s+".json"))["basi"]==basi
+            esigi(len(storie)==16 and all(r["g"]["eos"] for r in lib) and all(leggi_json(d/(s+".json"))["basi"]==basi
                   for s in ("originale","rms")),"puro")
         else:
             x = leggi_json(root/str(int(d.name)-4)/"produzione.json")
@@ -240,24 +257,42 @@ def riuso(root,proc,basi):
         for r in imp:
             if r["compito"]!="ordinata":
                 esigi(len(r["valori"])==1 and len(r["valori"][0])==storie[r["id"]],"storia pura")
+    if ct is not None:
+        piano += leggi_json(ct/"33598/indice-valutazione.json")
+        for j,c in enumerate(CELLE,33603):
+            d = ct/str(j)
+            dirs.append(d)
+            attese = [r for r in leggi_json(ct/"33598/indice-valutazione.json") if r["cella"]==c]
+            _,imp = controlla_record(d,attese,proc)
+            x = leggi_json(ct/str(j-4)/"produzione.json")
+            for k in (1024,2048,4096):
+                m = leggi_json(d/f"carico-{k}.json")
+                esigi(m==dict(leggi_json(dirs[1+CELLE.index(c)]/"carico-1024.json"),
+                              adapter=x["checkpoint"][str(k)]["adapter"]),"carico "+str(k))
+            for r in imp:
+                if r["compito"]!="ordinata":
+                    esigi(len(r["valori"])==1 and len(r["valori"][0])==storie[r["id"]] and
+                          r["riferimento"]=="puro/"+r["id"],"storia ricevente")
+        esigi(len(set(map(identita,piano)))==len(piano)==7360,"storico")
     return piano,dirs
 
 
 def chiudi(root,out,disegno,cartelle,basi):
     rows,pairs,batches,proc,targets,keys,avvio = disegno
-    storiche,dirs = riuso(root,proc,basi)
+    storiche,dirs = riuso(root,proc,basi,root)
     costi = []
     for c,d in zip(CELLE,cartelle,strict=True):
         attese = [r for r in rows if r["cella"]==c]
         lib,imp = controlla_record(d,attese,proc)
         prove = leggi(d/"sentinelle.jsonl")
-        esigi(len(prove)==56 and {tuple(x["chiave"]) for x in prove}==
+        esigi(len(prove)==40 and {tuple(x["chiave"]) for x in prove}==
               {identita(r) for r in imp if r["sentinella"]},"sentinelle")
-        for k in (1024,2048,4096):
+        produzione = leggi_json(d/"avvio-valutazione.json")
+        for k in (4096,8192):
             carico = leggi_json(d/f"carico-{k}.json")
             old = leggi_json(dirs[1+CELLE.index(c)]/"carico-1024.json")
             esigi(dict(carico,adapter=old["adapter"])==old and
-                  (k!=1024 or carico==old),"precisione o modello")
+                  carico["adapter"]==produzione[str(k)]["adapter"],"precisione o modello")
             for t in sorted({r["compito"] for r in lib if r["passo"]==k}):
                 g = [r["g"] for r in lib if r["compito"]==t and r["passo"]==k]
                 v = [r for r in imp if r["compito"]==t and r["passo"]==k]
@@ -265,7 +300,7 @@ def chiudi(root,out,disegno,cartelle,basi):
                              passi=sum(x["passi"] for x in g),prefill_s=sum(x["ttft_s"] for x in g),
                              decode_s=sum(x["tempo_s"]-x["ttft_s"] for x in g),
                              imposte_s=sum(x["secondi"] for x in v)))
-    esigi(sum(x["passi"] for x in costi)<=1179648 and sum(x["richieste"] for x in costi)==2368
-          and sum(x["imposte"] for x in costi)==1344,"costo")
+    esigi(sum(x["passi"] for x in costi)<=884736 and sum(x["richieste"] for x in costi)==1280
+          and sum(x["imposte"] for x in costi)==768,"costo")
     P.write_new_json(out/"costi.json",costi)
     punteggio(root,out,(storiche+rows,pairs,batches,proc,targets,keys,avvio),dirs+cartelle,continua=True)
