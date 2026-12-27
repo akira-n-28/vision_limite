@@ -91,6 +91,7 @@ def vl_config(cfg: dict, decoder_path: str, vision_path: str):
 
     return VLConfig(decoder_path=decoder_path, vision_path=vision_path, vision_precision=cfg["vision_precision"],
                     projector_input_norm=cfg["projector_input_norm"], vision_feature_block=cfg.get("vision_feature_block"),
+                    memoria=cfg.get("memoria"), vision_token_rows="memoria" not in cfg,
                     vision_aux=cfg.get("rami_ausiliari") or None, aux_reinjection=cfg.get("reiniezione", "diretta"),
                     aux_norm_order=cfg.get("norma_rami", AUX_NORM_ORDER_LEGACY))
 
@@ -99,17 +100,19 @@ def controlla_modello(cfg: dict, model) -> None:
     """Ordine delle patch, blocchi dell'encoder (formati con il blocco) e del decoder (formato con i rami)."""
     if model.patch_order != ORDINE_PATCH[cfg["encoder"]]:
         raise RuntimeError(f"ordine delle patch {model.patch_order} per {cfg['encoder']}")
+    if tuple(cfg.get("memoria",()))!=getattr(model,"sites",()):
+        raise RuntimeError("siti Memoria diversi dal modello")
     if "vision_feature_block" in cfg and model.vision_blocks != BLOCCHI_ENCODER[cfg["encoder"]]:
         raise RuntimeError(f"{cfg['encoder']}: {model.vision_blocks} blocchi, attesi {BLOCCHI_ENCODER[cfg['encoder']]}")
     if "rami_ausiliari" in cfg and model.decoder_layers != BLOCCHI_DECODER:
         raise RuntimeError(f"decoder con {model.decoder_layers} blocchi, attesi {BLOCCHI_DECODER}")
 
 
-def processore(encoder: str):
+def processore(encoder: str, memoria=None):
     """LimiteVLProcessor col tokenizer di Violetto e l'ordine delle patch dell'encoder della config."""
     from .processing import LimiteVLProcessor
 
-    return LimiteVLProcessor.from_pretrained(str(snapshot_violetto()), patch_order=ORDINE_PATCH[encoder])
+    return LimiteVLProcessor.from_pretrained(str(snapshot_violetto()), patch_order=ORDINE_PATCH[encoder], memory=bool(memoria))
 
 
 def costruisci(cfg: dict, device, adapter: Path | None = None, controlla_blocco: bool = True):
@@ -129,7 +132,7 @@ def costruisci(cfg: dict, device, adapter: Path | None = None, controlla_blocco:
                                                              adapter_dir=str(adapter) if adapter else None,
                                                              check_block=controlla_blocco)
     controlla_modello(cfg, model)
-    return model, processore(cfg["encoder"]), info_modello(model, snap, violetto)
+    return model, processore(cfg["encoder"], cfg["memoria"]) if "memoria" in cfg else processore(cfg["encoder"]), info_modello(model, snap, violetto)
 
 
 def carica_violetto(device):
@@ -174,6 +177,8 @@ def info_modello(model, snap, violetto) -> dict:
                                                     model.vision_blocks - 1 if model.feature_block() is None
                                                     else model.feature_block())},
             "tf32_globale": {"matmul": torch.backends.cuda.matmul.allow_tf32, "cudnn": torch.backends.cudnn.allow_tf32}}
+    if getattr(model,"sites",()):
+        info["memoria"] = list(model.sites)
     if getattr(model, "aux", ()):
         info["rami_ausiliari"] = [{"blocco_vit": b, "inserimento": d,
                                    "parametri": sum(p.numel() for p in model.aux_projectors[str(b)].parameters()),
@@ -199,7 +204,8 @@ def precisione_effettiva(model) -> dict:
     return {"encoder_pesi": sorted({str(p.dtype) for p in model.vision.parameters()}),
             "encoder_calcolo": model.config.vision_precision, "prodotti_proiettori": model.projector_matmul,
             "prodotti_strati": {f"{k}.{s}": getattr(p, s).matmul for k, p in model.projector_modules().items()
-                                for s in ("fc1", "fc2")},
+                                for s in ("fc1", "fc2")} | {
+                f"readers.{k}.{s}":getattr(r,s).matmul for k,r in getattr(model,"readers",{}).items() for s in "qkvo"},
             "adapter": sorted({str(p.dtype) for n, p in model.named_parameters() if n in adapter})}
 
 

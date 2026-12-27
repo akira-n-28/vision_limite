@@ -108,7 +108,7 @@ def verifica(cfg, out):
         esigi(rep["destinazione"]["stato"] == "nuova" and tag.startswith("profilo-"), tag)
         esigi(rep["piano"]["sha256_flusso"] == cfg["sha256_flusso"] and len(ids) < rep["piano"]["esposizioni"],
               "piano errato o prefisso non tecnico")
-        lotti = seleziona(prep, caricamento.processore(prep["cfg"]["encoder"]), ids)
+        lotti = seleziona(prep, caricamento.processore(prep["cfg"]["encoder"],prep["cfg"].get("memoria")), ids)
         piani[tag] = dict(rapporto=rep, lotti=lotti)
         del prep
     esigi(piani and len(piani) == len(cfg["ricette"]) and not torch.cuda.is_initialized(), "verifica CPU")

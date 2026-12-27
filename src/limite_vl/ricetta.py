@@ -106,7 +106,7 @@ SEZIONI = {
                     "max_nuovi_token": int, "generazione_batch": int},
 }
 # Campi facoltativi per sezione, col loro tipo. Assenti, il trainer usa il valore storico (diagnostica a ogni passo).
-OPZIONALI = {"addestramento": {"diagnostica_tensori_ogni_passi": int, "esempi_per_microbatch": int}}
+OPZIONALI = {"modello":{"memoria":list}, "addestramento": {"diagnostica_tensori_ogni_passi": int, "esempi_per_microbatch": int}}
 ADAPTER = {"percorso": str, "sha256": str, "origine": str}
 INSIEMI = {"percorso": str, "manifest_sha256": str}
 _NOME = re.compile(r"[a-z0-9][a-z0-9._-]*")
@@ -148,6 +148,16 @@ def microbatch_ammesso(esempi_per_passo: int, esempi_per_microbatch: int) -> boo
             and esempi_per_passo % esempi_per_microbatch == 0)
 
 
+def controlla_memoria(m):
+    if "memoria" not in m:
+        return
+    from .memoria import siti
+    if (not siti(m["memoria"]) or m["encoder"]!="siglip2" or m["rami_ausiliari"]
+            or m["reiniezione"]!="diretta" or m["vision_feature_block"]!=24
+            or m["projector_input_norm"]!="layernorm-affine"):
+        raise ValueError("configurazione Memoria incompatibile")
+
+
 def valida_ricetta(ric: dict) -> dict:
     """Struttura, tipi, sha256, percorsi, destinazione e valori ammessi in questo intervento. Il resto (valori di
     ottimizzatore, architettura, pacchetti) lo controlla pilota1_addestramento.valida_config sulla config_trainer."""
@@ -166,6 +176,7 @@ def _valida(ric: dict, *, preparazione: bool) -> dict:
     for k, schema in SEZIONI.items():
         _controlla_chiavi(k, ric[k], schema, OPZIONALI.get(k))
     m, a, v = ric["modello"], ric["addestramento"], ric["valutazione"]
+    controlla_memoria(m)
     adapter = m["adapter_iniziale"]
     _controlla_chiavi("modello.adapter_iniziale", adapter, {"seme": int} if preparazione else ADAPTER)
     if v["insiemi"] is not None:
@@ -232,7 +243,7 @@ def config_trainer(ric: dict) -> dict:
                                  "origine": m["adapter_iniziale"]["origine"]},
             "vision_feature_block": m["vision_feature_block"], "rami_ausiliari": m["rami_ausiliari"],
             "reiniezione": m["reiniezione"], "norma_rami": m["norma_rami"], "coda": a["coda"], **prodotti,
-            **loss, **facoltativi}
+            **loss, **facoltativi, **({"memoria":m["memoria"]} if "memoria" in m else {})}
 
 
 def risolvi(valore: str, env) -> Path:

@@ -277,7 +277,7 @@ def valida_config(cfg: dict) -> dict:
         raise ValueError(f"config: formato {cfg.get('formato')!r}, atteso uno di {sorted(SCHEMI)}")
     opzionali = {**({DIAGNOSTICA_TENSORI: int} if cfg["formato"] in FORMATI_DIAGNOSTICA else {}),
                  **({PRODOTTI_PROIETTORI: str} if cfg["formato"] in FORMATI_PRODOTTI else {}),
-                 **({"loss": str} if cfg["formato"] == FORMATO_F1_7 else {}),
+                 **({"loss": str, "memoria":list} if cfg["formato"] == FORMATO_F1_7 else {}),
                  **({MICROBATCH: int} if cfg["formato"] in FORMATI_MICROBATCH else {})}
     missing, extra = sorted(set(schema) - set(cfg)), sorted(set(cfg) - set(schema) - set(opzionali))
     if missing or extra:
@@ -289,6 +289,7 @@ def valida_config(cfg: dict) -> dict:
             ok = False
         if not ok:
             raise ValueError(f"config: {k}={cfg[k]!r} non è {t.__name__}")
+    ricette.controlla_memoria(cfg)
     from limite_vl.modeling import PROJECTOR_NORMS
 
     checks = {"formato": cfg["formato"] in SCHEMI, "encoder": cfg["encoder"] in ENCODER,
@@ -343,13 +344,14 @@ def valida_config(cfg: dict) -> dict:
     return cfg
 
 
-def matrici_adapter(rami) -> list[str]:
+def matrici_adapter(rami, memoria=()) -> list[str]:
     """Nomi delle matrici dell'adapter (proiettore e rami ausiliari), nell'ordine dei moduli."""
     from limite_vl.modeling import aux_spec
 
     names = ["projector.fc1.weight", "projector.fc2.weight"]
     for block, _ in aux_spec(rami):
         names += [f"aux_projectors.{block}.fc1.weight", f"aux_projectors.{block}.fc2.weight"]
+    names.extend(f"readers.{site}.{s}.weight" for site in memoria for s in "qkvo")
     return names
 
 
@@ -367,7 +369,7 @@ def _controlli_rami(cfg: dict) -> dict[str, bool]:
     out = {"rami_ausiliari": True}
     if cfg["ottimizzatore"].get("tipo") == "normuon" and isinstance(cfg["ottimizzatore"].get("normuon"), dict):
         out["normuon_sulle_matrici"] = (sorted(cfg["ottimizzatore"]["normuon"].get("tensori", []))
-                                        == sorted(matrici_adapter(cfg["rami_ausiliari"])))
+                                        == sorted(matrici_adapter(cfg["rami_ausiliari"], cfg.get("memoria",()))))
     return out
 
 
@@ -462,6 +464,8 @@ def gruppi_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Paramete
     addestrabili e presenti per nome."""
     spec = cfg.get("ottimizzatore", {"tipo": "adamw"})
     names = [n for n, _ in trainable]
+    if len({id(p) for _,p in trainable})!=len(names) or any(p.dtype!=torch.float32 for _,p in trainable):
+        raise RuntimeError("identità o master dei tensori addestrabili")
     if len(set(names)) != len(names):
         raise RuntimeError(f"tensori addestrabili con nomi ripetuti: {names}")
     if spec["tipo"] == "adamw":
@@ -619,6 +623,8 @@ def sonda_prodotti(model):
         visti[module.matmul] = visti.get(module.matmul, 0) + 1
 
     hooks = [m.register_forward_pre_hook(conta) for p in model.projector_modules().values() for m in (p.fc1, p.fc2)]
+    hooks.extend(getattr(r,s).register_forward_pre_hook(conta)
+                 for r in getattr(model,"readers",{}).values() for s in "qkvo")
     try:
         yield visti
     finally:
@@ -653,6 +659,19 @@ def precisione_attesa(cfg: dict, strati) -> dict:
             "prodotti_strati": dict.fromkeys(strati, modo), "adapter": ["torch.float32"]}
 
 
+def conteggi_cpu(examples, lotti):
+    patch = [sum(len(x) for x in e.patches) for e in examples]
+    celle = [n//4 for n in patch]
+    visual = sum(int((e.input_ids==IMAGE_PAD_ID).sum()) for e in examples)
+    utili = sum(map(len,examples))
+    return dict(patch_valide=sum(patch),celle_valide=sum(celle),token_immagine=visual,
+                token_testo=utili-visual-2*sum(len(e.grids) for e in examples if e.memory_start is None),
+                padding=sum(b["input_ids"].numel() for b in lotti)-utili,
+                denominatore=sum(int((e.labels[1:]!=IGNORE).sum()) for e in examples),
+                accessi_query_cella=sum(4*n*(len(e)-e.memory_start) for e,n in zip(examples,celle)
+                                          if e.memory_start is not None))
+
+
 def collate(examples: list, coda: str = CODA_NUOVA) -> dict:
     """Un esempio per riga, come il passo del job 31878; `coda` del PackedCollator (il default, la nuova, vale per i
     chiamanti senza config; il training usa coda_del_collator)."""
@@ -684,10 +703,19 @@ def impronta(module: torch.nn.Module, completa: bool = False) -> dict[str, str]:
 
 # ---------------------------------------------------------------- checkpoint
 
+def identita_checkpoint(run, d, model, opt):
+    nomi = {id(p):n for n,p in model.named_parameters()}
+    return {"gruppi":[[nomi[id(p)] for p in g["params"]] for g in opt.param_groups],
+            "file":{str(p.relative_to(run)):provenance.sha256_file(p)
+                    for p in (d/"stato.pt",d/"vl_config.json",d/"vl_adapter.safetensors",
+                              run/"config.json",run/"ricetta.json",run/"piano.tsv") if p.is_file()}}
+
+
 def salva_checkpoint(run: Path, model, opt, sched, step: int) -> Path:
     d = run / CHECKPOINT_DIR / f"passo-{step:06d}"
     model.save_adapter(str(d))
     torch.save({"passo": step, "ottimizzatore": opt.state_dict(), "schedule": sched.state_dict()}, d / "stato.pt")
+    (d/"identita.json").write_text(json.dumps(identita_checkpoint(run,d,model,opt))+"\n")
     tmp = run / CHECKPOINT_DIR / (ULTIMO + ".tmp")
     tmp.write_text(d.name + "\n")
     os.replace(tmp, run / CHECKPOINT_DIR / ULTIMO)
@@ -782,6 +810,29 @@ def controlla_piano(pn: piani.Piano, cfg: dict, scenes: list[dict]) -> None:
         raise ValueError(f"piano con {len(foreign)} scene fuori dalle scene date, per esempio {foreign[:3]}")
 
 
+def forward_backward(model, batch, loss_fn, modo, visti_passo, dove, peso=None, profilo=None):
+    """Un microbatch del trainer comune. Nessuna modifica ai pesi."""
+    mista = modo is not None
+    if profilo is not None:
+        profilo.fase("forward")
+    with sonda_prodotti(model) if mista else contextlib.nullcontext() as visti:
+        loss = model(**batch, loss_fn=loss_fn).loss
+    if mista:  # modo dei prodotti visto da ogni fc1 e fc2 nel forward (il backward lo segue)
+        if set(visti) != {modo}:
+            raise RuntimeError(f"{dove}: prodotti dei proiettori {visti}, attesi {modo!r}")
+        for k, v in visti.items():
+            visti_passo[k] = visti_passo.get(k, 0) + v
+    if profilo is not None:
+        profilo.fase("controllo_loss")
+    if not torch.isfinite(loss.detach()):
+        raise FloatingPointError(f"{dove}: loss non finita")
+    # backward prima del forward successivo: le attivazioni del microbatch si liberano qui
+    if profilo is not None:
+        profilo.fase("backward")
+    (loss if peso is None else loss * peso).backward()
+    return loss.detach()
+
+
 def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: dict, run: Path, device,
              log=print, riprendi: bool = False, max_passi: int | None = None, dopo_passo=None,
              tentativo_id: str | None = None, valuta=None, piano: piani.Piano | None = None,
@@ -829,11 +880,14 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     if last is not None:
         if not riprendi:
             raise FileExistsError(f"{run} ha già un checkpoint: usare --riprendi")
-        model.load_adapter(str(last))
+        identity = last/"identita.json"
+        if identity.exists() or "memoria" in cfg:
+            if not identity.is_file() or json.loads(identity.read_text())!=identita_checkpoint(run,last,model,opt):
+                raise ValueError("identità checkpoint, piano o associazione ottimizzatore")
         state = torch.load(last / "stato.pt", map_location=device, weights_only=True)
-        opt.load_state_dict(state["ottimizzatore"])
-        sched.load_state_dict(state["schedule"])
-        start = int(state["passo"])
+        start = state["passo"]
+        if type(start) is not int or not 0<=start<=total or last.name!=f"passo-{start:06d}":
+            raise ValueError("passo checkpoint")
         log(f"ripresa da {last.name}, passo {start} di {total}")
     tentativi_path = run / "tentativi.jsonl"
     attempt = sum(1 for e in (dati.leggi_jsonl(tentativi_path) if tentativi_path.is_file() else [])
@@ -844,6 +898,11 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     except ValueError as exc:
         raise RuntimeError(f"consumati.tsv non corrisponde al piano fino all'ultimo checkpoint (passo {start}): {exc}; "
                            "registri non modificati") from None
+    if last is not None:
+        opt.load_state_dict(state["ottimizzatore"])
+        sched.load_state_dict(state["schedule"])
+        gruppi_effettivi(opt,trainable,groups)
+        model.load_adapter(str(last))
     aligned = allinea_passi(run, start, batches, attempt)
     tmp_consumed = run / "consumati.tsv.tmp"
     tmp_consumed.write_text(piani.INTESTAZIONE + "".join(f"{a}\t{b}\n" for a, b in piano.coppie()[:registro["tenute"]]),
@@ -933,25 +992,8 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
             visti_passo: dict[str, int] = {}
             for i, batch in enumerate(lotti):
                 dove = f"passo {step}" + ("" if parti is None else f", microbatch {i}")
-                if profilo is not None:
-                    profilo.fase("forward")
-                with sonda_prodotti(model) if mista else contextlib.nullcontext() as visti:
-                    loss = model(**batch, loss_fn=loss_fn).loss
-                if mista:  # modo dei prodotti visto da ogni fc1 e fc2 nel forward (il backward lo segue)
-                    if set(visti) != {modo}:
-                        raise RuntimeError(f"{dove}: prodotti dei proiettori {visti}, attesi {modo!r}")
-                    for k, v in visti.items():
-                        visti_passo[k] = visti_passo.get(k, 0) + v
-                if profilo is not None:
-                    profilo.fase("controllo_loss")
-                if not torch.isfinite(loss.detach()):
-                    raise FloatingPointError(f"{dove}: loss non finita")
-                # backward prima del forward successivo: le attivazioni del microbatch si liberano qui
-                if profilo is not None:
-                    profilo.fase("backward")
-                (loss if parti is None else loss * pesi[i]).backward()
-                perdite.append(loss.detach())
-                del loss
+                perdite.append(forward_backward(model, batch, loss_fn, modo if mista else None,
+                                                visti_passo, dove, None if parti is None else pesi[i], profilo))
             if profilo is not None:
                 profilo.fase("scalari_grad")
             if mista:
@@ -1021,8 +1063,8 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
             rec = {"passo": step, "tentativo": attempt, "ora": ora(), "esempi": len(names), "loss": loss_passo,
                    "lr": lr, "lr_tensori": lrs, "norma_gradiente": float(norm), "norme_gradiente_tensori": tensor_norms,
                    **aggiornamento, "secondi_ottimizzatore": round(opt_seconds, 4),
-                   "token_con_label": sum(int((b["labels"] != IGNORE).sum()) for b in lotti),
-                   "token_immagine": sum(int((b["input_ids"] == IMAGE_PAD_ID).sum()) for b in lotti),
+                   "token_con_label": sum(int((e.labels != IGNORE).sum()) for e in examples),
+                   **conteggi_cpu(examples,lotti),
                    "token_totali": sum(int(b["input_ids"].numel()) for b in lotti), "secondi": round(time.time() - t0, 3),
                    "secondi_dati": round(data_seconds, 3)}
             if parti is not None:  # passo accumulato: denominatore della loss e microbatch nell'ordine di esecuzione
@@ -1112,6 +1154,8 @@ def predici(model, processor, righe: list[dict], immagini: dict[str, bytes], cfg
     """Predizioni con soli immagine e domanda: [{id, testo, eos, token_generati}] nell'ordine delle righe. Per un run in
     precisione mista la generazione usa i prodotti fp32 dei proiettori e poi ripristina il modo del training
     (prodotti_in_valutazione); `registro` riceve allora i forward di fc1 e fc2 per modo e il dtype della torre."""
+    if tuple(cfg.get("memoria",()))!=getattr(model,"sites",()):
+        raise ValueError("identità Memoria in valutazione")
     if generate is None:
         from limite_vl.generation import generate_all as generate
     model.eval()
@@ -1312,6 +1356,21 @@ def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int |
     if digest != cfg["inizializzazione"]["adapter_sha256"]:
         raise ValueError(f"{path}: sha256 {digest[:16]} diverso da inizializzazione.adapter_sha256")
     vl = json.loads((cartella / ADAPTER_CONFIG).read_text(encoding="utf-8"))
+    from limite_vl.memoria import siti
+    if siti(vl.get("memoria"))!=siti(cfg.get("memoria")):
+        raise ValueError("siti Memoria diversi dall'iniziale")
+    if "memoria" in cfg:
+        from safetensors.torch import load_file
+        pesi_iniziali = load_file(str(path))
+        nomi = {f"readers.{s}.{x}" for s in cfg["memoria"] for x in
+                ("q.weight","k.weight","v.weight","o.weight","alpha")}
+        if (vl.get("vision_token_rows") is not False or vl.get("vision_feature_block")!=24
+                or vl.get("vision_precision")!=cfg["vision_precision"]
+                or {n for n in pesi_iniziali if not n.startswith("projector.")}!=nomi
+                or any(t.dtype!=torch.float32 or not torch.isfinite(t).all()
+                       or (n.endswith(".alpha") and (t.shape or t.item()!=0))
+                       or (n.endswith(".o.weight") and not t.any()) for n,t in pesi_iniziali.items())):
+            raise ValueError("iniziale Memoria incompatibile")
     want = {"projector_input_norm": cfg["projector_input_norm"], "vision_precision": cfg["vision_precision"],
             "projector_hidden": projector_hidden}
     precisione = {"pesi_iniziali": vl.get("vision_precision"), "config": cfg["vision_precision"],
@@ -1397,7 +1456,7 @@ def inizializza(path: Path, env=None) -> Path:
     # In preparazione si può omettere l'elenco deducibile dai rami. Se dichiarato lo controlla valida_config.
     opt = ric["addestramento"]["ottimizzatore"]
     if opt.get("tipo") == "normuon" and isinstance(opt.get("normuon"), dict):
-        opt["normuon"].setdefault("tensori", matrici_adapter(modello["rami_ausiliari"]))
+        opt["normuon"].setdefault("tensori", matrici_adapter(modello["rami_ausiliari"],modello.get("memoria",())))
     ricette.controlla_pesi(ric, pesi(modello))
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=f".{out.name}.") as tmp:
@@ -1405,8 +1464,11 @@ def inizializza(path: Path, env=None) -> Path:
         semi = salva_iniziale(modello, seme, stage)
         modello["adapter_iniziale"] = {
             "percorso": percorso, "sha256": provenance.sha256_file(stage / ADAPTER_WEIGHTS),
-            "origine": f"limite_vl.inizializzazione, seme {seme}, principale nn.Linear, delimitatori gaussiani alla "
-                       "scala RMS di Violetto, fc1 per blocco e fc2 nulla nei rami (inizializzazione.json)"}
+            "origine": f"limite_vl.inizializzazione, seme {seme}, principale nn.Linear, " +
+                       ("lettori indipendenti, gate nulli" if "memoria" in modello else
+                        "delimitatori gaussiani alla scala RMS di Violetto" +
+                        (", fc1 per blocco e fc2 nulla nei rami" if modello["rami_ausiliari"] else "")) +
+                       " (inizializzazione.json)"}
         provenance.write_new_json(stage / "ricetta.json", ric)
         _, cfg, sha = carica_ricetta(stage / "ricetta.json")
         verifica = verifica_inizializzazione(cfg, stage)

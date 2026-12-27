@@ -350,6 +350,7 @@ class ProcessoreFinto:
     def __init__(self, order: str = "rows"):
         self.patch_order = order
         self.tokenizer = FakeTokenizer()
+        self.memory = False
 
     def encode(self, messages, images, max_patches=None, add_generation_prompt=False, prefill=""):
         user = messages[0]["content"]
@@ -359,7 +360,8 @@ class ProcessoreFinto:
         ids, k = [151644], 0
         for x in parts:
             if x["type"] == "image":
-                ids += [VISION_START_ID] + [IMAGE_PAD_ID] * processing.image_tokens(pats[k][1]) + [VISION_END_ID]
+                if not self.memory:
+                    ids += [VISION_START_ID] + [IMAGE_PAD_ID] * processing.image_tokens(pats[k][1]) + [VISION_END_ID]
                 k += 1
             else:
                 ids += FakeProcessor.text_ids(x["text"])
@@ -373,7 +375,8 @@ class ProcessoreFinto:
             answer = FakeProcessor.text_ids(messages[-1]["content"]) + [EOS_ID]
             ids += answer
             labels += answer
-        return Example(np.asarray(ids, np.int32), np.asarray(labels, np.int32), [p for p, _ in pats], [g for _, g in pats])
+        return Example(np.asarray(ids, np.int32), np.asarray(labels, np.int32), [p for p, _ in pats], [g for _, g in pats],
+                       memory_start=1 if self.memory and pats else None)
 
 
 def due_immagini(proc, risposta=None):
@@ -783,7 +786,9 @@ def modello_finto(cfg, device, adapter=None, controlla_blocco=True):
         model.load_adapter(str(adapter), check_block=controlla_blocco)
     trainer.applica_prodotti(cfg, model)
     COSTRUITI.append(model)
-    return model, ProcessoreFinto(model.patch_order), {"finto": True}
+    proc = ProcessoreFinto(model.patch_order)
+    proc.memory = bool(model.sites)
+    return model, proc, {"finto": True}
 
 
 def pesi_finti(cfg):
