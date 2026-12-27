@@ -91,7 +91,36 @@ PREFIX = {
     2048:("d56fd4656ba90b9814e23c9b1d613fd08750413f6ad9ec679cf17613f151f8aa",11950,3848,239,822466,1021319),
     3072:("a89c91ae6fd0b2debd65eabce4ee8df8916a102be7d3b54314f6d4a2f1686777",16186,4084,1285,1233156,1531285),
     4096:("a98d1a3ec8023084fc0e79fa022ade48134e37b0fce769d056bddf31df02b131",20136,4096,4096,1643859,2041423),
+    5120:("f646bc9090eb59ecf5ee6406933f75c4bd134ba874834c780f0b4f6d687e9d6d",24206,4096,10,2054700,2551395),
+    6144:("bf58f9f8f085f4f6d21fb3e4bcea126afa78cca5ea39d82fc2999df46ceb935d",28245,4096,266,2465880,3061848),
+    7168:("7546b956f395ff62f6a0959dc273851d34a8c8d7cc9eee4de962f55dbe85b0f3",32241,4096,1309,2877257,3572772),
+    8192:("31978a52c8f4ba35bcca23244022195f8a3ee4c02f9fbdacf1834181166bdfaa",36199,4096,4096,3288304,4083432),
 }
+
+
+def complementari(esposti):
+    esigi(esposti[32767]["scena"]=="pv-78f7302bf76c8a28cff44f20" and
+          esposti[32768]["scena"]=="pv-7c6498eacf2ddce5143aa69b" and
+          len({x["png"] for x in esposti[32768:]})==20159,"confine del secondo passaggio")
+    viste = {}
+    for j in (1,2):
+        parte = esposti[32768*(j-1):32768*j]
+        esigi(Counter(x["compito"] for x in parte)==
+              dict(mm=16384,lettura=4096,estrazione=4096,figura=4096,premesse=4096)
+              and sum(x["fonte"]=="mm-1" for x in parte)==16384
+              and sum(x["sola_y"] for x in parte if x["compito"]=="lettura")==2048,"metà")
+        for x in parte:
+            esigi(x["passaggio"]==j,"passaggio")
+            if x["fonte"]!="mm-1":
+                g = viste.setdefault(x["geometria"],{})
+                g[j,x["compito"]] = x
+    esigi(len(viste)==4096,"geometrie")
+    for g in viste.values():
+        a,b = g[1,"lettura"],g[2,"lettura"]
+        esigi(len(g)==8 and len({v["png"] for v in g.values()})==1 and
+              a["ruolo"]!=b["ruolo"] and a["sola_y"]!=b["sola_y"] and
+              all({g[j,t]["operazione"] for j in (1,2)}=={"somma","prodotto"}
+                  for t in ("figura","premesse")),"viste complementari")
 
 
 def prefisso(root, dati, fine=1024):
@@ -114,7 +143,7 @@ def prefisso(root, dati, fine=1024):
             ids = [v[1] for v in coppie]
             esigi(j==x["passo"] and x["segmenti"]["EOS"]==8 and
                   sum(x["segmenti"].values())==x["denominatore"] and
-                  all(k==str(j) and meta[i]["compito"]==x["tipo"] and meta[i]["passaggio"]==1
+                  all(k==str(j) and meta[i]["compito"]==x["tipo"] and meta[i]["passaggio"]==1+j//4096
                       for k,i in coppie), "lotto")
             if c=="oc":
                 esposti.extend(meta[i] for i in ids)
@@ -128,7 +157,7 @@ def prefisso(root, dati, fine=1024):
         g = Counter(r["geometria"] for r in v if r["fonte"]!="mm-1")
         esigi(hashlib.sha256(b"".join(raw[:1+8*k])).hexdigest()==digest and
               len({r["scena"] for r in v})==8*k and len({r["png"] for r in v})==png and
-              len(g)==tot and Counter(g.values())[4]==complete and
+              len(g)==tot and Counter(g.values())[4 if k<=4096 else 8]==complete and
               [sum(b[t] for b in lotti[:k]) for t in "ce"]==[c,e], "prefisso "+str(k))
         if k==1024:
             esigi(Counter(r["fonte"] for r in v)=={"mm-1":4096,"train":996,"train-2048":1038,"train-4096":2062}
@@ -139,6 +168,8 @@ def prefisso(root, dati, fine=1024):
         if k==4096:
             esigi(Counter(r["fonte"] for r in v)["mm-1"]==16384 and
                   len({(r["geometria"],r["compito"]) for r in v if r["fonte"]!="mm-1"})==16384,"viste")
+    if fine==8192:
+        complementari(esposti)
     return lotti, set(g)
 
 

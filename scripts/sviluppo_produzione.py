@@ -14,10 +14,32 @@ from sviluppo_piano import C, G, storico
 
 
 TAPPE_COMPLETE = (*S.TAPPE,2048,3072,4096)
+EPOCA = (*TAPPE_COMPLETE,5120,6144,7168,8192)
+CONFINI = (0,1024,4096,8192)
 
 
-def ripresa(run):
-    return dict(stato="ripresa",cartella=str(run),ultimo_checkpoint="passo-001024")
+def tratto(origine):
+    inizio = max(map(int,origine["checkpoint"])) if origine else 0
+    esigi(inizio in CONFINI[:-1],"origine già completa o non ammessa")
+    tentativo = CONFINI.index(inizio)
+    return inizio,CONFINI[tentativo+1],tentativo
+
+
+def eredita(indice,origine,k):
+    precedente = origine["checkpoint"][str(k)]
+    indice[str(k)]["job"] = precedente["job"]
+    esigi(indice[str(k)]==precedente,"checkpoint storico")
+
+
+def consumi(a,ultimo):
+    c = a["consumati"]
+    completo = ultimo==CONFINI[-1]
+    esigi(a["completo"] is completo and c["ok"] is True and c["errore_registro"] is None
+          and c["uguali_al_piano" if completo else "uguali_ai_lotti"] is True,"chiusura registro")
+
+
+def ripresa(run,inizio=1024):
+    return dict(stato="ripresa",cartella=str(run),ultimo_checkpoint=f"passo-{inizio:06d}")
 
 
 def basi(root):
@@ -26,9 +48,9 @@ def basi(root):
 
 
 def verifica_passi(passi,lotti,nomi,c):
-    esigi(len(passi)==len(lotti) in (1024,4096) and B.finiti(passi),"passi")
+    esigi(len(passi)==len(lotti) in CONFINI[1:] and B.finiti(passi),"passi")
     for j,(p,l) in enumerate(zip(passi,lotti)):
-        esigi(p["passo"]==j==l["passo"] and p["tentativo"]==int(j>=1024) and p["esempi"]==8 and
+        esigi(p["passo"]==j==l["passo"] and p["tentativo"]==sum(j>=k for k in CONFINI[1:-1]) and p["esempi"]==8 and
               "microbatch" not in p and p["denominatore"]==p["token_con_label"]==l[c[1]] and p["token_immagine"]==0 and
               p["accessi_query_cella"]>0 and p["prodotti_proiettori"]=={"bf16":18} and
               p["lr"]==l["lr"]["adamw"] and p["lr_tensori"]=={n:l["lr"][g] for n,g in nomi.items()},
@@ -37,8 +59,9 @@ def verifica_passi(passi,lotti,nomi,c):
             esigi(p[campo] is None if (j+1)%16 else p[campo].keys()==nomi.keys(),campo)
     tab = []
     intervalli = ((0,256),(256,410),(410,512),(512,1024))
-    if len(passi)==4096:
-        intervalli = ((0,64),(64,256),(256,512),(512,1024),(1024,2048),(2048,3072),(3072,4096))
+    if len(passi)>1024:
+        limiti = [k for k in EPOCA if k<=len(passi)]
+        intervalli = zip([0]+limiti,limiti)
     for lo,hi in intervalli:
         for tipo in ("totale","mm","figura","premesse","lettura","estrazione"):
             parte = [p for p in passi[lo:hi] if tipo in ("totale",lotti[p["passo"]]["tipo"])]
@@ -73,8 +96,8 @@ def verifica_stato(st,k,gruppi,cfg):
 
 def produzione(root,cpu,c,job,*,revisione=None,origine=None):
     rev = revisione or os.environ["C3_SHA"]
-    inizio,ultimo = (1024,4096) if origine else (0,1024)
-    tappe = TAPPE_COMPLETE if origine else S.TAPPE
+    inizio,ultimo,tentativo = tratto(origine)
+    tappe = [k for k in EPOCA if k<=ultimo]
     r,cfg,sha = T.carica_ricetta(S.file_ricetta(c))
     run = root.parent/"runs"/S.nome(c)
     esigi(sha==S.SHA[c] and run.resolve()==run and leggi_json(run/"config.json")==cfg and
@@ -88,29 +111,31 @@ def produzione(root,cpu,c,job,*,revisione=None,origine=None):
     e = leggi_json(run/f"esito-{job}.json")
     a = e["addestramento"]
     eventi = leggi(run/"tentativi.jsonl")
-    esigi(len(eventi)==(4 if origine else 2),"tentativi")
+    esigi(len(eventi)==2*(tentativo+1),"tentativi")
     prima, fine = eventi[-2:]
-    esigi(prima["tentativo"]==fine["tentativo"]==a["tentativo"]==int(bool(origine))
+    esigi(prima["tentativo"]==fine["tentativo"]==a["tentativo"]==tentativo
           and prima["evento"]=="inizio" and fine["evento"]=="fine" and prima["gruppi"]==a["gruppi"],"tentativo")
     if origine:
-        file = run/"checkpoint/passo-001024"/S.PESI_FILE
-        esigi(man["destinazione"]==ripresa(run) and "inizializzazione_verificata" not in a
+        file = run/f"checkpoint/passo-{inizio:06d}"/S.PESI_FILE
+        esigi(man["destinazione"]==ripresa(run,inizio) and "inizializzazione_verificata" not in a
               and a["impronta_addestrabili_iniziale"]==prima["impronta_addestrabili_iniziale"]==
-              T.impronta_file_adapter(file) and a["allineamento"]==dict(mantenuti=1024,scartati=0,passi_scartati=[])
-              and a["registro_consumati"]==dict(tenute=8192,scartate=0,troncata=False)
+              T.impronta_file_adapter(file) and a["allineamento"]==dict(mantenuti=inizio,scartati=0,passi_scartati=[])
+              and a["registro_consumati"]==dict(tenute=8*inizio,scartate=0,troncata=False)
               and prima["gruppi_effettivi"]==eventi[0]["gruppi_effettivi"],"ripresa")
     else:
         esigi(a["inizializzazione_verificata"],"iniziale")
+    consumi(a,ultimo)
     frozen = basi(root)
     esigi(e["esito"]=="conforme" and a["ok"] and e["job_id"]==job and e["ricetta"]==r["nome"]
           and e["fino_al_passo"]==a["passo_finale"]==prima["passo_finale_previsto"]==fine["passo_finale"]==ultimo
           and a["passo_iniziale"]==prima["passo_iniziale"]==inizio and a["passi_totali"]==8192
-          and not a["completo"] and a["piano_registrato"]
+          and a["piano_registrato"] and not e.get("valutazioni")
+          and not cfg["valutazioni_finali"] and not cfg["valutazioni_intermedie"]
           and a["impronta_congelati"]=={k:dict(prima=v,dopo=v) for k,v in frozen.items()}
           and a["diagnostica_tensori"]==dict(ogni_passi=16,passi_misurati=(ultimo-inizio)//16),"esito")
     lotti = leggi(cpu/("esteso.jsonl" if origine else "prefisso.jsonl"))
     esigi(T.leggi_consumati(run/"consumati.tsv",(8*ultimo+1))==[(x["passo"],i) for x in lotti for i in x["ids"]]
-          and len((run/"consumati.tsv").read_bytes().splitlines())==(8*ultimo+1), "consumati")
+          and P.sha256_file(run/"consumati.tsv")==S.PREFIX[ultimo][0], "consumati")
     nomi = {t["tensore"]:t["ottimizzatore"] for t in a["gruppi"]}
     nm = cfg["ottimizzatore"]["normuon"]["tensori"]
     norm = ["projector.norm.weight","projector.norm.bias"]
@@ -140,10 +165,9 @@ def produzione(root,cpu,c,job,*,revisione=None,origine=None):
             identita=P.file_entry(d/"identita.json"),file=identity["file"],
             adapter=C.impronta({n:G.tensore(t) for n,t in w.items()}),
             gate={n:float(t) for n,t in w.items() if n.endswith(".alpha")})
-        if origine and k<=1024:
-            indice[str(k)]["job"] = origine["job"]
-            esigi(indice[str(k)]==origine["checkpoint"][str(k)],"checkpoint storico")
+        if k<=inizio:
+            eredita(indice,origine,k)
     leggeri = {p.name:P.file_entry(p) for p in run.iterdir() if p.is_file()}
     return dict(cella=c,job=job,sha=rev,scala=S.scala(c),ricetta=sha,supervisione=S.fonte(c),
                 basi=frozen,checkpoint=indice,registri=leggeri,statistiche=tab,
-                lr={str(i+1):lotti[i]["lr"] for i in (0,409,410,1023,1024,2047,3071,4095) if i<ultimo},durata=e["durata_s"])
+                lr={str(i+1):lotti[i]["lr"] for i in (0,409,410,1023,1024,2047,3071,4095,4096,5119,6143,7167,8191) if i<ultimo},durata=e["durata_s"])

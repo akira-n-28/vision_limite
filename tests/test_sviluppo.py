@@ -12,7 +12,7 @@ class Prefisso(unittest.TestCase):
             r,cfg,sha = S.T.carica_ricetta(S.file_ricetta(c))
             self.assertEqual((S.SHA[c],S.scala(c)),(sha,cfg["scala_lettori"]))
             f = S.T.lr_lambda(cfg,8192)
-            for i in range(1024):
+            for i in range(8193):
                 self.assertEqual(S.lr(i),dict(normuon=.006*f(i),adamw=.0005*f(i)))
             for x in (False,0,{},None,"diretta"):
                 with self.assertRaises(ValueError):
@@ -52,3 +52,24 @@ class Prefisso(unittest.TestCase):
                 S.confronta_prefisso(Path("."),Path("."))
         cpu[0]["c"] += 1
         self.assertNotEqual(firma(),f)
+
+    def test_chiusura_e_produttori(self):
+        import sviluppo_produzione as U
+        for k,ultimo in ((1024,False),(4096,False),(8192,True)):
+            c = dict(ok=True,errore_registro=None,uguali_al_piano=True,uguali_ai_lotti=True)
+            U.consumi(dict(completo=ultimo,consumati=c),k)
+            for a in (dict(completo=not ultimo,consumati=c),
+                      dict(completo=ultimo,consumati=dict(c,errore_registro="coda"))):
+                with self.assertRaises(ValueError):
+                    U.consumi(a,k)
+        origine = dict(job="b",checkpoint={"1024":dict(job="a"),"4096":dict(job="b")})
+        self.assertEqual(U.tratto(origine),(4096,8192,2))
+        ix = {k:dict(job="c") for k in ("1024","4096","8192")}
+        for k in (1024,4096):
+            U.eredita(ix,origine,k)
+        self.assertEqual([x["job"] for x in ix.values()],list("abc"))
+        with self.assertRaises(ValueError):
+            U.tratto(dict(checkpoint=ix))
+        ix["1024"]["adapter"] = "alterato"
+        with self.assertRaises(ValueError):
+            U.eredita(ix,origine,1024)
