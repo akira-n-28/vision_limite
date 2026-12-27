@@ -1,0 +1,205 @@
+"""Fonti immutabili del pilota. Lo stesso controllo del prefisso gira sul Mac e nei job."""
+from collections import Counter
+import hashlib
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+from safetensors.torch import load_file
+import torch
+
+import memoria_cpu as A
+from memoria_cpu import D, P, T, esigi, leggi, leggi_json, ricetta
+
+SHA = {
+    "oc": "6be06b67a6bcade74b082b6a49877bcf4212b36a9688545f5ba67d2adb7ce7b9",
+    "rc": "1630d266126061f37ea804049864e23f53593e7ee0e48d6b833e447e2cb039f3",
+    "re": "45722a4bd2903794f2070de062a21eb625dd4cc1f2fd78a8949721c75d7e49bb",
+    "oe": "b021a813961ccdfb5fe526cd21b480857cdb3a3d524be7c5ec0aa34ceaaab8e1",
+}
+CELLE = tuple(SHA)
+NOME = "mv-sviluppo-1024"
+PREFISSO = "117a4575ac853f3a413ea4d278fae12022205cbbd8bee9b9bc35dc501bffa0b3"
+PESI = "a6a4255be575b3b3a0de548a1caa5ee341435b9540b7c9c4db1518e34f3c4606"
+PESI_FILE = "vl_adapter.safetensors"
+TAPPE = (64, 256, 512, 1024)
+
+
+def nome(c):
+    esigi(c in CELLE, "cella")
+    return NOME+"-"+c
+
+
+def file_ricetta(c):
+    return Path("config/runs")/(nome(c)+".json")
+
+
+def scala(c):
+    return "rms" if c[0]=="r" else "originale"
+
+
+def fonte(c):
+    return "memoria-"+("compatta" if c[1]=="c" else "esplicita")
+
+
+def autentica(root, job, *nomi):
+    d = root/job
+    esigi(P.sha256_file(d/"indice.json")==A.CPU_OK[job], job)
+    idx = leggi_json(d/"indice.json")
+    esigi(idx["job"]==job and idx["ok"] is True and idx["sha"]==A.BASE_CPU
+          and idx["precedenti"]==({} if job=="33551" else {"33551":A.CPU_OK["33551"]}), job)
+    for n in nomi:
+        f = idx["files"][n]
+        p = d/n
+        esigi(p.stat().st_size==f["bytes"] and P.sha256_file(p)==f["sha256"]
+              and f["path"]==f"/home/lebone/vision_limite/outputs/recupero-c3/{job}/{n}", n)
+    return idx
+
+
+def celle(root):
+    comune = None
+    for c in CELLE:
+        f = fonte(c)+".json"
+        autentica(root, "33551", f)
+        originale, cfg0, _ = T.carica_ricetta(root/"33551"/f)
+        r, cfg, sha = T.carica_ricetta(file_ricetta(c))
+        esigi(sha==SHA[c] and cfg==dict(cfg0,scala_lettori=scala(c),
+              inizializzazione=cfg["inizializzazione"]), "config "+c)
+        originale.update(nome=nome(c), scopo="Sviluppo Memoria, solo prefisso 1024 di 8192",
+                         destinazione="${OUTPUT_ROOT}/runs/"+nome(c))
+        m = originale["modello"]
+        m["scala_lettori"] = scala(c)
+        esigi(m["adapter_iniziale"]["sha256"]==PESI, "SHA iniziale")
+        if scala(c)=="rms":
+            m["adapter_iniziale"].update(percorso="${OUTPUT_ROOT}/mv-sviluppo-1024/zero-rms",
+                origine="33551 seme 0, stessi byte e gate nulli, descrittore RMS (origine.json)")
+        esigi(not ricetta.differenze(r,originale), "bozza "+c)
+        if comune is None:
+            comune = cfg0
+        esigi(cfg0==comune, "supervisione")
+    return comune
+
+
+def lr(passo):
+    """Indice zero del registro. Il primo punto del coseno è ancora il picco."""
+    f = (passo+1)/410 if passo<410 else (1+math.cos(math.pi*((passo-410)/7782)))/2
+    return {"normuon":.006*f, "adamw":.0005*f}
+
+
+def prefisso(root, dati):
+    D.verifica(dati,33487,"metadati.jsonl")
+    meta = {r["scena"]:r for r in leggi(dati/"33487/metadati.jsonl")}
+    esigi(len(meta)==65536,"ID metadati")
+    lotti, esposti = [], []
+    for c,tot in (("oc",411313), ("oe",510878)):
+        f = fonte(c)
+        autentica(root,"33552",f+"/piano.tsv",f+".jsonl")
+        p = root/"33552"/f/"piano.tsv"
+        raw = p.read_bytes().splitlines(keepends=True)
+        esigi(len(raw)==65537 and P.sha256_file(p)==D.PIANO and
+              hashlib.sha256(b"".join(raw[:8193])).hexdigest()==PREFISSO, "TSV")
+        prof = leggi(root/"33552"/(f+".jsonl"))
+        esigi(len(prof)==8192 and sum(x["denominatore"] for x in prof[:1024])==tot, "label")
+        for j,x in enumerate(prof[:1024]):
+            coppie = [v.decode().rstrip("\n").split("\t") for v in raw[1+8*j:9+8*j]]
+            ids = [v[1] for v in coppie]
+            esigi(j==x["passo"] and x["segmenti"]["EOS"]==8 and
+                  sum(x["segmenti"].values())==x["denominatore"] and
+                  all(k==str(j) and meta[i]["compito"]==x["tipo"] and meta[i]["passaggio"]==1
+                      for k,i in coppie), "lotto")
+            if c=="oc":
+                esposti.extend(meta[i] for i in ids)
+                lotti.append(dict(passo=j,ids=ids,tipo=x["tipo"],lr=lr(j)))
+            esigi(lotti[j]["ids"]==ids, "ordine")
+            lotti[j][c[1]] = x["denominatore"]
+    g = Counter(r["geometria"] for r in esposti if r["fonte"]!="mm-1")
+    esigi(Counter(x["tipo"] for x in lotti)==dict(mm=512,lettura=128,estrazione=128,figura=128,premesse=128)
+          and len({r["scena"] for r in esposti})==8192 and len({r["png"] for r in esposti})==6889
+          and Counter(r["fonte"] for r in esposti)=={"mm-1":4096,"train":996,"train-2048":1038,"train-4096":2062}
+          and len(g)==2817 and Counter(g.values())=={1:1745,2:878,3:181,4:13}, "esposizioni")
+    return lotti, set(g)
+
+
+def inventario(pesi, inv):
+    esigi(len(pesi)==26 and pesi.keys()==inv.keys(), "nomi")
+    for n,t in pesi.items():
+        v = inv[n]
+        esigi(t.dtype==torch.float32 and list(t.shape)==v["forma"] and
+              hashlib.sha256(t.reshape(-1).numpy().tobytes()).hexdigest()==v["sha256"]
+              and (not n.endswith(".alpha") or t.item()==0), n)
+
+
+def zero(root, crea=False):
+    autentica(root,"33551","memoria-iniziale.json")
+    origine = leggi_json(root/"33551/memoria-iniziale.json")
+    base = root.parent/"iniziali/mv-ini-memoria-33551"
+    rms = root.parent/NOME/"zero-rms"
+    for f in origine["file"]:
+        esigi(P.file_entry(base/Path(f["path"]).name)==f, "origine del 33551")
+    esigi(origine["semi"]["seme_principale"]==0 and P.sha256_file(base/PESI_FILE)==PESI, "seme")
+    meta = dict(leggi_json(base/"vl_config.json"),scala_lettori="rms")
+    link = dict(job="33551", sorgente=str(base), pesi=PESI, indice=A.CPU_OK["33551"],
+                scala_lettori="rms", inizializzazione=origine["semi"], passo=0)
+    if crea:
+        rms.mkdir(parents=True)
+        shutil.copyfile(base/PESI_FILE,rms/PESI_FILE)
+        P.write_new_json(rms/"vl_config.json",meta)
+        P.write_new_json(rms/"origine.json",link)
+    esigi(leggi_json(rms/"origine.json")==link and leggi_json(rms/"vl_config.json")==meta
+          and P.sha256_file(rms/PESI_FILE)==PESI, "descrittore RMS")
+    for d in (base,rms):
+        inventario(load_file(str(d/PESI_FILE)), origine["inventario"])
+    for c in CELLE:
+        r,cfg,_ = T.carica_ricetta(file_ricetta(c))
+        d = ricetta.percorsi(r)["adapter_iniziale"]
+        esigi(d==(rms if c[0]=="r" else base) and d.resolve()==d, "cartella iniziale")
+        T.verifica_inizializzazione(cfg,d)
+    return origine
+
+
+def controlla_label(esempi, labels, attesi):
+    esigi(len(esempi)==len(labels)==8 and int((labels[:,1:]!=T.IGNORE).sum())==attesi,"shift")
+    for e,row in zip(esempi,labels):
+        y = torch.as_tensor(e.labels)
+        esigi(y[0]==T.IGNORE and y[-1]==151643 and torch.equal(y,row[:len(y)])
+              and (row[len(y):]==T.IGNORE).all(), "collazione")
+
+
+def verifica_cpu(root,out):
+    A.assenti()
+    celle(root)
+    zero(root,True)
+    D.verifica(root,33487,"VT/selezione.jsonl","VT/"+D.TAR)
+    autentica(root,"33551","Esplicita/manifest.json","Esplicita/selezione.jsonl","Esplicita/"+D.TAR)
+    rows,spec = D.riferimenti(root)
+    vt,esp = [D.F.scene_selezione(root/d/"selezione.jsonl")[0] for d in ("33487/VT","33551/Esplicita")]
+    esigi(esp==D.deriva(rows,spec,vt),"unica differenza ammessa fra corpus")
+    lotti,_ = prefisso(root,root)
+    A.scrivi(out/"prefisso.jsonl",lotti)
+    proc = A.caricamento.processore("siglip2",list(A.memoria.SITI))
+    png = A.dati.carica_png(root/"33487/VT"/D.TAR,vt)
+    for scenes,s in ((vt,"c"),(esp,"e")):
+        indice = {x["scena"]:x for x in scenes}
+        for b in lotti:
+            if s=="e" and b["tipo"] not in ("figura","premesse"):
+                esigi(b["c"]==b["e"],"label comuni")
+                continue
+            esempi = [A.dati.esempio(proc,png[i],indice[i]["domanda"],indice[i]["risposta"],A.CONTRATTO)
+                      for i in b["ids"]]
+            controlla_label(esempi,T.collate(esempi)["labels"],b[s])
+    del png
+    for c in CELLE:
+        subprocess.run([sys.executable,"-B","scripts/pilota1_addestramento.py","ricetta",str(file_ricetta(c)),
+                        "--verifica","--out",str(out/c)],check=True)
+        certificato(out,c)
+
+
+def certificato(out,c):
+    rep = leggi_json(out/c/f"verifica-{out.name}.json")
+    esigi(rep["esito"]=="conforme" and not rep["cuda_inizializzata"] and rep["ricetta"]["sha256"]==SHA[c]
+          and rep["codice"]["commit"]==os.environ["C3_SHA"] and P.sha256_file(out/c/"piano.tsv")==D.PIANO
+          and rep["ricetta"]["contenuto"]==ricetta.carica(file_ricetta(c)), "verifica "+c)
+    return rep
