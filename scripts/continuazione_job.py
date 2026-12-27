@@ -10,13 +10,13 @@ import torch
 import continuazione_origini as O
 from sviluppo_job import A, E, L, P, ROOT, S, U, Z, CELLE, esigi, leggi_json, ambiente, legami, prodotti
 
-TRAIN = ["mv-ct-t-"+c for c in CELLE]
-VAL = ["mv-ct-v-"+c for c in CELLE]
-OPS = ["mv-ct-cpu",*TRAIN,*VAL,"mv-ct-fine"]
+TRAIN = ["mv-cp-t-"+c for c in CELLE]
+VAL = ["mv-cp-v-"+c for c in CELLE]
+OPS = ["mv-cp-cpu",*TRAIN,*VAL,"mv-cp-fine"]
 
 
 def catena(sha,ids):
-    return legami(sha,ids,ops=OPS,firma=L.FIRMA_4096,ledger=O.LEDGER,righe=1891,limite=4096)
+    return legami(sha,ids,ops=OPS,firma=L.FIRMA_8192,ledger=O.LEDGER,righe=1901,limite=O.LIMITE)
 
 
 def verifica(op,out,ids):
@@ -29,8 +29,8 @@ def verifica(op,out,ids):
     S.zero(ROOT)
     if ids:
         cpu = ROOT/ids[0]
-        esigi(leggi_json(cpu/"disegno.json")["firma"]==L.FIRMA_4096 and
-              S.leggi(cpu/"esteso.jsonl")==S.prefisso(ROOT,ROOT,4096)[0],"piano CPU")
+        esigi(leggi_json(cpu/"disegno.json")["firma"]==L.FIRMA_8192 and
+              S.leggi(cpu/"esteso.jsonl")==S.prefisso(ROOT,ROOT,O.LIMITE)[0],"piano CPU")
         for c in CELLE:
             O.attestazione(ROOT,cpu,c,sha)
     print(op,out,sha,links,sys.executable,sys.version,torch.__version__,torch.version.cuda,flush=True)
@@ -50,12 +50,28 @@ def prima(path,limite,caricata,job,dest,sotto_lock):
     x = O.origine(ROOT,c)
     O.prefissi(dest,cpu/c/"prima",x)
     esigi(x==O.attestazione(ROOT,cpu,c,sha) and not out.exists() and not out.is_symlink(),"avvio")
+    permesso = leggi_json(cpu/c/"permesso.json")
+    esigi(permesso["limite"]==limite,"limite del certificato")
     if sotto_lock:
         out.mkdir()
-        P.write_new_json(out/"avvio.json",dict(cella=c,sha=sha,precedenti=links,ricetta=S.SHA[c],
-                         produttore=x["job"],inizio=1024,limite=4096,impronta=S.T.impronta_file_adapter(
-                         dest/"checkpoint/passo-001024"/S.PESI_FILE)))
-    return S.leggi(cpu/"esteso.jsonl")
+        P.write_new_json(out/"avvio.json",dict(permesso,precedenti=links,job=job,operazione=op,
+                         impronta=S.T.impronta_file_adapter(dest/f"checkpoint/passo-{O.INIZIO:06d}"/S.PESI_FILE)))
+    return Ripresa(permesso,S.leggi(cpu/"esteso.jsonl"))
+
+
+class Ripresa:
+    def __init__(self,permesso,lotti):
+        self.inizio = permesso["inizio"]
+        self.limite = permesso["limite"]
+        self.tentativo = permesso["tentativo"]
+        self.cella = permesso["cella"]
+        self.lotti = lotti
+
+    def __call__(self,step,names,examples,labels):
+        esigi(self.inizio<=step<self.limite,"passo")
+        x = self.lotti[step]
+        esigi(list(names)==x["ids"],"ordine")
+        S.controlla_label(examples,labels,x[self.cella[1]])
 
 
 def conclusione(job):
@@ -79,37 +95,41 @@ def main(op,out,ids):
         c = op[-2:]
         x = O.produzione(ROOT,cpu,c,out.name,sha)
         avvio = leggi_json(out/"avvio.json")
-        esigi(avvio["precedenti"]==links and avvio["sha"]==sha and avvio["cella"]==c and
-              avvio["produttore"]==O.PROD[c] and avvio["ricetta"]==x["ricetta"],"avvio")
+        esito = leggi_json(O.J.destinazione(c)/f"esito-{out.name}.json")
+        esigi(avvio==dict(leggi_json(cpu/c/"permesso.json"),precedenti=links,job=out.name,operazione=op,
+              impronta=esito["addestramento"]["impronta_addestrabili_iniziale"]),"avvio")
         P.write_new_json(out/"produzione.json",x)
     else:
         out.mkdir()
         if not ids:
             O.certifica(ROOT,cpu,sha)
         disegno = L.prepara(ROOT,cpu,crea=not ids,continua=True)
-        print("Piano",L.FIRMA_4096,time.monotonic()-start,flush=True)
+        print("Piano",L.FIRMA_8192,time.monotonic()-start,flush=True)
         if not ids:
-            E.riuso(ROOT,disegno[3],U.basi(ROOT))
+            E.riuso(ROOT,disegno[3],U.basi(ROOT),ROOT)
         elif op in VAL:
             c = op[-2:]
             x = autenticata(cpu,c,ids,sha)
             Z.esegui(out,disegno,c,zero=ROOT/"33588",produzione=x)
         else:
             for c in CELLE:
-                autenticata(cpu,c,ids,sha)
+                x = autenticata(cpu,c,ids,sha)
+                valutazione = ROOT/ids[5+CELLE.index(c)]
+                esigi(leggi_json(valutazione/"avvio-valutazione.json")==
+                      {k:x["checkpoint"][k] for k in ("4096","8192")},"selezione valutata")
             E.chiudi(ROOT,out,disegno,[ROOT/j for j in ids[5:]],U.basi(ROOT))
     esigi(catena(sha,ids)==links,"mutazione")
     A.assenti()
     P.write_new_json(out/"indice.json",dict(job=out.name,op=op,sha=sha,ok=True,precedenti=links,
-                     piano=L.FIRMA_4096,storico=O.CHIUSURA,files=prodotti(out),secondi=time.monotonic()-start))
+                     piano=L.FIRMA_8192,storico=O.FINE,files=prodotti(out),secondi=time.monotonic()-start))
     print("indice",out,P.sha256_file(out/"indice.json"),flush=True)
 
 
 if __name__=="__main__":
     if sys.argv[1]=="prima":
         path = Path(sys.argv[2])
-        esigi(sys.argv[3:]==["--fino-al-passo","4096","--continua-4096"],"CLI")
+        esigi(sys.argv[3:]==["--fino-al-passo",str(O.LIMITE),"--continua"],"CLI")
         r = S.T.carica_ricetta(path)
-        prima(path,4096,r,os.environ["SLURM_JOB_ID"],S.ricetta.percorsi(r[0])["destinazione"],False)
+        prima(path,O.LIMITE,r,os.environ["SLURM_JOB_ID"],S.ricetta.percorsi(r[0])["destinazione"],False)
     else:
         main(sys.argv[1],Path(sys.argv[2]),sys.argv[3:])

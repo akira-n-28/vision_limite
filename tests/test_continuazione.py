@@ -13,14 +13,14 @@ class Origini(unittest.TestCase):
         arg = S.T.carica_ricetta(path)
         dest = J.destinazione("oc")
         sha = "1"*40
-        O.argomenti("oc",path,4096,arg,sha,dest)
-        for k in (None,1024,4095,4097,8192,4096.0):
+        O.argomenti("oc",path,8192,arg,sha,dest)
+        for k in (None,1024,4096,8191,8193,8192.0):
             with self.assertRaises(ValueError):
                 O.argomenti("oc",path,k,arg,sha,dest)
         for f,d,s in ((path,dest,O.STORICO),(path,dest,"a"),(S.file_ricetta("oe"),dest,sha),
                       (path,J.destinazione("oe"),sha)):
             with self.assertRaises(ValueError):
-                O.argomenti("oc",f,4096,arg,s,d)
+                O.argomenti("oc",f,8192,arg,s,d)
 
     def test_assenza_coda_e_prefisso(self):
         with tempfile.TemporaryDirectory() as d:
@@ -50,7 +50,7 @@ class Origini(unittest.TestCase):
             (copia/"checkpoint/ULTIMO").write_bytes((ck/"ULTIMO").read_bytes())
             (copia/"passi.jsonl").write_bytes(b"abc")
             p = run/"passi.jsonl"
-            x = dict(registri={"passi.jsonl":{"sha256":sha256(b"abc").hexdigest()}})
+            x = dict(checkpoint={"1024":{}},registri={"passi.jsonl":{"sha256":sha256(b"abc").hexdigest()}})
             for b in (b"abb",b"abcd"):
                 p.write_bytes(b)
                 with self.assertRaises(ValueError):
@@ -91,16 +91,16 @@ class Ingresso(unittest.TestCase):
         import os
         import sys
         f = str(S.file_ricetta("oc"))
-        env = dict(os.environ,SLURM_JOB_ID="123",SLURM_JOB_NAME="mv-ct-t-oc",C3_SHA="f"*40,SV_PRIOR="122")
+        env = dict(os.environ,SLURM_JOB_ID="123",SLURM_JOB_NAME="mv-cp-t-oc",C3_SHA="f"*40,SV_PRIOR="122")
         src = Path("slurm/train.sbatch").read_text().split("source /home/lebone/")[0]
         def shell(*args):
             return subprocess.run(["bash","-ec",src,"fixture",*args],env=env,capture_output=True).returncode
-        opt = ["--fino-al-passo","4096","--continua-4096"]
+        opt = ["--fino-al-passo","8192","--continua"]
         self.assertEqual(shell(f,*opt),0)
         self.assertEqual(shell(str(S.file_ricetta("oe")),*opt),2)
-        for args in (["--continua-4096"],["--fino-al-passo","8192","--continua-4096"],opt[:-1]):
+        for args in (["--continua"],["--fino-al-passo","4096","--continua"],["--fino-al-passo","4096","--continua-4096"],opt[:-1]):
             self.assertEqual(shell(f,*args),2)
-            if args[-1]=="--continua-4096":
+            if args[-1]=="--continua":
                 cmd = [sys.executable,"-B","scripts/pilota1_addestramento.py","ricetta",f,*args]
                 r = subprocess.run(cmd,env=env,capture_output=True,text=True)
                 self.assertIn("continuazione non canonica",r.stderr)
@@ -115,10 +115,10 @@ class Ingresso(unittest.TestCase):
             dest.mkdir(parents=True)
             reg = dest/"tentativi.jsonl"
             reg.write_bytes(b"originale")
-            with patch.dict("os.environ",SLURM_JOB_ID="23",SLURM_JOB_NAME="mv-ct-t-oc",
+            with patch.dict("os.environ",SLURM_JOB_ID="23",SLURM_JOB_NAME="mv-cp-t-oc",
                             C3_SHA="a"*40,SV_PRIOR="22"),patch.object(K,"verifica",side_effect=ValueError("prova CPU")):
                 with self.assertRaisesRegex(ValueError,"prova CPU"):
                     S.T.esegui_ricetta(S.file_ricetta("oc"),"23",env=env,device=torch.device("cpu"),
-                                      fino_al_passo=4096,continua=True)
+                                      fino_al_passo=8192,continua=True)
             self.assertEqual(list(dest.iterdir()),[reg])
             self.assertEqual(reg.read_bytes(),b"originale")

@@ -43,6 +43,7 @@ class Trainer(unittest.TestCase):
                     r["modello"]["memoria"] = list(memoria.SITI)
                 if mode=="rms":
                     r["modello"]["scala_lettori"] = "rms"
+                    r["valutazione"].update(intermedie=[],insiemi=None)
                 path = T.inizializza(f.scrivi(Path(tmp)/"inizio.json",r),a["env"])
                 initial[mode] = load_file(str(path.parent/"vl_adapter.safetensors"))
                 r = ricetta.carica(path)
@@ -90,8 +91,38 @@ class Trainer(unittest.TestCase):
                         self.assertEqual(run("prefisso"),1)
                         self.assertEqual(before,f.istantanea(*registri))
                         reg.write_bytes(raw)
-                    self.assertEqual(run("fine"),0)
-                self.assertTrue(f.checkpoint_uguali(*runs)[0])
+                    if mode=="rms" and name=="ripresa":
+                        import continuazione_job as K
+                        self.assertEqual(run("secondo",3),0)
+                        prefissi = {p:p.read_bytes() for p in registri}
+                        # Isola solo il certificato Slurm e i denominatori del corpus reale.
+                        lotti = [dict(ids=list(v),c=0) for v in a["atteso"].lotti]
+                        ripresa = K.Ripresa(dict(inizio=3,limite=4,tentativo=2,cella="rc"),lotti)
+                        with patch.object(K,"prima",return_value=ripresa),patch.object(K,"conclusione"), \
+                                patch.object(K.S,"controlla_label") as label:
+                            def continua():
+                                return T.esegui_ricetta(file,"fine",env=a["env"],device="cpu",log=f.SILENZIO,
+                                                        fino_al_passo=4,continua=True)
+                            self.assertEqual(continua(),0)
+                            label.assert_called_once()
+                            snapshot = f.istantanea(dest)
+                            with self.assertRaisesRegex(ValueError,"stato di continuazione"):
+                                continua()
+                            self.assertEqual(snapshot,f.istantanea(dest))
+                        for p,raw in prefissi.items():
+                            self.assertTrue(p.read_bytes().startswith(raw))
+                        self.assertEqual(len(f.dati.leggi_jsonl(registri[2])),6)
+                        fine = json.loads((dest/"esito-fine.json").read_text())
+                        self.assertFalse(fine.get("valutazioni"))
+                        self.assertTrue(fine["addestramento"]["consumati"]["uguali_al_piano"])
+                        self.assertFalse(any((dest/"predizioni").iterdir()))
+                        st = torch.load(T.ultimo_checkpoint(dest)/"stato.pt",weights_only=True)
+                        for g in st["schedule"]["composto"].values():
+                            self.assertEqual(g["last_epoch"],4)
+                            self.assertFalse(any(g["_last_lr"]))
+                    else:
+                        self.assertEqual(run("fine"),0)
+                self.assertTrue(f.checkpoint_uguali(*runs,extra_b=["passo-000003"] if mode=="rms" else [])[0])
                 self.assertEqual(*(f.predizioni(d) for d in runs))
                 self.assertEqual(*((d/"consumati.tsv").read_bytes() for d in runs))
                 x,y = [f.senza_tempi(f.dati.leggi_jsonl(d/"passi.jsonl")) for d in runs]

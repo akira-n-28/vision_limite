@@ -28,17 +28,22 @@ def destinazione(c):
     return ROOT.parent/"runs"/S.nome(c)
 
 
-def argomenti(c,path,limite,caricata,sha,nuova=True):
+def identita_ricetta(c,path,caricata,sha):
     r,cfg,digest = caricata
     dest = destinazione(c)
-    esigi(re.fullmatch("[0-9a-f]{40}",sha) and type(limite) is int and limite==1024
+    esigi(re.fullmatch("[0-9a-f]{40}",sha)
           and path==S.file_ricetta(c) and not path.is_symlink() and digest==P.sha256_file(path)==S.SHA[c]
           and r["nome"]==dest.name and cfg["scala_lettori"]==S.scala(c)
           and cfg["inizializzazione"]["adapter_sha256"]==S.PESI
           and S.ricetta.percorsi(r,dict(OUTPUT_ROOT=str(ROOT.parent)))["destinazione"]==dest
           and S.T.carica_ricetta(path)==caricata, "identità ricetta o limite")
-    if nuova:
-        esigi(dest.resolve()==dest and not dest.exists() and not dest.is_symlink(),"ripresa non autorizzata")
+
+
+def argomenti(c,path,limite,caricata,sha):
+    identita_ricetta(c,path,caricata,sha)
+    esigi(type(limite) is int and limite==1024,"limite")
+    dest = destinazione(c)
+    esigi(dest.resolve()==dest and not dest.exists() and not dest.is_symlink(),"ripresa non autorizzata")
 
 
 def legami(sha,ids,*,ops=OPS,firma=L.FIRMA,ledger=LEDGER,righe=1880,limite=1024):

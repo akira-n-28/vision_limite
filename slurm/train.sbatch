@@ -28,9 +28,9 @@
 set -euo pipefail
 : "${SLURM_JOB_ID:?Submit through SLURM}"
 continua=""
-if [[ $# == 4 && $4 == --continua-4096 && $2 == --fino-al-passo && $3 == 4096 ]]; then
+if [[ $# == 4 && $4 == --continua && $2 == --fino-al-passo && $3 == 8192 ]]; then
   continua=1
-  limite=" --fino-al-passo 4096"
+  limite=" --fino-al-passo 8192"
 elif [[ $# == 1 && -n $1 ]]; then
   limite=""
 elif [[ $# == 3 && -n $1 && $2 == --fino-al-passo && $3 =~ ^0*[1-9][0-9]*$ ]]; then
@@ -41,19 +41,16 @@ else
 fi
 ricetta="$1"
 sviluppo=""
-if [[ -n $continua || ${SLURM_JOB_NAME:-} == mv-ct-t-* ]]; then
+if [[ -n $continua || ${SLURM_JOB_NAME:-} == mv-cp-t-* ]]; then
   [[ -n $continua && $ricetta =~ ^config/runs/mv-sviluppo-1024-(oc|rc|re|oe)\.json$ ]] || exit 2
   sviluppo=${BASH_REMATCH[1]}
-  [[ ${C3_SHA:-} =~ ^[0-9a-f]{40}$ && ${SLURM_JOB_NAME:-} == mv-ct-t-"$sviluppo" &&
+  [[ ${C3_SHA:-} =~ ^[0-9a-f]{40}$ && ${SLURM_JOB_NAME:-} == mv-cp-t-"$sviluppo" &&
      ${SV_PRIOR:-} =~ ^[1-9][0-9]*(:[1-9][0-9]*)*$ ]] || exit 2
   IFS=: read -r -a precedenti <<< "$SV_PRIOR"
   case $sviluppo in oc) n=1 ;; rc) n=2 ;; re) n=3 ;; oe) n=4 ;; esac
   [[ ${#precedenti[@]} == "$n" ]] || exit 2
-elif [[ $ricetta == *mv-sviluppo-1024* || ${SLURM_JOB_NAME:-} == mv-sv-t-* ]]; then
-  [[ $ricetta =~ ^config/runs/mv-sviluppo-1024-(oc|rc|re|oe)\.json$ ]] || exit 2
-  sviluppo=${BASH_REMATCH[1]}
-  [[ $limite == " --fino-al-passo 1024" && ${C3_SHA:-} =~ ^[0-9a-f]{40}$ &&
-      ${SLURM_JOB_NAME:-} == mv-sv-t-"$sviluppo" && ${SV_PRIOR:-} =~ ^[0-9]+(:[0-9]+)+$ ]] || exit 2
+elif [[ $ricetta == *mv-sviluppo-1024* || ${SLURM_JOB_NAME:-} == mv-sv-t-* || ${SLURM_JOB_NAME:-} == mv-ct-t-* ]]; then
+  exit 2
 fi
 source /home/lebone/vision_limite/config/paths.env
 cd "$PROJECT_ROOT"
@@ -70,11 +67,7 @@ if [[ -n $sviluppo ]]; then
   source slurm/sviluppo.sh
   trap sviluppo_esito EXIT
   [[ $seme == 20261225 && $dest == "$OUTPUT_ROOT/runs/mv-sviluppo-1024-$sviluppo" ]]
-  if [[ -n $continua ]]; then
-    [[ -d $dest && ! -L $dest && ! -L $ricetta ]]
-  else
-    [[ ! -e $dest ]]
-  fi
+  [[ -d $dest && ! -L $dest && ! -L $ricetta ]]
   [[ $(git rev-parse HEAD) == "$sha" && ! -e $out ]]
   git diff --exit-code HEAD -- . ':(exclude)runs/ledger.tsv'
   export TOKENIZERS_PARALLELISM=false
@@ -92,14 +85,8 @@ if [[ -n $sviluppo ]]; then
   [[ " $assegnazione " == *" Partition=mat "* && " $assegnazione " == *" Account=castelnuovo "* &&
      " $assegnazione " == *" QOS=castelnuovo_qos "* ]]
   (( SLURM_CPUS_ON_NODE <= 12 && SLURM_MEM_PER_NODE > 0 && SLURM_MEM_PER_NODE <= 153600 ))
-  IFS=: read -r -a precedenti <<< "$SV_PRIOR"
-  if [[ -n $continua ]]; then
-    srun "$RUN_PYTHON" -u -B scripts/continuazione_job.py prima "$@"
-    srun "$RUN_PYTHON" -u -B scripts/pilota1_addestramento.py ricetta "$@"
-    exit 0
-  fi
+  srun "$RUN_PYTHON" -u -B scripts/continuazione_job.py prima "$@"
   srun "$RUN_PYTHON" -u -B scripts/pilota1_addestramento.py ricetta "$@"
-  srun "$RUN_PYTHON" -u -B scripts/sviluppo_job.py "$SLURM_JOB_NAME" "$out" "${precedenti[@]}"
   exit 0
 fi
 prevenzione=""

@@ -42,7 +42,7 @@ class Vincoli(unittest.TestCase):
                 return subprocess.run(["bash","-c",shell,"fixture",*args],env=env,capture_output=True).returncode
             if op in J.TRAIN:
                 f = str(S.file_ricetta(op[-2:]))
-                self.assertEqual(run(src,f,"--fino-al-passo","1024"),0)
+                self.assertEqual(run(src,f,"--fino-al-passo","1024"),2)  # mandato esaurito
                 for x in ([],["1024"],["--fino-al-passo","01024"],["--fino-al-passo","8192"]):
                     self.assertNotEqual(run(src,f,*x),0)
                 self.assertNotEqual(run(src,"altra.json","--fino-al-passo","1024"),0)
