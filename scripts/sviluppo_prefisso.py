@@ -2,11 +2,8 @@
 from collections import Counter
 import hashlib
 import math
-import os
 from pathlib import Path
 import shutil
-import subprocess
-import sys
 
 from safetensors.torch import load_file
 import torch
@@ -168,38 +165,51 @@ def controlla_label(esempi, labels, attesi):
               and (row[len(y):]==T.IGNORE).all(), "collazione")
 
 
-def verifica_cpu(root,out):
+# Il job 33576 ha terminato le quattro CLI, poi ha rifiutato la firma aggregata.
+# Si autenticano solo i prodotti completi controllati sul Mac, non l’esito del job.
+PRIMO = "bff96c04219eb2d4f0d9682c92dbb884335f8349"
+PROFILO = "648c113a8742b0b10016c815823142cd852bf3a7e1488915a7c9b66144989e73"
+VERIFICHE = {
+    "oc":"c75924a67fab898cf9596d71fe4a0dd40d812c723bbf82116e30d736153a5f1d",
+    "rc":"d93dc0c5b4b408805b833d9f7285b02015e9ec2d8b3f32632b5f0e5187d5b334",
+    "re":"c26aa55465d950f9c9c5465c6335f8542a417d8c3be984fb8a32a4b9c9930d63",
+    "oe":"7ea8f70ef4b4c0f08f899da9aa2a4ba4509a7a78d5e37cd8940c45cee332bf1d",
+}
+
+
+def confronta_prefisso(root,out):
+    p = out/"prefisso.jsonl"
+    esigi(P.sha256_file(p)==PROFILO and leggi(p)==prefisso(root,root)[0],"LR nativi, ordine e label")
+
+
+def riprendi_cpu(root,out):
     A.assenti()
     celle(root)
-    zero(root,True)
-    D.verifica(root,33487,"VT/selezione.jsonl","VT/"+D.TAR)
+    zero(root)
+    D.verifica(root,33487,"VT/manifest.json","VT/selezione.jsonl","VT/"+D.TAR)
     autentica(root,"33551","Esplicita/manifest.json","Esplicita/selezione.jsonl","Esplicita/"+D.TAR)
-    rows,spec = D.riferimenti(root)
-    vt,esp = [D.F.scene_selezione(root/d/"selezione.jsonl")[0] for d in ("33487/VT","33551/Esplicita")]
-    esigi(esp==D.deriva(rows,spec,vt),"unica differenza ammessa fra corpus")
-    lotti,_ = prefisso(root,root)
-    A.scrivi(out/"prefisso.jsonl",lotti)
-    proc = A.caricamento.processore("siglip2",list(A.memoria.SITI))
-    png = A.dati.carica_png(root/"33487/VT"/D.TAR,vt)
-    for scenes,s in ((vt,"c"),(esp,"e")):
-        indice = {x["scena"]:x for x in scenes}
-        for b in lotti:
-            if s=="e" and b["tipo"] not in ("figura","premesse"):
-                esigi(b["c"]==b["e"],"label comuni")
-                continue
-            esempi = [A.dati.esempio(proc,png[i],indice[i]["domanda"],indice[i]["risposta"],A.CONTRATTO)
-                      for i in b["ids"]]
-            controlla_label(esempi,T.collate(esempi)["labels"],b[s])
-    del png
+    src = root/"33576"
+    confronta_prefisso(root,src)
+    shutil.copyfile(src/"prefisso.jsonl",out/"prefisso.jsonl")
     for c in CELLE:
-        subprocess.run([sys.executable,"-B","scripts/pilota1_addestramento.py","ricetta",str(file_ricetta(c)),
-                        "--verifica","--out",str(out/c)],check=True)
-        certificato(out,c)
+        (out/c).mkdir()
+        for f in ("piano.tsv","verifica-33576.json"):
+            shutil.copyfile(src/c/f,out/c/f)
+        rep = certificato(out,c)
+        r = ricetta.carica(file_ricetta(c))
+        ricetta.controlla_pesi(r,A.caricamento.pesi(r["modello"]))
+        esigi(rep["destinazione"]==dict(stato="nuova",cartella=str(ricetta.percorsi(r)["destinazione"])),
+              "verifica destinazione")
+    P.write_new_json(out/"origine-33576.json",dict(job="33576",sha=PRIMO,esito="failed",
+                     verifiche=VERIFICHE,prefisso=PROFILO,piano=D.PIANO,certificazione=out.name))
 
 
 def certificato(out,c):
-    rep = leggi_json(out/c/f"verifica-{out.name}.json")
+    file = out/c/"verifica-33576.json"
+    esigi(P.sha256_file(file)==VERIFICHE[c],"SHA verifica "+c)
+    rep = leggi_json(file)
     esigi(rep["esito"]=="conforme" and not rep["cuda_inizializzata"] and rep["ricetta"]["sha256"]==SHA[c]
-          and rep["codice"]["commit"]==os.environ["C3_SHA"] and P.sha256_file(out/c/"piano.tsv")==D.PIANO
-          and rep["ricetta"]["contenuto"]==ricetta.carica(file_ricetta(c)), "verifica "+c)
+          and rep["codice"]["commit"]==PRIMO and rep["uscita"]==0 and str(rep["job_id"])=="33576"
+          and P.sha256_file(out/c/"piano.tsv")==D.PIANO and rep["ricetta"]["contenuto"]==ricetta.carica(file_ricetta(c)),
+          "verifica "+c)
     return rep

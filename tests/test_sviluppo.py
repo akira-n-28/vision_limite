@@ -31,3 +31,24 @@ class Prefisso(unittest.TestCase):
                 S.controlla_label(es,bad,16)
         with self.assertRaises(ValueError):
             S.controlla_label(es,labels,8)
+
+    def test_lr_separato_dalla_firma_ma_esatto_nel_job(self):
+        from unittest.mock import patch
+        import math
+        import sviluppo_piano as L
+        cpu = [dict(passo=781,lr=S.lr(781),c=12)]
+        def firma():
+            with patch.object(L,"prefisso",return_value=(cpu,set())), \
+                    patch.object(L,"popolazione",return_value=([],{}, {},{})), \
+                    patch.object(L,"programma",return_value=[]):
+                return L.disegno(None,None,None)[-1]
+        f = firma()
+        cpu[0]["lr"]["adamw"] = math.nextafter(cpu[0]["lr"]["adamw"],1.)
+        self.assertEqual(firma(),f)
+        from pathlib import Path
+        with patch.object(S.P,"sha256_file",return_value=S.PROFILO),patch.object(S,"leggi",return_value=cpu), \
+                patch.object(S,"prefisso",return_value=([dict(passo=781,lr=S.lr(781),c=12)],set())):
+            with self.assertRaisesRegex(ValueError,"LR nativi"):
+                S.confronta_prefisso(Path("."),Path("."))
+        cpu[0]["c"] += 1
+        self.assertNotEqual(firma(),f)

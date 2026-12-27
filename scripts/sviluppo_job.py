@@ -18,7 +18,7 @@ import sviluppo_esiti as E
 from sviluppo_prefisso import A, P, esigi, leggi_json, CELLE
 
 ROOT = Path("/home/lebone/vision_limite/outputs/recupero-c3")
-LEDGER = "b1b67ce6b022ad3d32f7f0c31caf13be422d4d391caaf08678db4721df4bdf6c"
+LEDGER = "ad434bd90d1e2cff011a68dd0ac4b72271e0c20678ebdd1b362ee5696b64654a"
 TRAIN = ["mv-sv-t-"+c for c in CELLE]
 VAL = ["mv-sv-v-"+c for c in CELLE]
 OPS = ["mv-sv-cpu","mv-sv-zero",*TRAIN,*VAL,"mv-sv-fine"]
@@ -44,7 +44,7 @@ def argomenti(c,path,limite,caricata,sha,nuova=True):
 def legami(sha,ids):
     A.guardia.verifica(sha,ids)
     base = A.guardia.git("show","HEAD:runs/ledger.tsv")
-    esigi(hashlib.sha256(base).hexdigest()==LEDGER and len(base.splitlines())==1879,"ledger")
+    esigi(hashlib.sha256(base).hexdigest()==LEDGER and len(base.splitlines())==1880,"ledger")
     rows = Path("runs/ledger.tsv").read_bytes()[len(base):].decode().splitlines()
     links = {}
     for i,j in enumerate(ids):
@@ -88,6 +88,7 @@ def verifica(op,out,ids):
     S.celle(ROOT)
     if ids:
         S.zero(ROOT)
+        S.confronta_prefisso(ROOT,ROOT/ids[0])
         cpu = ROOT/ids[0]
         esigi(leggi_json(cpu/"disegno.json")["firma"]==L.FIRMA,"firma CPU")
         for c in CELLE:
@@ -135,7 +136,7 @@ def main(op,out,ids):
             esigi(shutil.disk_usage(ROOT).free>=8*1024**3,"spazio")
             for c in CELLE:
                 argomenti(c,S.file_ricetta(c),1024,S.T.carica_ricetta(S.file_ricetta(c)),sha)
-            S.verifica_cpu(ROOT,out)
+            S.riprendi_cpu(ROOT,out)
         disegno = L.prepara(ROOT,cpu,crea=not ids)
         print("disegno",L.FIRMA,"secondi preparazione",time.monotonic()-start,flush=True)
         if op==OPS[1]:

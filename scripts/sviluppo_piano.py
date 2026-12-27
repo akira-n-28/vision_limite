@@ -164,11 +164,14 @@ def disegno(mv,pre,fin):
     lotti, esposte = prefisso(mv,pre)
     pairs,inputs,keys,avvio = popolazione(pre,fin,esposte)
     rows = programma(pairs,inputs)
-    firma = C.impronta([rows,pairs,inputs,keys,avvio,lotti])
+    # La ricetta fissa lo scheduler. Gli LR nativi sono autenticati separatamente,
+    # perché cos(pi*x) non è bit-identico tra Darwin ARM e Linux x86.
+    piano = [{k:v for k,v in x.items() if k!="lr"} for x in lotti]
+    firma = C.impronta([rows,pairs,inputs,keys,avvio,piano])
     return rows,pairs,inputs,keys,avvio,firma
 
 
-FIRMA = "869a046c970e378a7bdd2bbd0e6777c55ef8b5200557a168ce345740eb5912d3"
+FIRMA = "c1308b034d571c50d5f8530b37b15ea72453433245185fac07f9d123f7729d3c"
 
 
 def prepara(root,cpu,crea=False):
