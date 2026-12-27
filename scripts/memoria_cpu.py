@@ -405,16 +405,49 @@ def controlla_job(root, job, op, sha):
     return P.sha256_file(folder/"indice.json")
 
 
+# Il tentativo 33553 si è arrestato al confronto cache, prima di ogni aggiornamento.
+# Le sole due uscite utilizzabili sono fissate anche ai digest stampati nei log.
+CPU_OK = {
+    "33551":"f3d2f0b4d43f2da2045733c0e5d590e05c3a29d0f878dd38a3c8cd6bd4431541",
+    "33552":"446dd3d64eec7c5e3e2db2960e15ae4c712e4fa9e5b6443a1272a920219294ca",
+}
+BASE_CPU = "58ecc81cffb6db887a4972db20571b82845e6054"
+LEDGER_33553 = "60fcc7402b896f02f4d78689ac97854bfd59f1b64f3e96da771d0166d834e8ec"
+
+
+def verifica_rientro(sha, ids, root):
+    esigi(ids==list(CPU_OK),"sorgenti CPU del riscontro")
+    git = guardia.git
+    esigi(git("rev-parse","HEAD").decode().strip()==sha and
+          git("branch","--show-current").strip()==b"tesi/c3-essenziale","revisione")
+    esigi(not git("ls-files","--others","--exclude-standard") and
+          not git("diff","HEAD","--",".",":(exclude)runs/ledger.tsv"),"sorgenti")
+    ledger = Path("runs/ledger.tsv").read_bytes()
+    esigi(ledger.startswith(git("show","HEAD:runs/ledger.tsv")) and
+          hashlib.sha256(ledger).hexdigest()==LEDGER_33553,"ledger 33553")
+    esigi(P.sha256_file(root/"33553/contatori.json")==
+          "115a14603e637f203ec14ee312a759088b903adab00717dd63dbba24c5f792a2" and
+          leggi_json(root/"33553/contatori.json")==dict(passi=0,decode_massimo=192,prefill=26)
+          and P.sha256_file(root/"33553/modello.json")==
+          "5e973461939413a314f52b8f26456a96a2b694f45251c85a12eb9102673b941a","tentativo 33553")
+
+
 def main(op, out, ids):
     root = out.parent
     U.H.torch.manual_seed(0)
     steps = ["mv-pre","mv-cpu",*("mv-"+v for v in VIE)]
+    diag = op=="mv-cache"
+    if diag:
+        steps = steps[:2]+[op]
     sha = os.environ["C3_SHA"]
     esigi(len(ids)==steps.index(op) and all(j.isdecimal() for j in ids),"dipendenze")
     esigi(out==Path("/home/lebone/vision_limite/outputs/recupero-c3")/os.environ["SLURM_JOB_ID"]
           and not out.exists() and os.environ["SEED"]=="20261225","destinazione")
     esigi(bool(os.environ.get("SLURM_JOB_GPUS"))==(op in steps[2:]),"risorse")
-    guardia.verifica(sha,ids)
+    if diag:
+        verifica_rientro(sha,ids,root)
+    else:
+        guardia.verifica(sha,ids)
     out.mkdir()
     t = time.monotonic()
     print("torch",U.H.torch.__version__,"cuda",U.H.torch.version.cuda,flush=True)
@@ -422,7 +455,9 @@ def main(op, out, ids):
     links = {}
     for j,key in zip(ids,steps):
         esigi(leggi_json(root/j/"indice.json")["precedenti"]==links,"catena")
-        links[j] = controlla_job(root,j,key,sha)
+        links[j] = controlla_job(root,j,key,BASE_CPU if diag else sha)
+        if diag:
+            esigi(links[j]==CPU_OK[j],"indice CPU")
     if op=="mv-pre":
         prepara(root,out)
         controlla_prep(out)
@@ -431,11 +466,17 @@ def main(op, out, ids):
         controlla_prep(pre)
         if op=="mv-cpu":
             verifica_cpu(root,out,pre)
+        elif diag:
+            import memoria_cache
+            memoria_cache.verifica(root,out,pre,root/ids[1])
         else:
             from memoria_gpu import calibra
             calibra(root,out,pre,root/ids[1],op[3:])
         controlla_prep(pre)
-    guardia.verifica(sha,ids)
+    if diag:
+        verifica_rientro(sha,ids,root)
+    else:
+        guardia.verifica(sha,ids)
     assenti()
     files = {str(f.relative_to(out)):P.file_entry(f) for f in sorted(out.rglob("*")) if f.is_file()}
     P.write_new_json(out/"indice.json",dict(job=out.name,op=op,sha=sha,ok=True,precedenti=links,

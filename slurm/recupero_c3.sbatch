@@ -23,12 +23,12 @@ shift 2
 out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
 modo=cpu
 case "$op" in
-  mv-pre|mv-cpu|mv-c3|mv-diretto|mv-memoria)
+  mv-pre|mv-cpu|mv-cache|mv-c3|mv-diretto|mv-memoria)
       for id in "$@"; do [[ $id =~ ^[0-9]+$ ]] || exit 2; done
       case "$op" in
         mv-pre) [[ $# == 0 ]] || exit 2 ;;
         mv-cpu) [[ $# == 1 ]] || exit 2 ;;
-        mv-c3) [[ $# == 2 ]] || exit 2; modo=gpu ;;
+        mv-cache|mv-c3) [[ $# == 2 ]] || exit 2; modo=gpu ;;
         mv-diretto) [[ $# == 3 ]] || exit 2; modo=gpu ;;
         mv-memoria) [[ $# == 4 ]] || exit 2; modo=gpu ;;
       esac
