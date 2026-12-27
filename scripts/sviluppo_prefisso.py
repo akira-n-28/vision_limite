@@ -86,12 +86,21 @@ def lr(passo):
     return {"normuon":.006*f, "adamw":.0005*f}
 
 
-def prefisso(root, dati):
+PREFIX = {
+    1024:(PREFISSO,6889,2817,13,411313,510878),
+    2048:("d56fd4656ba90b9814e23c9b1d613fd08750413f6ad9ec679cf17613f151f8aa",11950,3848,239,822466,1021319),
+    3072:("a89c91ae6fd0b2debd65eabce4ee8df8916a102be7d3b54314f6d4a2f1686777",16186,4084,1285,1233156,1531285),
+    4096:("a98d1a3ec8023084fc0e79fa022ade48134e37b0fce769d056bddf31df02b131",20136,4096,4096,1643859,2041423),
+}
+
+
+def prefisso(root, dati, fine=1024):
+    esigi(fine in PREFIX, "confine")
     D.verifica(dati,33487,"metadati.jsonl")
     meta = {r["scena"]:r for r in leggi(dati/"33487/metadati.jsonl")}
     esigi(len(meta)==65536,"ID metadati")
     lotti, esposti = [], []
-    for c,tot in (("oc",411313), ("oe",510878)):
+    for c in ("oc","oe"):
         f = fonte(c)
         autentica(root,"33552",f+"/piano.tsv",f+".jsonl")
         p = root/"33552"/f/"piano.tsv"
@@ -99,8 +108,8 @@ def prefisso(root, dati):
         esigi(len(raw)==65537 and P.sha256_file(p)==D.PIANO and
               hashlib.sha256(b"".join(raw[:8193])).hexdigest()==PREFISSO, "TSV")
         prof = leggi(root/"33552"/(f+".jsonl"))
-        esigi(len(prof)==8192 and sum(x["denominatore"] for x in prof[:1024])==tot, "label")
-        for j,x in enumerate(prof[:1024]):
+        esigi(len(prof)==8192, "label")
+        for j,x in enumerate(prof[:fine]):
             coppie = [v.decode().rstrip("\n").split("\t") for v in raw[1+8*j:9+8*j]]
             ids = [v[1] for v in coppie]
             esigi(j==x["passo"] and x["segmenti"]["EOS"]==8 and
@@ -112,11 +121,24 @@ def prefisso(root, dati):
                 lotti.append(dict(passo=j,ids=ids,tipo=x["tipo"],lr=lr(j)))
             esigi(lotti[j]["ids"]==ids, "ordine")
             lotti[j][c[1]] = x["denominatore"]
-    g = Counter(r["geometria"] for r in esposti if r["fonte"]!="mm-1")
-    esigi(Counter(x["tipo"] for x in lotti)==dict(mm=512,lettura=128,estrazione=128,figura=128,premesse=128)
-          and len({r["scena"] for r in esposti})==8192 and len({r["png"] for r in esposti})==6889
-          and Counter(r["fonte"] for r in esposti)=={"mm-1":4096,"train":996,"train-2048":1038,"train-4096":2062}
-          and len(g)==2817 and Counter(g.values())=={1:1745,2:878,3:181,4:13}, "esposizioni")
+    for k,(digest,png,tot,complete,c,e) in PREFIX.items():
+        if k>fine:
+            break
+        v = esposti[:8*k]
+        g = Counter(r["geometria"] for r in v if r["fonte"]!="mm-1")
+        esigi(hashlib.sha256(b"".join(raw[:1+8*k])).hexdigest()==digest and
+              len({r["scena"] for r in v})==8*k and len({r["png"] for r in v})==png and
+              len(g)==tot and Counter(g.values())[4]==complete and
+              [sum(b[t] for b in lotti[:k]) for t in "ce"]==[c,e], "prefisso "+str(k))
+        if k==1024:
+            esigi(Counter(r["fonte"] for r in v)=={"mm-1":4096,"train":996,"train-2048":1038,"train-4096":2062}
+                  and Counter(g.values())=={1:1745,2:878,3:181,4:13}, "esposizioni")
+        if k in (1024,4096):
+            esigi(Counter(x["tipo"] for x in lotti[:k])==
+                  dict(mm=k//2,lettura=k//8,estrazione=k//8,figura=k//8,premesse=k//8),"compiti")
+        if k==4096:
+            esigi(Counter(r["fonte"] for r in v)["mm-1"]==16384 and
+                  len({(r["geometria"],r["compito"]) for r in v if r["fonte"]!="mm-1"})==16384,"viste")
     return lotti, set(g)
 
 
