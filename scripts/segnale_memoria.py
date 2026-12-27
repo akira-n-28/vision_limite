@@ -172,7 +172,9 @@ def locale(m, site, a, b, registro):
 
 def contrasto(x, y, ab):
     v, w = [z.flatten()[ab].tolist() for z in (x,y)]
-    return dict(confronto(x,y), pertinenti=[v,w], delta=[v[0]-w[0], v[1]-w[1]],
+    argmax = [int(z.argmax()) for z in (x,y)]
+    return dict(confronto(x,y), argmax_effettivi=argmax, diversi=int((x!=y).sum()), vocabolario=x.numel(),
+                pertinenti=[v,w], delta=[v[0]-w[0], v[1]-w[1]],
                 M=(v[0]-v[1])-(w[0]-w[1]))
 
 
@@ -183,6 +185,11 @@ def letture(m, a, b, registro, fisso):
         if site == "3":
             esigi(torch.equal(x["H"], y["H"]), "H diverso già al sito 3")
         row = dict(A=sintesi(x), B=sintesi(y), delta=sintesi(x,y))
+        for lato in ("A","B"):
+            for gruppo in ("query","valide"):
+                campione = row[lato][gruppo]
+                h = campione["H"]["rms"]
+                campione["relativo"] = campione["correzione"]["rms"]/h if h else None
         if fisso:
             row["H_fisso"] = locale(m, site, x, y, registro)
         out[site] = row
@@ -194,8 +201,8 @@ def letture(m, a, b, registro, fisso):
     return out
 
 
-def serie(m, esempi, pairs, modo, registro):
-    richieste = list(dict.fromkeys((i,r[p]) for r in pairs for p in ("n","t") for i in r["ij"]))
+def serie(m, esempi, pairs, modo, registro, *, posizioni=("n","t"), traccia=True, locale_fisso=True):
+    richieste = list(dict.fromkeys((i,r[p]) for r in pairs for p in posizioni for i in r["ij"]))
 
     def forward(key, replica=False, sonde=True):
         i, n = key
@@ -208,7 +215,7 @@ def serie(m, esempi, pairs, modo, registro):
         record["finale"] = h
         return m.logits(h[:,-1:]).float(), record
 
-    results = {k:forward(k) for k in richieste}
+    results = {k:forward(k, sonde=traccia) for k in richieste}
     rep = {}
     if modo == "appresi":
         for key in reversed(richieste):
@@ -218,14 +225,14 @@ def serie(m, esempi, pairs, modo, registro):
     rows = []
     for r in pairs:
         i,j = r["ij"]
-        for p in ("n","t"):
+        for p in posizioni:
             keys = [(k,r[p]) for k in (i,j)]
             (x,a),(y,b) = [results[k] for k in keys]
             row = dict(ij=[i,j], posizione=p, q=r[p]-1, **contrasto(x,y,r["ab"]))
             if rep:
                 row["repliche"] = [rep[k] for k in keys]
-            if p == "t":
-                row["letture"] = letture(m,a,b,registro,modo == "appresi" and (i,j) == (0,10))
+            if p == "t" and traccia:
+                row["letture"] = letture(m,a,b,registro,locale_fisso and modo == "appresi" and (i,j) == (0,10))
             if not row["massimo"] and not torch.equal(a["finale"][:,-1:],b["finale"][:,-1:]):
                 lm = m.language_model
                 u,v = [torch.nn.functional.linear(h["finale"][:,-1:],lm.lm_head.weight) for h in (a,b)]
