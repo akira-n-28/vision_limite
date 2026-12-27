@@ -6,6 +6,7 @@ riduzioni SDPA diverse), incremento massimo 1e-4. Nessuna deroga sui bypass.
 """
 from contextlib import ExitStack
 from dataclasses import replace
+import json
 import tempfile
 import unittest
 
@@ -24,9 +25,9 @@ def esempio(n=9, seed=3, w=96):
     return replace(p,input_ids=ids,labels=np.full_like(ids,-100),memory_start=3)
 
 
-def memoria():
+def memoria(scala=None):
     m = f.modello(vision_aux=[],aux_reinjection="diretta",vision_token_rows=False,
-                     memoria=list(M.SITI)).eval()
+                     scala_lettori=scala, memoria=list(M.SITI)).eval()
     # MUDD in eval costruisce costanti BF16. Sulla fixture FP32 si usa il
     # percorso nativo senza costanti, identico per controllo e candidato.
     m.language_model.train()
@@ -349,6 +350,46 @@ class Integrazione(unittest.TestCase):
         for j in (0,1):
             self.assertFalse(torch.equal(outputs[0,j],outputs[1,j]))
             self.assertFalse(torch.equal(outputs[j,0],outputs[j,1]))
+
+    @torch.no_grad()
+    def test_scala_persistente_e_calibrazione(self):
+        m = self.m
+        zero = m(**self.batch).hidden_states
+        self.apri()
+        direct = m(**self.batch).hidden_states
+        with M.calibrazione(m,"rms"):
+            ref = m(**self.batch).hidden_states
+        self.assertFalse(torch.equal(direct,ref))
+        m.remove_hooks()
+        new = memoria("rms")
+        self.addCleanup(new.remove_hooks)
+        self.assertTrue(torch.equal(zero,new(**self.batch).hidden_states))
+        new.load_adapter_state(m.adapter_state_dict())
+        with self.assertRaises(ValueError), M.calibrazione(new,"originale"):
+            pass
+        self.assertTrue(torch.equal(ref,new(**self.batch).hidden_states))
+        with tempfile.TemporaryDirectory() as d:
+            new.save_adapter(d)
+            new.remove_hooks()
+            loaded = memoria("rms")
+            self.addCleanup(loaded.remove_hooks)
+            prior = f.adapter_cpu(loaded)
+            path = f.Path(d)/V.ADAPTER_CONFIG
+            raw = path.read_text()
+            cfg = json.loads(raw)
+            self.assertEqual(cfg.pop("scala_lettori"),"rms")
+            for bad in [cfg,*[dict(cfg,scala_lettori=x) for x in ("originale","",None,True,["rms"])]]:
+                path.write_text(json.dumps(bad))
+                with self.assertRaises(ValueError):
+                    loaded.load_adapter(d,check_block=False)
+                self.assertTrue(f.stessi_tensori(prior,loaded.adapter_state_dict()))
+            path.write_text(raw)
+            loaded.load_adapter(d)
+            self.assertTrue(torch.equal(ref,loaded(**self.batch).hidden_states))
+            with M.calibrazione(m,"originale"):
+                self.assertEqual([r.scala for r in loaded.readers.values()],["rms"]*4)
+        with self.assertRaises(ValueError):
+            f.modello(scala_lettori="rms")
 
     def test_rifiuta_corruzioni_prima_di_mutare(self):
         m = self.m

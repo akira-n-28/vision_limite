@@ -277,7 +277,7 @@ def valida_config(cfg: dict) -> dict:
         raise ValueError(f"config: formato {cfg.get('formato')!r}, atteso uno di {sorted(SCHEMI)}")
     opzionali = {**({DIAGNOSTICA_TENSORI: int} if cfg["formato"] in FORMATI_DIAGNOSTICA else {}),
                  **({PRODOTTI_PROIETTORI: str} if cfg["formato"] in FORMATI_PRODOTTI else {}),
-                 **({"loss": str, "memoria":list} if cfg["formato"] == FORMATO_F1_7 else {}),
+                 **({"loss": str, **ricette.OPZIONALI["modello"]} if cfg["formato"] == FORMATO_F1_7 else {}),
                  **({MICROBATCH: int} if cfg["formato"] in FORMATI_MICROBATCH else {})}
     missing, extra = sorted(set(schema) - set(cfg)), sorted(set(cfg) - set(schema) - set(opzionali))
     if missing or extra:
@@ -705,7 +705,10 @@ def impronta(module: torch.nn.Module, completa: bool = False) -> dict[str, str]:
 
 def identita_checkpoint(run, d, model, opt):
     nomi = {id(p):n for n,p in model.named_parameters()}
-    return {"gruppi":[[nomi[id(p)] for p in g["params"]] for g in opt.param_groups],
+    scale = {}
+    if getattr(getattr(model, "config", None), "scala_lettori", None) is not None:
+        scale["scala_lettori"] = {s:r.scala for s,r in model.readers.items()}
+    return {**scale, "gruppi":[[nomi[id(p)] for p in g["params"]] for g in opt.param_groups],
             "file":{str(p.relative_to(run)):provenance.sha256_file(p)
                     for p in (d/"stato.pt",d/"vl_config.json",d/"vl_adapter.safetensors",
                               run/"config.json",run/"ricetta.json",run/"piano.tsv") if p.is_file()}}
@@ -1156,6 +1159,9 @@ def predici(model, processor, righe: list[dict], immagini: dict[str, bytes], cfg
     (prodotti_in_valutazione); `registro` riceve allora i forward di fc1 e fc2 per modo e il dtype della torre."""
     if tuple(cfg.get("memoria",()))!=getattr(model,"sites",()):
         raise ValueError("identità Memoria in valutazione")
+    if "memoria" in cfg:
+        from limite_vl.memoria import verifica_scala
+        verifica_scala(model, cfg)
     if generate is None:
         from limite_vl.generation import generate_all as generate
     model.eval()
@@ -1356,7 +1362,9 @@ def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int |
     if digest != cfg["inizializzazione"]["adapter_sha256"]:
         raise ValueError(f"{path}: sha256 {digest[:16]} diverso da inizializzazione.adapter_sha256")
     vl = json.loads((cartella / ADAPTER_CONFIG).read_text(encoding="utf-8"))
-    from limite_vl.memoria import siti
+    from limite_vl.memoria import siti, scala
+    if scala(vl) != scala(cfg):
+        raise ValueError("scala Memoria diversa dall’iniziale")
     if siti(vl.get("memoria"))!=siti(cfg.get("memoria")):
         raise ValueError("siti Memoria diversi dall'iniziale")
     if "memoria" in cfg:

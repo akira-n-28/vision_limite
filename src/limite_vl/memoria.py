@@ -19,6 +19,8 @@ def calibrazione(model, modo):
     if modo not in ("originale", "rms") or tuple(model.readers) != tuple(map(str, SITI)):
         raise ValueError("calibrazione Memoria")
     readers = frozenset(model.readers.values())
+    if any(r.scala_lettori not in (None, modo) for r in readers):
+        raise ValueError("override in conflitto con scala_lettori")
     token = _tecnici.set((_tecnici.get() - readers) | (readers if modo == "rms" else frozenset()))
     try:
         yield
@@ -27,7 +29,23 @@ def calibrazione(model, modo):
 
 
 def scala_rms(reader):
-    return reader in _tecnici.get()
+    return reader.scala == "rms"
+
+
+def scala(cfg):
+    """Assenza storica = originale. Un null esplicito non è un valore."""
+    if "scala_lettori" not in cfg:
+        return "originale"
+    v = cfg["scala_lettori"]
+    if not cfg.get("memoria") or type(v) is not str or v not in ("originale", "rms"):
+        raise ValueError("scala_lettori incompatibile")
+    return v
+
+
+def verifica_scala(model, cfg):
+    attesa = scala(cfg)
+    if any(r.scala != attesa for r in model.readers.values()):
+        raise ValueError("scala dei lettori diversa dalla configurazione")
 
 
 def siti(value):
@@ -45,16 +63,23 @@ def rms(x):
 
 
 class Reader(nn.Module):
-    def __init__(self, width, linear, heads=10, kv_heads=2):
+    def __init__(self, width, linear, heads=10, kv_heads=2, *, scala_lettori=None):
         super().__init__()
         if width%heads or heads%kv_heads:
             raise ValueError("dimensioni teste GQA")
+        if scala_lettori is not None:
+            scala(dict(memoria=True, scala_lettori=scala_lettori))
+        self.scala_lettori = scala_lettori
         self.dim = width//heads
         self.q = linear(width,width,bias=False)
         self.k = linear(width,self.dim*kv_heads,bias=False)
         self.v = linear(width,self.dim*kv_heads,bias=False)
         self.o = linear(width,width,bias=False)
         self.alpha = nn.Parameter(torch.zeros((),dtype=torch.float32))
+
+    @property
+    def scala(self):
+        return self.scala_lettori or ("rms" if self in _tecnici.get() else "originale")
 
     def heads(self, x, normalize=True):
         t = x.unflatten(-1,(-1,self.dim)).transpose(1,2)

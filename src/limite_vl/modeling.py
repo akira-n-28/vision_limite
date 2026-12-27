@@ -167,6 +167,7 @@ class VLConfig:
     # (AUX_NORM_ORDER_LEGACY): i checkpoint storici si rileggono col comportamento originale. Senza rami non conta.
     aux_norm_order: str = AUX_NORM_ORDER_DEFAULT
     memoria: list[int] | None = None
+    scala_lettori: str | None = None
 
 
 def aux_spec(spec, vision_blocks: int | None = None, feature_block: int | None = None,
@@ -517,6 +518,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
                                                input_norm=config.projector_input_norm)
         embed = language_model.get_input_embeddings()
         self.sites = memoria.siti(config.memoria)
+        if config.scala_lettori is not None:
+            memoria.scala(vars(config))
         if self.sites and (config.vision_token_rows or config.vision_aux or self.patch_order!="rows"):
             raise ValueError("Memoria incompatibile con delimitatori, rami o encoder")
         if config.vision_token_rows:
@@ -563,7 +566,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
             for s in self.sites:
                 if not layers or s>=len(layers) or language_model.config.layer_types[s]!="full_attention":
                     raise ValueError("Memoria: sito non globale")
-                self.readers[str(s)] = memoria.Reader(width,ProjectorLinear,*heads)
+                self.readers[str(s)] = memoria.Reader(width,ProjectorLinear,*heads,
+                                                      scala_lettori=config.scala_lettori)
             self._hooks = [language_model.model.register_forward_pre_hook(self._begin_memory, with_kwargs=True)]
             for s in self.sites:
                 self._hooks.append(layers[s].register_forward_hook(self._read_memory(str(s))))
@@ -670,10 +674,13 @@ class LimiteVLForConditionalGeneration(nn.Module):
         from safetensors.torch import save_file
 
         self._require_fp32_projectors("save_adapter")
+        cfg = asdict(self.config)
+        if cfg["scala_lettori"] is None:
+            del cfg["scala_lettori"]
+        memoria.verifica_scala(self, cfg)
         out = Path(directory)
         out.mkdir(parents=True, exist_ok=True)
         save_file({k: v.contiguous().cpu() for k, v in self.adapter_state_dict().items()}, str(out / ADAPTER_WEIGHTS))
-        cfg = asdict(self.config)
         if not self.sites:
             cfg.pop("memoria",None)
         cfg["vision_aux"] = aux_json(self.aux)
@@ -698,6 +705,9 @@ class LimiteVLForConditionalGeneration(nn.Module):
 
         path = Path(directory) / ADAPTER_CONFIG
         saved_cfg = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        memoria.verifica_scala(self, saved_cfg)
+        if self.sites and memoria.scala(saved_cfg) != (self.config.scala_lettori or "originale"):
+            raise ValueError("scala Memoria diversa dal modello")
         if memoria.siti(saved_cfg.get("memoria"))!=self.sites:
             raise ValueError("siti Memoria diversi")
         if self.sites:

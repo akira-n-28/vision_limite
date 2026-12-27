@@ -31,7 +31,7 @@ class Trainer(unittest.TestCase):
             weights = small.hub_piccolo(Path(tmp)/"hf")
             a = f.ambiente(Path(tmp))
             initial = {}
-            for mode in ("c3","diretto","memoria"):
+            for mode in ("c3","diretto","memoria","rms"):
                 r = f.con(a["ric"],nome=mode,modello__pesi_sha256=weights,modello__vision_precision="bf16",
                           modello__prodotti_proiettori="bf16",modello__adapter_iniziale={"seme":0},
                           addestramento__coda="nuova",valutazione__generazione_batch=1,
@@ -39,8 +39,10 @@ class Trainer(unittest.TestCase):
                 r["addestramento"]["ottimizzatore"]["normuon"].pop("tensori")
                 if mode!="c3":
                     r["modello"].update(rami_ausiliari=[],reiniezione="diretta")
-                if mode=="memoria":
+                if mode in ("memoria","rms"):
                     r["modello"]["memoria"] = list(memoria.SITI)
+                if mode=="rms":
+                    r["modello"]["scala_lettori"] = "rms"
                 path = T.inizializza(f.scrivi(Path(tmp)/"inizio.json",r),a["env"])
                 initial[mode] = load_file(str(path.parent/"vl_adapter.safetensors"))
                 r = ricetta.carica(path)
@@ -53,6 +55,14 @@ class Trainer(unittest.TestCase):
                     def run(job,last=None):
                         return T.esegui_ricetta(file,job,env=a["env"],device="cpu",log=f.SILENZIO,
                                                 fino_al_passo=last)
+                    if mode=="rms" and name=="continuo":
+                        weights_path = path.parent/"vl_adapter.safetensors"
+                        raw = weights_path.read_bytes()
+                        weights_path.write_bytes(raw+b"x")
+                        with self.assertRaisesRegex(ValueError,"sha256"):
+                            run("iniziale")
+                        self.assertFalse(dest.exists())
+                        weights_path.write_bytes(raw)
                     if name=="ripresa":
                         self.assertEqual(run("inizio",2),0)
                         ck = T.ultimo_checkpoint(dest)
@@ -66,6 +76,13 @@ class Trainer(unittest.TestCase):
                         self.assertEqual(run("associazione"),1)
                         self.assertEqual(before,f.istantanea(*registri))
                         bad.write_bytes(original)
+                        if mode=="rms":
+                            vl = ck/"vl_config.json"
+                            raw = vl.read_bytes()
+                            vl.write_text(raw.decode().replace('"rms"', '"originale"'))
+                            self.assertEqual(run("scala"),1)
+                            self.assertEqual(before,f.istantanea(*registri))
+                            vl.write_bytes(raw)
                         reg = registri[1]
                         raw = reg.read_bytes()
                         reg.write_bytes(raw.replace(b"s00",b"x00",1))
@@ -79,7 +96,7 @@ class Trainer(unittest.TestCase):
                 self.assertEqual(*((d/"consumati.tsv").read_bytes() for d in runs))
                 x,y = [f.senza_tempi(f.dati.leggi_jsonl(d/"passi.jsonl")) for d in runs]
                 self.assertEqual(x,y)
-                if mode=="memoria":
+                if mode in ("memoria","rms"):
                     self.assertTrue(all(not z["token_immagine"] and z["accessi_query_cella"]>0 for z in x))
                     self.assertTrue(all(x[0]["norma_aggiornamento_tensori"][k]>0 if k.endswith("alpha")
                                         else x[0]["norma_aggiornamento_tensori"][k]==0 for k in initial[mode]))

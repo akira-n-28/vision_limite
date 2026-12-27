@@ -89,8 +89,11 @@ def vl_config(cfg: dict, decoder_path: str, vision_path: str):
     (norma_rami, assente nei formati precedenti a F1/6 = "pre-shuffle", il comportamento originale)."""
     from .modeling import AUX_NORM_ORDER_LEGACY, VLConfig
 
+    from .memoria import scala
+    scala(cfg)
     return VLConfig(decoder_path=decoder_path, vision_path=vision_path, vision_precision=cfg["vision_precision"],
                     projector_input_norm=cfg["projector_input_norm"], vision_feature_block=cfg.get("vision_feature_block"),
+                    scala_lettori=cfg.get("scala_lettori"),
                     memoria=cfg.get("memoria"), vision_token_rows="memoria" not in cfg,
                     vision_aux=cfg.get("rami_ausiliari") or None, aux_reinjection=cfg.get("reiniezione", "diretta"),
                     aux_norm_order=cfg.get("norma_rami", AUX_NORM_ORDER_LEGACY))
@@ -102,6 +105,9 @@ def controlla_modello(cfg: dict, model) -> None:
         raise RuntimeError(f"ordine delle patch {model.patch_order} per {cfg['encoder']}")
     if tuple(cfg.get("memoria",()))!=getattr(model,"sites",()):
         raise RuntimeError("siti Memoria diversi dal modello")
+    if "memoria" in cfg:
+        from .memoria import verifica_scala
+        verifica_scala(model, cfg)
     if "vision_feature_block" in cfg and model.vision_blocks != BLOCCHI_ENCODER[cfg["encoder"]]:
         raise RuntimeError(f"{cfg['encoder']}: {model.vision_blocks} blocchi, attesi {BLOCCHI_ENCODER[cfg['encoder']]}")
     if "rami_ausiliari" in cfg and model.decoder_layers != BLOCCHI_DECODER:
@@ -179,6 +185,7 @@ def info_modello(model, snap, violetto) -> dict:
             "tf32_globale": {"matmul": torch.backends.cuda.matmul.allow_tf32, "cudnn": torch.backends.cudnn.allow_tf32}}
     if getattr(model,"sites",()):
         info["memoria"] = list(model.sites)
+        info["scala_lettori"] = {s:r.scala for s,r in model.readers.items()}
     if getattr(model, "aux", ()):
         info["rami_ausiliari"] = [{"blocco_vit": b, "inserimento": d,
                                    "parametri": sum(p.numel() for p in model.aux_projectors[str(b)].parameters()),
