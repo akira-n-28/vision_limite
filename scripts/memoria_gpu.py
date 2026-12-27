@@ -142,8 +142,49 @@ def cache(m,ex,cont,plain=False):
     return out
 
 
+def valuta_cache(tol, nativo, candidato, controllo):
+    """I limiti non cambiano. Un controllo appaiato fuori soglia non è un via libera."""
+    limite = max(x["confronto"]["rms"] for x in nativo)
+    rms = max(x["confronto"]["rms"] for x in candidato)
+    esigi(limite<=tol["nativo"],"controllo testuale fuori soglia")
+    stato = dict(testo=limite,candidato=rms,soglia=limite+tol["extra"],
+                 criterio_originario=rms<=limite+tol["extra"])
+    if controllo is not None:
+        # Solo prefissi senza lettori. Bare Violetto ha ricevuto gli stessi
+        # embedding con un percorso indipendente nel riscontro autenticato.
+        for z in candidato:
+            x = controllo[z["testo"]]
+            esigi(z["totale"]==x["totale"] and z["confronto"]==x["passi"][-1]
+                  and z["iniziale"]==x["prefill"]["sha"][1],"scarto dal nativo appaiato")
+        massimo = max(x["passi"][-1]["rms"] for x in controllo.values())
+        stato["nativo_appaiato"] = massimo
+        if massimo>tol["nativo"]:
+            return dict(stato,esito="inconcludente",identita_appaiata=True)
+    esigi(stato["criterio_originario"],"cache candidato")
+    return dict(stato,esito="conforme")
+
+
 @torch.no_grad()
-def identita(m,proc,cfg,via,prep,examples,plain,cont,criteri,out):
+def riscontro_cache(m,proc,b,lotti,cont,out):
+    """Tutti i 16 logit incrementali e completi devono riprodurre il controllo senza lettori."""
+    import memoria_cache as K
+    folder = out.parent/A.CACHE_JOB
+    guard = leggi_json(folder/"riscontro.json")
+    for name,seq in (("costante",[777]),("riserva",K.flusso(proc,lotti))):
+        esigi(guard[name]["sha_sequenza"]==C.impronta(seq) and guard[name]["identico"],"riscontro")
+        rows = leggi_json(folder/(name+".json"))
+        expected = {r["nativo" if m.sites else "appaiato"]["testo"]:
+                    r["nativo" if m.sites else "appaiato"] for r in rows}
+        if name=="costante":
+            matching = expected
+        actual = {n:K.traccia(m.language_model,b,n,seq,cont,m) for n in (128,1024,3072)}
+        P.write_new_json(out/("riscontro-"+name+".json"),actual)
+        esigi(all(K.identici(actual[n],expected[n]) for n in actual),"cache diversa dal decoder appaiato")
+    return matching if not m.sites else None
+
+
+@torch.no_grad()
+def identita(m,proc,cfg,via,prep,examples,plain,cont,criteri,out,lotti):
     m.eval()
     b,alt = [cuda(generation.left_pad([x])) for x in examples]
     res = {}
@@ -165,8 +206,7 @@ def identita(m,proc,cfg,via,prep,examples,plain,cont,criteri,out):
         esigi(torch.equal(h,h0),"identità iniziale")
         res["identita"] = tensore(h)
         res["logit"] = confronto(m.logits(h[:,-1:]),m.logits(h0[:,-1:]))
-        # Controllo omologo sul testo esatto, stesse forme. Per il prefisso
-        # si tiene la via iniziale come controllo ripetuto e si misura anche Violetto.
+        matching = riscontro_cache(m,proc,b,lotti,cont,out)
         base = cache(m,plain,cont,True)
         res["nativo"] = base
         tol = criteri["cache"]
@@ -180,8 +220,16 @@ def identita(m,proc,cfg,via,prep,examples,plain,cont,criteri,out):
             cont.prenota(prefill=2)
             res["cambio"] = confronto(logits(m,b),logits(m,alt))
             esigi(res["cambio"]["massimo"]>0,"cambio PNG")
+            import memoria_cache as K
+            opened = {n:K.traccia(m.language_model,b,n,[777],cont,m) for n in (128,1024,3072)}
+            P.write_new_json(out/"traccia-aperta.json",opened)
         res["decode"] = cache(m,examples[0],cont)
-        esigi(max(z["confronto"]["rms"] for z in res["decode"])<=limit+tol["extra"],"cache candidato")
+        P.write_new_json(out/"confronti.json",res)
+        if m.sites:
+            esigi(all(z["confronto"]==opened[z["testo"]]["passi"][-1]
+                      for z in res["decode"]),"ripetibilità cache aperta")
+        res["criterio"] = valuta_cache(tol,base,res["decode"],matching)
+        print("criterio cache",res["criterio"],flush=True)
         cont.prenota(decode=4,prefill=1)
         g = generation.generate_batch(m,proc.tokenizer,[examples[0]],4)[0]
         cont.prenota(decode=4,prefill=1)
@@ -327,6 +375,39 @@ def estremi(root,prep,cpu,m,proc,via,crit):
             del b
         del png
     return out
+
+
+def forma_sintetica():
+    # Due massimi esclusi di Memoria Compatta: larghezza 290 e 714705 accessi.
+    # Stress dichiarato, tutte le 400 celle valide in ciascuna delle otto righe.
+    rng = np.random.default_rng(20261225)
+    items = []
+    for _ in range(8):
+        ids = rng.integers(10,10000,size=290,dtype=np.int32)
+        ids[-1] = processing.EOS_ID
+        labels = ids.copy()
+        labels[:90] = processing.IGNORE
+        p = rng.integers(0,256,size=(1600,768),dtype=np.uint8)
+        items.append(processing.Example(ids,labels,[p],[(40,40)],source="sintetico",memory_start=3))
+    return T.collate(items)
+
+
+def stress_sintetico(m,out):
+    esigi(m.sites,"solo Memoria")
+    orig = impronta(m)
+    m.zero_grad(set_to_none=True)
+    torch.cuda.reset_peak_memory_stats()
+    b = cuda(forma_sintetica())
+    t = ora()
+    backward(m,b)
+    fb = ora()-t
+    esigi(all(p.grad is not None and torch.isfinite(p.grad).all()
+              for p in m.parameters() if p.requires_grad),"stress sintetico")
+    m.zero_grad(set_to_none=True)
+    esigi(impronta(m)==orig,"stress ha modificato i pesi")
+    P.write_new_json(out/"stress-sintetico.json",dict(sintetico=True,update=False,
+        larghezza=290,patch=1600,accessi_per_sito=8*287*400,rettangolo_per_sito=8*290*400,
+        label=train_utils.token_supervisionati(b["labels"]),fb=fb,**memoria()))
 
 
 def copia(root,out,m,proc,cfg,sup,lotti,permit,cont,examples):
@@ -482,7 +563,7 @@ def calibra(root,out,prep,cpu,via):
     info.update(adapter=first,basi=congelate(m),gpu=caricamento.gpu())
     P.write_new_json(out/"modello.json",info)
     examples,plain = prompt(root,proc,lotti)
-    identita(m,proc,cfg,via,prep,examples,plain,cont,crit,out)
+    identita(m,proc,cfg,via,prep,examples,plain,cont,crit,out,lotti)
     if m.sites:
         m.eval()
         with torch.no_grad(), T.prodotti_in_valutazione(m,cfg):
@@ -501,6 +582,8 @@ def calibra(root,out,prep,cpu,via):
     m.vision.eval()
     esigi(first==impronta(m),"identità prima degli estremi")
     P.write_new_json(out/"estremi.json",estremi(root,prep,cpu,m,proc,via,crit))
+    if m.sites:
+        stress_sintetico(m,out)
     for sup in A.ORDINE[via]:
         random.seed(0)
         np.random.seed(0)

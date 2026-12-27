@@ -415,16 +415,38 @@ BASE_CPU = "58ecc81cffb6db887a4972db20571b82845e6054"
 LEDGER_33553 = "60fcc7402b896f02f4d78689ac97854bfd59f1b64f3e96da771d0166d834e8ec"
 
 
-def verifica_rientro(sha, ids, root):
-    esigi(ids==list(CPU_OK),"sorgenti CPU del riscontro")
+CACHE_JOB = "33564"
+CACHE_SHA = "149ef6c00c3803e59f48b9c960341cff34bc9cc2"
+CACHE_IDX = "037bac3cdcf1f56885902f530db1cf759300166be9e8d9eff979167965686efa"
+LEDGER_33564 = "60278ebaf1626370172f54a6abb2758788bcab7513d497477c1185a4ee45e1b2"
+
+
+def controlla_append(ledger,sha,nuovi):
+    righe = ledger.splitlines(keepends=True)
+    esigi(len(righe)==1869+len(nuovi) and
+          hashlib.sha256(b"".join(righe[:1869])).hexdigest()==LEDGER_33564,"ledger 33564")
+    for i,job in enumerate(nuovi):
+        op = "mv-"+VIE[i]
+        prior = [*CPU_OK,CACHE_JOB,*nuovi[:i]]
+        nota = " ".join(["recupero C3",sha,"scripts/memoria_cpu.py",op,
+                         "/home/lebone/vision_limite/outputs/recupero-c3/"+job,*prior,"(uscita 0)"])
+        esigi(righe[1869+i].decode().rstrip("\n").split("\t")[1:]==[job,op,"ok",nota],"append GPU")
+
+
+def verifica_rientro(sha, ids, root, ripresa=False):
+    attesi = [*CPU_OK,CACHE_JOB] if ripresa else list(CPU_OK)
+    esigi(ids[:len(attesi)]==attesi and (ripresa or ids==attesi),"sorgenti CPU del riscontro")
     git = guardia.git
     esigi(git("rev-parse","HEAD").decode().strip()==sha and
           git("branch","--show-current").strip()==b"tesi/c3-essenziale","revisione")
     esigi(not git("ls-files","--others","--exclude-standard") and
           not git("diff","HEAD","--",".",":(exclude)runs/ledger.tsv"),"sorgenti")
     ledger = Path("runs/ledger.tsv").read_bytes()
-    esigi(ledger.startswith(git("show","HEAD:runs/ledger.tsv")) and
-          hashlib.sha256(ledger).hexdigest()==LEDGER_33553,"ledger 33553")
+    esigi(ledger.startswith(git("show","HEAD:runs/ledger.tsv")),"prefisso ledger")
+    if ripresa:
+        controlla_append(ledger,sha,ids[3:])
+    else:
+        esigi(hashlib.sha256(ledger).hexdigest()==LEDGER_33553,"ledger 33553")
     esigi(P.sha256_file(root/"33553/contatori.json")==
           "115a14603e637f203ec14ee312a759088b903adab00717dd63dbba24c5f792a2" and
           leggi_json(root/"33553/contatori.json")==dict(passi=0,decode_massimo=192,prefill=26)
@@ -435,17 +457,16 @@ def verifica_rientro(sha, ids, root):
 def main(op, out, ids):
     root = out.parent
     U.H.torch.manual_seed(0)
-    steps = ["mv-pre","mv-cpu",*("mv-"+v for v in VIE)]
+    steps = ["mv-pre","mv-cpu","mv-cache",*("mv-"+v for v in VIE)]
     diag = op=="mv-cache"
-    if diag:
-        steps = steps[:2]+[op]
+    ripresa = op in steps[3:]
     sha = os.environ["C3_SHA"]
     esigi(len(ids)==steps.index(op) and all(j.isdecimal() for j in ids),"dipendenze")
     esigi(out==Path("/home/lebone/vision_limite/outputs/recupero-c3")/os.environ["SLURM_JOB_ID"]
           and not out.exists() and os.environ["SEED"]=="20261225","destinazione")
     esigi(bool(os.environ.get("SLURM_JOB_GPUS"))==(op in steps[2:]),"risorse")
-    if diag:
-        verifica_rientro(sha,ids,root)
+    if diag or ripresa:
+        verifica_rientro(sha,ids,root,ripresa)
     else:
         guardia.verifica(sha,ids)
     out.mkdir()
@@ -455,9 +476,14 @@ def main(op, out, ids):
     links = {}
     for j,key in zip(ids,steps):
         esigi(leggi_json(root/j/"indice.json")["precedenti"]==links,"catena")
-        links[j] = controlla_job(root,j,key,BASE_CPU if diag else sha)
-        if diag:
+        if (diag or ripresa) and j in CPU_OK:
+            links[j] = controlla_job(root,j,key,BASE_CPU)
             esigi(links[j]==CPU_OK[j],"indice CPU")
+        elif ripresa and j==CACHE_JOB:
+            links[j] = controlla_job(root,j,key,CACHE_SHA)
+            esigi(links[j]==CACHE_IDX,"indice riscontro")
+        else:
+            links[j] = controlla_job(root,j,key,sha)
     if op=="mv-pre":
         prepara(root,out)
         controlla_prep(out)
@@ -473,8 +499,8 @@ def main(op, out, ids):
             from memoria_gpu import calibra
             calibra(root,out,pre,root/ids[1],op[3:])
         controlla_prep(pre)
-    if diag:
-        verifica_rientro(sha,ids,root)
+    if diag or ripresa:
+        verifica_rientro(sha,ids,root,ripresa)
     else:
         guardia.verifica(sha,ids)
     assenti()

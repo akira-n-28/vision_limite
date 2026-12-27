@@ -32,6 +32,36 @@ class Riscontro(unittest.TestCase):
                 K.traccia(lm,*params)
             self.assertTrue(torch.equal(prior,lm.model(input_ids=b["input_ids"],use_cache=False).last_hidden_state))
 
+    def test_criteri_separati(self):
+        tol = {"nativo":.125,"extra":.0625}
+        native = [{"confronto":{"rms":.05}}]
+        z = {"testo":128,"totale":520,"confronto":{"rms":.3},"iniziale":"a"}
+        match = {128:{"totale":520,"passi":[z["confronto"]],"prefill":{"sha":["x","a"]}}}
+        with self.assertRaisesRegex(ValueError,"cache candidato"):
+            K.G.valuta_cache(tol,native,[z],None)
+        state = K.G.valuta_cache(tol,native,[z],match)
+        self.assertFalse(state["criterio_originario"])
+        self.assertEqual(state["esito"],"inconcludente")
+        with self.assertRaisesRegex(ValueError,"appaiato"):
+            K.G.valuta_cache(tol,native,[dict(z,iniziale="b")],match)
+        with self.assertRaisesRegex(ValueError,"appaiato"):
+            K.G.valuta_cache(tol,native,[dict(z,confronto={"rms":.01})],match)
+        z["confronto"]["rms"] = .113
+        with self.assertRaisesRegex(ValueError,"cache candidato"):
+            K.G.valuta_cache(tol,native,[z],match)
+        z["confronto"]["rms"] = .11
+        self.assertEqual(K.G.valuta_cache(tol,native,[z],None)["esito"],"conforme")
+        with self.assertRaisesRegex(ValueError,"testuale"):
+            K.G.valuta_cache(tol,[{"confronto":{"rms":.13}}],[z],match)
+
+    def test_sintetico_senza_update(self):
+        b = K.G.forma_sintetica()
+        self.assertEqual(b["pixel_values"].shape,(8,1600,768))
+        self.assertTrue(b["pixel_attention_mask"].all())
+        self.assertEqual(K.G.train_utils.token_supervisionati(b["labels"]),1600)
+        self.assertEqual(b["memory_layout"].tolist(),[[3,290,0]]*8)
+        self.assertEqual(b["input_ids"].shape,(8,290))
+
     def test_origine_e_prefisso(self):
         with self.assertRaisesRegex(ValueError,"sorgenti CPU"):
             K.A.verifica_rientro("x",["33551","33553"],None)

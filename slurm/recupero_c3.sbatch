@@ -28,9 +28,10 @@ case "$op" in
       case "$op" in
         mv-pre) [[ $# == 0 ]] || exit 2 ;;
         mv-cpu) [[ $# == 1 ]] || exit 2 ;;
-        mv-cache|mv-c3) [[ $# == 2 ]] || exit 2; modo=gpu ;;
-        mv-diretto) [[ $# == 3 ]] || exit 2; modo=gpu ;;
-        mv-memoria) [[ $# == 4 ]] || exit 2; modo=gpu ;;
+        mv-cache) [[ $# == 2 ]] || exit 2; modo=gpu ;;
+        mv-c3) [[ $# == 3 ]] || exit 2; modo=gpu ;;
+        mv-diretto) [[ $# == 4 ]] || exit 2; modo=gpu ;;
+        mv-memoria) [[ $# == 5 ]] || exit 2; modo=gpu ;;
       esac
       [[ $sha == "${C3_SHA:?}" ]]
       args=(scripts/memoria_cpu.py "$op" "$out" "$@") ;;
