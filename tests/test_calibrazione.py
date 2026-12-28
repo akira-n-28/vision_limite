@@ -38,3 +38,109 @@ class Ingresso(unittest.TestCase):
             self.assertRaises(ValueError, I.coppie, bad, m)
         for png, task in (("x", "sistema"), (None, "conteggio")):
             self.assertRaises(ValueError, I.verifica_famiglie, [dict(png=png, fonte="testo", compito="testo/"+task)])
+
+import numpy as np
+import torch
+
+import fixture_vl as F
+from limite_vl.master import Master, inventario
+from limite_vl.processing import Example
+from limite_vl.train_utils import chunked_ce, token_supervisionati
+
+
+def piccoli():
+    return [F.esempio(32, 32, i, [11], [10]*i) for i in (1, 2, 5)] + [
+        Example(np.array([1, 2, 3, 4], np.int32), np.array([-100, 2, 3, 4], np.int32))]
+
+
+def batch(es):
+    return {k:v for k, v in T.collate(es).items() if torch.is_tensor(v)}
+
+
+class Numeri(unittest.TestCase):
+    def test_residuo_e_alias(self):
+        p = torch.nn.Parameter(torch.ones(1, dtype=torch.bfloat16))
+        self.assertRaises(ValueError, Master, [("embed", p), ("head", p)])
+        a = Master([("x", p)])
+        for i in range(3):
+            p.grad = torch.ones_like(p)
+            a.accumula()
+            self.assertIsNone(p.grad)
+            m = a.pesi["x"]
+            with torch.no_grad():
+                m.add_(m.grad/512)
+            m.grad = None
+            a.ricopia()
+            if i == 0:
+                self.assertEqual(p.item(), 1)
+                b = Master([("x", p)])
+                self.assertNotEqual(b.pesi["x"].item(), m.item())
+                b.pesi["x"].data.copy_(m)
+                a = b
+        self.assertEqual(p.item(), 1+1/128)
+        self.assertEqual(torch.tensor(1+2/512).bfloat16().item(), 1)
+
+    def test_lotto_e_torre(self):
+        model = F.modello(perturba=True)
+        self.addCleanup(model.remove_hooks)
+        model.train()
+        model.vision.eval()
+        model.set_trainable("R2")
+        inv = inventario(model, "R2")
+        self.assertEqual(len(inv["language_model.model.embed_tokens.weight"]["alias"]), 2)
+        a = Master([(n, p) for n, p in model.named_parameters() if p.requires_grad])
+        cfg = ricetta.config_trainer(S.specifica("c3", "R2", "1"*64))
+        opt, sch, groups = T.costruisci_ottimizzatore(cfg, list(a.pesi.items()), 24, "cpu")
+        es = piccoli()
+        tutti = batch(es)
+        den = token_supervisionati(tutti["labels"])
+        y = tutti.pop("labels")[:, 1:]
+        h = model(**tutti).hidden_states[:, :-1]
+        loss = torch.nn.functional.cross_entropy(model.logits(h).float().flatten(0, 1),
+                                                 y.flatten(), reduction="sum")/den
+        loss.backward()
+        attesi = {n:p.grad.clone() for n, p in a.pesi.items() if p.grad is not None}
+        opt.zero_grad(set_to_none=True)
+        parziali = []
+        for g in (es[:2], es[2:]):
+            b = batch(g)
+            t = token_supervisionati(b["labels"])
+            l = T.forward_backward(model, b, chunked_ce, None, {}, "prova", t/den)
+            a.accumula()
+            parziali.append((l, t))
+        tol = dict(atol=2e-5, rtol=2e-4)
+        torch.testing.assert_close(sum(l*t/den for l,t in parziali), loss, **tol)
+        self.assertFalse(torch.isclose(sum(l/2 for l,t in parziali), loss, **tol))
+        for n, grad in attesi.items():
+            torch.testing.assert_close(a.pesi[n].grad, grad, **tol)
+        print("FP32 t, T, parametri, tolleranze", [t for _,t in parziali], den, len(attesi), tol)
+        norme, prima = a.prima(groups)
+        for k in (8, 16):
+            self.assertGreater(norme[f"aux_projectors.{k}.fc1.weight"], 0)
+        torch.nn.utils.clip_grad_norm_(list(a.pesi.values()), 1, error_if_nonfinite=True)
+        opt.step()
+        sch.step()
+        a.ricopia()
+        var = a.variazioni(prima)
+        for k in set(groups.values()):
+            self.assertTrue(any(var[n][3] > 0 for n, g in groups.items() if g == k))
+        opt.zero_grad(set_to_none=True)
+        with torch.no_grad():
+            self.assertFalse(model(**batch(es)).loss.requires_grad)
+        self.assertRaises(ValueError, a.prima, groups)
+        for fase in ("R0", "R1"):
+            model.set_trainable(fase)
+            inventario(model, fase)
+            solo = model(**batch(es[-1:])).loss
+            if fase == "R0":
+                if solo.requires_grad:
+                    solo.backward()
+                self.assertTrue(all(p.grad is None or not p.grad.count_nonzero() for p in model.parameters()))
+                model.zero_grad(set_to_none=True)
+            else:
+                solo.backward()
+                self.assertGreater(model.language_model.lm_head.weight.grad.norm().item(), 0)
+                self.assertTrue(all(p.grad is None or not p.grad.count_nonzero() for n,p in model.named_parameters()
+                                    if n in model.adapter_parameter_names()))
+        model.zero_grad(set_to_none=True)
+        model.set_trainable("f1")

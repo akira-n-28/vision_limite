@@ -589,9 +589,19 @@ class LimiteVLForConditionalGeneration(nn.Module):
         vision_dtype = torch.bfloat16 if config.vision_precision == "bf16" else torch.float32
         load = load_kanana_vision if PATCH_ORDER[vision_model_type(config.vision_path)] == "blocks" else load_vision_tower
         model = cls(config, language_model, load(config.vision_path, vision_dtype))
+        model.check_tied()
         if adapter_dir:
             model.load_adapter(adapter_dir, check_block=check_block)
-        return model.to(device)
+            model.check_tied()
+        model.to(device)
+        model.check_tied()
+        return model
+
+    def check_tied(self):
+        lm = self.language_model
+        if getattr(lm.config, "tie_word_embeddings", False):
+            if lm.get_input_embeddings().weight is not lm.lm_head.weight:
+                raise ValueError("embedding e testa non condivisi")
 
     def normal_block(self, block: int | None) -> int | None:
         """Forma con cui si confrontano config e adapter: None per l'ultimo blocco, anche se scritto per indice."""
@@ -780,13 +790,17 @@ class LimiteVLForConditionalGeneration(nn.Module):
                 self.vision_token_embeds.copy_(state["vision_token_embeds"])
 
     def set_trainable(self, phase: str) -> None:
-        """f1: proiettore, righe dei token visivi e rami ausiliari; f2: anche tutto il decoder. Encoder sempre
-        congelato."""
-        if phase not in ("f1", "f2"):
+        """R0 e R1 aprono gli stessi moduli di f1 e f2. R2 aggiunge solo la torre attiva."""
+        if phase not in ("f1", "f2", "R0", "R1", "R2"):
             raise ValueError(f"fase {phase!r}")
         self._require_fp32_projectors("set_trainable")
         self.vision.requires_grad_(False)
-        self.language_model.requires_grad_(phase == "f2")
+        self.language_model.requires_grad_(phase in ("f2", "R1", "R2"))
+        if phase == "R2":
+            if self.feature_block() != 24 or self.vision_blocks != 27 or self.patch_order != "rows":
+                raise ValueError("R2 richiede SigLIP2 al blocco 24")
+            for part in (self.vision.embeddings, *self.vision.encoder.layers[:25], self.vision.post_layernorm):
+                part.requires_grad_(True)
         self.projector.requires_grad_(True)
         self.readers.requires_grad_(True)
         if self.aux_projectors is not None:
@@ -994,6 +1008,9 @@ class LimiteVLForConditionalGeneration(nn.Module):
             finally:
                 for hook in hooks:
                     hook.remove()
+            if not frozen and torch.is_grad_enabled() and not all(
+                    t.requires_grad for t in (features, *captured.values())):
+                raise RuntimeError("grafo interrotto nella torre o nei tap")
             if sorted(captured) != sorted(b for b, _ in self.aux):
                 raise RuntimeError(f"blocchi catturati {sorted(captured)}, attesi {[b for b, _ in self.aux]}")
             # confine fra encoder e proiettori (scheda §24): le feature passano in float32 prima della prima norm dei

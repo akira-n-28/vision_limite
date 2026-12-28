@@ -479,6 +479,12 @@ def gruppi_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Paramete
     out = {n: ("normuon" if n in set(muon) else "adamw") for n in names}
     if sorted(out) != sorted(names) or sum(v == "normuon" for v in out.values()) != len(muon):
         raise RuntimeError("assegnazione dei tensori agli ottimizzatori incoerente")
+    if "fase" in cfg:
+        for n in names:
+            if n.startswith(("language_model.", "vision.")):
+                if n in muon:
+                    raise ValueError("NorMuon riservato ai collegamenti")
+                out[n] = "violetto" if n.startswith("language_model.") else "siglip2"
     return out
 
 
@@ -509,8 +515,15 @@ def costruisci_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Para
     muon = NorMuon([by_name[n] for n in nm["tensori"]], lr=nm["lr"], momentum=nm["momentum"], beta2=nm["beta2"],
                    weight_decay=nm["weight_decay"], reduce=nm["reduce"], shape_lr_mult=nm["shape_lr_mult"])
     adam = torch.optim.AdamW(adam_params(lambda n: groups[n] == "adamw"), **adam_kw)
-    opt = OttimizzatoreComposto({"normuon": muon, "adamw": adam})
-    sched = ScheduleComposto({k: torch.optim.lr_scheduler.LambdaLR(o, lam) for k, o in opt.ottimizzatori.items()})
+    parts = {"normuon": muon, "adamw": adam}
+    funzioni = {"normuon": lam, "adamw": lam}
+    for base in ("violetto", "siglip2"):
+        if base in groups.values():
+            lr, durata = cfg["basi"][base]
+            parts[base] = torch.optim.AdamW([p for n, p in trainable if groups[n] == base], **dict(adam_kw, lr=lr))
+            funzioni[base] = lr_lambda(cfg, durata)
+    opt = OttimizzatoreComposto(parts)
+    sched = ScheduleComposto({k: torch.optim.lr_scheduler.LambdaLR(o, funzioni[k]) for k, o in parts.items()})
     gruppi_effettivi(opt, trainable, groups)
     return opt, sched, groups
 
@@ -704,7 +717,7 @@ def impronta(module: torch.nn.Module, completa: bool = False) -> dict[str, str]:
 # ---------------------------------------------------------------- checkpoint
 
 def identita_checkpoint(run, d, model, opt):
-    nomi = {id(p):n for n,p in model.named_parameters()}
+    nomi = getattr(opt, "nomi_master", None) or {id(p):n for n,p in model.named_parameters()}
     scale = {}
     if getattr(getattr(model, "config", None), "scala_lettori", None) is not None:
         scale["scala_lettori"] = {s:r.scala for s,r in model.readers.items()}
