@@ -1,0 +1,28 @@
+{
+  "protocollo": "d291ca44be41fb2fe87cb4cf1a1d05f1e7f912cc6fd39f582f5048a5298e7ba4",
+  "indici": {
+    "33634": "8a81b7636440fcfe753f4cfa4ebb29d562e4a17a2bbe06aa071426f8d2438497",
+    "33635": "86e6da4c5a1ddf44973adbdda8892fb0876a8f99f9d23a847f2b19cd2369369c"
+  },
+  "renderer": {
+    "scripts/algebra_grafico.py": "24534dc84b2bb789cbb20cf5a49f633c4526572fbb0bb314f52a47be98bf583a",
+    "scripts/recupero_dati.py": "dbd16053b87b76a2da826c2683c7ed0e46b13b563cd4ab73a24f843ca2125c85",
+    "src/limite_vl/algebra_grafico.py": "424b2479a80cdc28f45805829165c1c714083a20c9a626a2a1489389d3a5b675",
+    "src/limite_vl/algebra_grafico_verifica.py": "0c210489b8f1e67ea2e9d9996bc5d414cc067e7b6d328a6753604d6e4d5c4d37",
+    "src/limite_vl/synth.py": "d448270a8f512c1dcc7b1860df62b42a05a98fe31785720522afd59801bcce62",
+    "src/limite_vl/synth_check.py": "777ba44927080d19f52869ef698a6e6391641ff8e6377c5a7b8dcca658da3fa0",
+    "src/limite_vl/recupero_c3.py": "47fd00cfc92579377b3d28dfd2f3615f7b29df2237fca30a561cd7f2e04366ad"
+  },
+  "seme": 20261228,
+  "split": "sviluppo",
+  "recupero": "Prima selezione originale invariata. Esigere le 20 famiglie pubblicate e l'unione esatta delle impronte delle 43 ammesse.",
+  "pendenza": {
+    "inizio": 12000,
+    "fine_esclusa": 72000,
+    "massimo_disegni": 1800,
+    "quota": 21
+  },
+  "ordine": "Solo pendenze. Esclusioni future 33634 e contatori delle 11 recuperate. Costo originale, poi stessa classe della somma, stessa classe di pendenza, impronta di chiave e ordinata.",
+  "arresto": "Prima tra quota, esaurimento e limite disegni. Massimo prefisso comune pari fino a 32, parziale da 16, altrimenti solo fattibilità. Conservare tutte le ammesse.",
+  "batteria": "Letture, integrate e simboliche sul prefisso. Esatte e separate sulle prime 16. Coerenti e bianche sulle prime 4. Stessi indici entro popolazione."
+}

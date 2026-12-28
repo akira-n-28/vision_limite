@@ -4,6 +4,7 @@ from fractions import Fraction as Q
 from hashlib import sha256
 from itertools import groupby
 import math
+import io
 from pathlib import Path
 
 from PIL import Image
@@ -16,6 +17,8 @@ from limite_vl import prevenzione as V
 
 CONFIG = Path("config/matrice_sviluppo.json")
 PROTOCOLLO = leggi_json(CONFIG)
+ESTENSIONE = Path("config/matrice_estensione.json")
+PIANO = leggi_json(ESTENSIONE)
 SEME = PROTOCOLLO["seme"]
 TIPI = ("apertura","pendenza")
 SENSIBILE = {"apertura":dict(somma=True,prodotto=True), "pendenza":dict(somma=True,prodotto=False)}
@@ -102,8 +105,15 @@ def misure(i,t):
                 **i.stile,**{f"cifre_{o}":len(G.gold(i,o)) for o in G.ALGEBRICI})
 
 
-def candidati(t,split,limite,freq,usati,scarti):
-    for n in range(limite):
+def varieta(a,b,t,freq,y):
+    u,v = valore(a,t),valore(b,t)
+    fascia = "interno" if abs(v) <= max(freq[t]) else "esterno"
+    dy = abs(a.punti()[G.RUOLO_SPOSTATO[t]][1]-y)
+    return (v,u,v>0,u>0,v*u>0,fascia,dy,a.stile["font_family"])
+
+
+def candidati(t,split,limite,freq,usati,scarti,inizio=0):
+    for n in range(inizio,limite):
         key = f"matrice/{SEME}/{split}/{t}/{n}"
         a = G.campiona(key,True if t == "pendenza" else None)
         if not a:
@@ -127,24 +137,39 @@ def candidati(t,split,limite,freq,usati,scarti):
             if keys & usati:
                 scarti["parentela esterna"] += 1
                 continue
-            u,v = valore(a,t),valore(b,t)
-            fascia = "interno" if abs(v) <= max(freq[t]) else "esterno"
-            dy = abs(a.punti()[G.RUOLO_SPOSTATO[t]][1]-y)
-            termini = (v,u,v>0,u>0,v*u>0,fascia,dy,a.stile["font_family"])
+            termini = varieta(a,b,t,freq,y)
             delta = abs(misure(a,t)["dy"]-misure(b,t)["dy"])
             yield firma(key,y), (key,y,a,b,keys,termini,delta)
 
 
-def seleziona(t,split,limite,quota,freq,usati):
-    scarti, conta, scelti = Counter(), Counter(), []
-    pool = dict(candidati(t,split,limite,freq,usati,scarti))
+def preferenze(a,b):
+    return (a.somma().denominator!=b.somma().denominator,
+            (a.m.denominator==1)!=(b.m.denominator==1))
+
+
+def contatori(t,freq,precedenti):
+    conta = Counter()
+    for _,y,a,b,_ in precedenti:
+        conta.update(enumerate(varieta(a,b,t,freq,y)))
+    return conta
+
+
+def seleziona(t,split,limite,quota,freq,usati,*,inizio=0,precedenti=(),massimo=None):
+    scarti, conta, scelti = Counter(), contatori(t,freq,precedenti), []
+    pool = dict(candidati(t,split,limite,freq,usati,scarti,inizio))
     tot = len(pool)
+    iniziali = scarti.copy()
+    scarti.clear()
+    if massimo is None:
+        massimo = PROTOCOLLO["massimo_coppie_da_disegnare_per_tipo"]
+    spareggi = {h:(*preferenze(a,b),h) if inizio else (h,) for h,(_,_,a,b,*_) in pool.items()}
     fallite = set()
     def costo(h):
         *_, termini, delta = pool[h]
-        return sum(w*conta[j,x] for j,(w,x) in enumerate(zip((8,4,2,2,1,1,1,1),termini)))+delta/4,h
+        punti = sum(w*conta[j,x] for j,(w,x) in enumerate(zip((8,4,2,2,1,1,1,1),termini)))+delta/4
+        return punti,spareggi[h]
     tentativi = 0
-    while pool and len(scelti)<quota and tentativi<PROTOCOLLO["massimo_coppie_da_disegnare_per_tipo"]:
+    while pool and len(scelti)<quota and tentativi<massimo:
         h = min(pool,key=costo)
         key,y,a,b,keys,termini,_ = pool.pop(h)
         if key in fallite or keys & usati:
@@ -172,8 +197,15 @@ def seleziona(t,split,limite,quota,freq,usati):
         scelti.append((key,y,a,b,png))
         if len(scelti)%8 == 0:
             print(t,len(scelti),tentativi,flush=True)
-    return scelti,dict(basi=limite,candidate=tot,restanti=len(pool),tentativi=tentativi,
-                       valide=len(scelti),scarti=scarti)
+    basi = {k:v for k,v in iniziali.items() if k.startswith("base ") or k in ("campionamento","invariante o esclusa")}
+    varianti = {k:v for k,v in iniziali.items() if k not in basi}
+    saltate = scarti["base già scartata o parentela interna"]
+    esigi(tot==tentativi+saltate+len(pool) and sum(scarti.values())-saltate+len(scelti)==tentativi,"resa")
+    return scelti,dict(basi=limite-inizio,candidate=tot,restanti=len(pool),tentativi=tentativi,
+                       valide=len(scelti),scarti=iniziali+scarti,inizio=inizio,fine_esclusa=limite,
+                       ordinate=tot+sum(varianti.values()),scarti_basi=basi,scarti_ordinate=varianti,
+                       scarti_selezione=scarti,arresto="quota" if len(scelti)==quota else
+                       "limite disegni" if pool else "esaurimento")
 
 
 def posizione(t,j,split):
@@ -204,14 +236,49 @@ def prepara(root,out,split="sviluppo",originali=True):
     for t in TIPI:
         limite = PROTOCOLLO["tecnica" if tecnica else "candidati"][t]
         scelta[t],stat[t] = seleziona(t,split,limite,2 if tecnica else piena,freq,usati)
-    n = min(map(len,scelta.values()))//2*2
-    stato = "tecnica" if tecnica else "pieno" if n==piena else "parziale" if n>=ridotta else "fattibilità"
+    return pubblica(out,split,scelta,stat,freq,prima,usati,originali)
+
+
+def quota(a,b):
+    piena,ridotta,_ = PROTOCOLLO["quote_per_tipo"]
+    n = min(a,b,piena)//2*2
+    return n,"pieno" if n==piena else "parziale" if n>=ridotta else "fattibilità"
+
+
+def identita(split,key):
+    f = firma(split,"famiglia",key)[:24]
+    return f,[firma(f,p)[:24] for p in range(2)]
+
+
+def sequenza(scelta,split):
+    for t in TIPI:
+        for j,(key,y,a,b,png) in enumerate(scelta[t]):
+            f,ids = identita(split,key)
+            membri = []
+            for z,(i,raw) in enumerate(zip((a,b),png,strict=True)):
+                h = sha256(raw).hexdigest()
+                membri.append(dict(id=ids[z^posizione(t,j,split)],presente=z==0,
+                                    specifica=G.specifica(i),impronte=sorted(C.indici(i)|{"png/"+h}),png=h))
+            yield dict(tipo=t,indice=j,chiave=key,y=y,famiglia=f,ids=ids,membri=membri)
+
+
+def pubblica(out,split,scelta,stat,freq,prima,usati,originali):
+    _,ridotta,testo = PROTOCOLLO["quote_per_tipo"]
+    n,stato = quota(*(len(scelta[t]) for t in TIPI))
+    if split=="tecnica":
+        stato = "tecnica"
     (out/"png").mkdir(parents=True)
+    scrivi(out/"sequenza.jsonl",list(sequenza(scelta,split)))
     fam,vis,chiavi,spec,meta = [],[],[],[],[]
     for t in TIPI:
-        for j,(key,y,a,b,png) in enumerate(scelta[t][:n]):
-            f = firma(split,"famiglia",key)[:24]
-            ids = [firma(f,p)[:24] for p in range(2)]
+        for j,(key,y,a,b,png) in enumerate(scelta[t]):
+            if j>=n:
+                (out/"fuori").mkdir(exist_ok=True)
+                for raw in png:
+                    with (out/"fuori"/(sha256(raw).hexdigest()+".png")).open("xb") as file:
+                        file.write(raw)
+                continue
+            f,ids = identita(split,key)
             fam.append(dict(famiglia=f,ids=ids,tipo=t,ridotto=j<ridotta,testo=j<testo))
             for z,(i,raw) in enumerate(zip((a,b),png)):
                 h = sha256(raw).hexdigest()
@@ -275,10 +342,155 @@ def rileggi(out):
             with Image.open(f) as salvata:
                 px = np.asarray(salvata.convert("RGB"))
             err,det = R.D.pilota.verifica_figura(x,px,layout)
+            buf = io.BytesIO()
+            im.save(buf,format="PNG")
+            esigi(buf.getvalue()==f.read_bytes() and list(im.size)==vis[id_]["dimensioni"],"raster")
             esigi(np.array_equal(px,np.asarray(im)) and not err and det["gold_dal_disegno"]==keys[id_]["gold"],"layout")
             markers = C.indici(x)|{"png/"+h}
             esigi(not markers & usati and "png/"+h not in nuovi, "parentela")
             nuovi.update(markers)
         usati.update(nuovi)
-    esigi(usati <= set(leggi_json(out/"future.json")), "esclusioni future")
+    if (out/"sequenza.jsonl").exists():
+        scelte = ricostruisci(out,info,freq,meta,vis)
+        esigi(quota(*(len(scelte[t]) for t in TIPI))[0]==n,"quota")
+        unione(leggi_json(out/"esclusioni.json"),leggi(out/"sequenza.jsonl"),leggi_json(out/"future.json"))
+    else:
+        esigi(usati <= set(leggi_json(out/"future.json")), "esclusioni future")
     return info
+
+
+def unione(iniziali,seq,future):
+    usati = set(iniziali)
+    esigi(iniziali==sorted(usati),"esclusioni iniziali")
+    for r in seq:
+        indici = {k for m in r["membri"] for k in m["impronte"]}
+        esigi(not usati & indici,"parentela esterna")
+        usati.update(indici)
+    esigi(sorted(usati)==future,"unione esatta delle impronte")
+
+
+def ricostruisci(out,info,freq,meta,vis):
+    """Controlla anche le ammissioni fuori taglio, senza ripetere la ricerca."""
+    split,n = info["split"],info["per_tipo"]
+    seq = leggi(out/"sequenza.jsonl")
+    scelte = {t:[] for t in TIPI}
+    fam = {r["famiglia"]:r for r in leggi(out/"famiglie.jsonl")}
+    for r in seq:
+        t,j,key,y = (r[k] for k in ("tipo","indice","chiave","y"))
+        a = G.campiona(key,True if t=="pendenza" else None)
+        esigi(a and y in G.nuovi_valori(a,t),"base o ordinata")
+        b = G.controfattuale(a,t,y)
+        coppia(a,b,t,freq,SENSIBILE[t])
+        png = []
+        for z,(x,m) in enumerate(zip((a,b),r["membri"],strict=True)):
+            h,i = m["png"],m["id"]
+            esigi(h.isalnum() and len(h)==64,"digest PNG")
+            raw = (out/("png" if j<n else "fuori")/(h+".png")).read_bytes()
+            if j<n:
+                esigi(fam.get(r["famiglia"])==dict(famiglia=r["famiglia"],ids=r["ids"],tipo=t,
+                      ridotto=j<16,testo=j<4) and vis[i]["png"]==h and
+                      meta[i]==dict(id=i,chiave=key,y=y,indice=j,presente=z==0,**misure(x,t)), "metadati")
+            else:
+                esigi(R.D.disegna(x)==("",raw),"raster fuori taglio")
+            png.append(raw)
+        scelte[t].append((key,y,a,b,png))
+    esigi(list(sequenza(scelte,split))==seq,"ordine, specifiche o impronte")
+    return scelte
+
+
+def autentica(root):
+    esigi(P.sha256_file(CONFIG)==PIANO["protocollo"] and SEME==PIANO["seme"]==20261228
+          and PIANO["split"]=="sviluppo" and PIANO["pendenza"]==
+          dict(inizio=PROTOCOLLO["candidati"]["pendenza"],fine_esclusa=72000,massimo_disegni=1800,quota=21),
+          "protocollo")
+    for nome,digest in PIANO["renderer"].items():
+        esigi(P.sha256_file(Path(nome))==digest,nome)
+    for j,digest in PIANO["indici"].items():
+        d = root/j
+        esigi(P.sha256_file(d/"indice.json")==digest,"indice "+j)
+        idx = leggi_json(d/"indice.json")
+        esigi(idx["job"]==j and idx["ok"] and idx["piano"]==PIANO["protocollo"] and
+              idx["sha"]=="6090a1735319687e48ce98efe23ccf3c561aedb0","origine "+j)
+        for nome,x in idx["files"].items():
+            f = d/nome
+            esigi(not f.is_symlink() and f.stat().st_size==x["bytes"] and
+                  P.sha256_file(f)==x["sha256"],nome)
+
+
+def prefisso(old,nuovo):
+    for nome in ("famiglie","visibili","chiavi","specifiche","metadati"):
+        k = "famiglia" if nome=="famiglie" else "id"
+        orig = leggi(old/(nome+".jsonl"))
+        ids = {x[k] for x in orig}
+        esigi([x for x in leggi(nuovo/(nome+".jsonl")) if x[k] in ids]==orig,"prefisso "+nome)
+    for x in leggi(old/"visibili.jsonl"):
+        file = "png/"+x["png"]+".png"
+        esigi((old/file).read_bytes()==(nuovo/file).read_bytes(),"PNG storico")
+
+
+def recupero(old,d,freq):
+    info,ref = rileggi(d),leggi_json(old/"resa.json")
+    esigi(info["per_tipo"]==10 and info["split"]=="sviluppo" and info["repertori"]==ref["repertori"]==
+          {t:{str(k):v for k,v in c.items()} for t,c in freq.items()},"repertori")
+    for t,attesi in zip(TIPI,((32,336),(11,203))):
+        x = info["stat"][t]
+        esigi((x["valide"],x["tentativi"])==attesi and all(x[k]==v for k,v in ref["stat"][t].items()),t)
+    prefisso(old,d)
+    seq = leggi(d/"sequenza.jsonl")
+    esigi(Counter(r["tipo"] for r in seq)==dict(apertura=32,pendenza=11),"43 famiglie")
+    iniziali = leggi_json(old/"esclusioni.json")
+    esigi(iniziali==leggi_json(d/"esclusioni.json"),"partenza")
+    unione(iniziali,seq,leggi_json(old/"future.json"))
+    extra = {k for r in seq if r["indice"]>=10 for m in r["membri"] for k in m["impronte"]}
+    esigi(Counter(k.split("/")[0] for k in extra)==dict(png=46,g=46,p=46,a=24,m=45),"207 impronte")
+    return seq
+
+
+def verifica_estensione(root,out):
+    old = root/"33634/pannello"
+    freq = repertori(root)
+    prima = recupero(old,out/"recupero",freq)
+    d = out/"pannello"
+    info = rileggi(d)
+    prefisso(old,d)
+    seq = leggi(d/"sequenza.jsonl")
+    ref = leggi_json(out/"recupero/resa.json")
+    stat = info["stat"]["estensione"]
+    esigi(seq[:43]==prima and info["split"]==ref["split"] and info["repertori"]==ref["repertori"]
+          and all(info["stat"][t]==ref["stat"][t] for t in TIPI)
+          and info["stato"]==quota(32,11+len(seq)-43)[1] and len(seq)-43==stat["valide"]<=21
+          and stat["tentativi"]<=1800 and stat["basi"]==60000 and
+          (stat["valide"]==21 or not stat["restanti"] or stat["tentativi"]==1800),"estensione")
+    esigi(leggi_json(d/"esclusioni.json")==leggi_json(old/"esclusioni.json"),"partenza")
+    unione(leggi_json(old/"future.json"),seq[43:],leggi_json(d/"future.json"))
+    for j,r in enumerate(seq):
+        t = r["tipo"]
+        lo,hi = (0,PROTOCOLLO["candidati"][t]) if j<43 else (12000,72000)
+        n = int(r["chiave"].split("/")[-1])
+        esigi(r["chiave"]==f"matrice/{SEME}/sviluppo/{t}/{n}" and lo<=n<hi and
+              (j<43 or t=="pendenza"),"intervallo")
+    return info
+
+
+def completa(root,out):
+    """Un solo recupero, poi un solo blocco di nuove pendenze."""
+    autentica(root)
+    old = root/"33634/pannello"
+    freq = repertori(root)
+    iniziali = set(leggi_json(old/"esclusioni.json"))
+    usati = iniziali.copy()
+    split = PIANO["split"]
+    scelta,stat = {},{}
+    for t in TIPI:
+        scelta[t],stat[t] = seleziona(t,split,PROTOCOLLO["candidati"][t],32,freq,usati)
+    pubblica(out/"recupero",split,scelta,stat,freq,iniziali,usati,True)
+    recupero(old,out/"recupero",freq)
+    print("Recupero verificato, 43 famiglie, 20 pubblicate, 207 impronte aggiuntive",flush=True)
+    t = "pendenza"
+    p = PIANO[t]
+    usati = set(leggi_json(old/"future.json"))
+    nuove,stat["estensione"] = seleziona(t,split,p["fine_esclusa"],p["quota"],freq,usati,
+        inizio=p["inizio"],precedenti=scelta[t],massimo=p["massimo_disegni"])
+    scelta[t].extend(nuove)
+    pubblica(out/"pannello",split,scelta,stat,freq,iniziali,usati,True)
+    return verifica_estensione(root,out)
