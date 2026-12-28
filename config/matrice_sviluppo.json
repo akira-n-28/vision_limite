@@ -1,0 +1,18 @@
+{
+ "versione": 1,
+ "prova_mac": [["pendenza",1704,6],["pendenza",968,2],["apertura",8323,-3],["apertura",1647,4]],
+ "seme": 20261228,
+ "sonda_preliminare": [["pendenza",1734,-6]],
+ "bootstrap": 20261229,
+ "ricampionamenti": 10000,
+ "candidati": {"apertura":60000, "pendenza":12000},
+ "tecnica": {"apertura":12000, "pendenza":2000},
+ "massimo_coppie_da_disegnare_per_tipo": 1800,
+ "quote_per_tipo": [32,16,4],
+ "ordine": "Apertura poi pendenza. Chiavi matrice/seme/split/tipo/n da zero. Tutte le ordinate ammissibili. Minimo adattivo di costo, poi impronta della chiave e della nuova ordinata. Rendering seriale.",
+ "costo": "Somma dei riusi per valore assente x8, presente x4, ciascun segno x2, concordanza x1, fascia di modulo x1, distanza verticale x1, font x1 e scarto assoluto fra i due |dy| x0.25",
+ "presentazione": "Blocchi annidati 4/16/32 per tipo, alternanza a fase pseudo-casuale e permutazione per hash. ID senza attributi. Quota comune pari tagliata al minimo raggiunto.",
+ "primario": "Somma per entrambi i tipi, due finali esatti a EOS. Prodotto sensibile per apertura, invariante per pendenza.",
+ "analisi": "Famiglie in ordine di tipo e ID. Bootstrap stratificato PCG64, indici condivisi. Memoria meno Diretto e C3, C3 meno Diretto, E meno C e differenze delle differenze.",
+ "generazione": {"ordinata":64,"estrazione":128,"soluzione":3072,"batch":1,"greedy":true,"cache":"nativa vuota","contratto":"f1-prefill-vuoto","basi":"bf16","prodotti":"fp32","eos_incluso":true}
+}
