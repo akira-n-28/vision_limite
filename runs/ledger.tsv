@@ -1930,3 +1930,6 @@ time	job_id	job_name	status	note
 2026-12-28T19:38:34+01:00	33649	mv-bat-vis	ok	sviluppo matrice-batteria c44048be62336c750b501b788b755f27971693e5 indice 2ecc3fb9cb0b7f70d7a349e055c7b62caba51f3d70c44af8f5ebb4e4c15ecf42 (uscita 0)
 2026-12-28T22:10:26+01:00	33650	mv-bat-puro	ok	sviluppo matrice-batteria c44048be62336c750b501b788b755f27971693e5 indice 44b3f4950d2e7786b5c96e7689703dc40643d626f8f4b5c120733be1d044cf4e (uscita 0)
 2026-12-28T22:12:12+01:00	33651	mv-bat-fine	ok	sviluppo matrice-batteria c44048be62336c750b501b788b755f27971693e5 indice 1516aaf44ee8c264af1b3046f550a8d1e3c2d0159f615b3d97112c6c518369b0 (uscita 0)
+2026-12-28T23:31:02+01:00	33652	mv-cd-dati	ok	sviluppo continuazioni-dati b71a5f226ea0c45d1b179a7d2a278b4cd51a1631 indice 6bc356a9bbfad34e4a437b8385105a59e2b41b8a3bc5bd0dd8babfe9e0183657 (uscita 0)
+2026-12-28T23:32:11+01:00	33653	mv-cd-token	ok	sviluppo continuazioni-dati b71a5f226ea0c45d1b179a7d2a278b4cd51a1631 indice b365e1065948aba157ef488b8c5cae18ae90fcb128319d7dad74b9df4045ddc8 (uscita 0)
+2026-12-28T23:33:00+01:00	33654	mv-cd-fine	ok	sviluppo continuazioni-dati b71a5f226ea0c45d1b179a7d2a278b4cd51a1631 indice d543a6b3445047acb054d7cad8c3b6a17ff515a2bdac093dbc2953023d9843c3 (uscita 0)
