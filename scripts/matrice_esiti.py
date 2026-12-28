@@ -5,7 +5,7 @@ from fractions import Fraction as Q
 import numpy as np
 
 from limite_vl import prevenzione_diagnosi as D
-from matrice_ingressi import generazione, da_lettura, V, L, CELLE, esigi, G, PROTOCOLLO
+from matrice_ingressi import P, generazione, da_lettura, V, L, CELLE, esigi, G, PROTOCOLLO
 
 
 def riquadri(testo):
@@ -59,10 +59,11 @@ def famiglia(tipo,righe):
               (not v["successo"] or (v["eos"] and v["leggibile"] and v["valore"] is not None))
               for r in righe for v in r.values()), "esito incompleto")
     ok = {o:all(r[o]["successo"] for r in righe) for o in G.ALGEBRICI}
+    ok["congiunto"] = all(ok.values())
     if tipo=="pendenza":
         a,b = (r["prodotto"] for r in righe)
-        ok.update(stabile=bool(a["eos"] and b["eos"] and a["leggibile"] and b["leggibile"] and a["valore"] is not None and a["valore"]==b["valore"]),
-                  congiunto=all(ok.values()))
+        ok["stabile"] = bool(a["eos"] and b["eos"] and a["leggibile"] and b["leggibile"]
+                             and a["valore"] is not None and a["valore"]==b["valore"])
     return ok
 
 
@@ -145,20 +146,23 @@ def indici(fam):
     """Un'unica estrazione per tutte le tabelle. Ordine lessicografico (tipo, famiglia)."""
     ordine = sorted((f["tipo"],f["famiglia"]) for f in fam)
     n = len(ordine)//2
-    esigi(n>0 and len(set(ordine))==2*n and Counter(t for t,_ in ordine)==dict(apertura=n,pendenza=n),"strati")
+    esigi(n>0 and len({f for _,f in ordine})==2*n and Counter(t for t,_ in ordine)==dict(apertura=n,pendenza=n),"strati")
     rng = np.random.Generator(np.random.PCG64(PROTOCOLLO["bootstrap"]))
-    return ordine,np.hstack([rng.integers(j*n,(j+1)*n,(10000,n)) for j in (0,1)])
+    return ordine,np.hstack([rng.integers(j*n,(j+1)*n,(PROTOCOLLO["ricampionamenti"],n)) for j in (0,1)])
 
 
 def analisi(tab,ordine,idx,tipo=None):
     """Tabella completa famiglia -> cella -> indicatore. Nessun filtro sul successo."""
-    esigi(all(set(tab[f])==set(CELLE) and set(tab[f].values())<={0,1} for _,f in ordine),"celle")
+    esigi(set(tab)=={f for _,f in ordine} and idx.shape==(PROTOCOLLO["ricampionamenti"],len(ordine))
+          and all(set(tab[f])==set(CELLE) and set(tab[f].values())<={0,1} for _,f in ordine),"celle")
     use = [j for j,(t,_) in enumerate(ordine) if tipo is None or t==tipo]
+    esigi(use and (idx>=0).all() and (idx<len(ordine)).all(),"strato o indici")
     for nome,pesi in contrasti():
         z = np.array([sum(w*int(tab[f][c]) for c,w in pesi.items()) for _,f in ordine])
         punti = z[use]
-        q = np.quantile(z[idx[:,use]].mean(axis=1),[.025,.975])
+        q = np.quantile(z[idx[:,use]].mean(axis=1),[.025,.975],method="linear")
         yield dict(contrasto=nome,n=len(use),distribuzione=dict(Counter(map(int,punti))),
+                   positivi=int((punti>0).sum()),negativi=int((punti<0).sum()),
                    stima=float(punti.mean()),intervallo=q.tolist(),degenere=bool(q[0]==q[1]))
 
 
@@ -177,3 +181,64 @@ def appaiati(famiglie,meta,voti):
                            presente=x,assente=y,differenza=y-x,entrambi=pair[o],
                            stabile=pair.get("stabile") if o=="prodotto" else None,
                            congiunto=pair.get("congiunto") if o=="prodotto" else None)
+
+
+def simbolica(estr,domanda,op,gold):
+    _,sol,motivo = da_lettura(estr,domanda)
+    valore = sol[op] if sol else None
+    return dict(valore=valore,leggibile=sol is not None,successo=valore==gold and sol is not None,
+                eos=estr["eos"],motivo=motivo,passi_autonomi=estr["passi"])
+
+
+def da_descrizione(f,estr,seconda,domanda,op,gold):
+    """La separata può mancare per disegno. La simbolica resta sempre valutabile."""
+    if f["ridotto"]:
+        v = separata(estr,seconda,domanda,op,gold)
+        return dict(simbolica=v["simbolico"],separata=v)
+    esigi(seconda is None,"seconda fuori piano")
+    simb = simbolica(estr,domanda,op,gold)
+    return dict(simbolica=simb["successo"],separata="fuori piano",motivo=simb["motivo"])
+
+
+def confronta_vie(tabelle,ordine,idx):
+    """Tabelle della stessa popolazione, una per via e indicatore."""
+    from itertools import combinations
+    for via,tab in tabelle.items():
+        esigi(set(tab)=={f for _,f in ordine} and all(set(r)==set(CELLE) and
+              set(r.values())<={0,1} for r in tab.values()),"popolazione "+via)
+    for a,b in combinations(tabelle,2):
+        for c in CELLE:
+            z = np.array([int(tabelle[a][f][c])-int(tabelle[b][f][c]) for _,f in ordine])
+            q = np.quantile(z[idx].mean(axis=1),[.025,.975],method="linear")
+            yield dict(cella=c,prima=a,seconda=b,n=len(z),stima=float(z.mean()),
+                       solo_prima=int((z>0).sum()),solo_seconda=int((z<0).sum()),intervallo=q.tolist())
+
+
+def popolazioni(fam):
+    n = len(fam)//2
+    for nome,flag in (("comune",None),("ridotta","ridotto"),("premesse","testo")):
+        if flag=="ridotto" and n<16:
+            continue
+        sub = [f for f in fam if flag is None or f[flag]]
+        esigi(len(sub)==2*{"comune":n,"ridotta":16,"premesse":min(n,4)}[nome],"quota analisi")
+        vie = ["integrata","simbolica"]
+        if all(f["ridotto"] for f in sub):
+            vie.extend(["separata","esatto"])
+        if all(f["testo"] for f in sub):
+            vie.extend(["coerente","bianco"])
+        yield nome,sub,vie
+
+
+def ricampionamenti(fam,out):
+    salvati,analisi = {},{}
+    for nome,sub,vie in popolazioni(fam):
+        ids = frozenset(f["famiglia"] for f in sub)
+        if ids not in salvati:
+            ordine,idx = indici(sub)
+            salvati[ids] = nome
+            P.write_new_json(out/(nome+"-ordine.json"),ordine)
+            np.save(out/(nome+"-bootstrap.npy"),idx,allow_pickle=False)
+        analisi[nome] = dict(indici=salvati[ids],famiglie=len(sub),vie=vie)
+    return dict(popolazioni=analisi,tecnico=len(fam)<32,primario="comune/integrata/somma/entrambi",
+                unita="famiglia entro tipo",seme=PROTOCOLLO["bootstrap"],generatore="PCG64",
+                repliche=PROTOCOLLO["ricampionamenti"],percentili=[2.5,97.5],interpolazione="linear")

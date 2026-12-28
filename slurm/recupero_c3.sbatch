@@ -23,9 +23,9 @@ shift 2
 out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
 modo=cpu
 case "$op" in
-  mv-mat-dati|mv-mat-verifica)
+  mv-mat-estendi|mv-mat-controllo)
       [[ $sha == "${C3_SHA:?}" && $sha =~ ^[0-9a-f]{40}$ && $op == "$SLURM_JOB_NAME" ]] || exit 2
-      [[ $op == mv-mat-dati && $# == 0 || $op == mv-mat-verifica && $# == 1 && ${1:-} =~ ^[1-9][0-9]*$ ]] || exit 2
+      [[ $op == mv-mat-estendi && $# == 0 || $op == mv-mat-controllo && $# == 1 && ${1:-} =~ ^[1-9][0-9]*$ ]] || exit 2
       [[ -z ${SLURM_JOB_GPUS:-} && -z ${SLURM_STEP_GPUS:-} ]] || exit 2
       (( SLURM_CPUS_ON_NODE <= 8 && SLURM_MEM_PER_NODE <= 65536 ))
       args=(scripts/matrice_job.py "$op" "$out" "$@") ;;
@@ -176,7 +176,7 @@ case "$op" in
 esac
 export SEED=20261223 CONFIG_PATH=src/limite_vl/recupero_c3.py
 if [[ $op == mv-mat-* ]]; then
-  export SEED=20261228 CONFIG_PATH=config/matrice_sviluppo.json TOKENIZERS_PARALLELISM=false
+  export SEED=20261228 CONFIG_PATH=config/matrice_estensione.json TOKENIZERS_PARALLELISM=false
 elif [[ $op == mv-sol-* ]]; then
   export SEED=20261225 CONFIG_PATH=scripts/soluzione_piano.py TOKENIZERS_PARALLELISM=false
 elif [[ $op == mv-sv-* || $op == mv-cp-* ]]; then

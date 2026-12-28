@@ -33,7 +33,7 @@ def dati():
     b = io.BytesIO()
     Image.new("RGB",(96,64),"black").save(b,format="PNG")
     raw = b.getvalue()
-    f = [dict(famiglia="f",ids=["x","y"],testo=True)]
+    f = [dict(famiglia="f",ids=["x","y"],testo=True,ridotto=True)]
     v = {i:dict(id=i,png=sha256(raw).hexdigest(),ordinata="Y?",estrazione="D?",somma="S?",prodotto="P?")
          for i in ("x","y")}
     a = I.G.Istanza((1,-3),(-2,6),(-2,-5),(1,1))
@@ -191,3 +191,104 @@ def catena(test,astenuta,motivo):
                     tab[z["famiglia"]][z["cella"]] = z["entrambi"]
             for x in E.analisi(tab,ordine,idx):
                 test.assertEqual((x["n"],x["stima"],x["distribuzione"]),(2,0,{0:2}))
+
+
+def pannello(n):
+    _,_,vis,fatti,ck = dati()
+    fam,nuove,premesse = [],{},{}
+    for t in ("apertura","pendenza"):
+        for j in range(n):
+            nome = t+str(j)
+            ids = [nome+s for s in vis]
+            fam.append(dict(famiglia=nome,tipo=t,ids=ids,ridotto=j<16,testo=j<4))
+            for i,s in zip(ids,vis):
+                nuove[i] = dict(vis[s],id=i)
+                premesse[i] = fatti[s]
+    return fam,nuove,premesse,ck
+
+
+class Annidata(unittest.TestCase):
+    def test_confini(self):
+        for n in (4,10,16,18,30,32):
+            f,v,p,ck = pannello(n)
+            rows = list(I.richieste(f,v,p,ck))
+            a = I.conteggi(f,rows)
+            self.assertEqual(len(rows),96*n+96*min(n,16)+384)
+            self.assertEqual(a["logiche"],len(rows))
+            self.assertEqual(len(list(I.dipendenze(f,rows))),48*n)
+            self.assertEqual(a["distinte"],len({I.contratto(r) for r in rows if r["testo"]}))
+            if n==32:
+                self.assertEqual([a[k] for k in ("logiche","statiche","dinamiche","distinte","fisiche_puro_comune")],
+                                 [4992,4224,768,1856,4352])
+            if n==16:
+                self.assertEqual(a["logiche"],3456)
+
+    def test_piano(self):
+        f,v,p,ck = pannello(18)
+        rows = list(I.richieste(f,v,p,ck))
+        for sub in ([x for x in rows if x["cella"]!=I.CELLE[0]],
+                    [x for x in rows if x["id"]!=f[0]["ids"][0]]):
+            with self.assertRaises(ValueError):
+                I.copertura(rows,sub)
+        for x in f:
+            x.update(presente=False,gold="999",simbolico="999")
+        I.copertura(rows,list(I.richieste(f,v,p,ck)))
+        r = next(r for r in rows if r["compito"]=="separata")
+        with self.assertRaises(ValueError):
+            list(I.dipendenze(f,rows+[dict(r,id=f[-1]["ids"][0],famiglia=f[-1]["famiglia"])]))
+        with self.assertRaises(ValueError):
+            list(I.dipendenze(f,[x for x in rows if x!=r]))
+        link = [dict(chiave=I.identita(x),contratto=I.contratto(x)) for x in rows if x["testo"]]
+        contratti = {x["contratto"] for x in link}
+        I.rinvii(rows,link,contratti)
+        link[0]["contratto"]=link[1]["contratto"]
+        with self.assertRaises(ValueError):
+            I.rinvii(rows,link,contratti)
+
+    def test_simbolica(self):
+        f,v,p,ck = pannello(18)
+        g = generata(next(iter(p.values())).replace("(-2, 6)","(-2, 3)"))
+        for op,gold in (("somma","5"),("prodotto","-2")):
+            x = E.da_descrizione(f[-1],g,None,"Q",op,gold)
+            self.assertTrue(x["simbolica"])
+            self.assertEqual(x["separata"],"fuori piano")
+            with self.assertRaises(ValueError):
+                E.da_descrizione(f[-1],g,generata("4"),"Q",op,gold)
+            with self.assertRaises(ValueError):
+                E.da_descrizione(f[0],g,None,"Q",op,gold)
+            self.assertFalse(E.da_descrizione(f[-1],generata("?"),None,"Q",op,gold)["simbolica"])
+
+    def test_estrazioni(self):
+        from pathlib import Path
+        import tempfile
+        for n in (16,32):
+            f,_,_,_ = pannello(n)
+            with tempfile.TemporaryDirectory() as d:
+                out = Path(d)
+                p = E.ricampionamenti(f,out)["popolazioni"]
+                self.assertEqual(p["ridotta"]["indici"],"comune" if n==16 else "ridotta")
+                for nome,sub,vie in E.popolazioni(f):
+                    ordine,idx = E.indici(sub)
+                    self.assertTrue(E.np.array_equal(idx,E.np.load(out/(p[nome]["indici"]+"-bootstrap.npy"))))
+                    self.assertEqual("separata" in vie,len(sub)<=32)
+        tab = {k:dict.fromkeys(I.CELLE,0) for _,k in ordine}
+        for c in ("compatta","esplicita"):
+            tab[ordine[0][1]]["c3-"+c]=1
+            for j in (1,2):
+                tab[ordine[j][1]]["diretto-"+c]=1
+        z = {r["contrasto"]:r for r in E.analisi(tab,ordine,idx)}
+        for c in ("compatta","esplicita"):
+            r = z["c3-diretto/"+c]
+            self.assertEqual([r[k] for k in ("positivi","negativi","stima")],[1,2,-1/8])
+        self.assertEqual(z["interazione/c3-diretto"]["stima"],0)
+        altro = {k:dict.fromkeys(I.CELLE,0) for _,k in ordine}
+        for j in (1,2):
+            altro[ordine[j][1]]["c3-compatta"]=1
+        coppie = list(E.confronta_vie(dict(integrata=tab,separata=altro),ordine,idx))
+        self.assertEqual([coppie[0][k] for k in ("solo_prima","solo_seconda","stima")],[1,2,-1/8])
+        altro.pop(ordine[0][1])
+        with self.assertRaises(ValueError):
+            list(E.confronta_vie(dict(integrata=tab,separata=altro),ordine,idx))
+        tab[ordine[0][1]].pop(I.CELLE[0])
+        with self.assertRaises(ValueError):
+            list(E.analisi(tab,ordine,idx))

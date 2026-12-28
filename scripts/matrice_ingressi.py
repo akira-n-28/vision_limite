@@ -1,4 +1,5 @@
 """Richieste di sviluppo. Il solo confine con l'inferenza è inoltra."""
+from collections import Counter
 from hashlib import sha256
 import io
 from itertools import product
@@ -19,7 +20,8 @@ LIMITI = PROTOCOLLO["generazione"]
 
 
 def richieste(famiglie, vis, fatti, checkpoint):
-    esigi(set(checkpoint)==set(CELLE) and
+    esigi(set(checkpoint)==set(CELLE) and len({f["famiglia"] for f in famiglie})==len(famiglie)
+          and all(len(f["ids"])==2 and (not f["testo"] or f["ridotto"]) for f in famiglie) and
           sorted(vis)==sorted(i for f in famiglie for i in f["ids"]), "popolazione")
     for f in famiglie:
         for i in f["ids"]:
@@ -36,6 +38,8 @@ def richieste(famiglie, vis, fatti, checkpoint):
                     yield r(t,None,v[t])
                 for o in G.ALGEBRICI:
                     yield r("integrata",o,v[o])
+                    if not f["ridotto"]:
+                        continue
                     yield r("separata",o,None,"estrazione")
                     esatto = V.ingresso(fatti[i],v[o])[0]
                     yield r("esatto",o,esatto)
@@ -52,6 +56,43 @@ def copertura(attese,righe):
     d = {identita(r):r for r in righe}
     esigi(len(d)==len(righe)==len(attese)==len(set(map(identita,attese))) and
           all(d.get(identita(r))==r for r in attese),"duplicati, omissioni o scambi")
+
+
+def contratto(r):
+    return C.impronta([r[k] for k in ("modello","id","compito","operazione","png","testo","limite")])
+
+
+def rinvii(rows,link,contratti):
+    attesi = {identita(r):contratto(r) for r in rows if r["compito"]!="separata"}
+    esigi(len(link)==len(attesi) and {tuple(x["chiave"]):x["contratto"] for x in link}==attesi
+          and set(attesi.values())==set(contratti),"rinvii statici")
+
+
+def conteggi(fam,rows):
+    n = 2*len(fam)
+    m = 2*sum(f["ridotto"] for f in fam)
+    k = 2*sum(f["testo"] for f in fam)
+    attesi = dict(ordinata=n,estrazione=n,integrata=2*n,esatto=2*m,separata=2*m,coerente=2*k,bianco=2*k)
+    for c in CELLE:
+        esigi(Counter(r["compito"] for r in rows if r["cella"]==c)==Counter(attesi),"quota per cella")
+    return dict(per_cella=attesi,logiche=6*sum(attesi.values()),dinamiche=12*m,
+                statiche=6*(4*n+2*m+4*k),distinte=3*(4*n+4*k)+2*m,
+                fisiche_puro_comune=6*sum(attesi.values())-10*m)
+
+
+def dipendenze(fam,rows):
+    """Una descrizione per membro e checkpoint. Le simboliche non sono chiamate."""
+    indice = {(r["cella"],r["id"],r["compito"],r["operazione"]):r for r in rows}
+    esigi(len(indice)==len(rows),"duplicati")
+    for f in fam:
+        for i,c,o in product(f["ids"],CELLE,G.ALGEBRICI):
+            prima = indice[c,i,"estrazione",None]
+            seconda = indice.get((c,i,"separata",o))
+            esigi(bool(seconda)==f["ridotto"] and (not seconda or (
+                seconda["da"]=="estrazione" and seconda["testo"] is None and
+                identita(prima)[:5]==identita(seconda)[:5])),"seconda fuori quota o mancante")
+            yield dict(lettura=list(identita(prima)),operazione=o,simbolica="in attesa",
+                       separata=list(identita(seconda)) if seconda else "fuori piano")
 
 
 def generazione(g,limite):
@@ -122,7 +163,7 @@ def prepara(proc,r,raw,dim,ctx):
         esigi(np.array_equal(a,b["pixel_values"][0].numpy()) and b["pixel_attention_mask"].all()
               and b["spatial_shapes"].tolist()==[[h//16,w//16]],"patch native")
         d.update(pixel=sha256(a.tobytes()).hexdigest(),griglia=[h//16,w//16],celle=len(a)//4)
-    d.update(modello=v,limite=r["limite"],contesto=ctx,liberi=ctx-len(ids)-r["limite"])
+    d.update(residuo=C.impronta(residuo),modello=v,limite=r["limite"],contesto=ctx,liberi=ctx-len(ids)-r["limite"])
     return b,d
 
 
@@ -141,6 +182,8 @@ def statici(panel,out,procs,ctx):
     # Slot per il futuro confronto. L'identità dei pesi effettivi va fissata prima della generazione.
     ck = {c:c+"/passo-008192" for c in CELLE}
     rows = list(richieste(fam,vis,fatti,ck))
+    conti = conteggi(fam,rows)
+    scrivi(out/"dipendenze.jsonl",list(dipendenze(fam,rows)))
     scrivi(out/"richieste.jsonl",rows)
     copertura(rows,leggi(out/"richieste.jsonl"))
     contratti,tab,link = {},{},[]
@@ -150,7 +193,7 @@ def statici(panel,out,procs,ctx):
         if not r["testo"]:
             esigi(t=="separata","mancanza")
             continue
-        key = C.impronta([v,i,t,r["operazione"],r["png"],r["testo"],r["limite"]])
+        key = contratto(r)
         link.append(dict(chiave=identita(r),contratto=key))
         if key in contratti:
             continue
@@ -166,14 +209,24 @@ def statici(panel,out,procs,ctx):
     for (i,v,t,o),d in tab.items():
         if v=="c3":
             esigi(dict(d,modello="diretto")==tab[i,"diretto",t,o] and
-                  d["pixel"]==tab[i,"memoria",t,o]["pixel"], "stessa figura")
+                  all(d[k]==tab[i,"memoria",t,o][k] for k in ("pixel","residuo","griglia")), "stessa figura")
     for f in fam:
         i,j = f["ids"]
         for v in VIE:
             for t,o in [("ordinata",None),("estrazione",None),*(("integrata",o) for o in G.ALGEBRICI)]:
                 x,y = tab[i,v,t,o],tab[j,v,t,o]
                 esigi(x["ids"]==y["ids"] and x["pixel"]!=y["pixel"], "prompt appaiato")
+            if f["testo"]:
+                for k,o in product((i,j),G.ALGEBRICI):
+                    a,b = [tab[k,v,t,o] for t in ("coerente","bianco")]
+                    puro = tab[k,"puro","esatto",o]
+                    esigi(a["residuo"]==b["residuo"]==puro["residuo"] and
+                          a["griglia"]==b["griglia"] and a["pixel"]!=b["pixel"] and
+                          a["pixel"]==tab[k,v,"integrata",o]["pixel"],"premesse sufficienti")
     P.write_new_json(out/"contratti.json",contratti)
     scrivi(out/"rinvii.jsonl",link)
-    return dict(logiche=len(rows),statiche=len(link),distinte=len(tab),dinamiche=len(rows)-len(link),
+    rinvii(rows,leggi(out/"rinvii.jsonl"),contratti)
+    esigi((len(rows),len(link),len(tab),len(rows)-len(link))==
+          tuple(conti[k] for k in ("logiche","statiche","distinte","dinamiche")),"conteggi")
+    return dict(conti,generazione=LIMITI,esiti="in attesa",tecnico=len(fam)<32,
                 minimo_libero=min((x["liberi"] for x in tab.values()),default=None))
