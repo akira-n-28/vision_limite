@@ -48,3 +48,23 @@ class Piano(unittest.TestCase):
         p["chiavi"][i]["gold"] = "alterato"
         p["simbolico"]["rc"+i]["somma"] = "alterata"
         self.assertEqual(before,D.C.impronta([p["libere"],p["indice"]]))
+
+
+class Libere(unittest.TestCase):
+    def test_troncata(self):
+        import soluzione_libera as B
+        g = generata(r"\boxed{1}")
+        k = dict(operazione="somma",gold="1")
+        self.assertTrue(B.voto(g,k)["successo"])
+        g.update(token_ids=[5]*3072,passi=3072,token_generati=3072,eos=False,arresto="limite")
+        v = B.voto(g,k)
+        self.assertTrue(v["corretto_al_limite"])
+        self.assertFalse(v["successo"] or B.voto(None,k)["successo"])
+
+    def test_budget(self):
+        import soluzione_libera as B
+        d = {j:dict(id=D.SENT[j] if j<2 else str(j),storico=j<59) for j in range(78)}
+        for completo,n in ((True,78),(False,21)):
+            ordine = B.programma(d,completo)
+            self.assertEqual(ordine[:2],[0,1])
+            self.assertEqual(len(set(ordine)),n)
