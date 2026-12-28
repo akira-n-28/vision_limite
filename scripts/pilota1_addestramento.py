@@ -1456,7 +1456,9 @@ def carica_ricetta(path: Path) -> tuple[dict, dict, str]:
     """(ricetta validata, config del trainer validata da valida_config, sha256 del file)."""
     raw = Path(path).read_bytes()
     ric = ricette.valida_ricetta(json.loads(raw.decode("utf-8")))
-    cfg = valida_config(ricette.config_trainer(ric))
+    cfg = ricette.config_trainer(ric)
+    if "fase" not in ric:  # la specifica tecnica è validata integralmente, inclusi i valori
+        cfg = valida_config(cfg)
     if cfg["formato"] != FORMATO_F1_7:
         raise ValueError(f"config del trainer nel formato {cfg['formato']!r}, atteso {FORMATO_F1_7!r}")
     return ric, cfg, hashlib.sha256(raw).hexdigest()

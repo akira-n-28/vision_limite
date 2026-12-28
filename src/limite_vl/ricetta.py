@@ -164,6 +164,9 @@ def controlla_memoria(m):
 def valida_ricetta(ric: dict) -> dict:
     """Struttura, tipi, sha256, percorsi, destinazione e valori ammessi in questo intervento. Il resto (valori di
     ottimizzatore, architettura, pacchetti) lo controlla pilota1_addestramento.valida_config sulla config_trainer."""
+    from . import calibrazione
+    if isinstance(ric, dict) and ric.get("formato") == calibrazione.FASE:
+        return calibrazione.valida(ric)
     return _valida(ric, preparazione=False)
 
 
@@ -233,7 +236,11 @@ def config_trainer(ric: dict) -> dict:
                 else {"prodotti_proiettori": m["prodotti_proiettori"]})
     loss = {} if a["loss"] == LOSS_STORICA else {"loss": a["loss"]}
     facoltativi = {k: a[k] for k in OPZIONALI["addestramento"] if k in a}
-    return {"formato": FORMATO_TRAINER, "encoder": m["encoder"], "seme": p["seme"], "epoche": p["epoche"],
+    tecnica = {}
+    if "fase" in ric:
+        valida_ricetta(ric)
+        tecnica = dict(fase=ric["fase"], via=ric["via"], basi=a["basi"], salvataggi=a["salvataggi"])
+    return {**tecnica, "formato": FORMATO_TRAINER, "encoder": m["encoder"], "seme": p["seme"], "epoche": p["epoche"],
             "esempi_per_passo": p["esempi_per_passo"], "lr": a["lr"], "warmup_passi": a["warmup_passi"],
             "schedule": a["schedule"], "betas": a["betas"], "eps": a["eps"], "weight_decay": a["weight_decay"],
             "grad_clip": a["grad_clip"], "contratto": a["contratto"], "risoluzione": a["risoluzione"],

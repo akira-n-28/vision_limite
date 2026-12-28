@@ -1,0 +1,66 @@
+"""Specifica chiusa della calibrazione 9e18747. Nessun campo scientifico libero."""
+import json
+import re
+from pathlib import Path
+
+from . import provenance as P
+from .piano import Piano
+
+FASE = "continuazioni-tecniche/1"
+SEME = 20261229
+LOTTI = (0, 1, 2, 3, 4, 59, 139, 5, 6, 7, 8, 9, *range(12, 24))
+INDICI = {
+    "33652": "6bc356a9bbfad34e4a437b8385105a59e2b41b8a3bc5bd0dd8babfe9e0183657",
+    "33653": "b365e1065948aba157ef488b8c5cae18ae90fcb128319d7dad74b9df4045ddc8",
+    "33654": "d543a6b3445047acb054d7cad8c3b6a17ff515a2bdac093dbc2953023d9843c3",
+}
+ORIGINI = {
+    "diretto": ("mv-diretto-esplicita", "696f847b2cecf89c7efe72c57b6cf2d28e99c0ca05cee3a134b1465d6111e8b7",
+                "0236fe7d8161dabf385d2e15f7d028c59306137cea2f41d751675494a69467b4"),
+    "c3": ("mv-c3-esplicita", "d5f17ff32007068b25be1e1841d4be3ff73024a5c476abd0eb2f001f42784e06",
+           "c984595057d3d1b1fd81b27046600b3b9cafe2cf3eaebd9e1b37b3c3ea0c8c6e"),
+    "memoria": ("mv-sviluppo-1024-re", "45722a4bd2903794f2070de062a21eb625dd4cc1f2fd78a8949721c75d7e49bb",
+                "01574a9e9acad31bc7633cdf20e5339dbd593124e2716bb4c165e22c3ca53525"),
+}
+BASE = "${OUTPUT_ROOT}/tecnica-9e18747"
+
+
+def specifica(via, regime, bivio=None):
+    if via not in ORIGINI or regime not in ("R0", "R1", "R2"):
+        raise ValueError("via o regime")
+    if regime == "R2":
+        if not isinstance(bivio, str) or not re.fullmatch("[0-9a-f]{64}", bivio):
+            raise ValueError("impronta del bivio")
+    elif bivio is not None:
+        raise ValueError("bivio fuori R2")
+    padre, digest, adapter = ORIGINI[via]
+    f = Path(__file__).resolve().parents[2]/"config/runs"/(padre+".json")
+    if P.sha256_file(f) != digest:
+        raise ValueError("ricetta del genitore")
+    r = json.loads(f.read_text())
+    nome = f"tecnica-{via}-{regime}"
+    r.update(formato=FASE, nome=nome, fase=regime, via=via, bivio=bivio,
+             scopo="calibrazione tecnica 9e18747", destinazione=BASE+"/"+nome,
+             corpus=dict(percorso="${OUTPUT_ROOT}/recupero-c3/33652", indici=INDICI.copy()))
+    r["modello"]["adapter_iniziale"] = dict(percorso="${OUTPUT_ROOT}/runs/"+padre+"/checkpoint/passo-008192",
+                                           sha256=adapter, origine=digest)
+    r["piano"].update(seme=SEME, lotti=list(LOTTI))
+    a = r["addestramento"]
+    a.update(contratto="continuazioni-v1", lr=5e-5, warmup_passi=4, esempi_per_microbatch=2,
+             diagnostica_tensori_ogni_passi=0, checkpoint_ogni_passi=0,
+             salvataggi=[8 if regime == "R2" else 4, 24],
+             basi=dict(violetto=[1e-5, 24], siglip2=[2e-6, 20]))
+    a["ottimizzatore"]["normuon"]["lr"] = 6e-4
+    r["valutazione"].update(valuta_ai_passi=[], max_nuovi_token=0)
+    return r
+
+
+def valida(r):
+    attesa = specifica(r.get("via"), r.get("fase"), r.get("bivio"))
+    if json.dumps(r, sort_keys=True) != json.dumps(attesa, sort_keys=True):
+        raise ValueError("specifica tecnica o origine diversa")
+    return r
+
+
+def piano(lotti):
+    return Piano(SEME, 1, 8, 1, tuple(tuple(r["id"] for r in lotti[j]) for j in LOTTI))

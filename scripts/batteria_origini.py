@@ -74,10 +74,12 @@ def piano(p=ROOT):
     return conti
 
 
-def associa(t=ROOT):
+def associa(t=ROOT, *, esplicita=False):
     tab, slots = leggi_json(t/"33643/matrice.json"), {}
     for c,job in ORDINE.items():
         via,sup = c.split("-")
+        if esplicita and sup != "esplicita":
+            continue
         rms = via == "memoria"
         nome = "r"+sup[0] if rms else c
         run = T.Z.destinazione(nome) if rms else T.run(c)
@@ -98,7 +100,7 @@ def associa(t=ROOT):
             esigi(dict(P.file_entry(f),path=str(ROOT/job/f.name)) == x["certificato"] and
                   all(x[k] == v for k,v in leggi_json(f)["checkpoint"]["8192"].items()), "certificato")
         slots[c] = dict(x, run=run.name, slot=c+"/passo-008192")
-    esigi(len(slots) == len(tab) == len({x["file"][ADAPTER] for x in slots.values()}) == 6, "sei finali")
+    esigi(len(tab) == 6 and len(slots) == len({x["file"][ADAPTER] for x in slots.values()}) == (3 if esplicita else 6), "sei finali")
     return slots
 
 
@@ -108,7 +110,7 @@ def controlla_slot(c, x, r):
           and x["supervisione"] == c.split("-")[1], "pesi o slot")
 
 
-def archivio(slots):
+def archivio(slots, *, solo_finale=False):
     """Inventario anche delle directory di predizione. Per le tappe fuori piano solo stat."""
     res = {}
     for sup in ("compatta","esplicita"):
@@ -116,7 +118,14 @@ def archivio(slots):
     for c,x in slots.items():
         d = Path(x["percorso"]).parents[1]
         files = res[c] = {}
-        for f in sorted([d,*d.rglob("*")]):
+        if solo_finale:
+            paths = [d/n for n in (*x["file"], FINALE+"/identita.json", "consumati.tsv",
+                                    "checkpoint/ULTIMO", "manifest-"+x["job"]+".json")]
+            esigi(all(f.is_file() and f.stat().st_nlink == 1 for f in paths), "alias genitore")
+            esigi(P.sha256_file(d/"consumati.tsv") == x["file"]["piano.tsv"], "consumi")
+        else:
+            paths = [d,*d.rglob("*")]
+        for f in sorted(paths):
             esigi(f.resolve() == f, "alias "+str(f))
             n = str(f.relative_to(d))
             s = f.stat()
