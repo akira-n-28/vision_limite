@@ -1916,3 +1916,5 @@ time	job_id	job_name	status	note
 2026-12-28T02:59:40+01:00	33631	mv-sol-puro	ok	sviluppo soluzione-8192 af73670cfb18a0ece7b8afe8cc8323b3ff3b702e indice e8531de02924f3ad3f08f68db40f0ea08ca1af16abca740ec3acb4af8d082831 (uscita 0)
 2026-12-28T03:30:08+01:00	33632	mv-sol-sonde	ok	sviluppo soluzione-8192 af73670cfb18a0ece7b8afe8cc8323b3ff3b702e indice d4d1d61c7e0d10e1dce121b7426621a19bc9a001e38ecbb94ed5f494a0158e97 (uscita 0)
 2026-12-28T03:31:32+01:00	33633	mv-sol-fine	ok	sviluppo soluzione-8192 af73670cfb18a0ece7b8afe8cc8323b3ff3b702e indice fe2287d0ed6852daf656436b8b9e8139cf17a2641d6fca9350c2fd781eee5c01 (uscita 0)
+2026-12-28T04:23:15+01:00	33634	mv-mat-dati	ok	sviluppo matrice-preparazione 6090a1735319687e48ce98efe23ccf3c561aedb0 indice 8a81b7636440fcfe753f4cfa4ebb29d562e4a17a2bbe06aa071426f8d2438497 (uscita 0)
+2026-12-28T04:30:04+01:00	33635	mv-mat-verifica	ok	sviluppo matrice-preparazione 6090a1735319687e48ce98efe23ccf3c561aedb0 indice 86e6da4c5a1ddf44973adbdda8892fb0876a8f99f9d23a847f2b19cd2369369c (uscita 0)
