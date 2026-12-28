@@ -210,3 +210,46 @@ class Ripresa(unittest.TestCase):
             (ck/"stato.pt").rename(ck/"parziale")
             self.assertRaises(ValueError, ST.verifica, ck, h)
             m.set_trainable("f1")
+
+import calibrazione_trainer as CT
+from unittest.mock import patch
+
+
+class Ciclo(unittest.TestCase):
+    def test_replica_e_vera_ripresa(self):
+        def modello():
+            m = F.variante("A", lm=F.decoder_nuovo(), vision=F.siglip_piccolo().bfloat16(),
+                           vision_feature_block=24, vision_aux=F.C3_AUX, vision_precision="bf16",
+                           projector_input_norm="layernorm-affine", aux_norm_order="post-shuffle",
+                           aux_reinjection="rms")
+            m.set_projector_matmul("bf16")
+            self.addCleanup(m.remove_hooks)
+            return m
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            r = S.specifica("c3", "R1")
+            cfg = ricetta.config_trainer(r)
+            cfg["salvataggi"] = [1,24]
+            run = root/r["nome"]
+            es = piccoli()[::3]
+            pn = S.Piano(S.SEME, 1, 8, 1, (("a","b"),("c","d")))
+            ricetta.registra_destinazione(run,r,cfg,pn)
+            (run/"consumati.tsv").write_text(ST.prefisso(pn,"R1",0))
+            data = dict(piano=pn, percorsi=dict(destinazione=run), padre={}, gruppi=[[[0,1]]]*2,
+                        micro={i:[dict(t=5,peso=1.)] for i in range(2)})
+            for i in (0,1):
+                m = modello()
+                st = ST.Stato(T, m, cfg, "cpu")
+                if i:
+                    ck = st.carica(*ST.ultimo(run), pn)
+                    ST.confronto(ck["extra"]["imposti"], CT.D.imposti(m,es,"cpu",lambda *a:None))
+                c = CT.Controllo(T, data, st, None, "cpu", i, 1 if not i else 24, es, {})
+                c.end = 2
+                with patch.object(I, "esempi", return_value=es):
+                    T.addestra(m,None,[dict(scena=n) for n in pn.flusso()],{},cfg,run,"cpu",piano=pn,tecnico=c)
+                CT.controlla_registri(run,pn,"R1",i+1)
+                if i:
+                    self.assertEqual(c.report["parita_bit"],2)
+            for n in (1026,2050):
+                e = CT.D.lunga(es,n)
+                self.assertEqual(token_supervisionati(T.collate(e)["labels"]),2*(n-1))

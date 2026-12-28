@@ -852,7 +852,7 @@ def forward_backward(model, batch, loss_fn, modo, visti_passo, dove, peso=None, 
 def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: dict, run: Path, device,
              log=print, riprendi: bool = False, max_passi: int | None = None, dopo_passo=None,
              tentativo_id: str | None = None, valuta=None, piano: piani.Piano | None = None,
-             profilo=None, verifica_lotto=None, matrice=None) -> dict:
+             profilo=None, verifica_lotto=None, matrice=None, tecnico=None) -> dict:
     """Training sulle scene date (già filtrate all'addestramento). max_passi limita i passi aggiuntivi del tentativo.
     piano: il piano di consumo verificato e registrato dall'ingresso della ricetta (limite_vl.piano), consumato così
     com'è; senza piano (comandi storici) si costruisce dalla config con lo stesso costruttore (ordine e lotti). Il
@@ -878,6 +878,13 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     dai forward di fc1 e fc2 (sonda_prodotti, scritti nella riga di passi.jsonl); un modo diverso ferma il tentativo."""
     loss_fn = {ricette.LOSS_STORICA: train_utils.chunked_ce,
                ricette.LOSS_SUPERVISIONATA: train_utils.supervised_chunked_ce}[cfg.get("loss", ricette.LOSS_STORICA)]
+    if tecnico is not None:
+        controlla_piano(piano, cfg, scenes)
+        st = tecnico.stato
+        return _ciclo(model, processor, cfg, run, device, log, piano.lotti, tecnico.start, tecnico.end,
+                      st.trainable, st.opt, st.sch, st.gruppi, loss_fn, tecnico=tecnico)
+    if "fase" in cfg:
+        raise ValueError("fase senza controllo tecnico")
     model.set_trainable("f1")
     trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
     expected = model.adapter_parameter_names()
@@ -966,167 +973,10 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
     if valuta is not None and start and (start in eval_steps or start == total):
         evaluate(start)  # ripresa da un checkpoint di valutazione: completa le predizioni mancanti
     t_run = time.time()
-    step_seconds = 0.0
-    coda = coda_del_collator(cfg)
-    ogni_diagnostica = diagnostica_tensori(cfg)
-    micro = esempi_per_microbatch(cfg)
-    misurati = 0
-    sondati = 0
-    per_microbatch: dict[int, int] = {}  # passo accumulato: numero di microbatch -> passi eseguiti
-    opt.zero_grad(set_to_none=True)  # nessun gradiente prima del primo passo (il modello arriva senza)
-
-
-    def prepara(nomi):
-        return [dati.esempio(processor, pngs[n], by_name[n]["domanda"], by_name[n]["risposta"], cfg["contratto"])
-                for n in nomi]
-
-    prossimo = None
-    with (open(consumed_path, "a", encoding="utf-8") as cons,
-          open(run / "passi.jsonl", "a", encoding="utf-8") as steps_log,
-          ThreadPoolExecutor(max_workers=1) as cpu):
-        for step in range(start, end):
-            if profilo is not None:
-                profilo.inizio(step, model, processor, opt)
-            t0 = time.time()
-            names = batches[step]
-            examples = prepara(names) if prossimo is None else prossimo.result()
-            prossimo = None
-            if profilo is not None:
-                profilo.fase("lotti")
-            if micro is None:  # percorso storico: il lotto intero nell'ordine del piano, un forward e un backward
-                parti = None
-                lotto = collate(examples, coda)
-                if verifica_lotto is not None:
-                    verifica_lotto(step,names,examples,lotto["labels"])
-                if matrice is not None:
-                    matrice.lotto(step, names, examples, lotto)
-                lotti = [{k: v.to(device) for k, v in lotto.items() if torch.is_tensor(v)}]
-                del lotto
-            else:  # passo accumulato: microbatch per lunghezza, ciascuno col proprio padding, esempi preparati una volta
-                parti = train_utils.dividi_microbatch([len(e) for e in examples], micro)
-                lotti = [{k: v.to(device) for k, v in collate([examples[i] for i in p], coda).items()
-                          if torch.is_tensor(v)} for p in parti]
-                token = [train_utils.token_supervisionati(b["labels"]) for b in lotti]
-                pesi = train_utils.pesi_accumulo(token)
-            data_seconds = time.time() - t0
-            salva = (step + 1) % cfg["checkpoint_ogni_passi"] == 0 or step + 1 == total or step + 1 in eval_steps
-            if step + 1 < end and not salva:
-                prossimo = cpu.submit(prepara, batches[step + 1])
-            elif step + 1 == end:
-                cpu.shutdown()  # anche la chiusura del lavoratore rientra nel tempo dell'ultimo passo
-            if any(p.grad is not None for p in params):  # niente accumulo residuo da un passo precedente
-                raise RuntimeError(f"passo {step}: gradienti presenti prima del primo forward del passo")
-            if torch.device(device).type == "cuda":
-                if profilo is not None:
-                    profilo.picco_dati()
-                torch.cuda.reset_peak_memory_stats(device)
-            perdite = []
-            visti_passo: dict[str, int] = {}
-            for i, batch in enumerate(lotti):
-                dove = f"passo {step}" + ("" if parti is None else f", microbatch {i}")
-                perdite.append(forward_backward(model, batch, loss_fn, modo if mista else None,
-                                                visti_passo, dove, None if parti is None else pesi[i], profilo))
-            if profilo is not None:
-                profilo.fase("scalari_grad")
-            if mista:
-                sondati += 1
-            if parti is None:
-                loss_passo = float(perdite[0])
-            else:  # la loss del lotto fisico: sum_i w_i loss_i (train_utils.pesi_accumulo)
-                perdite_micro = [float(x) for x in perdite]
-                loss_passo = math.fsum(x * w for x, w in zip(perdite_micro, pesi))
-                per_microbatch[len(lotti)] = per_microbatch.get(len(lotti), 0) + 1
-            misura = diagnostica_al_passo(ogni_diagnostica, step)  # passo assoluto: la cadenza sopravvive alla ripresa
-            # gradienti per tensore prima del clipping, solo ai passi misurati
-            tensor_norms = ({n: float(p.grad.norm()) if p.grad is not None else None for n, p in trainable}
-                            if misura else None)
-            if torch.device(device).type == "cuda":
-                torch.cuda.synchronize(device)
-            t_opt = time.time()
-            if profilo is not None:
-                profilo.fase("clipping")
-            norm = torch.nn.utils.clip_grad_norm_(params, cfg["grad_clip"])
-            if profilo is not None:
-                profilo.fase("controllo_norma_lr")
-            if not torch.isfinite(norm):
-                raise FloatingPointError(f"passo {step}: gradiente non finito")
-            lrs = lr_per_tensore(opt, trainable)
-            lr = next(lrs[n] for n, _ in trainable if groups[n] == "adamw") if "adamw" in groups.values() else None
-            # copia dei pesi prima di opt.step() solo ai passi misurati: negli altri nessun clone dei parametri
-            if profilo is not None:
-                profilo.fase("copia_diagnostica")
-            before = [p.detach().clone() for _, p in trainable] if misura else None
-            if profilo is not None:
-                profilo.fase("ottimizzatori")
-            opt.step()
-            if torch.device(device).type == "cuda":
-                torch.cuda.synchronize(device)
-            opt_seconds = time.time() - t_opt
-            if profilo is not None:
-                profilo.fase("aggiornamento_diagnostica")
-            if misura:  # aggiornamento misurato dopo il passo, una sola copia verso la CPU
-                with torch.no_grad():
-                    upd_w = torch.stack([torch.linalg.vector_norm((p.detach() - b).float())
-                                         for (_, p), b in zip(trainable, before)]
-                                        + [torch.linalg.vector_norm(b.float()) for b in before]).tolist()
-                del before
-                k = len(trainable)
-                aggiornamento = {
-                    "norma_aggiornamento_tensori": {n: upd_w[i] for i, (n, _) in enumerate(trainable)},
-                    "norma_pesi_prima_tensori": {n: upd_w[k + i] for i, (n, _) in enumerate(trainable)},
-                    "aggiornamento_relativo_tensori": {n: (upd_w[i] / upd_w[k + i] if upd_w[k + i] else None)
-                                                       for i, (n, _) in enumerate(trainable)}}
-                misurati += 1
-            else:  # misure assenti: null, mai zero
-                aggiornamento = dict.fromkeys(CHIAVI_DIAGNOSTICA[1:])
-            if profilo is not None:
-                profilo.fase("schedule_zero_grad")
-            sched.step()
-            opt.zero_grad(set_to_none=True)
-            if profilo is not None:
-                profilo.fase("registro_consumi")
-            cons.writelines(f"{step}\t{n}\n" for n in names)
-            cons.flush()
-            if torch.device(device).type == "cuda":
-                torch.cuda.synchronize(device)
-            # esempi e token dell'intero lotto (somme sui microbatch; token_totali: posizioni elaborate, padding compreso)
-            if profilo is not None:
-                profilo.fase("scalari_registro")
-            rec = {"passo": step, "tentativo": attempt, "ora": ora(), "esempi": len(names), "loss": loss_passo,
-                   "lr": lr, "lr_tensori": lrs, "norma_gradiente": float(norm), "norme_gradiente_tensori": tensor_norms,
-                   **aggiornamento, "secondi_ottimizzatore": round(opt_seconds, 4),
-                   "token_con_label": sum(int((e.labels != IGNORE).sum()) for e in examples),
-                   **conteggi_cpu(examples,lotti),
-                   "token_totali": sum(int(b["input_ids"].numel()) for b in lotti), "secondi": round(time.time() - t0, 3),
-                   "secondi_dati": round(data_seconds, 3)}
-            if parti is not None:  # passo accumulato: denominatore della loss e microbatch nell'ordine di esecuzione
-                rec["token_supervisionati"] = sum(token)
-                rec["microbatch"] = [{"posizioni": p, "esempi": len(p), "lunghezza": int(b["input_ids"].shape[1]),
-                                      "token_supervisionati": t, "peso": w, "loss": x}
-                                     for p, b, t, w, x in zip(parti, lotti, token, pesi, perdite_micro)]
-            if mista:
-                rec["prodotti_proiettori"] = visti_passo
-            if torch.device(device).type == "cuda":
-                rec["memoria_picco_byte"] = torch.cuda.max_memory_allocated(device)
-                rec["memoria_riservata_picco_byte"] = torch.cuda.max_memory_reserved(device)
-            step_seconds += rec["secondi"]
-            if profilo is not None:
-                profilo.fase("registro_passi")
-            steps_log.write(json.dumps(rec) + "\n")
-            steps_log.flush()
-            if profilo is not None:
-                profilo.fine()
-            if dopo_passo is not None:
-                dopo_passo(step)
-            if salva:
-                salva_checkpoint(run, model, opt, sched, step + 1)
-                if valuta is not None and (step + 1 in eval_steps or step + 1 == total):
-                    evaluate(step + 1)
-            if step % 50 == 0 or step + 1 == end:
-                lr_txt = ", ".join(f"{o} {max(v for n, v in lrs.items() if groups[n] == o):.3g}"
-                                   for o in sorted(set(groups.values())))
-                log(f"passo {step + 1}/{total}: loss {rec['loss']:.4f}, lr {lr_txt}, norma {rec['norma_gradiente']:.3g}, "
-                    f"{rec['secondi']} s")
+    step_seconds, misurati, sondati, per_microbatch = _ciclo(
+        model, processor, cfg, run, device, log, batches, start, end, trainable, opt, sched, groups, loss_fn,
+        attempt, by_name, pngs, profilo, verifica_lotto, matrice, dopo_passo, valuta, evaluate)
+    ogni_diagnostica, micro = diagnostica_tensori(cfg), esempi_per_microbatch(cfg)
     if end < total and end > start and end % cfg["checkpoint_ogni_passi"] and end not in eval_steps:
         salva_checkpoint(run, model, opt, sched, end)
     model.eval()
@@ -1177,6 +1027,200 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
         fh.write(json.dumps({"tentativo": attempt, "evento": "fine", "ora": ora(), "id": tentativo_id, "passo_finale": end,
                              "secondi": out["secondi"], "secondi_passi": out["secondi_passi"]}) + "\n")
     return out
+
+
+def _ciclo(model, processor, cfg, run, device, log, batches, start, end, trainable, opt, sched, groups,
+           loss_fn, attempt=0, by_name=None, pngs=None, profilo=None, verifica_lotto=None, matrice=None,
+           dopo_passo=None, valuta=None, evaluate=None, tecnico=None):
+    """Unico ciclo di prefetch, accumulo, clipping globale e avanzamento dei gruppi."""
+    total = len(batches)
+    params = [p for _,p in trainable]
+    consumed_path = run/"consumati.tsv"
+    modo = prodotti_proiettori(cfg)
+    mista = modo != PRODOTTI_STORICI
+    eval_steps = set(cfg.get("valuta_ai_passi", ()))
+    step_seconds = 0.0
+    coda = coda_del_collator(cfg)
+    ogni_diagnostica = diagnostica_tensori(cfg)
+    micro = esempi_per_microbatch(cfg)
+    misurati = 0
+    sondati = 0
+    per_microbatch: dict[int, int] = {}  # passo accumulato: numero di microbatch -> passi eseguiti
+    opt.zero_grad(set_to_none=True)  # nessun gradiente prima del primo passo (il modello arriva senza)
+
+
+    def prepara(indice, nomi):
+        if tecnico:
+            return tecnico.prepara(indice, nomi)
+        return [dati.esempio(processor, pngs[n], by_name[n]["domanda"], by_name[n]["risposta"], cfg["contratto"])
+                for n in nomi]
+
+    prossimo = None
+    with (open(consumed_path, "a", encoding="utf-8") as cons,
+          open(run / "passi.jsonl", "a", encoding="utf-8") as steps_log,
+          ThreadPoolExecutor(max_workers=1) as cpu):
+        for step in range(start, end):
+            if profilo is not None:
+                profilo.inizio(step, model, processor, opt)
+            if tecnico:
+                tecnico.inizio(step)
+            t0 = time.time()
+            names = batches[step]
+            examples = prepara(step, names) if prossimo is None else prossimo.result()
+            prossimo = None
+            if profilo is not None:
+                profilo.fase("lotti")
+            if micro is None:  # percorso storico: il lotto intero nell'ordine del piano, un forward e un backward
+                parti = None
+                lotto = collate(examples, coda)
+                if verifica_lotto is not None:
+                    verifica_lotto(step,names,examples,lotto["labels"])
+                if matrice is not None:
+                    matrice.lotto(step, names, examples, lotto)
+                lotti = [{k: v.to(device) for k, v in lotto.items() if torch.is_tensor(v)}]
+                del lotto
+            elif tecnico:
+                parti, lotti, token = tecnico.lotto(step, examples)
+                pesi = train_utils.pesi_accumulo(token)
+            else:  # passo accumulato: microbatch per lunghezza, ciascuno col proprio padding, esempi preparati una volta
+                parti = train_utils.dividi_microbatch([len(e) for e in examples], micro)
+                lotti = [{k: v.to(device) for k, v in collate([examples[i] for i in p], coda).items()
+                          if torch.is_tensor(v)} for p in parti]
+                token = [train_utils.token_supervisionati(b["labels"]) for b in lotti]
+                pesi = train_utils.pesi_accumulo(token)
+            data_seconds = time.time() - t0
+            salva = (tecnico.salva_al(step+1) if tecnico else
+                     (step+1) % cfg["checkpoint_ogni_passi"] == 0 or step+1 == total or step+1 in eval_steps)
+            if step + 1 < end and not salva:
+                prossimo = cpu.submit(prepara, step + 1, batches[step + 1])
+            elif step + 1 == end:
+                cpu.shutdown()  # anche la chiusura del lavoratore rientra nel tempo dell'ultimo passo
+            if any(p.grad is not None for p in params):  # niente accumulo residuo da un passo precedente
+                raise RuntimeError(f"passo {step}: gradienti presenti prima del primo forward del passo")
+            if torch.device(device).type == "cuda":
+                if profilo is not None:
+                    profilo.picco_dati()
+                torch.cuda.reset_peak_memory_stats(device)
+            perdite = []
+            visti_passo: dict[str, int] = {}
+            for i, batch in enumerate(lotti):
+                dove = f"passo {step}" + ("" if parti is None else f", microbatch {i}")
+                perdite.append(forward_backward(model, batch, loss_fn, modo if mista else None,
+                                                visti_passo, dove, None if parti is None else pesi[i], profilo))
+                if tecnico:
+                    tecnico.stato.master.accumula()
+            if profilo is not None:
+                profilo.fase("scalari_grad")
+            if mista:
+                sondati += 1
+            if parti is None:
+                loss_passo = float(perdite[0])
+            else:  # la loss del lotto fisico: sum_i w_i loss_i (train_utils.pesi_accumulo)
+                perdite_micro = [float(x) for x in perdite]
+                loss_passo = math.fsum(x * w for x, w in zip(perdite_micro, pesi))
+                per_microbatch[len(lotti)] = per_microbatch.get(len(lotti), 0) + 1
+            misura = diagnostica_al_passo(ogni_diagnostica, step)  # passo assoluto: la cadenza sopravvive alla ripresa
+            # gradienti per tensore prima del clipping, solo ai passi misurati
+            tensor_norms = ({n: float(p.grad.norm()) if p.grad is not None else None for n, p in trainable}
+                            if misura else None)
+            if torch.device(device).type == "cuda":
+                torch.cuda.synchronize(device)
+            t_opt = time.time()
+            if profilo is not None:
+                profilo.fase("clipping")
+            if tecnico:
+                tecnico.gradienti(step)
+            norm = torch.nn.utils.clip_grad_norm_(params, cfg["grad_clip"])
+            if profilo is not None:
+                profilo.fase("controllo_norma_lr")
+            if not torch.isfinite(norm):
+                raise FloatingPointError(f"passo {step}: gradiente non finito")
+            lrs = lr_per_tensore(opt, trainable)
+            lr = next(lrs[n] for n, _ in trainable if groups[n] == "adamw") if "adamw" in groups.values() else None
+            # copia dei pesi prima di opt.step() solo ai passi misurati: negli altri nessun clone dei parametri
+            if profilo is not None:
+                profilo.fase("copia_diagnostica")
+            before = [p.detach().clone() for _, p in trainable] if misura else None
+            if profilo is not None:
+                profilo.fase("ottimizzatori")
+            if tecnico:
+                tecnico.prenota(step)
+            opt.step()
+            if tecnico:
+                tecnico.stato.master.ricopia()
+            if torch.device(device).type == "cuda":
+                torch.cuda.synchronize(device)
+            opt_seconds = time.time() - t_opt
+            if profilo is not None:
+                profilo.fase("aggiornamento_diagnostica")
+            if misura:  # aggiornamento misurato dopo il passo, una sola copia verso la CPU
+                with torch.no_grad():
+                    upd_w = torch.stack([torch.linalg.vector_norm((p.detach() - b).float())
+                                         for (_, p), b in zip(trainable, before)]
+                                        + [torch.linalg.vector_norm(b.float()) for b in before]).tolist()
+                del before
+                k = len(trainable)
+                aggiornamento = {
+                    "norma_aggiornamento_tensori": {n: upd_w[i] for i, (n, _) in enumerate(trainable)},
+                    "norma_pesi_prima_tensori": {n: upd_w[k + i] for i, (n, _) in enumerate(trainable)},
+                    "aggiornamento_relativo_tensori": {n: (upd_w[i] / upd_w[k + i] if upd_w[k + i] else None)
+                                                       for i, (n, _) in enumerate(trainable)}}
+                misurati += 1
+            else:  # misure assenti: null, mai zero
+                aggiornamento = dict.fromkeys(CHIAVI_DIAGNOSTICA[1:])
+            if profilo is not None:
+                profilo.fase("schedule_zero_grad")
+            sched.step()
+            opt.zero_grad(set_to_none=True)
+            if profilo is not None:
+                profilo.fase("registro_consumi")
+            if not tecnico:
+                cons.writelines(f"{step}\t{n}\n" for n in names)
+                cons.flush()
+            if torch.device(device).type == "cuda":
+                torch.cuda.synchronize(device)
+            # esempi e token dell'intero lotto (somme sui microbatch; token_totali: posizioni elaborate, padding compreso)
+            if profilo is not None:
+                profilo.fase("scalari_registro")
+            rec = {"passo": step, "tentativo": attempt, "ora": ora(), "esempi": len(names), "loss": loss_passo,
+                   "lr": lr, "lr_tensori": lrs, "norma_gradiente": float(norm), "norme_gradiente_tensori": tensor_norms,
+                   **aggiornamento, "secondi_ottimizzatore": round(opt_seconds, 4),
+                   "token_con_label": sum(int((e.labels != IGNORE).sum()) for e in examples),
+                   **conteggi_cpu(examples,lotti),
+                   "token_totali": sum(int(b["input_ids"].numel()) for b in lotti), "secondi": round(time.time() - t0, 3),
+                   "secondi_dati": round(data_seconds, 3)}
+            if parti is not None:  # passo accumulato: denominatore della loss e microbatch nell'ordine di esecuzione
+                rec["token_supervisionati"] = sum(token)
+                rec["microbatch"] = [{"posizioni": p, "esempi": len(p), "lunghezza": int(b["input_ids"].shape[1]),
+                                      "token_supervisionati": t, "peso": w, "loss": x}
+                                     for p, b, t, w, x in zip(parti, lotti, token, pesi, perdite_micro)]
+            if mista:
+                rec["prodotti_proiettori"] = visti_passo
+            if torch.device(device).type == "cuda":
+                rec["memoria_picco_byte"] = torch.cuda.max_memory_allocated(device)
+                rec["memoria_riservata_picco_byte"] = torch.cuda.max_memory_reserved(device)
+            step_seconds += rec["secondi"]
+            if profilo is not None:
+                profilo.fase("registro_passi")
+            if tecnico:
+                tecnico.registra(step, rec, cons, steps_log, salva)
+                continue
+            steps_log.write(json.dumps(rec) + "\n")
+            steps_log.flush()
+            if profilo is not None:
+                profilo.fine()
+            if dopo_passo is not None:
+                dopo_passo(step)
+            if salva:
+                salva_checkpoint(run, model, opt, sched, step + 1)
+                if valuta is not None and (step + 1 in eval_steps or step + 1 == total):
+                    evaluate(step + 1)
+            if step % 50 == 0 or step + 1 == end:
+                lr_txt = ", ".join(f"{o} {max(v for n, v in lrs.items() if groups[n] == o):.3g}"
+                                   for o in sorted(set(groups.values())))
+                log(f"passo {step + 1}/{total}: loss {rec['loss']:.4f}, lr {lr_txt}, norma {rec['norma_gradiente']:.3g}, "
+                    f"{rec['secondi']} s")
+    return step_seconds, misurati, sondati, per_microbatch
 
 
 # ---------------------------------------------------------------- predizioni
@@ -1547,6 +1591,9 @@ def prepara_ricetta(path: Path, env=None, log=stampa, caricata: tuple | None = N
     che fallisce. `caricata`: (ricetta, config, sha256) già restituiti da carica_ricetta per lo stesso file."""
     ric, cfg, sha = carica_ricetta(path) if caricata is None else caricata
     paths = ricette.percorsi(ric, env)
+    if "fase" in ric:
+        import calibrazione_ingresso
+        return calibrazione_ingresso.prepara(ric, cfg, paths)
     report = {"ricetta": {"file": str(path), "sha256": sha, "nome": ric["nome"], "contenuto": ric},
               "percorsi": {k: (None if v is None else str(v)) for k, v in paths.items()},
               "coda_collator": coda_del_collator(cfg), "diagnostica_tensori_ogni_passi": diagnostica_tensori(cfg),
@@ -1684,6 +1731,17 @@ def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | Non
     t0 = time.time()
     caricata = carica_ricetta(path)
     dest = ricette.percorsi(caricata[0], env)["destinazione"]
+    if "fase" in caricata[0]:
+        if continua or profilo is not None:
+            raise ValueError("fase tecnica incompatibile")
+        import calibrazione_trainer
+        calibrazione_trainer.guardia(path, caricata[0], dest, job)
+        if fino_al_passo in (None, 24) and not os.path.lexists(dest):
+            # Anche con un solo ingresso CLI la ripresa al bivio richiede un altro processo.
+            import subprocess
+            n = caricata[1]["salvataggi"][0]
+            subprocess.run([sys.executable, "-u", "-B", __file__, "ricetta", str(path),
+                            "--fino-al-passo", str(n)], check=True)
     if device is None:
         if not torch.cuda.is_available():
             sys.exit("CUDA non disponibile")
@@ -1726,6 +1784,9 @@ def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, de
     prep = prepara_ricetta(path, env, log, caricata=caricata)
     ric, cfg, paths, pn = prep["ricetta"], prep["cfg"], prep["percorsi"], prep["piano"]
     dest = paths["destinazione"]
+    if "fase" in ric:
+        import calibrazione_trainer
+        return calibrazione_trainer.avvio(sys.modules[__name__], prep, device, fino_al_passo, job, t0)
     nuova = prep["rapporto"]["destinazione"]["stato"] == "nuova"
     if matrice is not None:
         if not nuova or os.path.lexists(dest) or os.path.lexists(ricette.cartella_registrazione(dest)):
