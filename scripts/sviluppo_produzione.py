@@ -57,6 +57,10 @@ def verifica_passi(passi,lotti,nomi,c):
               f"registro {j}")
         for campo in T.CHIAVI_DIAGNOSTICA:
             esigi(p[campo] is None if (j+1)%16 else p[campo].keys()==nomi.keys(),campo)
+    return statistiche(passi,lotti)
+
+
+def statistiche(passi,lotti):
     tab = []
     intervalli = ((0,256),(256,410),(410,512),(512,1024))
     if len(passi)>1024:
@@ -76,8 +80,12 @@ def verifica_passi(passi,lotti,nomi,c):
 
 
 def verifica_stato(st,k,gruppi,cfg):
+    stato_composto(st,k,gruppi,cfg,{"normuon":18,"adamw":8})
+
+
+def stato_composto(st,k,gruppi,cfg,conteggi):
     esigi(st["passo"]==k and B.finiti(st),"stato")
-    for g,n in (("normuon",18),("adamw",8)):
+    for g,n in conteggi.items():
         opt = st["ottimizzatore"]["composto"][g]
         sch = st["schedule"]["composto"][g]
         gs = opt["param_groups"]
