@@ -713,6 +713,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
         e forme dei tensori (load_adapter_state), precedono il caricamento dei pesi."""
         from safetensors.torch import load_file
 
+        if (Path(directory)/"continuazione.json").exists():
+            raise ValueError("checkpoint completo, usare caricamento.carica_corrente")
         path = Path(directory) / ADAPTER_CONFIG
         saved_cfg = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         memoria.verifica_scala(self, saved_cfg)

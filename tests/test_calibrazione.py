@@ -144,3 +144,69 @@ class Numeri(unittest.TestCase):
                                     if n in model.adapter_parameter_names()))
         model.zero_grad(set_to_none=True)
         model.set_trainable("f1")
+
+from limite_vl import stato_tecnico as ST, caricamento
+
+
+class Ripresa(unittest.TestCase):
+    def test_bivio_master_gruppi_calendario_prefisso_e_interruzione(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            r = S.specifica("c3", "R1")
+            cfg = ricetta.config_trainer(r)
+            run = root/r["nome"]
+            pn = S.Piano(S.SEME, 1, 8, 1, tuple((str(i),) for i in range(24)))
+            ricetta.registra_destinazione(run, r, cfg, pn)
+            m = F.modello(perturba=True)
+            self.addCleanup(m.remove_hooks)
+            # Stato reale misto sulla fixture, con una sola matrice BF16.
+            p = m.language_model.lm_head.weight
+            originale = p.data
+            self.addCleanup(setattr, p, "data", originale)
+            p.data = originale.bfloat16()
+            st = ST.Stato(T, m, cfg, "cpu")
+            for _ in range(4):
+                for _, t in st.trainable:
+                    t.grad = torch.ones_like(t)
+                st.opt.step()
+                st.sch.step()
+                st.opt.zero_grad(set_to_none=True)
+                st.master.ricopia()
+            reg = run/"consumati.tsv"
+            reg.write_text(ST.prefisso(pn, "R1", 4))
+            h = st.salva(run, 4, pn, {})
+            ck, sha = ST.ultimo(run)
+            self.assertEqual(h, sha)
+            self.assertRaises(ValueError, m.load_adapter, str(ck))
+            (ck.parent/".passo-000024.tmp").mkdir()
+            self.assertEqual(ST.ultimo(run), (ck, sha))
+            copy = ST.Stato(T, m, cfg, "cpu")
+            caricamento.carica_corrente(copy, ck, h, pn)
+            saved = torch.load(ck/"stato.pt", weights_only=True, mmap=True)
+            for causa in ("master", "nomi", "schedule"):
+                s = torch.load(ck/"stato.pt", weights_only=True, mmap=True)
+                if causa == "master":
+                    s["master"].popitem()
+                if causa == "nomi":
+                    s["gruppi"]["normuon"]["nomi"][0].reverse()
+                if causa == "schedule":
+                    s["gruppi"]["adamw"]["calendario"]["last_epoch"] += 1
+                with self.assertRaises(ValueError):
+                    z = ST.Stato(T, m, cfg, "cpu")
+                    z.importa(s, 4, False)
+                    z.confine(4)
+                del z, s
+            reg.write_text("x")
+            self.assertRaises(ValueError, copy.carica, ck, h, pn)
+            reg.write_text(ST.prefisso(pn, "R1", 24))
+            cfg2 = ricetta.config_trainer(S.specifica("c3", "R2", h))
+            fork = ST.Stato(T, m, cfg2, "cpu")
+            self.assertRaises(ValueError, fork.carica, ck, "0"*64, pn, True)
+            fork.carica(ck, h, pn, True)
+            self.assertEqual(fork.sch.schedule["siglip2"].get_last_lr(), [5e-7])
+            self.assertEqual(fork.sch.schedule["violetto"].get_last_lr(), [1e-5])
+            self.assertTrue(torch.equal(fork.master.pesi["language_model.model.embed_tokens.weight"],
+                                        saved["master"]["language_model.model.embed_tokens.weight"]))
+            (ck/"stato.pt").rename(ck/"parziale")
+            self.assertRaises(ValueError, ST.verifica, ck, h)
+            m.set_trainable("f1")

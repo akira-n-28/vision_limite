@@ -225,3 +225,14 @@ def gpu() -> dict | None:
     p = torch.cuda.get_device_properties(0)
     return {"nome": p.name, "memoria_totale_byte": int(p.total_memory),
             **{k: str(getattr(p, k)) for k in ("uuid", "pci_bus_id") if getattr(p, k, None) is not None}}
+
+
+def carica_corrente(stato, checkpoint, digest, piano, *, bivio=False):
+    """Ripristino completo per inferenza imposta e training. Mai sovrapporre i soli adapter."""
+    model = stato.model
+    model.train()
+    model.vision.eval()
+    model.check_tied()
+    info = stato.carica(checkpoint, digest, piano, bivio)
+    model.check_tied()
+    return info
