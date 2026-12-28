@@ -41,7 +41,20 @@ else
 fi
 ricetta="$1"
 sviluppo=""
-if [[ -n $continua || ${SLURM_JOB_NAME:-} == mv-cp-t-* ]]; then
+matrice=""
+if [[ ${SLURM_JOB_NAME:-} == mv-mt-* || $ricetta =~ mv-(c3|diretto)-(compatta|esplicita) ]]; then
+  [[ -z $continua && $limite == " --fino-al-passo 8192" && ${C3_SHA:-} =~ ^[0-9a-f]{40}$ &&
+     ${SV_PRIOR:-} =~ ^[1-9][0-9]*(:[1-9][0-9]*)*$ ]] || exit 2
+  IFS=: read -r -a precedenti <<< "$SV_PRIOR"
+  case ${SLURM_JOB_NAME:-} in
+    mv-mt-cc) matrice=c3-compatta; n=1 ;;
+    mv-mt-de) matrice=diretto-esplicita; n=2 ;;
+    mv-mt-ce) matrice=c3-esplicita; n=3 ;;
+    mv-mt-dc) matrice=diretto-compatta; n=4 ;;
+    *) exit 2 ;;
+  esac
+  [[ ${#precedenti[@]} == "$n" && $ricetta == "config/runs/mv-$matrice.json" ]] || exit 2
+elif [[ -n $continua || ${SLURM_JOB_NAME:-} == mv-cp-t-* ]]; then
   [[ -n $continua && $ricetta =~ ^config/runs/mv-sviluppo-1024-(oc|rc|re|oe)\.json$ ]] || exit 2
   sviluppo=${BASH_REMATCH[1]}
   [[ ${C3_SHA:-} =~ ^[0-9a-f]{40}$ && ${SLURM_JOB_NAME:-} == mv-cp-t-"$sviluppo" &&
@@ -61,7 +74,16 @@ read -r seme dest < <("$RUN_PYTHON" -I -c 'import json, os, sys; r = json.load(o
 print(r["piano"]["seme"], os.path.expandvars(r["destinazione"]))' "$ricetta")
 export SEED="$seme" CONFIG_PATH="$ricetta"
 source slurm/prologue.sh
-if [[ -n $sviluppo ]]; then
+if [[ -n $matrice ]]; then
+  sha=$C3_SHA
+  out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
+  source slurm/sviluppo.sh
+  trap sviluppo_esito EXIT
+  [[ $seme == 20261225 && $dest == "$OUTPUT_ROOT/runs/mv-$matrice" && ! -e $dest && ! -L $dest ]]
+  [[ $(git rev-parse HEAD) == "$sha" && ! -e $out && ! -L $out && ! -L $ricetta ]]
+  git diff --exit-code HEAD -- . ':(exclude)runs/ledger.tsv'
+  export TOKENIZERS_PARALLELISM=false
+elif [[ -n $sviluppo ]]; then
   sha=$C3_SHA
   out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
   source slurm/sviluppo.sh
@@ -80,7 +102,10 @@ echo "venvs/current -> $(readlink "$VENVS_DIR/current")"
 nvidia-smi --query-gpu=pci.bus_id,name,uuid --format=csv,noheader || true
 echo "destinazione: $dest"
 
-if [[ -n $sviluppo ]]; then
+if [[ -n $matrice ]]; then
+  srun "$RUN_PYTHON" -u -B scripts/pilota1_addestramento.py ricetta "$@"
+  exit 0
+elif [[ -n $sviluppo ]]; then
   assegnazione=$(scontrol show job -o "$SLURM_JOB_ID")
   [[ " $assegnazione " == *" Partition=mat "* && " $assegnazione " == *" Account=castelnuovo "* &&
      " $assegnazione " == *" QOS=castelnuovo_qos "* ]]

@@ -839,7 +839,7 @@ def forward_backward(model, batch, loss_fn, modo, visti_passo, dove, peso=None, 
 def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: dict, run: Path, device,
              log=print, riprendi: bool = False, max_passi: int | None = None, dopo_passo=None,
              tentativo_id: str | None = None, valuta=None, piano: piani.Piano | None = None,
-             profilo=None, verifica_lotto=None) -> dict:
+             profilo=None, verifica_lotto=None, matrice=None) -> dict:
     """Training sulle scene date (già filtrate all'addestramento). max_passi limita i passi aggiuntivi del tentativo.
     piano: il piano di consumo verificato e registrato dall'ingresso della ricetta (limite_vl.piano), consumato così
     com'è; senza piano (comandi storici) si costruisce dalla config con lo stesso costruttore (ordine e lotti). Il
@@ -913,6 +913,10 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
             end!=verifica_lotto.limite or attempt!=verifica_lotto.tentativo or
             adapter_start!=impronta_file_adapter(last/"vl_adapter.safetensors")):
         raise ValueError("adapter o tentativo di ripresa")
+    if matrice is not None:
+        if last is not None or start or attempt or end != total or riprendi:
+            raise ValueError("la matrice richiede un solo tentativo da zero")
+        matrice.avvio(adapter_start, trainable, opt)
     aligned = allinea_passi(run, start, batches, attempt)
     tmp_consumed = run / "consumati.tsv.tmp"
     tmp_consumed.write_text(piani.INTESTAZIONE + "".join(f"{a}\t{b}\n" for a, b in piano.coppie()[:registro["tenute"]]),
@@ -938,6 +942,8 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
 
     gruppi = descrivi_gruppi(opt, trainable, groups)
     effettivi = gruppi_effettivi(opt, trainable, groups)
+    if matrice is not None:
+        matrice.zero(gruppi, effettivi, {k: impronta_sintetica(v) for k, v in frozen_before.items()})
     with open(tentativi_path, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"tentativo": attempt, "evento": "inizio", "ora": ora(), "id": tentativo_id,
                              "passo_iniziale": start, "passo_finale_previsto": end, "allineamento": aligned,
@@ -979,6 +985,8 @@ def addestra(model, processor, scenes: list[dict], pngs: dict[str, bytes], cfg: 
                 lotto = collate(examples, coda)
                 if verifica_lotto is not None:
                     verifica_lotto(step,names,examples,lotto["labels"])
+                if matrice is not None:
+                    matrice.lotto(step, names, examples, lotto)
                 lotti = [{k: v.to(device) for k, v in lotto.items() if torch.is_tensor(v)}]
                 del lotto
             else:  # passo accumulato: microbatch per lunghezza, ciascuno col proprio padding, esempi preparati una volta
@@ -1671,6 +1679,18 @@ def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | Non
         except ricette.DestinazioneOccupata as exc:
             print(f"DESTINAZIONE OCCUPATA: {exc}", file=sys.stderr, flush=True)
             return USCITA_OCCUPATA
+        celle = {f"mv-{v}-{s}" for v in ("c3","diretto") for s in ("compatta","esplicita")}
+        if (celle.intersection((path.stem, dest.name, caricata[0]["nome"]))
+                or os.environ.get("SLURM_JOB_NAME","").startswith("mv-mt-")):
+            if continua or os.path.lexists(dest) or os.path.lexists(ricette.cartella_registrazione(dest)):
+                raise ValueError("la matrice richiede una destinazione nuova")
+            import matrice_catena as MC
+            controllo = MC.prima(path, fino_al_passo, caricata, job, dest, device)
+            code = _addestra_ricetta(path, job, caricata, lock, env, device, log, t0, fino_al_passo,
+                                      profilo, matrice=controllo)
+            if code == 0:
+                controllo.certifica()
+            return code
         if continua:
             import continuazione_job as K
             controlla = K.prima(path,fino_al_passo,caricata,job,dest,True)
@@ -1686,12 +1706,16 @@ def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | Non
 
 
 def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, device, log, t0: float,
-                      fino_al_passo: int | None, profilo=None, verifica_lotto=None) -> int:
+                      fino_al_passo: int | None, profilo=None, verifica_lotto=None, matrice=None) -> int:
     """Corpo dell'avvio ordinario di esegui_ricetta, con l'esclusiva della destinazione già presa."""
     prep = prepara_ricetta(path, env, log, caricata=caricata)
     ric, cfg, paths, pn = prep["ricetta"], prep["cfg"], prep["percorsi"], prep["piano"]
     dest = paths["destinazione"]
     nuova = prep["rapporto"]["destinazione"]["stato"] == "nuova"
+    if matrice is not None:
+        if not nuova or os.path.lexists(dest) or os.path.lexists(ricette.cartella_registrazione(dest)):
+            raise ValueError("destinazione della matrice occupata")
+        matrice.preparazione(prep, fino_al_passo)
     max_passi = None
     if fino_al_passo is not None:
         # Sotto esclusiva, prima del run o del manifest, bastano i metadati di stato.pt.
@@ -1727,6 +1751,8 @@ def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, de
                                             "prodotti_proiettori": (PRODOTTI_VALUTAZIONE if prodotti_proiettori(cfg)
                                                                     != PRODOTTI_STORICI else effettiva["prodotti_proiettori"]),
                                             "generazione_batch": cfg["generazione_batch"]}}
+    if matrice is not None:
+        matrice.modello(report)
     provenance.write_new_json(dest / f"manifest-{job}.json", report)
     esito: dict = {"job_id": job, "ricetta": ric["nome"], "destinazione": str(dest)}
     if fino_al_passo is not None:
@@ -1740,7 +1766,8 @@ def _addestra_ricetta(path: Path, job: str, caricata: tuple, lock: dict, env, de
         valuta = valutatore(model, processor, cfg, dest, paths["corpus"], paths["insiemi"], len(pn.lotti), device,
                             esito, log=log, manifest=prep["manifest"])
         a = addestra(model, processor, prep["scene"], prep["png"], cfg, dest, device, log=log, riprendi=not nuova,
-                     valuta=valuta, piano=pn, max_passi=max_passi, profilo=profilo, verifica_lotto=verifica_lotto)
+                     valuta=valuta, piano=pn, max_passi=max_passi, profilo=profilo, verifica_lotto=verifica_lotto,
+                     **({} if matrice is None else {"matrice": matrice}))
         esito["addestramento"] = a
         if a["passo_iniziale"] == 0:
             a["inizializzazione_verificata"] = a["impronta_addestrabili_iniziale"] == report["inizializzazione"]["impronta_tensori"]

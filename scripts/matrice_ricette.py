@@ -196,9 +196,10 @@ def origini(arch, out, originale=False):
     return report
 
 
-def verifica_cpu(root, out, precedente):
+def verifica_cpu(root, out, precedente, *, prefissi=None):
     rep = leggi_json(precedente/"equivalenza.json")
-    for via, sup, n in A.celle():
+    celle = A.celle() if prefissi is None else ((*n.split("-"),n) for n in prefissi)
+    for via, sup, n in celle:
         p = (precedente if via == "memoria" else Path("config/runs"))/rep["celle"][n]["file"]
         dest = out/n
         ref = Z.destinazione("r"+sup[0])/"consumati.tsv"
@@ -212,7 +213,8 @@ def verifica_cpu(root, out, precedente):
               and v["codice"]["commit"] == os.environ["C3_SHA"] and v["config"] == rep["celle"][n]["config"]
               and v["ricetta"]["sha256"] == rep["celle"][n]["sha256"] and P.sha256_file(dest/"piano.tsv") == D.PIANO,n)
         A.assenti()
-    campione(root, out, leggi(precedente/"lotti.jsonl"))
+    if prefissi is None:
+        campione(root, out, leggi(precedente/"lotti.jsonl"))
 
 
 def campione(root, out, lotti):
