@@ -1,0 +1,55 @@
+{
+  "versione": 1,
+  "seme": 2026122801,
+  "indice33636": "6dce180ef64185091843b14c797ede9d174e7168ab213228b3d810a9e6f128d3",
+  "indice33643": "b9e7512aa59a3dc863d23e42842f7d4c37e67734f2bc3d9c655d12f5e43d0b1c",
+  "tecnica_mac": [
+    "png/236545aa491995a8b32df8e873110afe11e93becc14afca640364f9635eeb417",
+    "png/4d81edcaf1d70423ce058b098d5daea8972ed789d56df1291eaf656704ec760b",
+    "png/5d96fd2ba5a26931809f9992d73da2e30729c2369e5d116e2f03a42bc8646d8b",
+    "png/615b6edf9d84cebe1547588c55b171f3e8a6793b3c20a40e91b998f1cb03a67b",
+    "png/c8ad555be332b50a49e77d39495b7c5d4d450141e358521fa1aa32118eedc1da",
+    "png/cf57f837fcd1badfa0e263411fe27411ef82a0d83628b057e374d035d6d4ac44",
+    "png/d1813b7f2f92c43180efeec1afdd77447bfb302df4e64c6defc4b8cc5123ccb7",
+    "png/e1c6d72b0e359d5fb2eeee9f99aab0b0e398ad016ffa9a8f21f6b060be8c5903",
+    "png/f133d5689c0590e64f88bd5d2edc68e5fc6678d8f54c086d87f3e91d0e9d9448",
+    "png/fc02042a3bedf84e21ee0bb627c54aa3e71b039385e13a74e2be09de8682a0fa"
+  ],
+  "origine_tecnica": "Delta future-esclusioni da matrice-9c9bccd/SHA256SUMS, oltre 33636",
+  "basi_per_tipo": 200000,
+  "basi_storiche": 50000,
+  "blocco_cpu": 5000,
+  "serie": 32,
+  "limite_disegni_per_tipo": 3200,
+  "rosa_per_parte": 20,
+  "famiglie_per_parte": 8,
+  "train": {
+    "apertura": 96,
+    "pendenza": 96,
+    "storico": 64
+  },
+  "limite_disegni_train_per_tipo": 1800,
+  "ricerca": "apertura poi pendenza, basi storiche da zero e tutte le ordinate intere tramite matrice_pannello.candidati. Dominio storico su entrambi, anche radici, prodotto e somma. Verifica_layout e pixel con recupero_dati.disegna.",
+  "blocchi": "Per ruolo e classe intero/frazione, moduli ordinati per fascia log2 del numero di geometrie nuove, denominatore, supporto e modulo. Coppie adiacenti, sorteggio SHA256 con seme e indice. Ultimo isolato assegnato col medesimo metodo. Segni inseparabili.",
+  "ordine": "Giri per valore con segno e riducibilità, poi hash. Prime rose valide disgiunte anche nelle eccedenze. Accoppiamento greedy senza rimpiazzo, prima classe, segno, riduzione, classe somma, riusi moduli, distanza denominatori, hash. Alternanza globale per tipo. Somma primaria.",
+  "train_ordine": "Singoli dal supporto nuovo assegnato e basi storiche indipendenti. Stesso ordine a giri. Nessun recupero di quote. Complemento operazioni alternato, letture a rotazione.",
+  "visivi": {
+    "formule": 96,
+    "tabella": 80,
+    "spazio": 80
+  },
+  "tentativi_per_fonte": 1600,
+  "fonti": "Numero di coppie. Audit completo mm-1, nessun riuso PNG storico. mm_formule sintetiche nuove (alternare dettaglio e trascrizione), griglie 4x4, synth shapes. Font DejaVu e MathText del progetto.",
+  "testo": {
+    "train": {
+      "sistema": 256,
+      "quadratica": 256
+    },
+    "sviluppo": {
+      "sistema": 16,
+      "quadratica": 16,
+      "conteggio": 32
+    }
+  },
+  "contratto": "v1, template originale un turno, nessun prefill, ragionamento verificato o vuoto, visibile breve oppure singolo boxed, EOS. Nessun taglio. Piano 4/2/2 a rotazione per geometria, shuffle per hash. Capacità 8/4/2, alternativa comune alternata."
+}

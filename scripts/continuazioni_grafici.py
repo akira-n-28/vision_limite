@@ -1,0 +1,359 @@
+"""Pilota di trasferimento. La selezione non riceve risposte di modelli."""
+from collections import Counter, defaultdict
+from hashlib import sha256
+from pathlib import Path
+import math
+
+import matrice_pannello as M
+import prevenzione_dati as D
+from matrice_pannello import G, C, P, esigi, leggi, leggi_json, scrivi, TIPI, valore
+
+CONFIG = Path("config/continuazioni_dati.json")
+CFG = leggi_json(CONFIG)
+PARTI = ("train", "fuori")
+
+
+def firma(*args):
+    return C.impronta([CFG["seme"], *args])
+
+
+def originale(root, job, nome):
+    d = root/str(job)
+    f = d/nome
+    esigi(P.sha256_file(d/"indice.json") == CFG[f"indice{job}"], "indice "+str(job))
+    idx = leggi_json(d/"indice.json")
+    x = idx["files"][nome]
+    esigi(idx["ok"] and idx["job"] == str(job) and not f.is_symlink() and f.stat().st_size == x["bytes"]
+          and P.sha256_file(f) == x["sha256"], nome)
+    return leggi_json(f)
+
+
+def origini(root, pannello, out):
+    freq = M.repertori(root)
+    rows = leggi(root/"33486/geometrie.jsonl")
+    esigi(leggi(root/"33486/calendario.jsonl") ==
+          [dict(g=r["geometria"], turno=j, bit=b) for r,j,b in D.calendario(rows)], "ordine storico")
+    vecchie = originale(pannello, 33636, "pannello/future.json")
+    usati = set(vecchie)
+    esigi(sorted(usati) == vecchie and len(usati) == 90867, "unione 33636")
+    # Solo indici disponibili, senza riaprire i pannelli.
+    rs = M.D.verifica(root, 33485)
+    meta = M.D.verifica(root, 33487, "metadati.jsonl")
+    esigi(rs["job"] == "33485" and meta["job"] == "33487", "riserve")
+    png = {"png/"+v for k,v in rs["file"].items() if k.endswith(".png")}
+    png.update("png/"+r["png"] for r in leggi(root/"33487/metadati.jsonl"))
+    esigi(png <= usati, "riserve tecniche e sviluppo")
+    for t,n,y in M.PROTOCOLLO["prova_mac"]+M.PROTOCOLLO["sonda_preliminare"]:
+        a = G.campiona(f"matrice/{M.SEME}/tecnica/{t}/{n}", True if t == "pendenza" else None)
+        esigi((C.indici(a) | C.indici(G.controfattuale(a,t,y))) <= usati, "fixture matrice")
+    usati.update(CFG["tecnica_mac"])
+    for i in fixture():
+        usati.update(C.indici(i))
+    storico = []
+    for r in rows:
+        i = G.da_specifica(r["specifica"])
+        esigi(C.indici(i) | {"png/"+r["png"]} <= usati, "33486")
+        storico.append(dict(g=r["geometria"], **{t:misure(i,t) for t in TIPI}))
+    scrivi(out/"storico.jsonl", storico)
+    P.write_new_json(out/"esclusioni.json", sorted(usati))
+    return freq, usati
+
+
+def fixture():
+    # Due famiglie tecniche, riservate anche se si cambiano lettere e stile.
+    for i,t,y in [(G.Istanza((1,-3),(-2,6),(-2,-5),(1,1)), "apertura", 3),
+                  (G.Istanza((-3,-3),(1,1),(0,6),(4,-6)), "pendenza", -5)]:
+        yield i
+        yield G.controfattuale(i,t,y)
+
+
+def misure(i,t):
+    a = t == "apertura"
+    p,q = (i.V,i.P) if a else (i.A,i.B)
+    dx,dy = (v-u for u,v in zip(p,q))
+    den = dx**2 if a else dx
+    v = valore(i,t)
+    ordine = i.lettere[:2] if a else i.lettere[2:]
+    return dict(valore=str(v), modulo=str(abs(v)), segno=int(v>0), intero=v.denominator==1,
+                dx=dx, dy=dy, grezzo=den, ridotto=v.denominator, mcd=math.gcd(dy,den),
+                distanza=math.hypot(dx,dy), ordine=list(ordine), rapporto=f"{dy}/({den})",
+                espressione=f"({dy})/({dx})"+("^2" if a else ""),
+                somma_intera=i.somma().denominator==1, prodotto_intero=i.prodotto().denominator==1)
+
+
+def classe(m):
+    return m["intero"], m["segno"], m["mcd"]>1, m["somma_intera"]
+
+
+def assegna(t, supporto):
+    """supporto per modulo senza separare i due segni. Blocchi locali disgiunti."""
+    ret = {}
+    for intero in (False,True):
+        vals = [q for q in supporto if (q.denominator==1)==intero]
+        vals.sort(key=lambda q:(supporto[q].bit_length(),q.denominator,supporto[q],q))
+        for j in range(0,len(vals),2):
+            blocco = f"{t}-{int(intero)}-{j//2}"
+            fase = int(firma("allocazione",blocco),16)%2
+            for b,q in enumerate(vals[j:j+2]):
+                ret[str(q)] = dict(blocco=blocco, parte=PARTI[b^fase], geometrie=supporto[q])
+    return ret
+
+
+def parte(i,t,freq,alloc):
+    q = valore(i,t)
+    return "storico" if q in freq[t] else alloc[t][str(abs(q))]["parte"]
+
+
+def train_ok(i,freq,alloc):
+    esigi(all(parte(i,t,freq,alloc)!="fuori" for t in TIPI), "modulo escluso")
+
+
+def registra(usati, markers):
+    esigi(not usati.intersection(markers), "parentela o collisione di split")
+    usati.update(markers)
+
+
+def indici(i,h):
+    return C.indici(i) | {"png/"+h, "fatti/"+C.impronta(G.premesse(i))}
+
+
+def sonda(i,t):
+    m = misure(i,t)
+    return f"Given dy = {m['dy']} and dx = {m['dx']}, compute " + (
+        "a = dy/(dx)^2." if t=="apertura" else "m = dy/dx.")
+
+
+def controlla_split(split, origine):
+    esigi(split==origine, "derivato nello split errato")
+
+
+def coppia(a,b,t,freq,attesi):
+    M.coppia(a,b,t,freq,M.SENSIBILE[t])
+    esigi(attesi==[M.gold(a),M.gold(b)], "gold alterato")
+
+
+def ricerca(arg):
+    t,lo,hi,freq,usati = arg
+    scarti = Counter()
+    if t=="storico":
+        rows = []
+        for n in range(lo, hi):
+            key = f"continuazioni/{CFG['seme']}/storico/{n}"
+            i = G.campiona(key)
+            if not i:
+                scarti["campionamento"] += 1
+            elif err := G.problemi_matematici(i):
+                scarti[err[0]] += 1
+            elif C.indici(i)&usati:
+                scarti["esclusa"] += 1
+            else:
+                rows.append((key,None,i,i))
+    else:
+        rows = [(k,y,a,b) for _,(k,y,a,b,*_) in M.candidati(
+            t,"continuazioni-"+str(CFG["seme"]),hi,freq,usati,scarti,lo)]
+    return rows,scarti
+
+
+def supporto(pool,out,freq,usati):
+    raccolta, stat, alloc = {}, {}, {}
+    passo = CFG["blocco_cpu"]
+    for t in (*TIPI,"storico"):
+        n = CFG["basi_storiche" if t=="storico" else "basi_per_tipo"]
+        rows, scarti = [], Counter()
+        for r,c in pool.map(ricerca,[(t,j,min(j+passo,n),freq,usati) for j in range(0,n,passo)]):
+            rows.extend(r)
+            scarti.update(c)
+        raccolta[t] = rows
+        stat[t] = dict(basi=n, candidati=len(rows), scarti=scarti)
+        if t!="storico":
+            geo, classi = defaultdict(set), defaultdict(Counter)
+            for _,_,a,b in rows:
+                q = abs(valore(b,t))
+                geo[q].add(G.digest_geometria(b))
+                classi[str(q)][str(classe(misure(b,t)))] += 1
+            stat[t]["classi"] = classi
+            alloc[t] = assegna(t,{q:len(v) for q,v in geo.items()})
+        print("supporto", t, len(rows), flush=True)
+    P.write_new_json(out/"supporto.json",stat)
+    P.write_new_json(out/"assegnazione.json",alloc)
+    return raccolta, leggi_json(out/"assegnazione.json")
+
+
+def ordine(rows,t):
+    strati = defaultdict(list)
+    for k,y,a,b in rows:
+        m = misure(b, "apertura" if t=="storico" else t)
+        strati[m["valore"],m["mcd"]>1].append((firma(k,y),k,y,a,b))
+    return [r[2:] for r in sorted((j,*x) for s in strati.values() for j,x in enumerate(sorted(s)))]
+
+
+def disegna(istanze):
+    png = []
+    for j,i in enumerate(istanze):
+        err,raw = M.R.D.disegna(i)
+        if err:
+            return str(j)+" "+err.split(":")[0], []
+        png.append(raw)
+    return "",png
+
+
+def seleziona(pool,rows,t,sviluppo,quota,usati):
+    """Valuta serie fisse, commette in ordine, mai nell'ordine di fine worker."""
+    limite = CFG["limite_disegni_per_tipo" if sviluppo else "limite_disegni_train_per_tipo"]
+    coda = iter(ordine(rows,t))
+    scarti, validi, n = Counter(), [], 0
+    while n<limite and len(validi)<quota:
+        batch = []
+        for k,y,a,b in coda:
+            xs = [a,b] if sviluppo else [b]
+            if any(C.indici(i)&usati for i in xs):
+                scarti["parentela prima"] += 1
+                continue
+            batch.append((k,y,xs))
+            if len(batch)==min(CFG["serie"],limite-n):
+                break
+        if not batch:
+            break
+        n += len(batch)
+        for (k,y,xs),(err,png) in zip(batch,pool.map(disegna,[z[2] for z in batch]),strict=True):
+            if err:
+                scarti[err] += 1
+                continue
+            hashes = [sha256(p).hexdigest() for p in png]
+            markers = set().union(*(indici(i,h) for i,h in zip(xs,hashes)))
+            fam = C.famiglia(xs)
+            markers.add("coppia/"+fam)
+            if markers&usati or len(set(hashes))!=len(xs):
+                scarti["collisione"] += 1
+                continue
+            if len(validi)==quota:
+                scarti["finita quota nella serie"] += 1
+                continue
+            registra(usati,markers)
+            validi.append((dict(chiave=k,y=y,famiglia=fam,impronte=sorted(markers),png=hashes,
+                                specifiche=list(map(G.specifica,xs))),png))
+    stat = dict(pool=len(rows),prove=n,ammessi=len(validi),scarti=scarti)
+    print(t,sviluppo,stat,flush=True)
+    return validi,stat
+
+
+def appaia(rose):
+    usi = Counter()
+    def costo(u,v):
+        a,b = (r["misure"] for r in (u,v))
+        return (*(x!=y for x,y in zip(classe(a),classe(b))),
+                usi[a["modulo"]]+usi[b["modulo"]], abs(a["ridotto"]-b["ridotto"]),
+                firma(u["famiglia"],v["famiglia"]))
+    a,b = [list(rose[p]) for p in PARTI]
+    for _ in range(min(len(a),len(b),CFG["famiglie_per_parte"])):
+        x,y = min(((x,y) for x in a for y in b),key=lambda p:costo(*p))
+        a.remove(x)
+        b.remove(y)
+        usi.update(r["misure"]["modulo"] for r in (x,y))
+        yield x,y
+
+
+def salva_png(out,h,raw):
+    with (out/"png"/(h+".png")).open("xb") as f:
+        f.write(raw)
+
+
+def grafici(pool,root,pannello,out):
+    (out/"png").mkdir()
+    freq,usati = origini(root,pannello,out)
+    raccolta,alloc = supporto(pool,out,freq,usati)
+    fam,vis,keys,riserva,stat = [],[],[],[],{}
+    for t in TIPI:
+        rose = {}
+        for p in PARTI:
+            rows = [r for r in raccolta[t] if parte(r[3],t,freq,alloc)==p]
+            validi,stat[t+"-"+p] = seleziona(pool,rows,t,True,CFG["rosa_per_parte"],usati)
+            rose[p] = []
+            for r,png in validi:
+                a,b = map(G.da_specifica,r["specifiche"])
+                coppia(a,b,t,freq,[M.gold(a),M.gold(b)])
+                m = misure(b,t)
+                r.update(tipo=t,parte=p,misure=m,blocco=alloc[t][m["modulo"]]["blocco"])
+                for h,raw in zip(r["png"],png):
+                    salva_png(out,h,raw)
+                rose[p].append(r)
+        for j,duo in enumerate(appaia(rose)):
+            for z,r in enumerate(duo):
+                ids = [firma(r["famiglia"],n)[:24] for n in range(2)]
+                r.update(ids=ids,abbinamento=j,primario="somma")
+                fam.append(r)
+                for n,(s,h) in enumerate(zip(r["specifiche"],r["png"])):
+                    i = G.da_specifica(s)
+                    ident = ids[n^((j+z)%2)]
+                    v,k = M.record(i,t,ident,h)
+                    fatti = G.premesse(i)
+                    domanda = sonda(i,t)
+                    usati.add("sonda/"+C.impronta(domanda))
+                    vis.append(dict(v,senza_figura={op:fatti+"\n"+G.domanda(i,op) for op in G.ALGEBRICI},
+                                    calcolo=domanda))
+                    keys.append(dict(k,famiglia=r["famiglia"],nuovo=bool(n),coefficiente=str(valore(i,t)),
+                                     misure=misure(i,t),finestra=G.finestra(i),split="sviluppo"))
+        riserva.extend(r for p in PARTI for r in rose[p] if "ids" not in r)
+    for nome,rows in [("famiglie",fam),("riserve",riserva),("visibili",vis),("chiavi",keys)]:
+        scrivi(out/(nome+".jsonl"),sorted(rows,key=lambda r:firma("vis",r.get("id",r.get("famiglia")))))
+    train = []
+    for t,n in CFG["train"].items():
+        rows = [r for r in raccolta[t] if t=="storico" or parte(r[3],t,freq,alloc)=="train"]
+        validi,stat["train-"+t] = seleziona(pool,rows,t,False,n,usati)
+        for r,(raw,) in validi:
+            i = G.da_specifica(r["specifiche"][0])
+            train_ok(i,freq,alloc)
+            salva_png(out,r["png"][0],raw)
+            train.append(dict(r,tipo=t,**{u:misure(i,u) for u in TIPI}))
+    scrivi(out/"geometrie.jsonl", sorted(train,key=lambda r:firma("train",r["famiglia"])))
+    P.write_new_json(out/"resa.json",stat)
+    return usati
+
+def rileggi(out):
+    """Riparte dai file. Ricalcola origine, famiglie, supporto pubblicato ed esposizioni."""
+    alloc = leggi_json(out/"assegnazione.json")
+    freq = {t:set(v) for t,v in zip(TIPI,(G.APERTURE,G.PENDENZE))}
+    used = set(leggi_json(out/"esclusioni.json"))
+    vis,keys = [M.mappa(out,n) for n in ("visibili","chiavi")]
+    sonde,conteggi = defaultdict(list),Counter()
+    for nome in ("famiglie","riserve","geometrie"):
+        for r in leggi(out/(nome+".jsonl")):
+            t = r["tipo"]
+            xs = list(map(G.da_specifica,r["specifiche"]))
+            base = G.campiona(r["chiave"],True if t=="pendenza" else None)
+            ultima = base if t=="storico" else G.controfattuale(base,t,r["y"])
+            attese = [ultima] if nome=="geometrie" else [base,ultima]
+            esigi(r["specifiche"]==list(map(G.specifica,attese)) and C.famiglia(xs)==r["famiglia"],"origine")
+            markers = {"coppia/"+C.famiglia(xs)}
+            for i,h in zip(xs,r["png"],strict=True):
+                esigi(P.sha256_file(out/"png"/(h+".png"))==h and "png/"+h not in markers,"PNG")
+                markers.update(indici(i,h))
+            esigi(sorted(markers)==r["impronte"],"impronte")
+            registra(used,markers)
+            if nome=="geometrie":
+                train_ok(ultima,freq,alloc)
+                for u in TIPI:
+                    m = misure(ultima,u)
+                    esigi(m==r[u],"misure")
+                    for campo in ("valore","rapporto","espressione"):
+                        conteggi[u,campo,m[campo]] += 1
+                continue
+            coppia(*xs,t,freq,[M.gold(i) for i in xs])
+            esigi(parte(ultima,t,freq,alloc)==r["parte"] and r["misure"]==misure(ultima,t),"parte")
+            if nome=="riserve":
+                continue
+            for n,i in enumerate(xs):
+                ident = r["ids"][n^((r["abbinamento"]+PARTI.index(r["parte"]))%2)]
+                v,k = M.record(i,t,ident,r["png"][n])
+                q = sonda(i,t)
+                controlla_split(keys[ident]["split"],"sviluppo")
+                esigi(vis.pop(ident)==dict(v,calcolo=q,senza_figura={
+                    op:G.premesse(i)+"\n"+G.domanda(i,op) for op in G.ALGEBRICI})
+                    and keys[ident]==dict(k,famiglia=r["famiglia"],nuovo=bool(n),coefficiente=str(valore(i,t)),
+                    misure=misure(i,t),finestra=G.finestra(i),split="sviluppo"),"derivato")
+                sonde[q].append((ident,t))
+                used.add("sonda/"+C.impronta(q))
+    esigi(not vis and len(keys)==sum(map(len,sonde.values())),"copertura sonde")
+    return used,[dict(id=x,tipo=t,duplicati=[i for i,_ in group if i!=x],
+                      **{k:conteggi[t,k,keys[x]["misure"][k]] for k in ("valore","rapporto","espressione")})
+                 for group in sonde.values() for x,t in group]
