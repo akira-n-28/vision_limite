@@ -3,6 +3,7 @@ sviluppo_esito() {
   local code=$? digest termine=1024
   if [[ ${SLURM_JOB_NAME:-} == mv-cp-* ]]; then termine=8192; fi
   if [[ ${SLURM_JOB_NAME:-} == mv-sol-* ]]; then termine=soluzione-8192; fi
+  if [[ ${SLURM_JOB_NAME:-} == mv-mat-* ]]; then termine=matrice-preparazione; fi
   if [[ $code == 0 && -f $out/indice.json ]]; then
     digest=$(sha256sum "$out/indice.json") || exit 1
     ledger_note ok "sviluppo $termine $sha indice ${digest%% *} (uscita 0)" || exit 1

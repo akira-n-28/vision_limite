@@ -23,6 +23,12 @@ shift 2
 out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
 modo=cpu
 case "$op" in
+  mv-mat-dati|mv-mat-verifica)
+      [[ $sha == "${C3_SHA:?}" && $sha =~ ^[0-9a-f]{40}$ && $op == "$SLURM_JOB_NAME" ]] || exit 2
+      [[ $op == mv-mat-dati && $# == 0 || $op == mv-mat-verifica && $# == 1 && ${1:-} =~ ^[1-9][0-9]*$ ]] || exit 2
+      [[ -z ${SLURM_JOB_GPUS:-} && -z ${SLURM_STEP_GPUS:-} ]] || exit 2
+      (( SLURM_CPUS_ON_NODE <= 8 && SLURM_MEM_PER_NODE <= 65536 ))
+      args=(scripts/matrice_job.py "$op" "$out" "$@") ;;
   mv-sol-cpu|mv-sol-rc|mv-sol-re|mv-sol-puro|mv-sol-sonde|mv-sol-fine)
       [[ $sha == "${C3_SHA:?}" && $sha =~ ^[0-9a-f]{40}$ && $op == "$SLURM_JOB_NAME" ]] || exit 2
       for id in "$@"; do [[ $id =~ ^[1-9][0-9]*$ ]] || exit 2; done
@@ -169,7 +175,9 @@ case "$op" in
   *) exit 2 ;;
 esac
 export SEED=20261223 CONFIG_PATH=src/limite_vl/recupero_c3.py
-if [[ $op == mv-sol-* ]]; then
+if [[ $op == mv-mat-* ]]; then
+  export SEED=20261228 CONFIG_PATH=config/matrice_sviluppo.json TOKENIZERS_PARALLELISM=false
+elif [[ $op == mv-sol-* ]]; then
   export SEED=20261225 CONFIG_PATH=scripts/soluzione_piano.py TOKENIZERS_PARALLELISM=false
 elif [[ $op == mv-sv-* || $op == mv-cp-* ]]; then
   export SEED=20261225 CONFIG_PATH=scripts/sviluppo_piano.py TOKENIZERS_PARALLELISM=false
@@ -190,7 +198,7 @@ fi
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
 trap 'code=$?; stato=failed; if [[ $code == 0 ]]; then stato=ok; fi; ledger_note "$stato" "recupero C3 $sha ${args[*]} (uscita $code)"' EXIT
-if [[ $op == mv-sv-* || $op == mv-cp-* || $op == mv-sol-* ]]; then
+if [[ $op == mv-sv-* || $op == mv-cp-* || $op == mv-sol-* || $op == mv-mat-* ]]; then
   source slurm/sviluppo.sh
   trap sviluppo_esito EXIT
 fi
