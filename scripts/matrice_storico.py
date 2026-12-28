@@ -5,7 +5,7 @@ from pathlib import Path
 import soluzione_job as J
 from matrice_ricette import Z, P, esigi, leggi, leggi_json
 from matrice_pannello import G, C, repertori, valore, scrivi
-from matrice_esiti import diagnostica
+from matrice_esiti import diagnostica, voto, separata
 
 B = J.B
 
@@ -43,7 +43,7 @@ def riscontro(arch,out,proc=None):
     for k,r in nuovi.items():
         esigi(r["richiesta"]==B.richiesta("puro",k,lotti_puri[k]["ingresso"]["ids"]), k)
     voti = {(r["cella"],r["id"]):r for r in leggi(arch("33633")/"voti.jsonl")}
-    rows,stat = [],{}
+    rows,stat,confronto = [],{},[]
     for c,j in zip(Z.CELLE,("33629","33630")):
         file = leggi(arch(j)/"libere.jsonl")
         Z.E.copertura([B.richiesta(c,i,x["prompt"]) for i,x in p["libere"].items()],file)
@@ -69,7 +69,16 @@ def riscontro(arch,out,proc=None):
                       (("integrata",g),("separata",seconda),("storico",old[i]["g"]))), "voto storico")
             a = G.da_specifica(k["specifica"])
             d = diagnostica(g["testo"],a,k["operazione"])
+            op,gold = k["operazione"],k["gold"]
+            nuovo = dict(integrata=voto(g,op,gold),storico=voto(old[i]["g"],op,gold),
+                         separata=separata(estr,seconda,p["libere"][i]["domanda"],op,gold))
             sol = p["simbolico"][c+i]
+            esigi(nuovo["separata"]["simbolico"]==bool(sol and sol[op]==gold),"simbolico")
+            for via,x in nuovo.items():
+                prima = v["voti"][via]
+                campi = ("valore","successo","esito","leggibile","corretto","corretto_al_limite")
+                confronto.append(dict(cella=c,id=i,via=via,operazione=op,storico=prima,matrice=x,
+                                      scarti=[n for n in campi if n in prima and prima[n]!=x[n]]))
             tab[i] = dict(cella=c,id=i,tipo=t,famiglia=k["famiglia"],membro=k["membro"],
                           operazione=k["operazione"],valore=str(valore(a,t)),presente=valore(a,t) in freq[t],
                           integrata=v["voti"]["integrata"]["successo"],separata=v["voti"]["separata"]["successo"],
@@ -91,3 +100,4 @@ def riscontro(arch,out,proc=None):
               novita==[[16,14 if c=="rc" else 16,11,11],[16,3 if c=="rc" else 5,5,0]],"scarto")
     P.write_new_json(out/"storico.json",stat)
     scrivi(out/"storico.jsonl",rows)
+    scrivi(out/"confronto.jsonl",confronto)

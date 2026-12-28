@@ -116,3 +116,78 @@ class Contratti(unittest.TestCase):
         self.assertEqual(v["memoria-diretto/compatta"]["stima"],-.25)
         self.assertEqual(v["interazione/memoria-diretto"]["stima"],1)
         self.assertEqual(v["memoria/E-C"]["n"],4)
+
+    def test_finale(self):
+        for s in (r"\boxed{5} then \boxed{4}",r"\boxed{\frac{5}{2}} \boxed{\frac{8}{2}}"):
+            g = generata(s)
+            self.assertTrue(I.L.voto(g,dict(operazione="somma",gold="4"))["successo"])
+            for gold in ("4","5"):
+                v = E.voto(g,"somma",gold)
+                campi = "esito motivo valore leggibile corretto successo corretto_al_limite".split()
+                self.assertEqual([v[k] for k in campi],
+                                 ["non interpretabile","conclusioni discordi",None,False,False,False,False])
+                self.assertEqual(v["testo"],s)
+        for s in (r"\boxed{\frac{8}{2}} \boxed{4}",r"<think>\boxed{5}</think>\boxed{4}",
+                  r"\boxed{x=5} then \boxed{4}","4"):
+            self.assertTrue(E.voto(generata(s),"somma","4")["successo"])
+        for s in (r"\boxed{4} \boxed{",r"<think>\boxed{4}"):
+            self.assertFalse(E.voto(generata(s),"somma","4")["leggibile"])
+
+    def test_arresti(self):
+        _,f,vis,fatti,ck = dati()
+        r = next(x for x in I.richieste(f,vis,fatti,ck) if x["compito"]=="separata")
+        a,b = generata(fatti["x"]),generata("4")
+        def tronca(g,n):
+            return dict(g,token_ids=[5]*n,eos=False,arresto="limite",passi=n,token_generati=n)
+        def valuta(x,y):
+            return E.separata(x,y,"Q","somma","4")
+        for x in (None,dict(a,errore=True),{},dict(a,testo=None),dict(a,passi=1)):
+            with self.assertRaises(ValueError):
+                I.dinamica(r,vis,x)
+            with self.assertRaises(ValueError):
+                valuta(x,b)
+        for x,y in [(a,None),(a,{}),(a,dict(b,errore=True)),(tronca(a,128),b),(generata("?"),b)]:
+            with self.assertRaises(ValueError):
+                valuta(x,y)
+        v = valuta(tronca(a,128),None)
+        self.assertEqual((v["prima"]["arresto"],v["passi_autonomi"],v["seconda"]),("limite",128,False))
+        v = valuta(a,tronca(b,3072))
+        self.assertTrue(v["corretto_al_limite"] and v["corretto"] and v["leggibile"])
+        self.assertEqual((v["valore"],v["successo"],v["passi_autonomi"]),("4",False,3074))
+        self.assertTrue(valuta(a,b)["successo"])
+
+    def test_catena(self):
+        catena(self,generata("??"),"due frasi")
+
+
+def catena(test,astenuta,motivo):
+    """Fixture di aggregazione. Il prodotto con lettura RC è solo una controprova."""
+    _,fs,vis,fatti,ck = dati()
+    richieste = [r for r in I.richieste(fs,vis,fatti,ck) if r["compito"]=="separata"]
+    fam = [dict(fs[0],tipo=t,famiglia=t) for t in ("apertura","pendenza")]
+    ordine,idx = E.indici(fam)
+    for presente in (True,False):
+        meta = dict(x=dict(presente=presente),y=dict(presente=not presente))
+        voti = {}
+        for r in richieste:
+            c,i,o = r["cella"],r["id"],r["operazione"]
+            g = astenuta if i=="x" else generata(fatti[i])
+            t,sol,err = I.dinamica(r,vis,g)
+            test.assertEqual(err,motivo if i=="x" else None)
+            v = E.separata(g,generata("4") if t else None,vis[i][o],o,"4")
+            test.assertEqual(v["passi_autonomi"],g["passi"]+(2 if t else 0))
+            test.assertEqual((v["astensione"],v["valore"],v["eos"]),(err,"4" if t else None,bool(t)))
+            voti.setdefault((c,i),{})[o] = v
+        rows = list(E.appaiati(fam,meta,voti))
+        test.assertEqual(len(rows),24)
+        for o in I.G.ALGEBRICI:
+            tab = {f:{} for _,f in ordine}
+            for z in rows:
+                if z["operazione"]==o:
+                    test.assertEqual(z["differenza"],1 if presente else -1)
+                    test.assertFalse(z["entrambi"])
+                    if o=="prodotto" and z["tipo"]=="pendenza":
+                        test.assertEqual((z["stabile"],z["congiunto"]),(False,False))
+                    tab[z["famiglia"]][z["cella"]] = z["entrambi"]
+            for x in E.analisi(tab,ordine,idx):
+                test.assertEqual((x["n"],x["stima"],x["distribuzione"]),(2,0,{0:2}))

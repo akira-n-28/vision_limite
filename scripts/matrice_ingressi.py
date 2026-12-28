@@ -54,10 +54,24 @@ def copertura(attese,righe):
           all(d.get(identita(r))==r for r in attese),"duplicati, omissioni o scambi")
 
 
+def generazione(g,limite):
+    esigi(isinstance(g,dict) and not g.get("errore") and isinstance(g.get("testo"),str)
+          and type(g.get("eos")) is bool and type(g.get("passi")) is int
+          and type(g.get("token_generati")) is int and "arresto" in g
+          and isinstance(g.get("token_ids"),list)
+          and all(type(t) is int and t>=0 for t in g["token_ids"]), "errore tecnico o record incompleto")
+    L.E.arresto(g,limite)
+
+
+def da_lettura(g,domanda):
+    generazione(g,LIMITI["estrazione"])
+    return L.D.secondo(g,domanda)
+
+
 def dinamica(r,vis,g):
     esigi(r["compito"]=="separata" and r["modello"]=="puro" and r["testo"] is None
           and r["da"]=="estrazione" and not r["png"], "dipendenza")
-    testo,sol,errore = L.D.secondo(g,vis[r["id"]][r["operazione"]])
+    testo,sol,errore = da_lettura(g,vis[r["id"]][r["operazione"]])
     return (dict(r,testo=testo) if testo else None),sol,errore
 
 

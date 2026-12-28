@@ -5,37 +5,63 @@ from fractions import Fraction as Q
 import numpy as np
 
 from limite_vl import prevenzione_diagnosi as D
-from matrice_ingressi import V, L, CELLE, esigi, G, PROTOCOLLO
+from matrice_ingressi import generazione, da_lettura, V, L, CELLE, esigi, G, PROTOCOLLO
+
+
+def riquadri(testo):
+    """Solo numeri isolati nella coda. Un'equazione può essere intermedia."""
+    coda = testo.rsplit("</think>",1)[-1]
+    if V.correttore.P.finale(coda)[0] is None:
+        return
+    for m in re.finditer(r"\\boxed\{",coda):
+        depth = 1
+        for j in range(m.end(),len(coda)):
+            depth += {"{":1,"}":-1}.get(coda[j],0)
+            if not depth:
+                s,_ = V.correttore.P.finale(coda[m.start():j+1])
+                if s and "=" not in s and not re.search(r"\sis\s",s):
+                    q,_ = V.correttore.valore_razionale(s)
+                    if q is not None:
+                        yield str(q)
+                break
 
 
 def voto(g,op,gold,prima=None):
-    esigi(g is not None and not g.get("errore"),"errore tecnico: recuperare")
-    L.E.arresto(g,3072)
+    generazione(g,3072)
     if prima is not None:
-        L.E.arresto(prima,128)
-        esigi(prima["eos"],"seconda chiamata con prima troncata")
+        esigi(da_lettura(prima,"")[0] is not None,"seconda chiamata indebita")
     v = L.voto(g,dict(operazione=op,gold=gold))
-    conclusioni = {x for s in re.findall(r"\\boxed\{([^{}]+)\}",g["testo"])
-                   if (x:=V.correttore.valore_razionale(s)[0]) is not None}
-    if len(conclusioni)>1:
-        v.update(successo=False,leggibile=False,valore=None,motivo="conclusioni discordi")
-    return v
+    if len(set(riquadri(g["testo"])))>1:
+        v.update(grezzo=v.copy(),esito="non interpretabile",motivo="conclusioni discordi",
+                 valore=None,estratta=None,leggibile=False,corretto=False,successo=False,
+                 corretto_al_limite=False)
+    return dict(v,arresto=g["arresto"])
 
 
 def separata(estr,seconda,domanda,op,gold):
-    testo,sol,errore = L.D.secondo(estr,domanda)
+    testo,sol,errore = da_lettura(estr,domanda)
     esigi((testo is None)==(seconda is None),"dipendenza o generazione mancante")
-    v = voto(seconda,op,gold,estr) if testo else dict(successo=False,astensione=errore)
-    return dict(v,simbolico=bool(sol and sol[op]==gold),passi_autonomi=estr["passi"]+
-                (seconda["passi"] if seconda else 0))
+    if seconda is None:
+        v = dict(esito="astensione",motivo=errore,eos=False,arresto=None,passi=0,lunghezza=0,
+                 immediato=False,breve=False,testo=None,estratta=None,atteso=gold,valore=None,
+                 leggibile=False,corretto=False,successo=False,corretto_al_limite=False)
+    else:
+        v = voto(seconda,op,gold)
+    return dict(v,astensione=errore,seconda=seconda is not None,
+                prima={k:estr[k] for k in ("arresto","passi","eos","testo")},
+                simbolico=bool(sol and sol[op]==gold),passi_autonomi=estr["passi"]+v["passi"])
 
 
 def famiglia(tipo,righe):
     esigi(len(righe)==2 and all(set(r)==set(G.ALGEBRICI) for r in righe),"famiglia")
+    esigi(all(isinstance(v,dict) and not v.get("errore") and
+              {"successo","valore","eos","leggibile"} <= v.keys() and
+              (not v["successo"] or (v["eos"] and v["leggibile"] and v["valore"] is not None))
+              for r in righe for v in r.values()), "esito incompleto")
     ok = {o:all(r[o]["successo"] for r in righe) for o in G.ALGEBRICI}
     if tipo=="pendenza":
         a,b = (r["prodotto"] for r in righe)
-        ok.update(stabile=bool(a["eos"] and b["eos"] and a["valore"] is not None and a["valore"]==b["valore"]),
+        ok.update(stabile=bool(a["eos"] and b["eos"] and a["leggibile"] and b["leggibile"] and a["valore"] is not None and a["valore"]==b["valore"]),
                   congiunto=all(ok.values()))
     return ok
 
@@ -58,8 +84,19 @@ def diagnostica(testo,i,op):
 
         pts = [(l,(Q(x),Q(y))) for l,x,y in re.findall(V.PUNTO,s) if Qval(x) and Qval(y)]
         veri = {i.lettera(n):xy for n,xy in i.punti().items()}
-        st["fatti"] = ("contraddittorio" if len(set(pts))>len(dict(pts)) else "ND" if len(dict(pts))<4
+        st["punti"] = ("contraddittorio" if len(set(pts))>len(dict(pts)) else "ND" if len(dict(pts))<4
                        else "esatto" if dict(pts)==veri else "errato")
+        dichiarazioni = []
+        frasi = re.split(r"\.\s+", " ".join(s.split()).rstrip("."))
+        for a,b in zip(frasi,frasi[1:]):
+            try:
+                dichiarazioni.append(V.estrai(a+". "+b))
+            except (ValueError,ZeroDivisionError):
+                continue
+        st["fatti"] = ("contraddittorio" if st["punti"]=="contraddittorio" or
+                       any(x!=dichiarazioni[0] for x in dichiarazioni) else
+                       "ND" if not dichiarazioni else
+                       "esatto" if dichiarazioni[0]==V.estrai(G.premesse(i)) else "errato")
         for n in "amc":
             cat = [v.split("=") for v in re.findall(r"\b"+n+r"\s*=\s*([^,\n;]+)",s)]
             stato(n+"_sostituzione",[D.leggi(z[0],True) for z in cat if len(z)>1],getattr(i,n))
@@ -85,8 +122,10 @@ def diagnostica(testo,i,op):
         stato("viete",[D.leggi(z[0],True) for z in cat],Q(G.gold(i,op)))
         return st
 
-    prima,sep,dopo = testo.partition("</think>")
-    return dict(testo=testo,prima=parte(prima),riscrittura=parte(dopo) if sep else None)
+    prima,sep,dopo = testo.rpartition("</think>")
+    a,b = list(riquadri(prima.replace("<think>",""))),list(riquadri(dopo))
+    return dict(testo=testo,prima=parte(prima if sep else dopo),riscrittura=parte(dopo) if sep else None,
+                cambio=[a[-1],b[-1]] if a and b and a[-1]!=b[-1] else None)
 
 
 def Qval(s):
