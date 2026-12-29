@@ -17,14 +17,15 @@ import calibrazione_trainer as C
 from calibrazione_trainer import ROOT, I, P, S, ST, D, GIB, leggi_json, leggi, esigi
 from matrice_catena import checkout
 import sviluppo_job as J
-import r2_diagnosi as Q
+import backward_lotto as L
 import r2_numeri as N
 import r2_posizioni as R
 
-OPS = ["mv-r2-controllo","mv-r2-diagnosi","mv-r2-spazio","mv-r2-copie","mv-r2-finale"]
-DURATE = [16,30,9,75,24]
-LEDGER = "6dfab498610035a904587856201a9d1259cdfc0721f37aec738788d3ac17aea1"
-PIANO = "82b0aa2291f0af413326c5ff8565d9a65c97122af742c2c5f3b0ed97aa362007"
+from continuazioni_job import OPS,DURATE,LEDGER,PIANO,RIGHE
+VIE = ("diretto","c3","memoria")
+REGIMI = ("R0","R1","R2")
+CPU = J.ROOT/"33655"
+INDICE = "ad86d2c09c533a1b554d78085eb0ca5cd2a22d4fac68a4cd57fe2a9f20659eb4"
 
 
 def controlla_job(via=None):
@@ -32,14 +33,15 @@ def controlla_job(via=None):
     op, sha, job = e["SLURM_JOB_NAME"], e["C3_SHA"], e["SLURM_JOB_ID"]
     ids = e["TR_PRIOR"].split(":")[1:]
     i = OPS.index(op)
-    gpu = i in (1,3)
-    esigi(via is None or op==OPS[3], "fase non autorizzata")
+    gpu = i in (3,4,5)
+    esigi(e["SEED"]=="2026122902" and e["CONFIG_PATH"]=="config/continuazioni_v2.json","configurazione")
+    esigi(i>=2 and (via is None or gpu and via["via"]==VIE[i-3]), "fase non autorizzata")
     esigi(Path.cwd()==ROOT.parents[1] and e["OUTPUT_ROOT"]==str(ROOT.parent) and
           e["RUN_PYTHON"]==sys.executable and e["HF_HUB_OFFLINE"]==e["TRANSFORMERS_OFFLINE"]=="1"
           and len(ids)==i and len(set(ids+[job]))==i+1 and all(j.isdigit() for j in ids+[job]), "ambiente")
     checkout()
     esigi(J.A.guardia.git("rev-parse","HEAD^{tree}").decode().strip()==e["R2_TREE"],"albero")
-    links = J.legami(sha, ids, ops=OPS, firma=PIANO, ledger=LEDGER, righe=1954, limite="r2-e0abdbb")
+    links = J.legami(sha, ids, ops=OPS, firma=PIANO, ledger=LEDGER, righe=RIGHE, limite="preparazione-8471fb9")
     line = subprocess.check_output(["scontrol","show","job","-o",job], text=True)
     dati = dict(v.split("=",1) for v in line.split() if "=" in v)
     limiti = dict(Comment=sha,Partition="mat",Account="castelnuovo",QOS="castelnuovo_qos",
@@ -52,17 +54,15 @@ def controlla_job(via=None):
     if not gpu:
         esigi(not e.get("SLURM_JOB_GPUS") and not torch.cuda.is_initialized(), "job CPU")
     if via is not None:
-        permessi = ammessi(links)
-        nome = via["via"]+"-"+via["fase"]
-        esigi(nome in permessi and via["numerica"]==permessi[nome]["politica"],"cella non autorizzata")
-        esigi(via==S.r2(via["via"]) and via["bivio"]==permessi[nome]["bivio"],"bivio non autorizzato")
+        ammessi(links)
+        ST.confronto(via,ricetta(via["via"],via["fase"],vincoli(links)),"permesso GPU")
     return links, dict(limiti, AllocTRES=dati["AllocTRES"])
 
 
 def riserva(out, stime):
     # La stessa allocazione diventa stato.pt con rename sullo stesso volume.
     totale = sum(stime.values())
-    esigi(totale+C.dimensione(ROOT) < 110*GIB and shutil.disk_usage(ROOT).free > totale+4*GIB, "spazio")
+    esigi(totale+C.dimensione(ROOT) < 210*GIB and shutil.disk_usage(ROOT).free > totale+4*GIB, "spazio")
     P.write_new_json(out/"stima.json", stime)
     for nome, n in stime.items():
         path = ROOT/nome
@@ -73,128 +73,6 @@ def riserva(out, stime):
         print("riserva", path, n, s.st_blocks*512, flush=True)
         esigi(s.st_size == n and s.st_blocks*512 >= n, "riserva non fisica")
     return C.dimensione(ROOT)
-
-
-CPU = J.ROOT/"33655"
-INDICE = "ad86d2c09c533a1b554d78085eb0ca5cd2a22d4fac68a4cd57fe2a9f20659eb4"
-STORICO = ROOT.parent/"tecnica-9e18747"
-FINALE = "9121515bf52ece47bad09fdd7586414f516e6e4059eb539c9a82cbaceb868ff5"
-STRETTA = ROOT.parent/"tecnica-57d61b9"
-RECENTE = "e1c062ff77b7026015d12e59fd109b803b1774ed805fc2b398bd7e9c1a639136"
-CELLE = [(v,"R2",8) for v in S.BIVI]
-PREFISSI = [(v,"R1",4) for v in S.BIVI]
-
-
-def indice(memoria=False):
-    j,h,rev = (("33680",RECENTE,"62a2c6c5ea8805547b5fcc443bdaa856e5b47131") if memoria else
-               ("33672",FINALE,"13cd32fd070155d38cb1f866dd332de3eb81deb8"))
-    ix = J.ROOT/j/"indice.json"
-    ST.controlla(ix)
-    esigi(P.sha256_file(ix)==h,j)
-    x = leggi_json(ix)
-    esigi(x["sha"]==rev and x["job"]==j and x["ok"] and x["piano"]==PIANO,"produttore")
-    return x["stats"]
-
-
-def genitore(via):
-    base = STRETTA if via=="memoria" else STORICO
-    return base/f"tecnica-{via}-R1"
-
-
-def origine(via,fase,step,pn):
-    esigi((via,fase,step) in CELLE+PREFISSI,"origine non prevista")
-    dati = (indice(True)["celle"]["memoria-R1"] if (via,fase)==("memoria","R1") else indice()[via][fase])
-    run = genitore(via) if fase=="R1" else STORICO/f"tecnica-{via}-R2"
-    if fase=="R1":
-        esigi(dati["firme"]["4"]==S.BIVI[via] and dati["fisici"]==24,"origine R1")
-    ck = ST.destinazione(run,step)
-    h = dati["firme"][str(step)]
-    for n,sha in dati["file"].items():
-        ST.controlla(run/n)
-        esigi(P.sha256_file(run/n)==sha,n)
-    esigi(pn.identita()["sha256_piano_tsv"]==PIANO==dati["file"]["piano.tsv"] and
-          P.sha256_file(ck/"continuazione.json")==h,"piano o manifesto")
-    m = leggi_json(ck/"continuazione.json")
-    esigi((via,fase,step)==(m["via"],m["fase"],m["passo"]) and m["file"]==ST.metadati(run)
-          and m["prefisso"]==P.sha256_text(ST.prefisso(pn,fase,step)),"identità")
-    C.controlla_registri(run,pn,fase,dati["fisici"]+4*int(fase=="R2"))
-    righe = (run/"passi.jsonl").read_bytes().splitlines(keepends=True)
-    esigi(P.sha256_text(b"".join(righe[:step-4*int(fase=="R2")]).decode())==m["extra"]["passi"],"passi")
-    if (via,fase,step) in CELLE:
-        a = leggi_json(run/"riferimento.json")
-        b = leggi_json(run/"parita-negativa.json")
-        esigi(b["passo"]==step+1 and b["riferimento"]==dati["file"]["riferimento.json"]
-              and b["diversi"] and m["firma"]==a["prima"]==b["prova"]["prima"], "arresto storico")
-        for n in ("micro","ingressi","lr","loss","ids"):
-            ST.confronto(a[n],b["prova"][n],n)
-        esigi([r["token_supervisionati"] for r in a["micro"]]==
-              ([362,63,20,410] if step==8 else [99,58,326,374]),"t/T")
-    return ck,h
-
-
-def controllo():
-    esigi(P.sha256_file(CPU/"indice.json")==INDICE and J.prodotti(CPU)==leggi_json(CPU/"indice.json")["files"],
-          "origine 33655")
-    ST.confronto(leggi_json(CPU/"integrita.json"),I.integrita(),"genitori")
-    origini = {}
-    for via,fase,step in CELLE+PREFISSI:
-        path = (genitore(via) if fase=="R1" else STORICO/f"tecnica-{via}-R2")/"ricetta.json"
-        prep = T.prepara_ricetta(path)
-        ck,h = origine(via,fase,step,prep["piano"])
-        x = ST.verifica(ck,h)
-        ST.confronto(prep["padre"],x["extra"]["padre"],"padre")
-        origini[ck.parents[1].name] = dict(passo=step,manifesto=h,stato=x["sha256"],byte=x["byte"])
-        print(ck,origini[ck.parents[1].name],flush=True)
-    esigi(not torch.cuda.is_initialized(),"CPU")
-    return dict(origini=origini,indice=FINALE,memoria=RECENTE,ingresso=INDICE)
-
-
-def prepara(out):
-    esigi(not os.path.lexists(ROOT),"radice già presente")
-    dati = controllo()
-    for via in S.BIVI:
-        r = S.r2(via)
-        path = out/(r["nome"]+".json")
-        P.write_new_json(path,r)
-        prep = T.prepara_ricetta(path)
-        esigi(prep["rapporto"]["destinazione"]["stato"]=="nuova" and
-              prep["piano"].identita()["sha256_piano_tsv"]==PIANO,"destinazione")
-        N.copertura(prep)
-    with Q.L.stretta():
-        prove = [N.verifica(*N.ingressi(forma,"cpu",32),lambda *a:None) for forma,_ in N.copertura(prep)]
-    P.write_new_json(out/"griglie-cpu.json",prove)
-    ROOT.mkdir()
-    P.write_new_json(ROOT/"piano.json",prep["piano"].identita())
-    return dati
-
-
-def figlio(out,via,fase):
-    esigi(via in S.BIVI and (fase=="R2" or fase=="R1" and via!="memoria"),"diagnosi")
-    prep = T.prepara_ricetta(STORICO/f"tecnica-{via}-{fase}/ricetta.json")
-    ck,h = origine(via,fase,8 if fase=="R2" else 4,prep["piano"])
-    Q.diagnosi(T,prep,ck,h,out)
-
-
-def conto(ids):
-    eventi = leggi(ROOT/"operazioni.jsonl")
-    totali = Counter()
-    for r in eventi:
-        i = 1 if r["tipo"] in ("interpolazione","backward") else 3
-        esigi(r["job"]==ids[i] and r["n"]>0,"contabilità")
-        totali[r["tipo"]] += r["n"]
-    esigi(all(n<=C.LIMITI[t] for t,n in totali.items()),"tetti")
-    return totali
-
-
-def diagnosi(out):
-    P.write_new_json(out/"comune.json",Q.comuni(I.selezione("diretto")))
-    for v,f,_ in CELLE+PREFISSI:
-        if (v,f)==("memoria","R1"):
-            continue
-        cmd = [sys.executable,"-u","-B",__file__,v,f]
-        print(cmd,flush=True)
-        subprocess.run(cmd,check=True)
-    return dict(operazioni=conto(["",out.name]))
 
 
 def locale(prova,forma):
@@ -230,173 +108,225 @@ def ammetti(x,ref,torre):
                          and bool(x["prove"][0]["gradienti"][R.TABELLA]))
 
 
+def vincoli(links):
+    a,b = list(links)[:2]
+    x = leggi_json(J.ROOT/b/"selezione.json")
+    esigi(x["lotti"]==I.C.scegli(x["schede"]) and len(set(x["lotti"]))==24,"selezione")
+    return dict(dati=a,piano=b,indici={j:links[j] for j in (a,b)},flusso=x["piano"],
+                contratto=x["contratto"],selezione=x["selezione"],lotti=x["lotti"])
+
+
+def ricetta(via,fase,v):
+    h = None
+    if fase=="R2":
+        padre = ROOT/f"tecnica-{via}-R1"
+        ST.confronto(leggi_json(padre/"ricetta.json"),S.candidato(via,"R1",v),"R1 della stessa catena")
+        ck = ST.destinazione(padre,4)
+        h = P.sha256_file(ck/"continuazione.json")
+        esito, = padre.glob("esito-*-0-4.json")
+        esigi(leggi_json(esito)["checkpoint"]==h and ST.ultimo(padre)[0]==ST.destinazione(padre,24),"bivio")
+    return S.candidato(via,fase,v,h)
+
+
+def storici():
+    esigi(P.sha256_file(CPU/"indice.json")==INDICE and J.prodotti(CPU)==leggi_json(CPU/"indice.json")["files"],
+          "origine 33655")
+    ST.confronto(leggi_json(CPU/"integrita.json"),I.integrita(),"genitori")
+    f = J.ROOT/"33690/comune.json"
+    esigi(P.sha256_file(f.parent/"indice.json")=="9659154c77f90ab8cb2179b73c5faa208078a12f24051562bed9f637363bf4d9"
+          and P.file_entry(f)==leggi_json(f.parent/"indice.json")["files"]["comune.json"],"33690")
+    storico = set()
+    for prova in leggi_json(f)["prove"]:
+        forma = tuple(prova["forma"])
+        locale(prova,forma)
+        storico.add(forma)
+    esigi(len(storico)==46,"copertura storica")
+    return storico
+
+
 def decisione(out,sha):
-    def prodotto(nome):
-        f = out/(nome+".json")
-        ST.controlla(f)
-        prodotti[nome] = P.sha256_file(f)
-        return leggi_json(f)
-    prodotti,permessi,esiti = {},{},{}
-    comune = prodotto("comune")
-    esigi(comune["sorgente"]==R.SORGENTE and len(comune["tempi"])==2,"metodo")
-    for p,(forma,_) in zip(comune["prove"],N.copertura(I.selezione("diretto")),strict=True):
-        locale(p,forma)
-    piani = {via:I.selezione(via)["piano"] for via in S.BIVI}
-    for via in S.BIVI:
-        nome = via+"-R2"
-        ok = {}
-        for fase,p in (("R2",8),("R1",4)):
-            ck,h = origine(via,fase,p,piani[via])
-            rif = ck.parents[1]/"riferimento.json"
-            if fase=="R1" and via=="memoria":
-                prodotti["memoria-R1"] = P.sha256_file(rif)
-                ok[fase] = indice(True)["celle"]["memoria-R1"]["parita"] is True
-                continue
-            x = prodotto("tecnica-"+via+"-"+fase)
-            esigi(x["manifesto"]==h,"origine del lotto")
-            ok[fase] = ammetti(x,leggi_json(rif),fase=="R2")
-        r = S.r2(via)
-        esiti[nome] = dict(verifiche=ok,bivio=r["bivio"],politica=r["numerica"])
-        if all(ok.values()):
-            permessi[nome] = esiti[nome]
-    return dict(sha=sha,piano=PIANO,prodotti=prodotti,esiti=esiti,permessi=permessi)
-
-
-def spazio(out,diag,sha):
-    d = decisione(diag,sha)
-    ST.confronto(d,leggi_json(diag/"decisione.json"),"decisione")
-    stime = leggi_json(CPU/"stima.json")
-    esigi(P.sha256_file(CPU/"indice.json")==INDICE and
-          J.prodotti(CPU)==leggi_json(CPU/"indice.json")["files"],"stime")
-    prenotazioni = {k:v for k,v in stime.items() if any(k.startswith("tecnica-"+n+"-") for n in d["permessi"])}
-    esigi(len(prenotazioni)==2*len(d["permessi"]),"numero riserve")
-    for nome in d["permessi"]:
-        stato = leggi_json(ST.destinazione(STORICO/("tecnica-"+nome),8)/"continuazione.json")
-        for passo in (8,24):
-            esigi(prenotazioni[f"tecnica-{nome}-{passo}.riserva"]>stato["byte"],"stima insufficiente")
-    return dict(byte=riserva(out,prenotazioni),decisione=P.sha256_file(diag/"decisione.json"),permessi=d["permessi"])
+    """I permessi dipendono sia dalla catena che dai prodotti materiali."""
+    f = out/"ammissione.json"
+    ST.controlla(f)
+    x = leggi_json(f)
+    esigi(x["sha"]==sha and x["calendario"]==S.COMPRESSO and x["soglie"]==S.SOGLIE and
+          x["vie"]==list(VIE) and x["regimi"]==list(REGIMI) and x["griglie"] and
+          x["spazio"]<210*GIB and x["genitori"]==INDICE,"ammissione")
+    return x
 
 
 def ammessi(links):
-    ids = list(links)
-    diag = J.ROOT/ids[1]
-    d = decisione(diag,os.environ["C3_SHA"])
-    ST.confronto(d,leggi_json(diag/"decisione.json"),"autorizzazione")
-    validato = leggi_json(J.ROOT/ids[2]/"indice.json")["stats"]
-    esigi(validato["decisione"]==P.sha256_file(diag/"decisione.json") and
-          validato["permessi"]==d["permessi"],"ammissione")
-    return d["permessi"]
+    out = J.ROOT/list(links)[2]
+    x = decisione(out,os.environ["C3_SHA"])
+    ST.confronto(x["vincoli"],vincoli(links),"indici ammessi")
+    esigi(len(leggi_json(out/"stima.json"))==18 and x["spazio"]>=sum(leggi_json(out/"stima.json").values()),
+          "prenotazioni")
+    return x
 
 
-def riepilogo(nome,pesante=False):
-    via,fase = nome.split("-")
-    run = ROOT/("tecnica-"+nome)
-    ric = leggi_json(run/"ricetta.json")
-    ST.confronto(ric,S.r2(via),"ricetta")
-    pn = I.selezione(via)["piano"]
-    meta = 8 if fase=="R2" else 4
-    off = meta-4
-    arresto = (run/"parita-negativa.json").exists()
-    fine = meta if arresto else 24
-    C.controlla_registri(run,pn,fase,fine)
-    esiti = [leggi_json(f) for f in run.glob("esito-*.json")]
-    init, = [e for e in esiti if e["inizio"]==off and e["limite"]==meta]
-    def verifica(passo,h):
+def ammissione(out,links):
+    esigi(not os.path.lexists(ROOT),"radice già presente")
+    storico = storici()
+    v = vincoli(links)
+    a,b = J.ROOT/v["dati"],J.ROOT/v["piano"]
+    import continuazioni_dati as B
+    base,iniziali = B.A.pilota(J.ROOT)
+    ST.confronto(B.verifica_v2(base,a,iniziali),leggi_json(a/"controlli.json"),"corpus")
+    lotti = I.C.piano_v2(*(leggi(a/(n+".jsonl")) for n in ("geometrie","altri-train","testi-train")))
+    esigi(lotti==leggi(b/"piano.jsonl"),"selezione riprodotta")
+    identita = None
+    for via in VIE:
+        for fase in REGIMI[:2]:
+            r = S.candidato(via,fase,v)
+            path = out/(r["nome"]+".json")
+            P.write_new_json(path,r)
+            prep = T.prepara_ricetta(path)
+            esigi(prep["rapporto"]["destinazione"]["stato"]=="nuova","destinazione")
+            piano = prep["piano"].identita()
+            if identita is None:
+                identita = piano
+            ST.confronto(identita,piano,"calibrazione comune")
+    griglie = {tuple(g) for row in leggi(b/"per-id.jsonl") for g in row["griglie"]}
+    with L.stretta():
+        prove = [N.verifica(*N.ingressi(forma,"cpu",32),lambda *a:None) for forma in sorted(griglie-storico)]
+    P.write_new_json(out/"griglie-cpu.json",prove)
+    P.write_new_json(out/"scenario-cpu.json",dict(S.SCENARIO,
+        lr=[dict(durata=n,salita=w,fattori=[T.lr_lambda(dict(schedule="coseno",warmup_passi=w),n)(i)
+                                         for i in range(n+1)]) for n,w in [(1024,51),(896,45)]]))
+    stime = leggi_json(CPU/"stima.json")
+    esigi(len(stime)==18 and not torch.cuda.is_initialized(),"stime")
+    ROOT.mkdir()
+    x = dict(vincoli=v,genitori=INDICE,sha=os.environ["C3_SHA"],calendario=S.COMPRESSO,soglie=S.SOGLIE,
+             griglie=sorted(griglie),spazio=riserva(out,stime),vie=list(VIE),regimi=list(REGIMI),piano=identita)
+    P.write_new_json(out/"ammissione.json",x)
+    return decisione(out,x["sha"])
+
+
+def conto(ids):
+    eventi = leggi(ROOT/"operazioni.jsonl") if (ROOT/"operazioni.jsonl").exists() else []
+    totali = Counter()
+    for r in eventi:
+        esigi(r["job"] in ids[3:] and r["n"] in (1,2) and r["tipo"] in ("aggiornamenti","decode"),"contabilità")
+        totali[r["tipo"]] += r["n"]
+    esigi(all(n<=C.LIMITI[t] for t,n in totali.items()),"tetti")
+    return dict(totali)
+
+
+def comune(a,b,torre):
+    """Firme integrali sulle coordinate condivise, misure distinte per fase."""
+    ST.confronto(a["ingressi"],b["ingressi"],"lotto")
+    if torre:
+        for k in ("loss","micro"):
+            ST.confronto(a[k],b[k],k)
+    out = {}
+    for fase in ("gradienti","tagli"):
+        esigi(a[fase].keys()<b[fase].keys(),"insieme comune")
+        out[fase] = [k for k in a[fase] if a[fase][k]!=b[fase][k]]
+    x,y = a["dopo"]["stato"],b["dopo"]["stato"]
+    for k in ("master","gruppi"):
+        out[k] = [n for n in x[k] if x[k][n]!=y[k][n]]
+    out["cast"] = [n for n in x["master"] if a["dopo"]["pesi"][n]!=b["dopo"]["pesi"][n]]
+    out["norme"] = {k:[a["gruppi"][k]["norma"],b["gruppi"][k]["norma"]] for k in a["gruppi"]}
+    if torre or not out["gradienti"]:
+        esigi(not any(out[k] for k in ("gradienti","tagli","master","cast","gruppi")),"discordanza comuni")
+    return out
+
+
+def riepilogo(via,fase,v,pesante=False):
+    r = ricetta(via,fase,v)
+    run = ROOT/r["nome"]
+    ST.confronto(leggi_json(run/"ricetta.json"),r,"ricetta")
+    prep = I.leggi_v2(via,J.ROOT/v["dati"],J.ROOT/v["piano"])
+    pn = prep["piano"]
+    C.controlla_registri(run,pn,fase,24)
+    inizio = 4 if fase=="R2" else 0
+    meta = inizio+4
+    def esito(a,b):
+        f, = run.glob(f"esito-*-{a}-{b}.json")
+        return leggi_json(f)
+    init,rip,fine = esito(inizio,meta),esito(meta,24),esito(24,24)
+    rif = leggi_json(run/"riferimento.json")
+    ST.confronto(leggi_json(Path(rip["ripresa"]["path"])),rif,"parità")
+    esigi(rip["parita_bit"]==meta+1 and rip["finestra"]>0 and
+          rip["sha_riferimento"]==P.sha256_file(run/"riferimento.json"),"ripresa")
+    firme = {}
+    for passo,prima,dopo in [(meta,init,rip),(24,rip,fine)]:
         ck = ST.destinazione(run,passo)
-        esigi(P.sha256_file(ck/"continuazione.json")==h,"digest")
+        h = prima["checkpoint"]
+        esigi(h==dopo["origine"]==P.sha256_file(ck/"continuazione.json"),"manifesto")
         x = ST.verifica(ck,h) if pesante else leggi_json(ck/"continuazione.json")
-        ST.confronto(x["extra"]["numerica"],ric["numerica"],"politica")
-        return x
-    x = verifica(meta,init["checkpoint"])
-    if off:
-        genitore_r1 = genitore(via)
-        padre = ST.destinazione(genitore_r1,4)/"continuazione.json"
-        esigi(P.sha256_file(padre)==ric["bivio"]==init["origine"] and
-              init["bivio"]==dict(firma=leggi_json(padre)["firma"],momenti_torre=0),"bivio")
-    q = init["quinto"]
-    rif5 = leggi_json(genitore(via)/"riferimento.json")
-    esigi(q["ingressi"]==rif5["ingressi"] and set(q["gradienti"])==set(q["dopo"]["stato"]["master"])
-          and q["gradienti"][R.TABELLA] and q["dopo"]["stato"]["passo"]==5,"quinto")
-    ref = leggi_json(run/"riferimento.json")
-    ST.confronto(x["firma"],ref["prima"],"origine riferimento")
-    firme = {str(meta):init["checkpoint"]}
+        ST.confronto(x["extra"]["imposti"],dopo["imposti"],"logit")
+        esigi(x["prefisso"]==P.sha256_text(ST.prefisso(pn,fase,passo)) and
+              x["extra"]["numerica"]==r["numerica"],"prefisso")
+        firme[str(passo)] = dict(manifesto=h,stato=x["sha256"],byte=x["byte"])
     passi = leggi(run/"passi.jsonl")
-    esigi(passi[0]["gruppi"]==q["gruppi"] and passi[0]["coefficiente"]==q["coefficiente"]
-          and passi[0]["loss"]==q["loss"] and passi[0]["microbatch"]==q["micro"],"misure al 5")
-    if not arresto:
-        esigi(sum(p["token_supervisionati"] for p in passi)==16706 and
-              sum(p["esempi"] for p in passi)==160,"consumi R2")
-        rip, = [e for e in esiti if e["inizio"]==meta and e["limite"]==24]
-        rilettura, = [e for e in esiti if e["inizio"]==24 and e["limite"]==24]
-        firme["24"] = rip["checkpoint"]
-        y = verifica(24,rip["checkpoint"])
-        file = Path(rip["ripresa"]["path"])
-        esigi(file.parent==run and rip["ripresa"]==P.file_entry(file) and rip["parita_bit"]==meta+1 and
-              rip["sha_riferimento"]==P.sha256_file(run/"riferimento.json"),"firme della ripresa")
-        ST.confronto(leggi_json(file),ref,"parità")
-        ST.confronto(x["extra"]["imposti"],rip["imposti"],"intermedio")
-        ST.confronto(y["extra"]["imposti"],rilettura["imposti"],"finale")
-        esigi(sum(p["token_supervisionati"] for p in passi[-12:])==9974 and rip["finestra"]>0
-              and sum(p["esempi"] for p in passi[-12:])==96,"finestra")
-        for k in init["ordine"]:
-            esigi(any(p["gruppi"][k]["norme"][3]>0 for p in passi),"gruppo immobile")
-    else:
-        C.verifica_arresto(run,pn,fase,via,meta,init["job"])
-    return dict(firme=firme,passo=fine,fisici=len(passi),parita=not arresto,
+    esigi(len(passi)==24-inizio and all(any(p["gruppi"][k]["norme"][3]>0 for p in passi)
+          for k in init["ordine"]),"gruppo immobile")
+    for p in passi:
+        j = p["passo"]
+        esigi(p["lotto"]==v["lotti"][j] and p["token_supervisionati"]==
+              sum(prep["stats"][i]["utili"] for i in p["ids"]),"token")
+        for k,g in p["gruppi"].items():
+            torre = k=="siglip2"
+            lr = r["addestramento"]["basi"][k][0] if k in ("violetto","siglip2") else (6e-4 if k=="normuon" else 5e-5)
+            esigi(g["lr"]==lr*T.lr_lambda(dict(schedule="coseno",warmup_passi=4),20 if torre else 24)(
+                  j-4 if torre else j),"LR applicato")
+    return dict(firme=firme,passi=len(passi),secondi=rip["finestra"],parita=rip["parita_bit"],
                 file={str(p.relative_to(run)):P.sha256_file(p) for p in run.rglob("*")
                       if p.is_file() and p.name!="stato.pt"})
 
 
-def completa(links):
-    permessi = ammessi(links)
+def confronti(via):
+    def apri(fase):
+        f, = (ROOT/f"tecnica-{via}-{fase}").glob("esito-*-0-4.json" if fase!="R2" else "esito-*-4-8.json")
+        return leggi_json(f)["apertura_gruppi"]
+    r1 = leggi_json(ROOT/f"tecnica-{via}-R1/riferimento.json")
+    r1["gruppi"] = leggi(ROOT/f"tecnica-{via}-R1/passi.jsonl")[4]["gruppi"]
+    return dict(primo=comune(apri("R0"),apri("R1"),False),quinto=comune(r1,apri("R2"),True))
+
+
+def completa(links,out):
+    x = ammessi(links)
     ids = list(links)
-    riserve = leggi_json(J.ROOT/ids[2]/"stima.json")
-    for n,byte in riserve.items():
-        ST.controlla(ROOT/n)
-        s = (ROOT/n).stat()
-        esigi(s.st_size==byte and s.st_blocks*512>=byte,"riserva "+n)
-    esigi(not conto(ids)["aggiornamenti"],"nessun reinvio")
-    ST.confronto(dict(conto(ids)),leggi_json(J.ROOT/ids[1]/"indice.json")["stats"]["operazioni"],"budget diagnosi")
+    via = VIE[len(ids)-3]
+    v = x["vincoli"]
+    esigi(conto(ids).get("aggiornamenti",0)==71*(len(ids)-3),"avanzamento o reinvio")
+    for nome,byte in leggi_json(J.ROOT/ids[2]/"stima.json").items():
+        if nome.startswith("tecnica-"+via+"-"):
+            ST.controlla(ROOT/nome)
+            s = (ROOT/nome).stat()
+            esigi(s.st_size==byte and s.st_blocks*512>=byte,"riserva "+nome)
     risultati = {}
-    for via in S.BIVI:
-        nome = via+"-R2"
-        if nome not in permessi:
-            continue
-        r = S.r2(via)
-        ST.confronto(r["numerica"],permessi[nome]["politica"],nome)
+    for fase in REGIMI:
+        r = ricetta(via,fase,v)
         path = ROOT/(r["nome"]+".json")
         P.write_new_json(path,r)
-        def esegui(n):
+        for n in [*r["addestramento"]["salvataggi"],24]:
             cmd = [sys.executable,"-u","-B","scripts/pilota1_addestramento.py","ricetta",str(path),
                    "--fino-al-passo",str(n)]
             print(cmd,flush=True)
-            return subprocess.run(cmd).returncode
-        esigi(esegui(r["addestramento"]["salvataggi"][0])==0,"riferimento")
-        rc = esegui(24)
-        if rc==3:
-            C.verifica_arresto(ROOT/r["nome"],I.selezione(via)["piano"],"R2",via,
-                               r["addestramento"]["salvataggi"][0],os.environ["SLURM_JOB_ID"])
-        else:
-            esigi(rc==0 and esegui(24)==0,"ripresa e rilettura")
-        risultati[nome] = riepilogo(nome)
+            rc = subprocess.run(cmd).returncode
+            esigi(rc==0,"arresto tecnico "+r["nome"]+" codice "+str(rc))
+        risultati[fase] = riepilogo(via,fase,v)
+        P.write_new_json(out/(fase+".json"),risultati[fase])
+    risultati["confronti"] = confronti(via)
+    risultati["operazioni"] = conto(ids+[out.name])
+    esigi(risultati["operazioni"]["aggiornamenti"]==71*(len(ids)-2),"operazioni")
     return risultati
 
 
 def finale(links):
+    x = ammessi(links)
+    storici()
     ids = list(links)
-    stats = controllo()
-    fatti = leggi_json(J.ROOT/ids[3]/"indice.json")["stats"]
-    permessi = ammessi(links)
-    esigi(set(fatti)==set(permessi),"celle")
-    ST.confronto(stats,leggi_json(J.ROOT/ids[0]/"indice.json")["stats"],"origini finali")
-    for nome,dati in fatti.items():
-        ST.confronto(dati,riepilogo(nome,True),nome)
-    tot = conto(ids)
-    esigi(tot["decode"]==sum(56 if r["parita"] else 40 for r in fatti.values()),"token imposti")
-    esigi(tot["aggiornamenti"]==sum(r["fisici"]+1+int(not r["parita"]) for r in fatti.values()),
-          "aggiornamenti")
-    return dict(stats,operazioni=tot,celle=fatti,byte=C.dimensione(ROOT),
-                registro=P.file_entry(ROOT/"operazioni.jsonl"))
+    totale = conto(ids)
+    esigi(totale["aggiornamenti"]==213 and totale["decode"]<=1024,"budget")
+    for via,job in zip(VIE,ids[3:],strict=True):
+        stats = leggi_json(J.ROOT/job/"indice.json")["stats"]
+        for fase in REGIMI:
+            ST.confronto(stats[fase],riepilogo(via,fase,x["vincoli"],True),via+" "+fase)
+        ST.confronto(stats["confronti"],confronti(via),"comuni")
+    return dict(operazioni=totale,byte=C.dimensione(ROOT),ammissione=x)
 
 
 def main():
@@ -404,31 +334,20 @@ def main():
     op,sha = os.environ["SLURM_JOB_NAME"],os.environ["C3_SHA"]
     out = J.ROOT/os.environ["SLURM_JOB_ID"]
     links,risorse = controlla_job()
-    if len(sys.argv)>1:
-        esigi(op==OPS[1] and out.is_dir(),"figlio")
-        figlio(out,*sys.argv[1:])
-        return
     out.mkdir()
-    ambiente = dict(albero=os.environ["R2_TREE"],metodo=R.sorgente(),nodo=platform.node(),python=platform.python_version(),torch=str(torch.__version__),
-                    transformers=transformers.__version__,cuda=torch.version.cuda,interprete=sys.executable)
+    ambiente = dict(albero=os.environ["R2_TREE"],metodo=R.sorgente(),nodo=platform.node(),python=platform.python_version(),
+                    torch=str(torch.__version__),transformers=transformers.__version__,cuda=torch.version.cuda,
+                    interprete=sys.executable)
     print(sha,op,risorse,ambiente,flush=True)
     esigi(ambiente["torch"]=="2.11.0+cu129" and ambiente["transformers"]=="5.6.2","build")
-    if op==OPS[0]:
-        stats = prepara(out)
-    else:
+    with C.ricetta.esclusiva(ROOT,out.name):
+        if op==OPS[2]:
+            stats = ammissione(out,links)
+        elif op==OPS[6]:
+            stats = finale(links)
+        else:
+            stats = completa(links,out)
         C.dimensione(ROOT)
-        ids = list(links)
-        with C.ricetta.esclusiva(ROOT,out.name):
-            if op==OPS[1]:
-                stats = diagnosi(out)
-                P.write_new_json(out/"decisione.json",decisione(out,sha))
-            elif op==OPS[2]:
-                stats = spazio(out,J.ROOT/ids[1],sha)
-            elif op==OPS[3]:
-                stats = completa(links)
-            else:
-                stats = finale(links)
-    print("Esiti",list(stats),flush=True)
     esigi(controlla_job()==(links,risorse),"mutazione")
     P.write_new_json(out/"indice.json",dict(job=out.name,op=op,sha=sha,ok=True,precedenti=links,
         piano=PIANO,slurm=risorse,files=J.prodotti(out),stats=stats,ambiente=ambiente,

@@ -250,3 +250,24 @@ class NumericaV2(unittest.TestCase):
                 with patch.object(T,"modello_reale",return_value=(m,None,{})),patch.object(I,"esempi",return_value=es):
                     self.assertEqual(CT.avvio(T,data,"cpu",j,str(j),time.time()),0)
             CT.controlla_registri(run,pn,"R1",3)
+
+
+class IntegrazioneV2(unittest.TestCase):
+    def test_comuni_e_discordanze(self):
+        import calibrazione_job as J
+        def crea(g):
+            return dict(ingressi={},loss=1,micro=[],gradienti=g,tagli=g,
+                    dopo=dict(pesi=g,stato=dict(master=g,gruppi=g)),gruppi={k:dict(norma=1) for k in g})
+        a,b = crea(dict(x=1)),crea(dict(x=1,y=2))
+        self.assertFalse(J.comune(a,b,True)["tagli"])
+        for k in ("gradienti","tagli"):
+            with self.assertRaises(ValueError):
+                J.comune(a,dict(b,**{k:dict(x=2,y=2)}),True)
+        self.assertEqual(J.comune(a,crea(dict(x=2,y=2)),False)["gradienti"],["x"])
+
+    def test_limiti(self):
+        import calibrazione_job as J
+        self.assertLessEqual(sum(J.DURATE[:3])+J.DURATE[-1],180)
+        self.assertLessEqual(sum(J.DURATE[3:6]),180)
+        self.assertEqual(J.C.LIMITI["aggiornamenti"],240)
+        self.assertEqual(J.C.LIMITI["decode"],1024)

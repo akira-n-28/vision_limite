@@ -484,6 +484,10 @@ def testi_v2(used,vietate,split,cfg=A.V2):
 
 def base_testo(base,used):
     fixture_v2(used)
+    alloc = leggi_json(base/"assegnazione.json")
+    for t in A.V2["train"]:
+        for _,_,i,_ in A.singoli((t,0,5000,alloc,{u:set() for u in A.TIPI})):
+            used.update(C.indici(i))
     for r in leggi(base/"candidato.jsonl")+leggi(base/"testo-chiavi.jsonl"):
         if r["fonte"]=="testo":
             used.update(impronte_testo(r))
@@ -560,6 +564,7 @@ def produci_v2(root,out,pool):
     scrivi(out/"testo-chiavi.jsonl",leggi(base/"testo-chiavi.jsonl"))
     P.write_new_json(out/"future.json",sorted(used))
     stats = verifica_v2(base,out,iniziali)
+    campione(out)
     P.write_new_json(out/"controlli.json",stats)
     return stats
 
@@ -635,3 +640,27 @@ def sviluppo_separato(dati,out):
             scrivi(d/(nome+"-interferenza.jsonl"),[dict(r,png=vis[j%len(vis)]["png"])
                                                   for j,r in enumerate(richieste)])
     P.write_new_json(out/"batteria.json",manifesto)
+
+
+def campione(out):
+    esempi = []
+    geo = leggi(out/"geometrie.jsonl")
+    for t in A.V2["train"]:
+        def peso(r):
+            return sum(len(x["reasoning_content"]) for x in algebra(r,0,1))
+        for r in sorted((g for g in geo if g["tipo"]==t),key=lambda g:(-peso(g),g["famiglia"]))[:2]:
+            esempi.append(dict(png=r["png"][0],tipo=t,id=r["famiglia"]))
+    fam = leggi(out/"famiglie.jsonl")
+    for t in A.TIPI:
+        for p in A.PARTI:
+            xs = [r for r in fam if r["tipo"]==t and r["parte"]==p]
+            if xs:
+                r = min(xs,key=lambda g:(g["misure"]["distanza"],g["famiglia"]))
+                esempi.extend(dict(png=h,tipo=t+"-"+p,id=r["famiglia"]) for h in r["png"])
+    visti = set()
+    rows = leggi(out/"altri-sviluppo.jsonl")
+    for a,b in zip(rows[::2],rows[1::2],strict=True):
+        if a["compito"] not in visti:
+            esempi.extend(dict(png=r["png"],tipo=r["compito"],id=r["id"]) for r in (a,b))
+            visti.add(a["compito"])
+    scrivi(out/"campione.jsonl",esempi)

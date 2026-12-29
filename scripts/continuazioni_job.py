@@ -19,12 +19,13 @@ import sviluppo_job as J
 from matrice_catena import checkout
 import continuazioni_dati as B
 import continuazioni_contratto as T
-from continuazioni_grafici import CONFIG, CFG, P, esigi, originale
+from continuazioni_grafici import CONFIG2 as CONFIG, V2 as CFG, P, esigi, originale
 
-OPS = ["mv-cd-dati","mv-cd-token","mv-cd-fine"]
-LIMITI = ["00:55:00","00:30:00","00:15:00"]
-LEDGER = "1cc6ef2693acfb1704b1f3786c35f52fa5133c1a8a147138206d4997c772314c"
-RIGHE = 1932
+OPS = ["mv-p2-dati","mv-p2-token","mv-p2-spazio","mv-p2-diretto","mv-p2-c3","mv-p2-memoria","mv-p2-fine"]
+DURATE = [65,45,25,54,54,54,25]
+LIMITI = [f"{n//60:02}:{n%60:02}:00" for n in DURATE]
+LEDGER = "38838e88c0b62696665556ab882bc3b6c81647711d4d0c91d0f323c2c0488dcb"
+RIGHE = 1959
 PIANO = P.sha256_file(CONFIG)
 
 
@@ -32,6 +33,7 @@ def barriera(op,out,sha,ids):
     checkout()
     e = os.environ
     n = OPS.index(op)
+    esigi(n<2 and J.A.guardia.git("rev-parse","HEAD^{tree}").decode().strip()==e["R2_TREE"],"albero")
     esigi(out==J.ROOT/e["SLURM_JOB_ID"] and out.resolve()==out and len(ids)==n and
           Path.cwd()==J.ROOT.parents[1] and e["OUTPUT_ROOT"]==str(J.ROOT.parent)
           and e["SEED"]==str(CFG["seme"]) and e["CONFIG_PATH"]==str(CONFIG)
@@ -47,7 +49,7 @@ def barriera(op,out,sha,ids):
     tres = dict(t.split("=") for t in job["AllocTRES"].split(","))
     esigi(all(job[k]==v for k,v in attesi.items()) and tres["cpu"]=="8" and tres["mem"]=="64G"
           and int(tres.get("gres/gpu",0))==0 and int(e["SLURM_CPUS_PER_TASK"])==8,"Slurm")
-    links = J.legami(sha,ids,ops=OPS,firma=PIANO,ledger=LEDGER,righe=RIGHE,limite="continuazioni-dati")
+    links = J.legami(sha,ids,ops=OPS,firma=PIANO,ledger=LEDGER,righe=RIGHE,limite="preparazione-8471fb9")
     return links,dict(attesi,AllocTRES=job["AllocTRES"],ReqTRES=job["ReqTRES"])
 
 
@@ -68,12 +70,10 @@ def main(op,sha,ids):
     print(sha,op,ids,risorse,ambiente,flush=True)
     if op==OPS[0]:
         with ProcessPoolExecutor(max_workers=8) as pool:
-            B.produci(J.ROOT,tmp,pool)
-        stats = B.leggi_json(tmp/"controlli.json")
+            stats = B.produci_v2(J.ROOT,tmp,pool)
     elif op==OPS[1]:
-        stats = T.simula(J.ROOT/ids[0],tmp)
-    else:
-        stats = T.riscontro(J.ROOT/ids[0],J.ROOT/ids[1],tmp)
+        stats = T.simula_v2(J.ROOT/ids[0],tmp,B.leggi_json(J.ROOT/"33653/contratto.json"))
+    esigi(sum(f.stat().st_blocks*512 for f in tmp.rglob("*")) < 2**31,"spazio preparazione")
     esigi(barriera(op,out,sha,ids)==(links,risorse),"mutazione")
     files = {k:dict(f,path=str(out/k)) for k,f in J.prodotti(tmp).items()}
     P.write_new_json(tmp/"indice.json",dict(job=out.name,op=op,sha=sha,ok=True,precedenti=links,

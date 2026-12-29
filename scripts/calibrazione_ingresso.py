@@ -134,13 +134,25 @@ def prepara(ric, cfg, paths):
     base = "tecnica-57d61b9" if "numerica" in ric else "tecnica-9e18747"
     if ric.get("numerica",{}).get("modo")==S.MODO:
         base = S.RADICE
-    esigi(ck == ck.resolve() == Path(padre["percorso"]) and paths["corpus"] == O.ROOT/"33652"
+    v = ric.get("vincoli")
+    if v:
+        base = S.NUOVA
+        for j,h in v["indici"].items():
+            esigi(P.sha256_file(O.ROOT/j/"indice.json")==h,"indice CPU")
+    esigi(ck == ck.resolve() == Path(padre["percorso"]) and paths["corpus"] == O.ROOT/(v["dati"] if v else "33652")
           and dest == dest.resolve() == O.ROOT.parent/base/ric["nome"], "radici")
     file_adapter = ck/"vl_adapter.safetensors"
     esigi(file_adapter.resolve() == file_adapter and P.sha256_file(file_adapter) == padre["file"][O.ADAPTER],
           "adapter")
-    dati = selezione(via)
-    contratto = leggi_json(O.ROOT/"33653/contratto.json")
+    if v:
+        dati = leggi_v2(via,paths["corpus"],O.ROOT/v["piano"])
+        x = leggi_json(O.ROOT/v["piano"]/"selezione.json")
+        esigi(x["piano"]==v["flusso"] and dati["indici"]==v["lotti"] and
+              all(v[k]==x[k] for k in ("contratto","selezione")),"vincoli")
+        contratto = leggi_json(O.ROOT/v["piano"]/"contratto.json")
+    else:
+        dati = selezione(via)
+        contratto = leggi_json(O.ROOT/"33653/contratto.json")
     for n, h in contratto["sorgenti"].items():
         esigi(P.sha256_file(Path("src/limite_vl")/n) == h, "contratto "+n)
     for n, h in contratto["file"].items():
@@ -151,7 +163,7 @@ def prepara(ric, cfg, paths):
         esigi(f.resolve() == f and sha256(raw := f.read_bytes()).hexdigest() == h, "PNG "+h)
         pngs[h] = raw
     stato = ricetta.stato_destinazione(dest, ric, cfg, dati["piano"])
-    return dict(**dati, ricetta=ric, cfg=cfg, percorsi=paths, pngs=pngs, padre=padre,
+    return dict(dati, ricetta=ric, cfg=cfg, percorsi=paths, pngs=pngs, padre=padre,
                 record={r["id"]:r for r in dati["scenes"]}, rapporto=dict(destinazione=stato))
 
 

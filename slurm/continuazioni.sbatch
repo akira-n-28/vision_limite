@@ -14,9 +14,8 @@ shift 2
 [[ $sha == "${C3_SHA:?}" && $sha =~ ^[0-9a-f]{40}$ && $op == "$SLURM_JOB_NAME" ]] || exit 2
 [[ ${SLURM_RESTART_COUNT:-0} == 0 && $SLURM_JOB_ID =~ ^[1-9][0-9]*$ ]] || exit 2
 case "$op" in
-  mv-cd-dati) n=0 ;;
-  mv-cd-token) n=1 ;;
-  mv-cd-fine) n=2 ;;
+  mv-p2-dati) n=0 ;;
+  mv-p2-token) n=1 ;;
   *) exit 2 ;;
 esac
 [[ $# == "$n" && -z ${SLURM_JOB_GPUS:-} && -z ${SLURM_STEP_GPUS:-} ]] || exit 2
@@ -26,7 +25,7 @@ cd "$PROJECT_ROOT"
 source slurm/prologue.sh
 
 out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
-export SEED=2026122801 CONFIG_PATH=config/continuazioni_dati.json TOKENIZERS_PARALLELISM=false
+export SEED=2026122902 CONFIG_PATH=config/continuazioni_v2.json TOKENIZERS_PARALLELISM=false
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib"
 [[ $(git rev-parse HEAD) == "$sha" && $(git branch --show-current) == tesi/c3-essenziale ]]
@@ -35,11 +34,11 @@ esito_dati() {
     local code=$? digest
     if [[ $code == 0 && -f $out/indice.json ]]; then
         digest=$(sha256sum "$out/indice.json") || exit 1
-        ledger_note ok "sviluppo continuazioni-dati $sha indice ${digest%% *} (uscita 0)" || exit 1
+        ledger_note ok "sviluppo preparazione-8471fb9 $sha indice ${digest%% *} (uscita 0)" || exit 1
         exit 0
     fi
     if [[ $code == 0 ]]; then code=1; fi
-    ledger_note failed "sviluppo continuazioni-dati $sha $out (uscita $code)"
+    ledger_note failed "sviluppo preparazione-8471fb9 $sha $out (uscita $code)"
     exit "$code"
 }
 trap esito_dati EXIT
