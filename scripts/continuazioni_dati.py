@@ -48,26 +48,40 @@ def controlla_passaggio(s,p,q,nomi,a):
     esigi(valori==list(map(str,attesi)) and finale==str(Q(y,d)), "segno, quadrato o riduzione")
 
 
-def algebra(r,j):
+def algebra(r,j,giro=None):
     i = G.da_specifica(r["specifiche"][0])
     base = dict(specifica=r["specifiche"][0],geometria=G.digest_geometria(i),problema=G.digest_problema(i),
                 famiglia=r["famiglia"],png=r["png"][0],split="train")
     viste = list(D.viste(base,j,j%2 ^ (j//8)%2))
     D.verifica_viste(viste)
-    for n in (0,1,2,7):
+    for n in ((0,1,2,7) if giro is None else ((0,1,2,7) if giro==1 else (4,5,6,3))):
         v = viste[n]
         op = v["meta"]["operazione"]
         risposta = v["target"]["VT"]
         rag = ""
         if op:
             vt = E.estendi(i,risposta)
-            fatti = G.premesse(i)+"\n" if n==2 else ""
+            fatti = G.premesse(i)+"\n" if n in (2,6) else ""
             fine = box(G.gold(i,op))
             righe = [passaggio(i,t) for t in A.TIPI]
             rag = fatti+"\n".join(righe)+"\n"+vt.removeprefix(fatti).removesuffix(" = "+fine)
+            if giro:
+                # VT storico viene controllato prima di rimuovere i due rapporti duplicati.
+                compatta = []
+                for linea in rag.splitlines():
+                    if linea.startswith("a = "):
+                        linea = linea.split(", so ",1)[1]
+                    elif linea.startswith("m = "):
+                        linea = linea.split(", ",1)[1]
+                    compatta.append(linea)
+                rag = "\n".join(compatta)
             risposta = fine
-        yield record(r["famiglia"],"algebra",v["compito"],v["domanda"],risposta,base["png"],rag,
+        row = record(r["famiglia"],"algebra",v["compito"],v["domanda"],risposta,base["png"],rag,
                      op=op,ruolo=v["meta"]["ruolo"],sola_y=v["meta"]["sola_y"])
+        if giro:
+            row.update(versione=2,passaggio=giro,origine=v["scena"])
+        verifica_algebra(row,i,base["png"])
+        yield row
 
 
 def verifica_algebra(r,i,h):
@@ -91,6 +105,12 @@ def verifica_algebra(r,i,h):
             esigi(righe.pop(0)==fatti,"figura e fatti")
         controlla_passaggio(righe.pop(0),i.V,i.P,i.lettere[:2],True)
         controlla_passaggio(righe.pop(0),i.A,i.B,i.lettere[2:],False)
+        if r.get("versione")==2:
+            # L'inverso serve al solo verificatore storico, mai al target.
+            a,m = C.risposte(i,op)["C"].splitlines()[1:3]
+            esigi(righe[0].startswith(i.nome_parabola+"(x)") and righe[1].startswith("c = "),"duplicazione")
+            righe[0] = a.split(", so ",1)[0]+", so "+righe[0]
+            righe[1] = m.split(", ",1)[0]+", "+righe[1]
         estesa = (fatti+"\n" if fig else "")+"\n".join(righe)+" = "+ris
         vt = "\n".join(s for s in estesa.split("\n") if not s.startswith(("Expanded parabola:", "Subtracting the line:")))
         # Esplicita analizza gli operandi letterali, interpola e confronta la sottrazione.
@@ -553,3 +573,65 @@ def fixture_v2(used):
     for t in A.V2["train"]:
         for _,_,i,_ in A.singoli((t,0,200,alloc,{u:set() for u in A.TIPI})):
             used.update(C.indici(i))
+
+
+def condizioni(vis,famiglie):
+    """Costruisce viste disgiunte dagli ingressi visibili, senza caricare le chiavi."""
+    from collections import defaultdict
+    gruppi = defaultdict(list)
+    for r in famiglie:
+        gruppi[r["tipo"],r["parte"]].append(r)
+    diag = [x for g in gruppi.values() for x in sorted(g,key=lambda r:r["abbinamento"])[:2]]
+    ids = {i for x in diag for i in x["ids"]}
+    ingressi = defaultdict(list)
+    for j,r in enumerate(vis):
+        i,h = r["id"],r["png"]
+        def aggiungi(c,q,png=h):
+            ingressi[c].append(dict(id=i,domanda=q,png=png))
+        for op in G.ALGEBRICI:
+            aggiungi(op,r[op])
+        aggiungi("estrazione",r["estrazione"])
+        aggiungi("ordinata",r["ordinata"])
+        if i in ids:
+            aggiungi("senza-prefill",r["ordinata"])
+            q = r["senza_figura"]["somma"]
+            aggiungi("punti",q,None)
+            aggiungi("coerente",q)
+            aggiungi("bianco",q,dict(bianco=r["dimensioni"]))
+            altro = min((v for v in vis if v["id"]!=i and v["senza_figura"]["somma"]!=q),
+                        key=lambda v:(v["dimensioni"]!=r["dimensioni"],v["id"]))
+            aggiungi("distrattore",q,altro["png"])
+            # I punti sono già espliciti in questa condizione.
+            ist = A.M.V.estrai(q.splitlines()[0])
+            diff = []
+            for t in A.TIPI:
+                a,b = (ist.V,ist.P) if t=="apertura" else (ist.A,ist.B)
+                diff.append(f"{t}: dx = {b[0]-a[0]}, dy = {b[1]-a[1]}")
+            aggiungi("differenze",q.splitlines()[0]+"\n"+"\n".join(diff)+"\n"+r["somma"],None)
+            aggiungi("autonomi",r["somma"],None)
+    return ingressi,dict(primario=[r["ids"] for r in famiglie],prodotti=[r["ids"] for r in famiglie],
+        diagnostica=[r["ids"] for r in diag],condizione="entrambe le somme a EOS, denominatore fisso",
+        premesse="estrazione cieca per ID e genitore, tutte le uscite inclusi fallimenti, nessuna banca popolata",
+        testo="stesso quesito al puro e con immagine, cache nuova per ogni richiesta",
+        voto="v2, unico boxed esterno intero o frazione, anche frac e dfrac. EOS obbligatorio. Formato separato.")
+
+
+def sviluppo_separato(dati,out):
+    d = out/"sviluppo"
+    d.mkdir()
+    chiavi = out/"chiavi"
+    chiavi.mkdir()
+    vis = leggi(dati/"visibili.jsonl")
+    ingressi,manifesto = condizioni(vis,leggi(dati/"famiglie.jsonl"))
+    for nome,rows in ingressi.items():
+        scrivi(d/(nome+".jsonl"),rows)
+    scrivi(chiavi/"algebra.jsonl",leggi(dati/"chiavi.jsonl"))
+    for nome,file in [("testo","testo-chiavi"),("supplemento","testi-sviluppo"),("altri","altri-sviluppo")]:
+        rows = leggi(dati/(file+".jsonl"))
+        scrivi(chiavi/(nome+".jsonl"),rows)
+        richieste = [{k:r[k] for k in ("id","domanda","png","compito")} for r in rows]
+        scrivi(d/(nome+".jsonl"),richieste)
+        if nome!="altri":
+            scrivi(d/(nome+"-interferenza.jsonl"),[dict(r,png=vis[j%len(vis)]["png"])
+                                                  for j,r in enumerate(richieste)])
+    P.write_new_json(out/"batteria.json",manifesto)

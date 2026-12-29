@@ -104,3 +104,122 @@ def confronta(a,b):
 
 def visione_utile(gruppi,righe):
     esigi(all(any(righe[j]["patch"] and righe[j]["utili"]>0 for j in g) for g in gruppi),"microbatch solo testo")
+
+
+def breve(compito):
+    return not (compito.startswith("testo/") or compito in ("algebra/figura","algebra/premesse"))
+
+
+def prompt_v2(proc,domanda,compito,im=None,senza_prefill=False):
+    """Ingresso cieco. La decisione precede qualsiasi consultazione del target."""
+    msg = [dict(role="user",content=domanda)] if im is None else dati.messaggi(domanda)
+    return proc.encode(msg,[] if im is None else [im],add_generation_prompt=True,
+        max_patches=None if im is None else pr.exact_patches(im.height,im.width),
+        prefill=pr.F1_PREFILL if breve(compito) and not senza_prefill else "")
+
+
+def verifica_v2(proc,r,im):
+    short = breve(r["compito"])
+    rag,vis = r["reasoning_content"],r["risposta"]
+    esigi(short==bool(not rag) and (im is None)==(r["png"] is None)==(r["fonte"]=="testo"),"tipo o immagine")
+    utente = messaggi(r)[0]
+    coda = vis if short else "<think>\n"+rag+"\n</think>\n\n"+vis
+    msg = [utente,dict(role="assistant",content=coda,prefill=pr.F1_PREFILL if short else "")]
+    e = proc.encode(msg,[] if im is None else [im],
+                    max_patches=None if im is None else pr.exact_patches(im.height,im.width))
+    p = prompt_v2(proc,r["domanda"],r["compito"],im)
+    tok = proc.tokenizer
+    ids = lambda x: tok(x,add_special_tokens=False)["input_ids"]
+    target = ids(coda)+[pr.EOS_ID]
+    controlla(e,p,target,im is None)
+    if short:
+        d = prompt_v2(proc,r["domanda"],r["compito"],im,True)
+        esigi(p.input_ids.tolist()==d.input_ids.tolist()+[151665,151666],"prefill")
+    else:
+        esigi(target[0]==151665 and target.count(151666)==target.count(151665)==1,"tag")
+    esigi(pr.EOS_ID==151643 and tok.decode(target,skip_special_tokens=False,
+          clean_up_tokenization_spaces=False)==coda+STOP,"giunzioni")
+    # Sul prefisso bastano i token testuali finali, dopo l'espansione delle patch.
+    fine = "assistant\n"+(pr.F1_PREFILL if short else "")
+    esigi(tok.decode(p.input_ids[-20:].tolist(),skip_special_tokens=False).endswith(fine),"prefisso nativo")
+    v = voto_v2(tok,target,r)
+    esigi(v["eos"] and v["corretto"] and v["stretto"],"voto sintetico")
+    return e,dict(prompt=len(p),svolgimento=len(ids(rag)),risposta=len(ids(vis)),prefill=2*short,
+                  delimitatori=0 if short else 2,eos=1,utili=len(target),lunghezza=len(e),
+                  patch=sum(map(len,e.patches)),griglie=[list(x) for x in e.grids],banca=e.memory_start),target
+
+
+def razionale(s):
+    from fractions import Fraction
+    s = s.strip()
+    m = re.fullmatch(r"([+-]?)\\(?:d?frac)\{([+-]?[0-9]{1,12})\}\{([0-9]{1,12})\}",s)
+    if m:
+        return (-1 if m[1]=="-" else 1)*Fraction(int(m[2]),int(m[3]))
+    esigi(re.fullmatch(r"[+-]?[0-9]{1,12}(?:/[0-9]{1,12})?",s),"razionale")
+    return Fraction(s)
+
+
+def confronto_breve(t,a,b):
+    from . import prevenzione as V
+    if t=="algebra/estrazione":
+        x,y = V.estrai(a),V.estrai(b)
+        return x==y and x.lettere==y.lettere
+    if t=="algebra/lettura":
+        if b.startswith("("):
+            def punto(s):
+                m = re.fullmatch(r"\(([^,]+),([^,]+)\)",s)
+                esigi(m,"coordinate")
+                return tuple(map(razionale,m.groups()))
+            return punto(a)==punto(b)
+        return razionale(a)==razionale(b)
+    return a==b
+
+
+def voto_v2(tok,tokens,r):
+    """EOS reale e unica conclusione esterna. Nessuna valutazione di codice."""
+    from .generation import decode_until_eos
+    from . import prevenzione as V
+    s,eos,n = decode_until_eos(tok,list(tokens))
+    t,rag,gold = r["compito"],r["reasoning_content"],r["risposta"]
+    atteso = gold if breve(t) else "<think>\n"+rag+"\n</think>\n\n"+gold
+    v = dict(eos=eos,token=n,forma=False,stretto=eos and s==atteso,corretto=False,
+             risultato=False,passaggi="non verificabili",fatti=None)
+    try:
+        if breve(t):
+            v["risultato"] = confronto_breve(t,s.strip(),gold)
+            v["forma"] = bool(s.strip()) and all(x not in s for x in pr.THINK_TOKENS)
+            if t=="algebra/estrazione":
+                v["fatti"] = v["risultato"]
+        else:
+            esigi(s.count("\\boxed")==1 and all(s.count(x)<=1 for x in pr.THINK_TOKENS),"conflitto")
+            m = re.fullmatch(r"\s*(?:<think>(.*?)</think>\s*)?\\boxed\{(.+)\}\s*",s,re.S)
+            esigi(m,"conclusione esterna")
+            v["risultato"] = razionale(m[2])==razionale(gold[7:-1])
+            v["forma"] = bool(m[1] and m[1].strip()) and s.startswith("<think>\n") and "\n</think>\n\n" in s
+            righe = (m[1] or "").strip().splitlines()
+            ref = rag.splitlines()
+            if t=="algebra/figura" and righe:
+                try:
+                    v["fatti"] = confronto_breve("algebra/estrazione",righe[0],ref[0])
+                except (ValueError,ZeroDivisionError):
+                    v["fatti"] = False
+            if righe==ref:
+                v["passaggi"] = "verificati"
+            elif len(righe)==len(ref) and all(re.sub(r"[+-]?\d+","#",a)==re.sub(r"[+-]?\d+","#",b)
+                                              for a,b in zip(righe,ref)):
+                v["passaggi"] = "discordanti dal calcolo verificato"
+        v["corretto"] = eos and v["risultato"]
+    except (ValueError,ZeroDivisionError):
+        pass
+    return v
+
+
+def trasferisci(fatti,domanda):
+    """Nessuna chiave. Due richieste isolate con identico testo e nessuna cache ereditata."""
+    from . import prevenzione as V
+    try:
+        testo,simbolico = V.ingresso(fatti,domanda)
+    except (ValueError,ZeroDivisionError) as err:
+        return dict(errore=str(err),richieste=[])
+    return dict(simbolico=simbolico,richieste=[dict(via=v,cache=None,messaggi=[dict(role="user",content=testo)])
+                                               for v in ("originale","corrente")])

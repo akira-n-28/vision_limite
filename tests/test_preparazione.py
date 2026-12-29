@@ -30,3 +30,58 @@ class DatiV2(unittest.TestCase):
                     B.identita(dict(r,**cambio))
         with self.assertRaises(ValueError):
             B.problema("conteggio",None)
+
+
+class ContrattoV2(unittest.TestCase):
+    def test_voto_token_eos_conflitti_sostituzione(self):
+        from test_continuazioni_contratto import Tok
+        from limite_vl import continuazioni as K
+        tok = Tok()
+        r = B.record("x","testo","testo/sistema","Find x.",B.box(5),derivazione="x + 1 = 6.")
+        def voto(s,eos=True):
+            return K.voto_v2(tok,tok(s)["input_ids"]+[151643]*eos,r)
+        a = "<think>\nx + 1 = 6.\n</think>\n\n"
+        self.assertTrue(voto(a+B.box(5))["stretto"])
+        self.assertTrue(voto(a+B.box(r"\frac{10}{2}"))["corretto"])
+        self.assertFalse(voto(a+B.box(5),False)["corretto"])
+        for s in (B.box("1/0"),a+B.box(3)+B.box(5),"<think>"+B.box(5)+"</think>","",a+"5 or 6"):
+            self.assertFalse(voto(s)["corretto"])
+        err = voto(a.replace("6","8")+B.box(5))
+        self.assertTrue(err["corretto"])
+        self.assertIn("discordanti",err["passaggi"])
+        self.assertEqual(voto("<think>other</think>"+B.box(5))["passaggi"],"non verificabili")
+
+    def test_prefill_e_due_passaggi(self):
+        from test_continuazioni_contratto import Tok,proc,Image
+        from limite_vl import continuazioni as K
+        for mem in (True,False):
+            p = proc(mem)
+            p.tokenizer = Tok()
+            i = next(A.fixture())
+            s = G.specifica(i)
+            s["stile"].update(width=576,height=576)
+            g = dict(specifiche=[s],famiglia=C.famiglia([i]),png=["a"])
+            im = Image.new("RGB",(96,64),"black")
+            for j in (1,2):
+                for r in B.algebra(g,0,j):
+                    e,stat,target = K.verifica_v2(p,r,im)
+                    if stat["prefill"]:
+                        prompt = K.prompt_v2(p,r["domanda"],r["compito"],im)
+                        e.labels[len(prompt)-1] = 151666
+                        with self.assertRaises(ValueError):
+                            K.controlla(e,prompt,target,False)
+                    else:
+                        self.assertNotIn(", so "+i.nome_parabola+"(x)",r["reasoning_content"])
+
+    def test_senza_chiave_e_cache(self):
+        from limite_vl import continuazioni as K, prevenzione as V
+        a,b,*_ = A.fixture()
+        x = K.trasferisci(G.premesse(b),G.domanda(a,"somma"))
+        u,v = x["richieste"]
+        self.assertEqual(u["messaggi"],v["messaggi"])
+        self.assertIsNot(u["messaggi"],v["messaggi"])
+        self.assertIsNone(u["cache"])
+        r = V.valuta(G.premesse(b),"somma",G.premesse(a),x["simbolico"]["somma"])
+        self.assertTrue(r["coerente"] and not r["solver"])
+        for err in ("?",G.premesse(a).split(". ")[0]):
+            self.assertFalse(K.trasferisci(err,"?")["richieste"])
