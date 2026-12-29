@@ -14,8 +14,9 @@ import calibrazione_sonde as D
 from calibrazione_ingresso import P, S, K, esigi, leggi_json, leggi
 from limite_vl import caricamento, ricetta, stato_tecnico as ST, train_utils as U
 
-ROOT = I.O.ROOT.parent/"tecnica-9e18747"
-LIMITI = dict(aggiornamenti=256, sonde=24, decode=1024)
+ROOT = I.O.ROOT.parent/"tecnica-57d61b9"
+LIMITI = dict(aggiornamenti=128, sonde=3, decode=512, backward=128)
+LIMITI.update({p+"-"+n:24 for p in ("originale","stretta","math") for n in ("24","27","39")})
 GIB = 1 << 30
 
 
@@ -24,7 +25,7 @@ def dimensione(root):
     for p in root.rglob("*"):
         esigi(p.resolve()==p and (p.is_dir() or p.stat().st_nlink==1), "alias "+str(p))
         totale += max(p.stat().st_size, p.stat().st_blocks*512)
-    esigi(totale < 254*GIB, "spazio incrementale")
+    esigi(totale < 140*GIB, "spazio incrementale")
     return totale
 
 

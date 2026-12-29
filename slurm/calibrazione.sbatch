@@ -17,9 +17,9 @@ shift 2
 [[ ${SLURM_RESTART_COUNT:-0} == 0 && $SLURM_JOB_ID =~ ^[1-9][0-9]*$ ]] || exit 2
 mode=gpu
 case "$op" in
-  mv-tr-controllo) n=0; mode=cpu ;;
-  mv-tr-memoria) n=1 ;;
-  mv-tr-riscontro) n=2; mode=cpu ;;
+  mv-bw-origini) n=0; mode=cpu ;;
+  mv-bw-diagnosi) n=1 ;;
+  mv-bw-integrita) n=2; mode=cpu ;;
   *) exit 2 ;;
 esac
 [[ $# == "$n" ]] || exit 2
@@ -38,11 +38,11 @@ esito_trainer() {
     local code=$? digest
     if [[ $code == 0 && -f $out/indice.json ]]; then
         digest=$(sha256sum "$out/indice.json") || exit 1
-        ledger_note ok "sviluppo trainer-9e18747 $sha indice ${digest%% *} (uscita 0)" || exit 1
+        ledger_note ok "sviluppo backward-57d61b9 $sha indice ${digest%% *} (uscita 0)" || exit 1
         exit 0
     fi
     if [[ $code == 0 ]]; then code=1; fi
-    ledger_note failed "sviluppo trainer-9e18747 $sha $out (uscita $code)"
+    ledger_note failed "sviluppo backward-57d61b9 $sha $out (uscita $code)"
     exit "$code"
 }
 trap esito_trainer EXIT
@@ -50,8 +50,8 @@ git diff --exit-code HEAD -- . ':(exclude)runs/ledger.tsv'
 lagrange_prologue "$mode"
 export TMPDIR="$OUTPUT_ROOT/recupero-c3/.tmp-$SLURM_JOB_ID"
 mkdir "$TMPDIR"
-if [[ $op == mv-tr-controllo ]]; then
+if [[ $op == mv-bw-origini ]]; then
     [[ -z ${SLURM_JOB_GPUS:-} && -z ${SLURM_STEP_GPUS:-} ]]
-    PYTHONPATH=src:scripts:tests srun "$RUN_PYTHON" -B -m unittest -v test_calibrazione.Ripresa
+    PYTHONPATH=src:scripts:tests srun "$RUN_PYTHON" -B -m unittest -v test_calibrazione.Ripresa test_backward
 fi
 srun "$RUN_PYTHON" -u -B scripts/calibrazione_job.py

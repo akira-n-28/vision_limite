@@ -43,3 +43,25 @@ class Riferimento(unittest.TestCase):
         x = a["24"]
         self.assertTrue(B.confronto(x,x)["fissi"])
         self.assertTrue(B.isolata(x,B.esplicito(x))["stesso_kernel"])
+
+    def test_accumulo_e_ripristino(self):
+        import test_calibrazione as C
+        import backward_lotto as L
+        F = C.F
+        m = F.variante("A", lm=F.decoder_nuovo(), vision=F.siglip_piccolo().bfloat16(),
+                       vision_feature_block=24, vision_precision="bf16", projector_input_norm="layernorm-affine")
+        self.addCleanup(m.remove_hooks)
+        m.set_projector_matmul("bf16")
+        cfg = C.ricetta.config_trainer(C.S.specifica("diretto","R2","a"*64))
+        st = C.ST.Stato(C.T,m,cfg,"cpu")
+        prima = C.ST.firma(dict(C.T.tensori_di_stato(m)))
+        args = C.T,st,[C.batch(C.piccoli()[::3])]*2,[.3,.7],lambda *a:None
+        prova = L.lotto(*args,False,[])
+        self.assertTrue(prova["uguali"])
+        righe,_ = L.coppie(*args)
+        self.assertEqual(prova["prove"][0]["gradienti"],righe["somma"])
+        self.assertEqual(prima,C.ST.firma(dict(C.T.tensori_di_stato(m))))
+        with self.assertRaises(RuntimeError),L.stretta():
+            self.assertTrue(torch.are_deterministic_algorithms_enabled())
+            raise RuntimeError()
+        self.assertFalse(torch.are_deterministic_algorithms_enabled())

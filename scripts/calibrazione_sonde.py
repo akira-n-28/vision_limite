@@ -228,10 +228,24 @@ def sonde(T, stato, es, device, budget, registra):
         registra(info)
 
 
-def ripeti_backward(T, stato, b, peso):
-    """Due repliche senza step della prima coppia del passo dopo la ripresa, stato immutato."""
+def ripeti_backward(T, stato, b, peso, *, lotto=None):
+    """Due repliche senza step. Per il lotto intero conserva l'accumulo fra coppie."""
     m = stato.model
     prima = ST.rng()
+    if lotto is not None:
+        prove = []
+        try:
+            for i in range(2):
+                ST.ripristina(prima)
+                m.zero_grad(set_to_none=True)
+                stato.opt.zero_grad(set_to_none=True)
+                esigi(all(p.grad is None for p in (*m.parameters(),*stato.master.pesi.values())), "residui")
+                prove.append(lotto(i,b,peso))
+            return prove
+        finally:
+            m.zero_grad(set_to_none=True)
+            stato.opt.zero_grad(set_to_none=True)
+            ST.ripristina(prima)
     esiti = []
     campioni = []
     torre = stato.cfg["fase"]=="R2"
