@@ -33,7 +33,8 @@ def dimensione(root):
 
 def guardia(path, r, dest, job):
     from calibrazione_job import controlla_job
-    controlla_job(r["via"])
+    esigi("numerica" in r,"ricetta storica in sola lettura")
+    controlla_job(r)
     esigi(job == os.environ["SLURM_JOB_ID"] and dest == dest.resolve() == ROOT/r["nome"] and
           path == path.resolve() == ROOT/(r["nome"]+".json"), "destinazione o job")
     ST.controlla(path)

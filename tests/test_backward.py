@@ -120,3 +120,19 @@ class Matematica(unittest.TestCase):
         self.assertTrue(prova["ok"])
         self.assertEqual(len(prova["siti"]),25)
         self.assertEqual(prima,M.backend())
+
+
+class Decisione(unittest.TestCase):
+    def test_nessun_permesso_r2_se_scarto_e_rifiuto_prova_incompleta(self):
+        import calibrazione_job as J
+        from pathlib import Path
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d,patch.object(J,"verifica_stretta"):
+            out = Path(d)
+            self.assertRaises(ValueError,J.decisione,out,"test")
+            for n in ("diretto-R2","memoria-R0"):
+                J.P.write_new_json(out/(n+"-math.json"),dict(ok=False))
+            self.assertEqual(list(J.decisione(out,"test")["permessi"]),["memoria-R0","memoria-R1"])
+            J.P.write_new_json(out/"c3-R2-math.json",dict(ok=True))
+            self.assertRaises(FileNotFoundError,J.decisione,out,"test")

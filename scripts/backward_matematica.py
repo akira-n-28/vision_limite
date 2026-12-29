@@ -166,8 +166,12 @@ def esamina(T, st, batches, pesi, budget, storico, salva, base):
               for rows in originali.values() for r in rows),"siti non omogenei")
         for n,t in tracce.items():
             a = prima["siti"][n]["a"]
-            esigi(leggi(n+"-esito")["coppia"]==0 and all(firma(t[k])==a[k] for k in B.FISSI)
+            esigi(leggi(n+"-esito")["coppia"]==0 and all(firma(t[k])==a[k] for k in B.FISSI if k!="dy")
                   and t["nodo"]==a["nodo"] and t["layout"]==a["layout"],"ingressi locali "+n)
+            if firma(t["dy"])!=a["dy"]:
+                salva(n+"-dy-diverso",B.descrivi(t))
+                locali[n] = False
+                continue
             originale = leggi(n+"-originale")
             ref = B.esplicito(t)
             budget("math-"+n,6)
