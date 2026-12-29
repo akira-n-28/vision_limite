@@ -216,6 +216,23 @@ from unittest.mock import patch
 
 
 class Ciclo(unittest.TestCase):
+    def test_due_precisioni_e_errore_in_fp32(self):
+        m = F.variante("A", lm=F.decoder_nuovo(), vision=F.siglip_piccolo().bfloat16(),
+                       vision_feature_block=24, vision_precision="bf16", projector_input_norm="layernorm-affine")
+        self.addCleanup(m.remove_hooks)
+        m.set_projector_matmul("bf16")
+        m.train()
+        m.vision.eval()
+        cfg = ricetta.config_trainer(S.specifica("diretto", "R2","a"*64))
+        args = T,m,cfg,piccoli()[::3],"cpu"
+        def errore(*a):
+            if m.projector_matmul=="fp32":
+                raise RuntimeError("interruzione imposti")
+        prima = CT.D.rileggi(*args,lambda *a:None)
+        self.assertRaisesRegex(RuntimeError, "interruzione imposti", CT.D.rileggi, *args, errore)
+        self.assertEqual(prima, CT.D.rileggi(*args,lambda *a:None))
+        self.assertTrue(m.training and not m.vision.training and m.projector_matmul=="bf16")
+
     def test_replica_e_vera_ripresa(self):
         def modello():
             m = F.variante("A", lm=F.decoder_nuovo(), vision=F.siglip_piccolo().bfloat16(),

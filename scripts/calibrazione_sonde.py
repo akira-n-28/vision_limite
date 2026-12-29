@@ -70,10 +70,11 @@ def logit(m, h):
 @torch.no_grad()
 def imposti(m, es, device, budget):
     prima = ST.rng()
-    m.eval()
-    esigi(costanti(m), "cache Violetto assente")
     out = {}
     try:
+        esigi(m.training and not costanti(m), "cache di partenza")
+        m.eval()
+        esigi(costanti(m), "cache Violetto assente")
         for e in es:
             n = int(np.flatnonzero(e.labels != -100)[0])
             prompt = processing.Example(e.input_ids[:n], e.labels[:n], e.patches, e.grids, memory_start=e.memory_start)
@@ -83,6 +84,7 @@ def imposti(m, es, device, budget):
             budget("decode", len(tokens))
             v = m(**b, use_cache=True)
             pulito(m)
+            esigi(v.past_key_values is not None, "cache nativa")
             ys = [logit(m,v.hidden_states)]
             if not e.patches:
                 z = m.language_model.model(**b, use_cache=True)
@@ -105,6 +107,43 @@ def imposti(m, es, device, budget):
         m.vision.eval()
         esigi(not costanti(m), "cache distaccata residua")
         ST.ripristina(prima)
+
+
+def rileggi(T, m, cfg, es, device, budget):
+    """Due richieste nuove per modo. Identità richiesta solo entro lo stesso modo."""
+    esigi(m.projector_matmul == "bf16" and len(es)==2 and bool(es[0].patches)
+          and not es[1].patches, "coppia o training")
+    strati = {p for x in m.projector_modules().values() for p in (x.fc1, x.fc2)}
+    strati.update(getattr(r, n) for r in m.readers.values() for n in "qkvo")
+    nomi = {p:n for n,p in m.named_modules() if p in strati}
+    out = {}
+    for modo in ("bf16","fp32"):
+        visti = {}
+
+        def verifica(p, args, y):
+            esigi(p.matmul==modo and p.weight.dtype==args[0].dtype==y.dtype==torch.float32,
+                  "proiezione "+nomi[p])
+            visti[nomi[p]] = visti.get(nomi[p],0)+1
+
+        def torre(p, args, y):
+            esigi(y.last_hidden_state.dtype==torch.bfloat16, "torre")
+            visti["torre_bf16"] = visti.get("torre_bf16",0)+1
+
+        hooks = [p.register_forward_hook(verifica) for p in nomi]
+        hooks.append(m.vision.register_forward_hook(torre))
+        try:
+            with (T.sonda_prodotti(m) if modo=="bf16" else T.prodotti_in_valutazione(m,cfg)) as contati:
+                y = imposti(m, es, device, budget)
+                esigi(set(visti)==set(nomi.values())|{"torre_bf16"} and
+                      contati=={modo:sum(visti[n] for n in nomi.values())}, "copertura proiezioni")
+                out[modo] = dict(richieste=y, forward=visti)
+        finally:
+            for h in hooks:
+                h.remove()
+            pulito(m)
+            esigi(m.training and not m.vision.training and not costanti(m) and
+                  all(p.matmul=="bf16" for p in strati), "ripristino")
+    return out
 
 
 def contributi(T, stato, es, device):
