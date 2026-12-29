@@ -79,3 +79,22 @@ class Integrazione(unittest.TestCase):
         self.assertTrue(st.master.pesi[R.TABELLA].grad.count_nonzero())
         self.assertFalse(torch.are_deterministic_algorithms_enabled())
         self.assertIs(m.vision.embeddings.resize_positional_embeddings,R.NATIVO)
+
+
+class Decisione(unittest.TestCase):
+    def test_senza_prove_nessun_permesso(self):
+        import calibrazione_job as J
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d).resolve()
+            J.P.write_new_json(out/"decisione.json",dict(permessi={"c3-R2":True}))
+            self.assertRaises(ValueError,J.decisione,out,"test")
+            J.P.write_new_json(out/"comune.json",dict(sorgente="alterato",prove=[]))
+            self.assertRaises(ValueError,J.decisione,out,"test")
+
+    def test_rifiuta_lotto_incompleto(self):
+        import calibrazione_job as J
+        ref = dict(prima={},ingressi={},lr={},ids=[],micro=[],gradienti={})
+        x = dict(ref,dopo={},t=[362,63,20,410],passo=8,prove=[])
+        self.assertRaises(ValueError,J.ammetti,x,ref,True)
