@@ -1,5 +1,6 @@
 """Trainer tecnico in processi nuovi. Un crash reale fra rename della directory e puntatore."""
 import json
+from dataclasses import replace as modifica
 import os
 from pathlib import Path
 import subprocess
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import torch
 from unittest.mock import patch
 
 from test_calibrazione import CT, T, F, I, S, ST, ricetta, piccoli
@@ -14,15 +16,21 @@ from limite_vl import registri_tecnici as R
 
 
 def processo(root,job,limite):
-    r = S.specifica("diretto","R0")
+    r = S.tecnica("memoria","R0","stretta")
     cfg = ricetta.config_trainer(r)
     cfg["salvataggi"] = [1,3]
     run = root/r["nome"]
     es = piccoli()[::3]
+    es[0] = modifica(es[0],input_ids=es[1].input_ids.copy(),labels=es[1].labels.copy(),memory_start=0)
     pn = S.Piano(S.SEME,1,8,1,(("a","b"),("c","d"),("e","f")))
     m = F.variante("A", lm=F.decoder_nuovo(), vision=F.siglip_piccolo().bfloat16(),
-                   vision_feature_block=24, vision_precision="bf16", projector_input_norm="layernorm-affine")
+                   vision_feature_block=24, vision_precision="bf16", projector_input_norm="layernorm-affine",
+                   vision_token_rows=False,memoria=[3,15,27,39],scala_lettori="rms")
     m.set_projector_matmul("bf16")
+    # La fixture nasce con gate chiusi. Qui rappresenta un adapter già aggiornato.
+    with torch.no_grad():
+        for lettore in m.readers.values():
+            lettore.alpha.fill_(.25)
     replace = os.replace
 
     def pubblica(tmp,f):
@@ -33,7 +41,7 @@ def processo(root,job,limite):
     with ricetta.esclusiva(run,job), patch.object(T,"modello_reale",return_value=(m,None,{})), \
             patch.object(I,"esempi",return_value=es), patch.object(os,"replace",pubblica):
         data = dict(piano=pn,ricetta=r,cfg=cfg,percorsi=dict(destinazione=run,adapter_iniziale=None),
-                    padre={},gruppi=[[[0,1]]]*3,micro={i:[dict(t=5,peso=1.)] for i in range(3)},
+                    padre={},gruppi=[[[0,1]]]*3,micro={i:[dict(t=6,peso=1.)] for i in range(3)},
                     scenes=[dict(scena=n) for n in pn.flusso()],pngs={},
                     rapporto=dict(destinazione=ricetta.stato_destinazione(run,r,cfg,pn)))
         return CT.avvio(T,data,"cpu",limite,job,time.time())
@@ -56,7 +64,7 @@ class Interruzione(unittest.TestCase):
                 lancia(base,"prefisso",1)
             lancia(a,"continua",3)
             lancia(b,"caduta",3,73)
-            ca,cb = [p/"tecnica-diretto-R0" for p in (a,b)]
+            ca,cb = [p/"tecnica-memoria-R0" for p in (a,b)]
             self.assertEqual(ST.ultimo(cb)[0],ST.destinazione(cb,1))
             reg = cb/"passi.jsonl"
             prima = reg.read_bytes()
@@ -75,6 +83,10 @@ class Interruzione(unittest.TestCase):
             self.assertTrue((archivio/"passo-000003/stato.pt").exists())
             self.assertEqual((ca/"consumati.tsv").read_bytes(),(cb/"consumati.tsv").read_bytes())
             self.assertEqual(leggi(ca/"riferimento.json"),leggi(cb/"riferimento.json"))
+            for dest in (ca,cb):
+                for f in dest.glob("ripresa-*.json"):
+                    self.assertEqual(leggi(f),leggi(dest/"riferimento.json"))
+                self.assertEqual(set(leggi(dest/"riferimento.json")["inferenza"]),{"bf16","fp32"})
             for base in (ca,cb):
                 self.assertEqual([x["passo"] for x in CT.leggi(base/reg.name)],[0,1,2])
             for k in ("firma","prefisso","fissi"):

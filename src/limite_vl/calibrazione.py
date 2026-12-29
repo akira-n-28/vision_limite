@@ -55,8 +55,27 @@ def specifica(via, regime, bivio=None):
     return r
 
 
+def tecnica(via, regime, modo, bivio=None):
+    """Solo copie 57d61b9. La regia richiede anche il permesso numerico della cella."""
+    r = specifica(via,regime,bivio)
+    if via!="memoria" and regime!="R2" or modo not in ("stretta","math") or regime=="R2" and modo!="math":
+        raise ValueError("cella o modo non candidabile")
+    r.update(scopo="calibrazione tecnica 57d61b9",destinazione="${OUTPUT_ROOT}/tecnica-57d61b9/"+r["nome"],
+             numerica=dict(modo=modo,dal=5 if regime=="R2" else 1,intervallo="forward_backward e accumulo",
+                determinismo=modo=="stretta",warn_only=False,CUBLAS_WORKSPACE_CONFIG=None,
+                sdpa_math_torre=list(range(25)) if regime=="R2" else [],
+                sdpa_math_lettori=[3,15,27,39] if via=="memoria" and modo=="math" else [],
+                prefisso_storico=via!="memoria",imposti=["bf16","fp32"]))
+    return r
+
+
 def valida(r):
-    attesa = specifica(r.get("via"), r.get("fase"), r.get("bivio"))
+    if "numerica" in r:
+        if not isinstance(r["numerica"],dict):
+            raise ValueError("politica numerica")
+        attesa = tecnica(r.get("via"),r.get("fase"),r["numerica"].get("modo"),r.get("bivio"))
+    else:
+        attesa = specifica(r.get("via"), r.get("fase"), r.get("bivio"))
     if json.dumps(r, sort_keys=True) != json.dumps(attesa, sort_keys=True):
         raise ValueError("specifica tecnica o origine diversa")
     return r

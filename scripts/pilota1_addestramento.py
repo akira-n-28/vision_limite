@@ -1103,12 +1103,13 @@ def _ciclo(model, processor, cfg, run, device, log, batches, start, end, trainab
                 torch.cuda.reset_peak_memory_stats(device)
             perdite = []
             visti_passo: dict[str, int] = {}
-            for i, batch in enumerate(lotti):
-                dove = f"passo {step}" + ("" if parti is None else f", microbatch {i}")
-                perdite.append(forward_backward(model, batch, loss_fn, modo if mista else None,
-                                                visti_passo, dove, None if parti is None else pesi[i], profilo))
-                if tecnico:
-                    tecnico.stato.master.accumula()
+            with tecnico.numerica() if tecnico else contextlib.nullcontext():
+                for i, batch in enumerate(lotti):
+                    dove = f"passo {step}" + ("" if parti is None else f", microbatch {i}")
+                    perdite.append(forward_backward(model, batch, loss_fn, modo if mista else None,
+                                                    visti_passo, dove, None if parti is None else pesi[i], profilo))
+                    if tecnico:
+                        tecnico.stato.master.accumula()
             if profilo is not None:
                 profilo.fase("scalari_grad")
             if mista:
@@ -1131,6 +1132,8 @@ def _ciclo(model, processor, cfg, run, device, log, batches, start, end, trainab
             if tecnico:
                 tecnico.gradienti(step)
             norm = torch.nn.utils.clip_grad_norm_(params, cfg["grad_clip"])
+            if tecnico:
+                tecnico.coefficiente = float(torch.clamp(cfg["grad_clip"]/(norm+1e-6),max=1.))
             if profilo is not None:
                 profilo.fase("controllo_norma_lr")
             if not torch.isfinite(norm):

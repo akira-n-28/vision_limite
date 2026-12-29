@@ -194,10 +194,10 @@ def lunga(es, lunghezza):
     return out
 
 
-def sonde(T, stato, es, device, budget, registra):
+def sonde(T, stato, es, device, budget, registra, lunghezze=(1026,2050)):
     m = stato.model
     prima = ST.rng()
-    for lunghezza in (1026,2050):
+    for lunghezza in lunghezze:
         esempi = lunga(es, lunghezza)
         esigi(max(map(len,esempi)) <= m.language_model.config.max_position_embeddings, "contesto")
         b = T.collate(esempi)

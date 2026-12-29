@@ -240,6 +240,8 @@ def config_trainer(ric: dict) -> dict:
     if "fase" in ric:
         valida_ricetta(ric)
         tecnica = dict(fase=ric["fase"], via=ric["via"], basi=a["basi"], salvataggi=a["salvataggi"])
+        if "numerica" in ric:
+            tecnica["numerica"] = copy.deepcopy(ric["numerica"])
     return {**tecnica, "formato": FORMATO_TRAINER, "encoder": m["encoder"], "seme": p["seme"], "epoche": p["epoche"],
             "esempi_per_passo": p["esempi_per_passo"], "lr": a["lr"], "warmup_passi": a["warmup_passi"],
             "schedule": a["schedule"], "betas": a["betas"], "eps": a["eps"], "weight_decay": a["weight_decay"],

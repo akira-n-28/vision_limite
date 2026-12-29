@@ -131,8 +131,9 @@ def prepara(ric, cfg, paths):
     padre = genitori()[via+"-esplicita"]
     ck = paths["adapter_iniziale"]
     dest = paths["destinazione"]
+    base = "tecnica-57d61b9" if "numerica" in ric else "tecnica-9e18747"
     esigi(ck == ck.resolve() == Path(padre["percorso"]) and paths["corpus"] == O.ROOT/"33652"
-          and dest == dest.resolve() == O.ROOT.parent/"tecnica-9e18747"/ric["nome"], "radici")
+          and dest == dest.resolve() == O.ROOT.parent/base/ric["nome"], "radici")
     file_adapter = ck/"vl_adapter.safetensors"
     esigi(file_adapter.resolve() == file_adapter and P.sha256_file(file_adapter) == padre["file"][O.ADAPTER],
           "adapter")

@@ -10,6 +10,17 @@ from limite_vl import calibrazione as S, ricetta
 
 
 class Ingresso(unittest.TestCase):
+    def test_politica_tecnica_vincolata(self):
+        self.assertRaises(ValueError,S.tecnica,"diretto","R0","stretta")
+        self.assertRaises(ValueError,S.tecnica,"memoria","R2","stretta","a"*64)
+        for via in S.ORIGINI:
+            r = S.tecnica(via,"R2","math","f"*64)
+            self.assertEqual(ricetta.config_trainer(r)["numerica"],r["numerica"])
+            for v in (None,dict(r["numerica"],warn_only=True),dict(r["numerica"],dal=4),
+                      dict(r["numerica"],CUBLAS_WORKSPACE_CONFIG=":4096:8")):
+                self.assertRaises(ValueError,S.valida,dict(r,numerica=v))
+            self.assertRaises(ValueError,S.valida,dict(r,destinazione=S.specifica(via,"R2","f"*64)["destinazione"]))
+
     def test_origine_e_regime(self):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d)/"r.json"
