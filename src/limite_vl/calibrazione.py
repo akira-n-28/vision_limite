@@ -69,11 +69,40 @@ def tecnica(via, regime, modo, bivio=None):
     return r
 
 
+RADICE = "tecnica-e0abdbb"
+MODO = "stretta-posizionale"
+BIVI = {
+    "diretto":"2d108b20b2c364374aa67052149baa179e2b2770e9648956137fe9016acc11af",
+    "c3":"20c4b706dc180a9323d9a3717d4316d4671af9cf05e15afe58e17330cfe69819",
+    "memoria":"90a2dfc0192faea2ebcb6e449ee7d5be6db47d7a161fb82f73588b3d8592a0e4",
+}
+
+
+def radice_r1(via):
+    return "tecnica-57d61b9" if via=="memoria" else "tecnica-9e18747"
+
+
+def r2(via):
+    if via not in BIVI:
+        raise ValueError("via R2")
+    r = specifica(via,"R2",BIVI[via])
+    politica = dict(modo=MODO,dal=5,intervallo="forward_backward e accumulo",
+                    determinismo=True,warn_only=False,CUBLAS_WORKSPACE_CONFIG=None,
+                    interpolazione="nativa antialias, Ht g W FP32",imposti=["bf16","fp32"],
+                    radice=RADICE,prefisso_storico=via!="memoria",
+                    prefisso=dict(radice=radice_r1(via),passo=4,manifesto=BIVI[via],
+                                  indice="33680" if via=="memoria" else "33672"))
+    r.update(scopo="calibrazione tecnica e0abdbb",numerica=politica,
+             destinazione="${OUTPUT_ROOT}/"+RADICE+"/"+r["nome"])
+    return r
+
+
 def valida(r):
     if "numerica" in r:
         if not isinstance(r["numerica"],dict):
             raise ValueError("politica numerica")
-        attesa = tecnica(r.get("via"),r.get("fase"),r["numerica"].get("modo"),r.get("bivio"))
+        modo = r["numerica"].get("modo")
+        attesa = r2(r.get("via")) if modo==MODO else tecnica(r.get("via"),r.get("fase"),modo,r.get("bivio"))
     else:
         attesa = specifica(r.get("via"), r.get("fase"), r.get("bivio"))
     if json.dumps(r, sort_keys=True) != json.dumps(attesa, sort_keys=True):

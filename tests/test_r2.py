@@ -42,3 +42,40 @@ class Derivata(unittest.TestCase):
         self.assertRaisesRegex(ValueError,"margine",N.misura,g,grad.mT,grad.mT,j,j0)
         j0[0,0] += 1e-4
         self.assertRaisesRegex(ValueError,"bordi",N.misura,g,grad,grad,j,j0)
+
+
+class Integrazione(unittest.TestCase):
+    def test_politica_e_prefisso(self):
+        from limite_vl import calibrazione as S, ricetta
+        for via,h in S.BIVI.items():
+            r = S.r2(via)
+            cfg = ricetta.config_trainer(r)
+            self.assertEqual(cfg["numerica"]["prefisso"]["manifesto"],h)
+            self.assertEqual(cfg["numerica"]["prefisso_storico"],via!="memoria")
+            for k,v in (("dal",4),("modo","math"),("warn_only",True),("radice","tecnica-57d61b9")):
+                self.assertRaises(ValueError,S.valida,dict(r,numerica=dict(r["numerica"],**{k:v})))
+        r = S.r2("memoria")
+        self.assertRaises(ValueError,S.valida,dict(r,bivio="934663460700df87c9e1a29e1241195e013aa471ac43e4d403a1af4733231496"))
+        prefisso = dict(r["numerica"]["prefisso"],radice="tecnica-9e18747")
+        self.assertRaises(ValueError,S.valida,dict(r,numerica=dict(r["numerica"],prefisso=prefisso)))
+
+    def test_lotto_r2_stretto(self):
+        import test_calibrazione as C
+        m = F.variante("A",lm=F.decoder_nuovo(),vision=F.siglip_piccolo().bfloat16(),
+                       vision_feature_block=24,vision_precision="bf16",projector_input_norm="layernorm-affine")
+        self.addCleanup(m.remove_hooks)
+        m.set_projector_matmul("bf16")
+        cfg = C.ricetta.config_trainer(C.S.r2("diretto"))
+        st = C.ST.Stato(C.T,m,cfg,"cpu")
+        ctrl = C.CT.Controllo(C.T,dict(piano=None,percorsi=dict(destinazione=C.Path("fixture")),
+                                   gruppi={4:[[0,1]]},micro={4:[dict(t=5,peso=1.)]}),
+                              st,None,"cpu",4,8,[],{})
+        _,batches,_ = ctrl.lotto(4,C.piccoli()[::3])
+        with ctrl.numerica():
+            self.assertTrue(torch.are_deterministic_algorithms_enabled())
+            L.passo(C.T,st,batches[0],1.,[],True)
+        ctrl.gradienti(4)
+        self.assertIn(R.TABELLA,ctrl.report["quinto"]["gradienti"])
+        self.assertTrue(st.master.pesi[R.TABELLA].grad.count_nonzero())
+        self.assertFalse(torch.are_deterministic_algorithms_enabled())
+        self.assertIs(m.vision.embeddings.resize_positional_embeddings,R.NATIVO)

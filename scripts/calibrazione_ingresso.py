@@ -132,6 +132,8 @@ def prepara(ric, cfg, paths):
     ck = paths["adapter_iniziale"]
     dest = paths["destinazione"]
     base = "tecnica-57d61b9" if "numerica" in ric else "tecnica-9e18747"
+    if ric.get("numerica",{}).get("modo")==S.MODO:
+        base = S.RADICE
     esigi(ck == ck.resolve() == Path(padre["percorso"]) and paths["corpus"] == O.ROOT/"33652"
           and dest == dest.resolve() == O.ROOT.parent/base/ric["nome"], "radici")
     file_adapter = ck/"vl_adapter.safetensors"

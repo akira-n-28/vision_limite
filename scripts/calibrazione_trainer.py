@@ -16,9 +16,8 @@ from calibrazione_ingresso import P, S, K, esigi, leggi_json, leggi
 from limite_vl import caricamento, ricetta, stato_tecnico as ST, train_utils as U
 from limite_vl import registri_tecnici as R
 
-ROOT = I.O.ROOT.parent/"tecnica-57d61b9"
-LIMITI = dict(aggiornamenti=128, sonde=3, decode=512, backward=128, interpolazione=24)
-LIMITI.update({p+"-"+n:24 for p in ("originale","stretta","math") for n in ("24","27","39")})
+ROOT = I.O.ROOT.parent/S.RADICE
+LIMITI = dict(aggiornamenti=72, decode=256, backward=48, interpolazione=384)
 GIB = 1 << 30
 
 
@@ -27,13 +26,13 @@ def dimensione(root):
     for p in root.rglob("*"):
         esigi(p.resolve()==p and (p.is_dir() or p.stat().st_nlink==1), "alias "+str(p))
         totale += max(p.stat().st_size, p.stat().st_blocks*512)
-    esigi(totale < 140*GIB, "spazio incrementale")
+    esigi(totale < 110*GIB, "spazio incrementale")
     return totale
 
 
 def guardia(path, r, dest, job):
     from calibrazione_job import controlla_job
-    esigi("numerica" in r,"ricetta storica in sola lettura")
+    esigi(r==S.r2(r["via"]),"ricetta storica in sola lettura")
     controlla_job(r)
     esigi(job == os.environ["SLURM_JOB_ID"] and dest == dest.resolve() == ROOT/r["nome"] and
           path == path.resolve() == ROOT/(r["nome"]+".json"), "destinazione o job")
@@ -57,7 +56,7 @@ def prenota(tipo, n, **info):
         ST.controlla(path)
         for x in leggi(path):
             conto[x["tipo"]] += x["n"]
-    esigi(conto[tipo]+n <= LIMITI[tipo], "limite "+tipo)
+    esigi(0 < n and conto[tipo]+n <= LIMITI[tipo], "limite "+tipo)
     appendi(path, dict(tipo=tipo, n=n, job=os.environ["SLURM_JOB_ID"], **info))
 
 
@@ -91,14 +90,33 @@ def controlla_registri(run, pn, fase, passo):
     esigi((run/"consumati.tsv").read_text()==ST.prefisso(pn, fase, passo), "consumati")
 
 
-class ScartoGradienti(ValueError):
+class Discordanza(ValueError):
+    """Solo differenze numeriche con le stesse condizioni di confronto."""
+
+
+class ScartoGradienti(Discordanza):
     """Esito negativo esplicito, non autorizza ulteriori aggiornamenti."""
 
 
 def parita(riferimento, prova, fase, via=None):
     # Una discordanza dei gradienti ferma la cella. Restano ammissibili
     # solo la diagnosi sul checkpoint e le altre prove indipendenti.
-    if fase == "R2" or via=="memoria":
+    if fase=="R2" and via in S.BIVI:
+        a,b = riferimento,prova
+        esigi(a.keys()==b.keys(), "confronto incompleto")
+        for nome in ("prima","ingressi","ids","lr"):
+            ST.confronto(a[nome],b[nome],nome)
+        for x,y in zip(a["micro"],b["micro"],strict=True):
+            esigi(dict(x,loss=None)==dict(y,loss=None),"ordine o pesi")
+        g,h = a["gradienti"],b["gradienti"]
+        esigi(list(g)==list(h) and all(bool(g[k])==bool(h[k]) for k in g),"ordine o assenza gradienti")
+        diff = [k for k in g if g[k]!=h[k]]
+        if diff:
+            raise ScartoGradienti(diff)
+        campi = [k for k in ("loss","micro","norma","coefficiente","variazioni","dopo","inferenza") if a[k]!=b[k]]
+        if campi:
+            raise Discordanza(campi)
+    elif fase == "R2" or via=="memoria":
         for nome in ("prima","ingressi","ids","loss","micro","lr"):
             ST.confronto(riferimento[nome], prova[nome], nome)
         a,b = riferimento["gradienti"], prova["gradienti"]
@@ -128,7 +146,7 @@ def verifica_arresto(run, pn, fase, via, passo, job):
     m = leggi_json(ck/"continuazione.json")
     a,b = leggi_json(rif),leggi_json(prova)
     controlla_registri(run,pn,fase,passo)
-    esigi(x["esito"]=="discordanza" and x["causa"]=="ScartoGradienti" and x["passo"]==passo+1
+    esigi(x["esito"]=="discordanza" and x["passo"]==passo+1
           and report["job"]==job and report["inizio"]==passo and report["nome"]==run.name
           and leggi_json(run/"tentativo.json")["id"]==report["tentativo"]
           and ck==ST.destinazione(run,passo) and h==report["origine"]==P.sha256_file(ck/"continuazione.json")
@@ -145,8 +163,8 @@ def verifica_arresto(run, pn, fase, via, passo, job):
         json.dumps(d,allow_nan=False)
     try:
         parita(a,b,fase,via)
-    except ScartoGradienti as err:
-        esigi(err.args[0]==x["diversi"],"causa discordante")
+    except Discordanza as err:
+        esigi(x["causa"]==type(err).__name__ and err.args[0]==x["diversi"],"causa discordante")
         return
     raise ValueError("arresto senza divergenza")
 
@@ -174,14 +192,15 @@ class Controllo:
         if "numerica" not in cfg:
             return nullcontext()
         import backward_lotto as L
-        import backward_matematica as M
+        import r2_posizioni
         p = cfg["numerica"]
         esigi(os.getenv("CUBLAS_WORKSPACE_CONFIG")==p["CUBLAS_WORKSPACE_CONFIG"]
               and not torch.are_deterministic_algorithms_enabled()
               and not torch.is_deterministic_algorithms_warn_only_enabled(),"ambiente numerico")
         if p["modo"]=="stretta":
             return L.stretta()
-        return M.circoscritta(M.siti(self.stato.model,cfg["fase"]=="R2",cfg["via"]=="memoria"))
+        esigi(p["modo"]==S.MODO and cfg["fase"]=="R2" and self.start>=4,"politica tecnica")
+        return r2_posizioni.stretta(self.stato.model)
 
     def prepara(self, step, nomi):
         return I.esempi(self.proc, self.prep, step, nomi)
@@ -206,12 +225,16 @@ class Controllo:
 
     def lotto(self, step, examples):
         gruppi, b, t = dati_lotto(self.T, self.prep, step, examples, self.device)
+        if step==4 and self.fase=="R2":
+            self.report["quinto"] = dict(ingressi=ST.firma(b))
         if self.verifica:
             self.prova.update(ingressi=ST.firma(b))
         return gruppi, b, t
 
     def gradienti(self, step):
         self.norme, self.prima = self.stato.master.prima(self.stato.gruppi)
+        if step==4 and self.fase=="R2":
+            self.report["quinto"]["gradienti"] = ST.firma({n:p.grad for n,p in self.stato.trainable})
         if self.verifica:
             self.prova["gradienti"] = ST.firma({n:p.grad for n,p in self.stato.trainable})
 
@@ -244,6 +267,9 @@ class Controllo:
         rec.update(ids=ids, tentativo=self.report.get("tentativo",rec["tentativo"]),
                    lotto=S.LOTTI[step], gruppi=gruppi, variazioni=var, gradienti=self.norme,
                    coefficiente=self.coefficiente,tagliato=rec["norma_gradiente"]>1)
+        if step==4 and self.fase=="R2":
+            self.report["quinto"].update(dopo=st.confine(5),loss=rec["loss"],micro=rec["microbatch"],
+                                          coefficiente=self.coefficiente,gruppi=gruppi)
         if self.gpu:
             self.eventi[1].record()
         rec["memoria"] = D.memoria()
@@ -302,12 +328,16 @@ def avvio(T, prep, device, limite, job, t0):
     np.random.seed(cfg["seme"])
     if bivio:
         storico = cfg.get("numerica",{}).get("prefisso_storico")
-        base = run.parent.parent/"tecnica-9e18747" if storico else run.parent
+        esigi(r==S.r2(via),"politica al bivio")
+        base = run.parent.parent/S.radice_r1(via)
         padre = base/S.specifica(via,"R1")["nome"]
         ric1 = S.valida(leggi_json(padre/"ricetta.json"))
         esigi(ric1["via"]==via and ric1["fase"]=="R1" and
               ("numerica" in ric1)==("numerica" in r and not storico),"ricetta del bivio")
         ricetta.stato_destinazione(padre, ric1, ricetta.config_trainer(ric1), pn)
+        if torch.device(device).type=="cuda":
+            from calibrazione_job import origine
+            esigi(origine(via,"R1",4,pn)==(ST.destinazione(padre,4),r["bivio"]),"indice R1")
         last = ST.destinazione(padre, 4), r["bivio"]
     model, proc, info = T.modello_reale(cfg, device, prep["percorsi"]["adapter_iniziale"])
     model.train()
@@ -380,7 +410,7 @@ def avvio(T, prep, device, limite, job, t0):
             report["tentativo"] = R.inizia(run,job,fase,start,origine,limite)
             try:
                 T.addestra(model, proc, prep["scenes"], prep["pngs"], cfg, run, device, piano=pn, tecnico=ctrl)
-            except ScartoGradienti as exc:
+            except Discordanza as exc:
                 if start!=metà or ctrl.replica or not ctrl.verifica or "ripresa" not in report:
                     raise
                 controlla_registri(run, pn, fase, start)
@@ -392,11 +422,6 @@ def avvio(T, prep, device, limite, job, t0):
                 print("PARITÀ NEGATIVA, arresto al passo", start, via, fase, exc.args[0][:3], flush=True)
                 return 3
             controlla_registri(run, pn, fase, limite)
-        elif start==24 and os.getenv("BW_SONDA")==run.name and ctrl.gpu:
-            esigi(not os.path.lexists(run/"sonde.jsonl"),"sonda già effettuata")
-            with ctrl.numerica():
-                D.sonde(T,st,es,device,ctrl.budget,lambda row:appendi(run/"sonde.jsonl",row),(2050,))
-            ST.confronto(x["firma"],st.confine(start),"dopo sonda")
         report.update(secondi=time.time()-t0, memoria_finale=D.memoria())
         esito = run/f"esito-{job}-{start}-{limite}.json"
         if start != limite or not esito.exists():
