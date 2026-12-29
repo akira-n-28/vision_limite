@@ -29,12 +29,12 @@ def inizia(run, job, fase, start, origine, limite):
     return uid
 
 
-def verifica(run, pn, fase, start, origine, x, limite):
+def verifica(run, pn, fase, start, origine, x, limite, bivio=4):
     """Nessuna scrittura. x è il manifesto verificato della cella, assente prima del primo salvataggio."""
     esigi(not os.path.lexists(run/"parita-negativa.json"),"parità negativa")
     for n in ricetta.FILE_DESTINAZIONE:
         ST.controlla(run/n)
-    primo = 4 if fase=="R2" else 0
+    primo = bivio if fase=="R2" else 0
     esigi(primo<=start<=limite<=len(pn.lotti),"cursore")
     if x is None:
         esigi(start==primo and ST.ultimo(run) is None and not os.path.lexists(run/"riferimento.json"),
@@ -51,12 +51,12 @@ def verifica(run, pn, fase, start, origine, x, limite):
         else:
             esigi(x is None,"registro mancante")
             dati[f] = b""
-    atteso = ST.prefisso(pn,fase,start).encode()
+    atteso = ST.prefisso(pn,fase,start,bivio).encode()
     # Solo prima del primo checkpoint si può inizializzare un registro vuoto.
     if x is not None or dati[cons]:
         if not primo:
             piano.verifica_registro(cons,pn,start)
-        esigi(dati[cons].startswith(atteso) and ST.prefisso(pn,fase,limite).encode().startswith(dati[cons]),
+        esigi(dati[cons].startswith(atteso) and ST.prefisso(pn,fase,limite,bivio).encode().startswith(dati[cons]),
               "prefisso o suffisso consumati")
     complete = dati[passi].split(b"\n")
     parziale = complete.pop()

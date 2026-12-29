@@ -98,7 +98,9 @@ def r2(via):
 
 
 def valida(r):
-    if "numerica" in r:
+    if "vincoli" in r:
+        attesa = candidato(r.get("via"),r.get("fase"),r["vincoli"],r.get("bivio"))
+    elif "numerica" in r:
         if not isinstance(r["numerica"],dict):
             raise ValueError("politica numerica")
         modo = r["numerica"].get("modo")
@@ -112,3 +114,37 @@ def valida(r):
 
 def piano(lotti):
     return Piano(SEME, 1, 8, 1, tuple(tuple(r["id"] for r in lotti[j]) for j in LOTTI))
+
+
+NUOVA = "tecnica-8471fb9"
+SCENARIO = dict(totale=1024,bivio=128,comuni=51,torre=45)
+COMPRESSO = dict(totale=24,bivio=4,comuni=4,torre=4)
+SOGLIE = dict(collegamenti=1.,violetto=1.,siglip2=1.)
+
+
+def calendario(cfg):
+    return cfg.get("numerica",{}).get("calendario",COMPRESSO)
+
+
+def candidato(via,fase,vincoli,bivio=None):
+    """Le impronte dinamiche devono inoltre coincidere con l'ammissione CPU in guardia."""
+    r = specifica(via,fase,bivio)
+    h = lambda x:isinstance(x,str) and re.fullmatch("[0-9a-f]{64}",x)
+    if not isinstance(vincoli,dict) or set(vincoli)!={"dati","piano","indici","flusso","contratto","selezione","lotti"}:
+        raise ValueError("vincoli")
+    ids = [vincoli[k] for k in ("dati","piano")]
+    lotti = vincoli["lotti"]
+    if not (all(isinstance(j,str) and j.isdigit() and int(j)>33693 for j in ids) and len(set(ids))==2
+            and set(vincoli["indici"])==set(ids) and all(h(x) for x in vincoli["indici"].values())
+            and all(h(vincoli[k]) for k in ("flusso","contratto","selezione"))
+            and len(lotti)==len(set(lotti))==24 and all(type(j)==int and 0<=j<1024 for j in lotti)):
+        raise ValueError("piano o provenienza")
+    r.update(scopo="calibrazione tecnica 8471fb9",vincoli=vincoli,
+             destinazione=BASE.replace("tecnica-9e18747",NUOVA)+"/"+r["nome"],
+             numerica=dict(modo=MODO if fase=="R2" else "stretta",dal=5 if fase=="R2" else 1,
+                 determinismo=True,warn_only=False,CUBLAS_WORKSPACE_CONFIG=None,imposti=["bf16","fp32"],
+                 prefisso_storico=False,calendario=COMPRESSO.copy(),soglie=SOGLIE.copy()))
+    r["corpus"] = dict(percorso=r["corpus"]["percorso"].replace("33652",ids[0]),indici=vincoli["indici"])
+    r["piano"].update(seme=2026122902,lotti=lotti)
+    r["addestramento"].update(contratto="continuazioni-v2",loss="chunked_ce")
+    return r

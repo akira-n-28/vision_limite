@@ -84,5 +84,27 @@ class Master:
             cast = self.lavoro[n].dtype
             x, y = a.to(cast).float(), b.to(cast).float()
             valori.append(torch.stack([b.norm(), (a-b).norm(), y.norm(), (x-y).norm(),
-                                       ((a != b) & (x == y)).sum().float()]))
+                                       ((a != b) & (x == y)).sum().float(), (x != y).sum().float()]))
         return dict(zip(self.pesi, torch.stack(valori).tolist()))
+
+
+def taglia(named,gruppi,soglie):
+    """L2 su tutti i master di ciascun blocco, una volta per parametro."""
+    blocchi = defaultdict(list)
+    if len(named)!=len(gruppi) or {n for n,_ in named}!=set(gruppi) or len({id(p) for _,p in named})!=len(named):
+        raise ValueError("copertura o alias")
+    for n,p in named:
+        if not p.requires_grad or p.dtype!=torch.float32:
+            raise ValueError("master inattivo "+n)
+        k = gruppi[n]
+        blocchi["collegamenti" if k in ("adamw","normuon") else k].append(p)
+    out,norme = {},[]
+    for k,params in blocchi.items():
+        soglia = soglie[k]
+        if soglia<=0 or not any(p.grad is not None for p in params):
+            raise ValueError("blocco inattivo "+k)
+        norma = torch.nn.utils.clip_grad_norm_(params,soglia,error_if_nonfinite=True)
+        c = float(torch.clamp(soglia/(norma+1e-6),max=1.))
+        out[k] = dict(norma=float(norma),coefficiente=c,attivo=c<1.)
+        norme.append(norma)
+    return torch.stack(norme).norm(),out

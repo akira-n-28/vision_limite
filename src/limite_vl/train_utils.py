@@ -8,7 +8,7 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
 
-def chunked_ce(model, hidden: torch.Tensor, labels: torch.Tensor, chunk: int = 2048) -> torch.Tensor:
+def chunked_ce(model, hidden: torch.Tensor, labels: torch.Tensor, chunk: int = 2048, *, per_riga=None) -> torch.Tensor:
     """CE con soft-capping calcolata a blocchi di token; hidden = output dopo la norm finale.
 
     `model` è il LimiteForCausalLM (serve `_softcapped_logits`). Media sui token con label != -100.
@@ -23,6 +23,10 @@ def chunked_ce(model, hidden: torch.Tensor, labels: torch.Tensor, chunk: int = 2
     for s in range(0, h.shape[1], chunk):
         def piece(hh, yy):
             logits = softcap(hh).float()
+            if per_riga is not None and len(per_riga)<(h.shape[1]+chunk-1)//chunk:
+                with torch.no_grad():
+                    per_riga.append(torch.stack([F.cross_entropy(l,y,ignore_index=-100,reduction="sum")
+                                                 for l,y in zip(logits,yy,strict=True)]))
             return F.cross_entropy(logits.reshape(-1, logits.shape[-1]), yy.reshape(-1),
                                    ignore_index=-100, reduction="sum")
         total = total + checkpoint(piece, h[:, s:s + chunk], y[:, s:s + chunk], use_reentrant=False)

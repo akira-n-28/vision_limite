@@ -521,7 +521,13 @@ def costruisci_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Para
         if base in groups.values():
             lr, durata = cfg["basi"][base]
             parts[base] = torch.optim.AdamW([p for n, p in trainable if groups[n] == base], **dict(adam_kw, lr=lr))
-            funzioni[base] = lr_lambda(cfg, durata)
+            cal = cfg.get("numerica",{}).get("calendario")
+            if cal:
+                durata = cal["totale"]-(cal["bivio"] if base=="siglip2" else 0)
+                salita = cal["torre" if base=="siglip2" else "comuni"]
+                funzioni[base] = lr_lambda(dict(cfg,warmup_passi=salita),durata)
+            else:
+                funzioni[base] = lr_lambda(cfg, durata)
     opt = OttimizzatoreComposto(parts)
     sched = ScheduleComposto({k: torch.optim.lr_scheduler.LambdaLR(o, funzioni[k]) for k, o in parts.items()})
     gruppi_effettivi(opt, trainable, groups)
@@ -1106,7 +1112,10 @@ def _ciclo(model, processor, cfg, run, device, log, batches, start, end, trainab
             with tecnico.numerica() if tecnico else contextlib.nullcontext():
                 for i, batch in enumerate(lotti):
                     dove = f"passo {step}" + ("" if parti is None else f", microbatch {i}")
-                    perdite.append(forward_backward(model, batch, loss_fn, modo if mista else None,
+                    fn = loss_fn
+                    if tecnico and "soglie" in cfg.get("numerica",{}):
+                        fn = tecnico.per_riga(loss_fn)
+                    perdite.append(forward_backward(model, batch, fn, modo if mista else None,
                                                     visti_passo, dove, None if parti is None else pesi[i], profilo))
                     if tecnico:
                         tecnico.stato.master.accumula()
@@ -1131,9 +1140,12 @@ def _ciclo(model, processor, cfg, run, device, log, batches, start, end, trainab
                 profilo.fase("clipping")
             if tecnico:
                 tecnico.gradienti(step)
-            norm = torch.nn.utils.clip_grad_norm_(params, cfg["grad_clip"])
-            if tecnico:
-                tecnico.coefficiente = float(torch.clamp(cfg["grad_clip"]/(norm+1e-6),max=1.))
+            if tecnico and "soglie" in cfg.get("numerica",{}):
+                norm = tecnico.taglia(step)
+            else:
+                norm = torch.nn.utils.clip_grad_norm_(params, cfg["grad_clip"])
+                if tecnico:
+                    tecnico.coefficiente = float(torch.clamp(cfg["grad_clip"]/(norm+1e-6),max=1.))
             if profilo is not None:
                 profilo.fase("controllo_norma_lr")
             if not torch.isfinite(norm):
@@ -1739,7 +1751,7 @@ def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | Non
             raise ValueError("fase tecnica incompatibile")
         import calibrazione_trainer
         calibrazione_trainer.guardia(path, caricata[0], dest, job)
-        if fino_al_passo in (None, 24) and not os.path.lexists(dest):
+        if fino_al_passo in (None, caricata[1]["salvataggi"][-1]) and not os.path.lexists(dest):
             # Anche con un solo ingresso CLI la ripresa al bivio richiede un altro processo.
             import subprocess
             n = caricata[1]["salvataggi"][0]

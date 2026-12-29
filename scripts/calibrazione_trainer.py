@@ -16,8 +16,8 @@ from calibrazione_ingresso import P, S, K, esigi, leggi_json, leggi
 from limite_vl import caricamento, ricetta, stato_tecnico as ST, train_utils as U
 from limite_vl import registri_tecnici as R
 
-ROOT = I.O.ROOT.parent/S.RADICE
-LIMITI = dict(aggiornamenti=72, decode=256, backward=48, interpolazione=384)
+ROOT = I.O.ROOT.parent/S.NUOVA
+LIMITI = dict(aggiornamenti=240, decode=1024, backward=48, interpolazione=384)
 GIB = 1 << 30
 
 
@@ -26,13 +26,13 @@ def dimensione(root):
     for p in root.rglob("*"):
         esigi(p.resolve()==p and (p.is_dir() or p.stat().st_nlink==1), "alias "+str(p))
         totale += max(p.stat().st_size, p.stat().st_blocks*512)
-    esigi(totale < 110*GIB, "spazio incrementale")
+    esigi(totale < 210*GIB, "spazio incrementale")
     return totale
 
 
 def guardia(path, r, dest, job):
     from calibrazione_job import controlla_job
-    esigi(r==S.r2(r["via"]),"ricetta storica in sola lettura")
+    esigi("vincoli" in r and S.valida(r)==r,"ricetta storica in sola lettura")
     controlla_job(r)
     esigi(job == os.environ["SLURM_JOB_ID"] and dest == dest.resolve() == ROOT/r["nome"] and
           path == path.resolve() == ROOT/(r["nome"]+".json"), "destinazione o job")
@@ -62,7 +62,7 @@ def prenota(tipo, n, **info):
 
 def dati_lotto(T, prep, step, es, device):
     gruppi = prep["gruppi"][step]
-    attesi = prep["micro"][S.LOTTI[step]]
+    attesi = prep["micro"][prep.get("indici",S.LOTTI)[step]]
     lotti, token = [], []
     for g, ref in zip(gruppi, attesi, strict=True):
         esempi = [es[i] for i in g]
@@ -81,13 +81,13 @@ def coppia(prep, proc):
     return [es[j] for j in prep["gruppi"][0][0]]
 
 
-def controlla_registri(run, pn, fase, passo):
+def controlla_registri(run, pn, fase, passo, bivio=4):
     f = run/"passi.jsonl"
     ST.controlla(f)
     r = leggi(f)
-    esigi([x["passo"] for x in r] == list(range(4 if fase=="R2" else 0, passo)) and
+    esigi([x["passo"] for x in r] == list(range(bivio if fase=="R2" else 0, passo)) and
           all(x["ids"] == list(pn.lotti[x["passo"]]) for x in r), "passi")
-    esigi((run/"consumati.tsv").read_text()==ST.prefisso(pn, fase, passo), "consumati")
+    esigi((run/"consumati.tsv").read_text()==ST.prefisso(pn, fase, passo, bivio), "consumati")
 
 
 class Discordanza(ValueError):
@@ -101,7 +101,14 @@ class ScartoGradienti(Discordanza):
 def parita(riferimento, prova, fase, via=None):
     # Una discordanza dei gradienti ferma la cella. Restano ammissibili
     # solo la diagnosi sul checkpoint e le altre prove indipendenti.
-    if fase=="R2" and via in S.BIVI:
+    if "tagli" in riferimento:
+        esigi(riferimento.keys()==prova.keys(),"confronto incompleto")
+        diff = [k for k in riferimento if riferimento[k]!=prova[k]]
+        if diff:
+            if diff[0]=="gradienti" and not any(k in diff for k in ("loss","micro","prima","ingressi","lr")):
+                raise ScartoGradienti(diff)
+            raise Discordanza(diff)
+    elif fase=="R2" and via in S.BIVI:
         a,b = riferimento,prova
         esigi(a.keys()==b.keys(), "confronto incompleto")
         for nome in ("prima","ingressi","ids","lr"):
@@ -185,6 +192,7 @@ class Controllo:
         self.end = limite + int(self.replica)
         self.rif = self.run/"riferimento.json"
         self.gpu = torch.device(device).type=="cuda"
+        self.confronto = self.versione2 = False
 
     def budget(self, tipo, n, **kw):
         if self.gpu:
@@ -202,8 +210,8 @@ class Controllo:
               and not torch.is_deterministic_algorithms_warn_only_enabled(),"ambiente numerico")
         if p["modo"]=="stretta":
             return L.stretta()
-        esigi(p["modo"]==S.MODO and cfg["fase"]=="R2" and self.start>=4,"politica tecnica")
-        return r2_posizioni.stretta(self.stato.model)
+        esigi(p["modo"]==S.MODO and cfg["fase"]=="R2" and self.start>=S.calendario(cfg)["bivio"],"politica tecnica")
+        return r2_posizioni.stretta(self.stato.model,forme=self.forme if self.versione2 and self.gpu else None)
 
     def prepara(self, step, nomi):
         return I.esempi(self.proc, self.prep, step, nomi)
@@ -212,6 +220,9 @@ class Controllo:
         return passo in self.stato.cfg["salvataggi"]
 
     def inizio(self, step):
+        self.ce,self.forme = [],[]
+        self.versione2 = "soglie" in self.stato.cfg.get("numerica",{})
+        self.confronto = self.versione2 and step==(S.calendario(self.stato.cfg)["bivio"] if self.fase=="R2" else 0)
         self.verifica = step == self.metà
         if self.verifica:
             self.prova = dict(prima=self.stato.confine(step))
@@ -228,7 +239,7 @@ class Controllo:
 
     def lotto(self, step, examples):
         gruppi, b, t = dati_lotto(self.T, self.prep, step, examples, self.device)
-        if step==4 and self.fase=="R2":
+        if self.confronto or (not self.versione2 and step==4 and self.fase=="R2"):
             self.report["quinto"] = dict(ingressi=ST.firma(b))
         if self.verifica:
             self.prova.update(ingressi=ST.firma(b))
@@ -236,10 +247,34 @@ class Controllo:
 
     def gradienti(self, step):
         self.norme, self.prima = self.stato.master.prima(self.stato.gruppi)
-        if step==4 and self.fase=="R2":
+        if self.confronto or (not self.versione2 and step==4 and self.fase=="R2"):
             self.report["quinto"]["gradienti"] = ST.firma({n:p.grad for n,p in self.stato.trainable})
         if self.verifica:
             self.prova["gradienti"] = ST.firma({n:p.grad for n,p in self.stato.trainable})
+
+    def per_riga(self,fn):
+        from functools import partial
+        esigi(fn is U.chunked_ce,"loss")
+        self.ce.append([])
+        return partial(fn,per_riga=self.ce[-1])
+
+    def taglia(self,step):
+        from limite_vl.master import taglia
+        st = self.stato
+        if self.gpu:
+            torch.cuda.synchronize()
+        t = time.perf_counter()
+        norm,self.coefficiente = taglia(st.trainable,st.gruppi,st.cfg["numerica"]["soglie"])
+        if self.gpu:
+            torch.cuda.synchronize()
+        self.costo_taglio = time.perf_counter()-t
+        if self.confronto or self.verifica:
+            x = ST.firma({n:p.grad for n,p in st.trainable})
+            if self.confronto:
+                self.report["quinto"]["tagli"] = x
+            if self.verifica:
+                self.prova["tagli"] = x
+        return norm
 
     def prenota(self, step):
         self.budget("aggiornamenti", 1, passo=step+1, replica=self.replica and self.verifica)
@@ -266,20 +301,39 @@ class Controllo:
                              invisibili=[n for n in nomi if var[n][1] and not var[n][3]],
                              campione=sum(min(2048,st.inv[n]["elementi"]) for n in nomi),
                              persi=sum(var[n][4] for n in nomi),
+                             visibili=sum(var[n][5] for n in nomi),
                              norme=[sum(var[n][i]**2 for n in nomi)**.5 for i in range(4)])
         rec.update(ids=ids, tentativo=self.report.get("tentativo",rec["tentativo"]),
-                   lotto=S.LOTTI[step], gruppi=gruppi, variazioni=var, gradienti=self.norme,
+                   lotto=self.prep.get("indici",S.LOTTI)[step], gruppi=gruppi, variazioni=var, gradienti=self.norme,
                    coefficiente=self.coefficiente,tagliato=rec["norma_gradiente"]>1)
-        if step==4 and self.fase=="R2":
-            self.report["quinto"].update(dopo=st.confine(5),loss=rec["loss"],micro=rec["microbatch"],
+        if self.confronto or (not self.versione2 and step==4 and self.fase=="R2"):
+            self.report["quinto"].update(dopo=st.confine(step+1),loss=rec["loss"],micro=rec["microbatch"],
                                           coefficiente=self.coefficiente,gruppi=gruppi)
+        if self.versione2:
+            if self.gpu and self.fase=="R2":
+                attese = [tuple(g) for n in ids for g in self.prep["stats"][n]["griglie"]]
+                esigi(Counter(self.forme)==Counter(attese),"forme CUDA attive")
+                rec["forme_cuda"] = self.forme
+            dettagli = []
+            for part,loss in zip(rec["microbatch"],self.ce,strict=True):
+                for i,x in zip(part["posizioni"],torch.stack(loss).sum(0).tolist(),strict=True):
+                    r = self.prep["stats"][ids[i]]
+                    dettagli.append(dict(id=ids[i],compito=r["compito"],token=r["utili"],somma_ce=x))
+            esigi(abs(sum(x["somma_ce"] for x in dettagli)/rec["token_supervisionati"]-rec["loss"])
+                  <= 1e-5*(1+abs(rec["loss"])),"loss per compito")
+            rec.update(secondi_clipping=self.costo_taglio,compiti=dettagli,
+                       tagliato=any(x["attivo"] for x in self.coefficiente.values()))
+            if self.confronto:
+                self.report["apertura_gruppi"] = self.report.pop("quinto")
+            if self.verifica:
+                self.prova["compiti"] = dettagli
         if self.gpu:
             self.eventi[1].record()
         rec["memoria"] = D.memoria()
         rec["parete"] = time.perf_counter()-self.t0
         if self.gpu:
             rec["ms_eventi"] = self.eventi[0].elapsed_time(self.eventi[1])
-        if step == 23:
+        if step+1 == S.calendario(st.cfg)["totale"] and hasattr(self,"finestra"):
             self.report["finestra"] = time.perf_counter()-self.finestra
         if self.verifica:
             self.prova.update(ids=list(ids), loss=rec["loss"], micro=rec["microbatch"], lr=rec["lr_tensori"],
@@ -331,17 +385,25 @@ def avvio(T, prep, device, limite, job, t0):
     np.random.seed(cfg["seme"])
     if bivio:
         storico = cfg.get("numerica",{}).get("prefisso_storico")
-        esigi(r==S.r2(via),"politica al bivio")
-        base = run.parent.parent/S.radice_r1(via)
+        nuovo = "vincoli" in r
+        esigi(S.valida(r)==r if nuovo else r==S.r2(via),"politica al bivio")
+        base = run.parent if nuovo else run.parent.parent/S.radice_r1(via)
         padre = base/S.specifica(via,"R1")["nome"]
         ric1 = S.valida(leggi_json(padre/"ricetta.json"))
         esigi(ric1["via"]==via and ric1["fase"]=="R1" and
               ("numerica" in ric1)==("numerica" in r and not storico),"ricetta del bivio")
         ricetta.stato_destinazione(padre, ric1, ricetta.config_trainer(ric1), pn)
-        if torch.device(device).type=="cuda":
+        if nuovo:
+            esigi(ric1==S.candidato(via,"R1",r["vincoli"]),"origine omonima")
+        elif torch.device(device).type=="cuda":
             from calibrazione_job import origine
             esigi(origine(via,"R1",4,pn)==(ST.destinazione(padre,4),r["bivio"]),"indice R1")
-        last = ST.destinazione(padre, 4), r["bivio"]
+        last = ST.destinazione(padre,S.calendario(cfg)["bivio"]), r["bivio"]
+        if nuovo:
+            m = leggi_json(last[0]/"continuazione.json")
+            righe = (padre/"passi.jsonl").read_bytes().splitlines(keepends=True)
+            esigi(P.sha256_text(b"".join(righe[:m["passo"]]).decode())==m["extra"]["passi"],"registro R1")
+            controlla_registri(padre,pn,"R1",finale)
     model, proc, info = T.modello_reale(cfg, device, prep["percorsi"]["adapter_iniziale"])
     model.train()
     model.vision.eval()
@@ -401,7 +463,7 @@ def avvio(T, prep, device, limite, job, t0):
                 report["modalita"] = D.contributi(T, st, es, device)
             ricetta.registra_destinazione(run, r, cfg, pn)
         origine = last[1] if last else r["modello"]["adapter_iniziale"]["sha256"]
-        verifica = R.verifica(run,pn,fase,start,origine,None if iniziale else x,limite)
+        verifica = R.verifica(run,pn,fase,start,origine,None if iniziale else x,limite,S.calendario(cfg)["bivio"])
         if not iniziale and start==metà and limite>start:
             ST.controlla(ctrl.rif)
             ST.confronto(leggi_json(ctrl.rif)["prima"],x["firma"],"riferimento prima del recupero")
@@ -416,7 +478,7 @@ def avvio(T, prep, device, limite, job, t0):
             except Discordanza as exc:
                 if start!=metà or ctrl.replica or not ctrl.verifica or "ripresa" not in report:
                     raise
-                controlla_registri(run, pn, fase, start)
+                controlla_registri(run, pn, fase, start,S.calendario(cfg)["bivio"])
                 esigi(ST.ultimo(run)==last and P.sha256_file(run/"passi.jsonl")==x["extra"]["passi"],
                       "registri oltre il checkpoint")
                 P.write_new_json(negativo, dict(report=report, esito="discordanza", causa=type(exc).__name__, passo=start+1,
@@ -424,7 +486,7 @@ def avvio(T, prep, device, limite, job, t0):
                 verifica_arresto(run,pn,fase,via,start,job)
                 print("PARITÀ NEGATIVA, arresto al passo", start, via, fase, exc.args[0][:3], flush=True)
                 return 3
-            controlla_registri(run, pn, fase, limite)
+            controlla_registri(run, pn, fase, limite,S.calendario(cfg)["bivio"])
         report.update(secondi=time.time()-t0, memoria_finale=D.memoria())
         esito = run/f"esito-{job}-{start}-{limite}.json"
         if start != limite or not esito.exists():

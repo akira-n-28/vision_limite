@@ -10,6 +10,7 @@ import numpy as np
 import torch
 
 from . import provenance as P, ricetta
+from .calibrazione import calendario
 from .master import Master, inventario
 from .recupero_c3 import esigi
 
@@ -77,8 +78,8 @@ def ultimo(run):
     return run/"checkpoint"/nome, digest
 
 
-def prefisso(pn, fase, passo):
-    primo = 4 if fase == "R2" else 0
+def prefisso(pn, fase, passo, bivio=4):
+    primo = bivio if fase == "R2" else 0
     return "passo\tscena\n" + "".join(f"{i}\t{n}\n" for i,n in pn.coppie() if primo <= i < passo)
 
 
@@ -99,7 +100,7 @@ class Stato:
         self.inv = inventario(model, cfg["fase"])
         self.master = Master([(n,p) for n,p in model.named_parameters() if p.requires_grad])
         self.trainable = list(self.master.pesi.items())
-        self.opt, self.sch, self.gruppi = trainer.costruisci_ottimizzatore(cfg, self.trainable, 24, device)
+        self.opt, self.sch, self.gruppi = trainer.costruisci_ottimizzatore(cfg, self.trainable, calendario(cfg)["totale"], device)
         self.opt.nomi_master = {id(p):n for n,p in self.trainable}
         self.fissi = firma(self.congelati())
         self.nomi = {k:[[self.opt.nomi_master[id(p)] for p in g["params"]] for g in o.param_groups]
@@ -114,7 +115,7 @@ class Stato:
             if comuni and k == "siglip2":
                 continue
             s = self.sch.schedule[k]
-            indice = passo - (4 if k == "siglip2" else 0)
+            indice = passo - (calendario(self.cfg)["bivio"] if k == "siglip2" else 0)
             esigi(s.last_epoch == indice and s.get_last_lr() == [g["lr"] for g in o.param_groups]
                   and all(g["lr"] == g["initial_lr"]*f(indice) for g,f in zip(o.param_groups,s.lr_lambdas)),
                   "calendario "+k)
@@ -139,7 +140,7 @@ class Stato:
         for k,g in stato["gruppi"].items():
             for n, s in g["stati"].items():
                 if s:
-                    esigi(0 < int(s["step"]) <= passo-(4 if k=="siglip2" else 0) and
+                    esigi(0 < int(s["step"]) <= passo-(calendario(self.cfg)["bivio"] if k=="siglip2" else 0) and
                           all(torch.isfinite(t).all() for t in s.values() if torch.is_tensor(t)), "momenti "+n)
         return dict(pesi=firma(dict(self.trainer.tensori_di_stato(self.model))), stato=firma(stato),
                     alias={n:v["alias"] for n,v in self.inv.items()})
@@ -150,7 +151,7 @@ class Stato:
         tmp = d.with_name("."+d.name+".tmp")
         esigi(not os.path.lexists(d) and not d.is_symlink() and tmp.resolve() == tmp, "destinazione checkpoint")
         tmp.mkdir()
-        consumo = prefisso(pn, self.cfg["fase"], passo)
+        consumo = prefisso(pn, self.cfg["fase"], passo, calendario(self.cfg)["bivio"])
         esigi((run/"consumati.tsv").read_text() == consumo, "prefisso")
         sig = self.confine(passo)
         t = perf_counter()
@@ -210,14 +211,20 @@ class Stato:
         passo = x["passo"]
         fase = self.cfg["fase"]
         esigi(x["via"] == self.cfg["via"] and (x["fase"] == fase if not bivio else
-              fase == "R2" and x["fase"] == "R1" and passo == 4), "bivio o fase")
-        testo = prefisso(pn, x["fase"], passo)
+              fase == "R2" and x["fase"] == "R1" and passo == calendario(self.cfg)["bivio"]), "bivio o fase")
+        fork = calendario(self.cfg)["bivio"]
+        testo = prefisso(pn, x["fase"], passo, fork)
+        if "soglie" in self.cfg.get("numerica",{}):
+            cfg = json.loads((d.parents[1]/"config.json").read_bytes())
+            esigi(pn.seme==cfg["seme"]==self.cfg["seme"] and calendario(cfg)==calendario(self.cfg)
+                  and cfg.get("numerica",{}).get("soglie")==self.cfg["numerica"]["soglie"]
+                  and passo<=calendario(cfg)["totale"],"seme, soglie o calendario")
         reg = d.parents[1]/"consumati.tsv"
         controlla(reg)
         if limite_ripresa is not None:
             from . import registri_tecnici
             esigi(not bivio, "ripresa e bivio simultanei")
-            registri_tecnici.verifica(reg.parent,pn,fase,passo,digest,x,limite_ripresa)
+            registri_tecnici.verifica(reg.parent,pn,fase,passo,digest,x,limite_ripresa,fork)
         else:
             esigi(x["prefisso"] == P.sha256_text(testo) and
                   (reg.read_bytes().startswith(testo.encode()) if bivio else reg.read_bytes()==testo.encode()),

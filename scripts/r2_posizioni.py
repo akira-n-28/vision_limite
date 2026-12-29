@@ -57,7 +57,7 @@ class Bilineare(torch.autograd.Function):
         return dx, None, None
 
 
-def ridimensiona(positional_embeddings, spatial_shapes, max_length, *, tracce=None):
+def ridimensiona(positional_embeddings, spatial_shapes, max_length, *, tracce=None, forme=None):
     tab = positional_embeddings
     c = tab.shape[-1]
     out = tab.new_empty((len(spatial_shapes), max_length, c))
@@ -69,6 +69,10 @@ def ridimensiona(positional_embeddings, spatial_shapes, max_length, *, tracce=No
         esigi(h > 0 and w > 0 and h*w <= max_length, "dimensioni SigLIP2")
         evento = {} if tracce is not None else None
         y = Bilineare.apply(x,(h,w),evento)
+        if forme is not None:
+            esigi(y.is_cuda and y.grad_fn.name()=="BilineareBackward" and torch.are_deterministic_algorithms_enabled()
+                  and not torch.is_deterministic_algorithms_warn_only_enabled(),"grafo CUDA")
+            forme.append((h,w))
         if evento is not None:
             evento.update(nodo=y.grad_fn.name())
             tracce.append(evento)
@@ -88,14 +92,14 @@ def identici(x,y):
 
 
 @contextmanager
-def stretta(model, tracce=None):
+def stretta(model, tracce=None, forme=None):
     from backward_lotto import stretta as determinismo
     mod = model.vision.embeddings
     nome = "resize_positional_embeddings"
     esigi(isinstance(mod,Siglip2VisionEmbeddings) and model.training and mod.position_embedding.weight.requires_grad
           and nome not in vars(mod) and getattr(mod,nome) is NATIVO, "istanza SigLIP2 aperta")
     with determinismo():
-        setattr(mod,nome,partial(ridimensiona,tracce=tracce))
+        setattr(mod,nome,partial(ridimensiona,tracce=tracce,forme=forme))
         try:
             yield
         finally:
