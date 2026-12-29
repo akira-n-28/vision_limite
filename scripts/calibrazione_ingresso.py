@@ -167,12 +167,16 @@ def prepara(ric, cfg, paths):
                 record={r["id"]:r for r in dati["scenes"]}, rapporto=dict(destinazione=stato))
 
 
-def leggi_v2(via,d,b,*,completo=False):
+def leggi_v2(via,d,b,*,completo=False,scientifico=False):
     x = leggi_json(b/"selezione.json")
     esigi(x["piano"]==P.sha256_file(b/"piano.jsonl") and x["contratto"]==P.sha256_file(b/"contratto.json")
-          and x["lotti"]==C.scegli(x["schede"]),"piano, contratto o selezione")
+          and (x.get("scientifico") is True and x["lotti"]==list(range(2048)) if scientifico
+               else x["lotti"]==C.scegli(x["schede"])),"piano, contratto o selezione")
     lotti = leggi(b/"piano.jsonl")
-    C.verifica_piano(lotti)
+    if scientifico:
+        C.verifica_scienza(lotti,leggi(b.parent/"33736/piano.jsonl"))
+    else:
+        C.verifica_piano(lotti)
     esigi(len(lotti)==x["totale"] and C.C.impronta([lotti[j] for j in x["lotti"]])==x["selezione"],"selezione")
     indici = list(range(len(lotti))) if completo else x["lotti"]
     insieme = set(indici)
@@ -197,6 +201,6 @@ def leggi_v2(via,d,b,*,completo=False):
                 esigi(f.resolve()==f and sha256(raw:=f.read_bytes()).hexdigest()==h,"PNG")
                 pngs[h] = raw
     esigi(len(stats)==len(scene)==8*len(indici),"ID")
-    pn = S.Piano(C.A.V2["seme"],1,8,1,tuple(tuple(r["id"] for r in lotti[j]) for j in indici))
+    pn = S.Piano((C.A.SCI if scientifico else C.A.V2)["seme"],1,8,1,tuple(tuple(r["id"] for r in lotti[j]) for j in indici))
     return dict(piano=pn,scenes=scene,stats=stats,gruppi=gruppi,micro=micro,indici=indici,
                 versione=2,pngs=pngs,record={r["id"]:r for r in scene})

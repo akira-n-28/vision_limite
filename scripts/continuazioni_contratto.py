@@ -285,7 +285,11 @@ def piano_v2(geometrie,visivi,testi):
     return lotti
 
 
-def verifica_piano(lotti):
+def verifica_piano(lotti,*,scientifico=False):
+    indice = A.seme3 if scientifico else A.chiave
+    procedure = set(A.V2["testo_train"])
+    if scientifico:
+        procedure.update(A.SCI["profondi"])
     import continuazioni_dati as B
     copertura = defaultdict(dict)
     origini,fam,frequenze = set(),{},Counter()
@@ -298,7 +302,7 @@ def verifica_piano(lotti):
               and a["domanda"]==b["domanda"] and a["famiglia"] not in fam,"coppia")
         for z,r in enumerate(g):
             f,h = r["famiglia"],contenuto(r)
-            esigi(r["passaggio"]==p and r["contenuto"]==h and r["id"]==A.chiave(j,z,h)[:24]
+            esigi(r["passaggio"]==p and r["contenuto"]==h and r["id"]==indice(j,z,h)[:24]
                   and (z>=6)==(r["png"] is None)==(r["fonte"]=="testo") and
                   (z<4)==(r["fonte"]=="algebra") and r["origine"] not in origini,"ordine o modalità")
             origini.add(r["origine"])
@@ -308,7 +312,7 @@ def verifica_piano(lotti):
                 esigi((p,z) not in copertura[f],"vista ripetuta")
                 copertura[f][p,z] = r
             if z>=6:
-                esigi(r["compito"].split("/")[1] in A.V2["testo_train"],"procedura")
+                esigi(r["compito"].split("/")[1] in procedure,"procedura")
     esigi(len(copertura)*2==len(lotti) and len(fam)==7*len(copertura),"molteplicità")
     for g in copertura.values():
         esigi(len(g)==8 and len({r["png"] for r in g.values()})==1 and
@@ -352,16 +356,29 @@ def riepilogo_v2(rows):
                    misure={k:[sum(r[k] for r in g),max(r[k] for r in g)] for k in NUMERI})
 
 
-def simula_v2(d,out,storico):
+def simula_v2(d,out,storico,*,origine=None):
     import continuazioni_dati as B
     import calibrazione_ingresso as I
     procs = processori(out,storico)
-    B.sviluppo_separato(d,out)
+    riuso = {}
+    if origine:
+        import continuazioni_intermedia as V
+        esigi(leggi_json(out/"contratto.json")==leggi_json(origine/"contratto.json"),"contratto 33736")
+        V.congela(d,origine,out,procs)
+        riuso = {(r["via"],r["origine"]):r for r in leggi(origine/"per-id.jsonl")}
+    else:
+        B.sviluppo_separato(d,out)
     for r in leggi(d/"visibili.jsonl")+leggi(d/"altri-sviluppo.jsonl"):
         im = carica(d,r)
         for proc in procs.values():
             pixel(K.prompt_v2(proc,r.get("somma") or r["domanda"],r.get("compito","algebra/figura"),im),im)
-    lotti = piano_v2(*(leggi(d/(n+".jsonl")) for n in ("geometrie","altri-train","testi-train")))
+    dati = [leggi(d/(n+".jsonl")) for n in ("geometrie","altri-train","testi-train")]
+    if origine:
+        base = leggi(origine/"piano.jsonl")
+        lotti = piano_scienza(*dati,base)
+        scrivi(out/"finestre.jsonl",verifica_scienza(lotti,base))
+    else:
+        lotti = piano_v2(*dati)
     scrivi(out/"piano.jsonl",lotti)
     rows,parti,schede = [],[],[]
     for j,g in enumerate(lotti):
@@ -375,6 +392,13 @@ def simula_v2(d,out,storico):
                 es.append(e)
                 info = {k:r[k] for k in ("id","famiglia","compito","fonte","png","passaggio","contenuto","origine")}
                 stats.append(dict(info,via=via,lotto=j,target=C.impronta(target),input=C.impronta(e.input_ids.tolist()),**st))
+                if origine:
+                    seg = segmenti(proc.tokenizer,r,target)
+                    stats[-1]["segmenti"] = seg
+                    ref = riuso.pop((via,r["origine"]),None)
+                    if ref:
+                        esigi(all(stats[-1][k]==ref[k] for k in ("input","target","utili","contenuto","griglie","banca")),
+                              "token di origine")
             micro = partizione(es,stats,2,True)
             gruppi = I.coppie(stats,micro)
             den = sum(x["t"] for x in micro)
@@ -394,13 +418,113 @@ def simula_v2(d,out,storico):
     scrivi(out/"per-id.jsonl",rows)
     scrivi(out/"lotti.jsonl",parti)
     scrivi(out/"misure.jsonl",list(riepilogo_v2(rows)))
-    selezione = scegli(schede)
+    esigi(not riuso,"copertura token 33736")
+    selezione = list(range(2048)) if origine else scegli(schede)
     x = dict(lotti=selezione,schede=schede,totale=len(lotti),piano=P.sha256_file(out/"piano.jsonl"),
              contratto=P.sha256_file(out/"contratto.json"),selezione=C.impronta([lotti[j] for j in selezione]))
+    if origine:
+        x.update(scientifico=True,origine=P.sha256_file(origine/"contratto.json"))
     P.write_new_json(out/"selezione.json",x)
     # Il lettore del trainer deve poter ricostruire anche la parte fuori calibrazione.
     for via,proc in procs.items():
-        prep = I.leggi_v2(via,d,out,completo=True)
+        prep = I.leggi_v2(via,d,out,completo=True,scientifico=bool(origine))
         for j,ids in enumerate(prep["piano"].lotti):
             I.esempi(proc,prep,j,ids)
+    if origine:
+        peso = {r["compito"]:r["quota"] for r in riepilogo_v2(rows) if r["via"]=="c3" and not r["passaggio"]}
+        esigi(len(rows)==49152 and sum(len(r["micro"]) for r in parti)==24576 and
+              .15<=peso["testo"]<=.30 and peso["algebra"]>.5,"quote o copertura")
+        return dict(passi=len(lotti),quote=peso,righe=len(rows),micro=24576)
     return dict(passi=len(lotti),selezione=selezione)
+
+
+def alterna(rows,gruppo,sezione):
+    """Fonde code in proporzione alla quota, spareggio per hash."""
+    code = defaultdict(list)
+    for r in rows:
+        code[gruppo(r)].append(r)
+    return [r for _,_,r in sorted(((i+.5)/len(g),A.seme3(sezione,k,i),r)
+            for k,g in code.items() for i,r in enumerate(sorted(g,key=lambda r:A.seme3(sezione,r["id"]))))]
+
+
+def piano_scienza(geo,vis,txt,storico):
+    import continuazioni_dati as B
+    esigi((len(geo),len(vis),len(txt))==(1024,4096,4096),"quote")
+    # I turni sono attributi dell'origine, indipendenti dall'ordine di consumo.
+    prima = sorted(geo[:512],key=lambda r:A.chiave("train",r["famiglia"]))
+    nuove = alterna([dict(g,id=g["famiglia"]) for g in geo[512:]],lambda r:r["tipo"],"geometria")
+    coppie = sorted(zip(vis[::2],vis[1::2],strict=True),key=lambda ab:A.seme3("altro",ab[0]["famiglia"]))
+    def classe(r):
+        return r["compito"],r["meta"].get("analisi",{}).get("caso")
+    vecchi = alterna(txt[:2048],classe,"originale")
+    nuovi = alterna(txt[2048:],classe,"aggiunta")
+    lotti = []
+    for p in (1,2):
+        viste = [list(B.algebra(g,j,p)) for j,g in enumerate(prima+nuove)]
+        for w in range(4):
+            for blocco in range(8):
+                quartine = []
+                for parte in range(2):
+                    for j in range(8):
+                        u = parte*64+blocco*8+j
+                        # Compensa lo spostamento del punto di lettura nel secondo passaggio.
+                        offset = u%4+w-(p-1)*(1+u%3)
+                        for s in (0,1):
+                            start = u*8+4*s
+                            g = [viste[start+(z+offset+s)%4][z] for z in range(4)]
+                            quartine.append((A.seme3("quartina",p,w,start),g))
+                # 32 lotti per blocco, 8 blocchi per finestra.
+                for _,g in sorted(quartine):
+                    k = len(lotti)
+                    g += list(coppie[k])+[vecchi[k],nuovi[k]][::1-2*(k%2)]
+                    lotti.append([dict(r,versione=2,origine=r.get("origine",r["id"]),contenuto=h,
+                                  passaggio=p,id=A.seme3(k,z,h)[:24])
+                                  for z,r in enumerate(g) for h in [contenuto(r)]])
+    verifica_scienza(lotti,storico)
+    return lotti
+
+
+def verifica_scienza(lotti,storico):
+    verifica_piano(lotti,scientifico=True)
+    esigi(len(lotti)==2048,"piano integrale")
+    orig = {r["origine"]:r for g in storico for r in g}
+    esigi(len(orig)==8192,"origine 33736")
+    def ident(r):
+        return {k:v for k,v in r.items() if k not in ("id","passaggio")}
+    trovati = {r["origine"]:r for g in lotti for r in g if r["origine"] in orig}
+    esigi(trovati.keys()==orig.keys() and all(ident(r)==ident(trovati[k]) for k,r in orig.items()),"riuso")
+    for j,g in enumerate(lotti):
+        esigi([r["origine"] in orig for r in g[6:]]==[j%2==0,j%2==1],"alternanza")
+    righe = []
+    for passo in (64,256):
+        for j in range(0,len(lotti),passo):
+            gs = lotti[j:j+passo]
+            fam = [r["famiglia"] for g in gs for r in g[:4]]
+            sol = [Counter(g[z]["meta"]["op"] for g in gs) for z in (2,3)]
+            lett = Counter(g[0]["meta"]["ruolo"] for g in gs)
+            y = sum(g[0]["meta"]["sola_y"] for g in gs)
+            profondi = Counter(r["meta"]["analisi"]["caso"] for g in gs for r in g[6:] if "analisi" in r["meta"])
+            esigi(len(set(fam))==4*passo and all(v=={k:passo//2 for k in G.ALGEBRICI} for v in sol)
+                  and lett=={k:passo//4 for k in G.RUOLI} and y==passo//2
+                  and sum(profondi.values())==3*passo//4,"bilancio finestre")
+            righe.append(dict(inizio=j,passi=passo,soluzioni=sol,letture=lett,ordinate=y,profondi=profondi,
+                              storiche=sum(r["origine"] in orig for g in gs for r in g[:4])))
+    return righe
+
+
+def segmenti(tok,r,target):
+    """Conta solo segmenti con frontiera verificata nella coda tokenizzata insieme."""
+    n = len(target)
+    if K.breve(r["compito"]):
+        return {"fatti" if r["compito"]=="algebra/estrazione" else "breve":n-1,"eos":1}
+    def taglio(s):
+        ids = tok(s,add_special_tokens=False)["input_ids"]
+        return len(ids) if target[:len(ids)]==ids else None
+    fine = taglio("<think>\n"+r["reasoning_content"]+"\n</think>\n\n")
+    if fine is None:
+        return dict(indiviso=n-1,eos=1)
+    f = 0
+    if r["compito"]=="algebra/figura":
+        f = taglio("<think>\n"+r["reasoning_content"].split("\n")[0]+"\n")
+    return dict(**({"fatti":f,"svolgimento":fine-f} if f is not None else {"indiviso":fine}),
+                conclusione=n-1-fine,eos=1)
