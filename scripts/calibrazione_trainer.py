@@ -110,10 +110,13 @@ def parita(riferimento, prova, fase, via=None):
             esigi(dict(x,loss=None)==dict(y,loss=None),"ordine o pesi")
         g,h = a["gradienti"],b["gradienti"]
         esigi(list(g)==list(h) and all(bool(g[k])==bool(h[k]) for k in g),"ordine o assenza gradienti")
+        perdite = [k for k in ("loss","micro") if a[k]!=b[k]]
+        if perdite:
+            raise Discordanza(perdite)
         diff = [k for k in g if g[k]!=h[k]]
         if diff:
             raise ScartoGradienti(diff)
-        campi = [k for k in ("loss","micro","norma","coefficiente","variazioni","dopo","inferenza") if a[k]!=b[k]]
+        campi = [k for k in ("norma","coefficiente","variazioni","dopo","inferenza") if a[k]!=b[k]]
         if campi:
             raise Discordanza(campi)
     elif fase == "R2" or via=="memoria":
