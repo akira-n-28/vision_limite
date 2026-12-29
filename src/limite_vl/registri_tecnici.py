@@ -52,7 +52,8 @@ def verifica(run, pn, fase, start, origine, x, limite):
             esigi(x is None,"registro mancante")
             dati[f] = b""
     atteso = ST.prefisso(pn,fase,start).encode()
-    if dati[cons]:
+    # Solo prima del primo checkpoint si può inizializzare un registro vuoto.
+    if x is not None or dati[cons]:
         if not primo:
             piano.verifica_registro(cons,pn,start)
         esigi(dati[cons].startswith(atteso) and ST.prefisso(pn,fase,limite).encode().startswith(dati[cons]),

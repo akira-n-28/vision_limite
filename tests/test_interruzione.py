@@ -95,6 +95,14 @@ class Interruzione(unittest.TestCase):
             prima = foto()
             lancia(b,"limite",3)
             self.assertEqual(prima,{k:v for k,v in foto().items() if k in prima})
+            # Anche un file presente di zero byte ha perso il prefisso confermato.
+            cons = cb/"consumati.tsv"
+            originale = cons.read_bytes()
+            cons.write_bytes(b"")
+            vuoto = foto()
+            lancia(b,"vuoto",3,1)
+            self.assertEqual(foto(),vuoto)
+            cons.write_bytes(originale)
             print("Per ramo 3 pubblicati + 1 riferimento. Ramo interrotto + 2 ricalcolati. Limite + 0.")
 
     def test_suffissi_r2_senza_puntatore(self):
