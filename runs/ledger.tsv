@@ -1935,3 +1935,5 @@ time	job_id	job_name	status	note
 2026-12-28T23:33:00+01:00	33654	mv-cd-fine	ok	sviluppo continuazioni-dati b71a5f226ea0c45d1b179a7d2a278b4cd51a1631 indice d543a6b3445047acb054d7cad8c3b6a17ff515a2bdac093dbc2953023d9843c3 (uscita 0)
 2026-12-29T00:33:42+01:00	33655	mv-tr-cpu	ok	sviluppo trainer-9e18747 8c0cf7b18f8464ea72123f38af46979415dbc4a1 indice ad86d2c09c533a1b554d78085eb0ca5cd2a22d4fac68a4cd57fe2a9f20659eb4 (uscita 0)
 2026-12-29T00:57:57+01:00	33656	mv-tr-diretto	failed	sviluppo trainer-9e18747 8c0cf7b18f8464ea72123f38af46979415dbc4a1 /home/lebone/vision_limite/outputs/recupero-c3/33656 (uscita 1)
+2026-12-29T01:11:03+01:00	33660	mv-tr-controllo	ok	sviluppo trainer-9e18747 d934adb55646635bfddd10da4617a8534f376fed indice 9ff3088dce88cf7be9e8c4a7648aab7ff2e47b6be8ca7f77249614c234985275 (uscita 0)
+2026-12-29T01:17:28+01:00	33661	mv-tr-diretto	failed	sviluppo trainer-9e18747 d934adb55646635bfddd10da4617a8534f376fed /home/lebone/vision_limite/outputs/recupero-c3/33661 (uscita 1)
