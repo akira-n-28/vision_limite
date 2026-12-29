@@ -253,3 +253,31 @@ class Ciclo(unittest.TestCase):
             for n in (1026,2050):
                 e = CT.D.lunga(es,n)
                 self.assertEqual(token_supervisionati(T.collate(e)["labels"]),2*(n-1))
+
+
+class Incidente(unittest.TestCase):
+    def test_isola_solo_il_gradiente_torre(self):
+        y = dict(prima={"rng":1}, ingressi={}, ids=[], loss=2., micro=[], lr={},
+                 gradienti={"vision.a":"a", "projector.x":"x"}, norma=3.)
+        z = dict(y,gradienti={"vision.a":"b", "projector.x":"x"})
+        CT.parita(y,y,"R2")
+        self.assertRaises(CT.SoloTorre,CT.parita,y,z,"R2")
+        for a,b,fase in [(y,z,"R1"),(y,dict(z,prima={}),"R2"),(y,dict(z,loss=3.),"R2"),
+                         (y,dict(z,gradienti={"vision.a":"b","projector.x":"y"}),"R2")]:
+            with self.assertRaises(ValueError) as err:
+                CT.parita(a,b,fase)
+            self.assertNotIsInstance(err.exception,CT.SoloTorre)
+
+    def test_doppio_backward_senza_step(self):
+        m = F.variante("A", lm=F.decoder_nuovo(), vision=F.siglip_piccolo().bfloat16(),
+                       vision_feature_block=24, vision_precision="bf16", projector_input_norm="layernorm-affine")
+        self.addCleanup(m.remove_hooks)
+        m.set_projector_matmul("bf16")
+        st = ST.Stato(T, m, ricetta.config_trainer(S.specifica("diretto","R2","1"*64)), "cpu")
+        prima = ST.firma(dict(T.tensori_di_stato(m)))
+        rng = ST.firma(ST.rng())
+        diag = CT.D.ripeti_backward(T, st, batch(piccoli()[::3]), .5)
+        self.assertEqual(diag["diversi"],[])
+        self.assertEqual(prima, ST.firma(dict(T.tensori_di_stato(m))))
+        self.assertEqual(rng, ST.firma(ST.rng()))
+        self.assertTrue(all(p.grad is None for p in m.parameters()))

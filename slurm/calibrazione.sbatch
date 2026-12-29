@@ -17,11 +17,11 @@ shift 2
 [[ ${SLURM_RESTART_COUNT:-0} == 0 && $SLURM_JOB_ID =~ ^[1-9][0-9]*$ ]] || exit 2
 mode=gpu
 case "$op" in
-  mv-tr-cpu) n=0; mode=cpu ;;
+  mv-tr-controllo) n=0; mode=cpu ;;
   mv-tr-diretto) n=1 ;;
   mv-tr-c3) n=2 ;;
   mv-tr-memoria) n=3 ;;
-  mv-tr-fine) n=4; mode=cpu ;;
+  mv-tr-riscontro) n=4; mode=cpu ;;
   *) exit 2 ;;
 esac
 [[ $# == "$n" ]] || exit 2
@@ -52,7 +52,7 @@ git diff --exit-code HEAD -- . ':(exclude)runs/ledger.tsv'
 lagrange_prologue "$mode"
 export TMPDIR="$OUTPUT_ROOT/recupero-c3/.tmp-$SLURM_JOB_ID"
 mkdir "$TMPDIR"
-if [[ $op == mv-tr-cpu ]]; then
+if [[ $op == mv-tr-controllo ]]; then
     [[ -z ${SLURM_JOB_GPUS:-} && -z ${SLURM_STEP_GPUS:-} ]]
     PYTHONPATH=src:scripts:tests srun "$RUN_PYTHON" -B -m unittest -v test_calibrazione.Ripresa
 fi

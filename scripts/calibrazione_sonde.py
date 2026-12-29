@@ -187,3 +187,52 @@ def sonde(T, stato, es, device, budget, registra):
             stato.opt.zero_grad(set_to_none=True)
             ST.ripristina(prima)
         registra(info)
+
+
+def ripeti_backward(T, stato, b, peso):
+    """Due repliche senza step della prima coppia del passo 9, stato immutato."""
+    m = stato.model
+    prima = ST.rng()
+    esiti = []
+    campioni = []
+    for _ in range(2):
+        ST.ripristina(prima)
+        m.zero_grad(set_to_none=True)
+        stato.opt.zero_grad(set_to_none=True)
+        tracce, hooks = {}, []
+        def osserva(nome):
+            def hook(module, args, output):
+                x = output[0] if isinstance(output,tuple) else output
+                def grad(g):
+                    tracce[nome] = g.detach().flatten()[:4096].clone()
+                x.register_hook(grad)
+            return hook
+        for i, layer in enumerate(m.vision.encoder.layers[:25]):
+            hooks.append(layer.register_forward_hook(osserva(f"uscita-{i}")))
+            hooks.append(layer.self_attn.register_forward_hook(osserva(f"attenzione-{i}")))
+        try:
+            loss = T.forward_backward(m, b, U.chunked_ce, m.projector_matmul, {}, "diagnosi", peso)
+            stato.master.accumula()
+            g = {n:p.grad for n,p in stato.trainable}
+            esiti.append(dict(loss=float(loss), gradienti=ST.firma(g), tracce=ST.firma(tracce)))
+            for n in ("vision.embeddings.patch_embedding.weight","vision.embeddings.position_embedding.weight"):
+                tracce[n] = g[n].detach().clone()
+            campioni.append(tracce)
+        finally:
+            for h in hooks:
+                h.remove()
+            m.zero_grad(set_to_none=True)
+            stato.opt.zero_grad(set_to_none=True)
+            ST.ripristina(prima)
+    delta = {}
+    for n,x in campioni[0].items():
+        y = campioni[1][n]
+        d = x.float()-y.float()
+        esigi(torch.isfinite(d).all(), "replica non finita")
+        delta[n] = dict(elementi=d.numel(), diversi=int(d.count_nonzero()), massimo=float(d.abs().max()),
+                        norma=float(d.norm()), riferimento=float(x.float().norm()))
+    a,bis = esiti
+    distinti = [n for n,h in a["gradienti"].items() if h!=bis["gradienti"][n]]
+    esigi(a["loss"]==bis["loss"] and all(n.startswith("vision.") for n in distinti),
+          "diagnosi oltre la torre")
+    return dict(esiti=esiti, delta=delta, diversi=distinti)

@@ -87,6 +87,24 @@ def controlla_registri(run, pn, fase, passo):
     esigi((run/"consumati.tsv").read_text()==ST.prefisso(pn, fase, passo), "consumati")
 
 
+class SoloTorre(ValueError):
+    """Esito negativo esplicito, non autorizza il passo 10."""
+
+
+def parita(riferimento, prova, fase):
+    # La soglia resta l'identità. Solo una discordanza isolata nella torre
+    # dopo il ripristino esatto consente di ultimare i controlli indipendenti.
+    if fase == "R2":
+        for nome in ("prima","ingressi","ids","loss","micro","lr"):
+            ST.confronto(riferimento[nome], prova[nome], nome)
+        a,b = riferimento["gradienti"], prova["gradienti"]
+        esigi(list(a)==list(b), "ordine gradienti")
+        diff = [n for n in a if a[n]!=b[n]]
+        if diff and all(n.startswith("vision.") and a[n] and b[n] for n in diff):
+            raise SoloTorre(diff)
+    ST.confronto(riferimento, prova, "passo successivo")
+
+
 class Controllo:
     def __init__(self, T, prep, stato, proc, device, start, limite, es, report):
         self.T, self.prep, self.stato, self.proc = T, prep, stato, proc
@@ -176,7 +194,7 @@ class Controllo:
             if self.replica:
                 P.write_new_json(self.rif, self.prova)
                 return True
-            ST.confronto(leggi_json(self.rif), self.prova, "passo successivo")
+            parita(leggi_json(self.rif), self.prova, self.fase)
             self.report["parita_bit"] = step+1
             self.report["sha_riferimento"] = P.sha256_file(self.rif)
         cons.writelines(f"{step}\t{n}\n" for n in ids)
@@ -232,7 +250,7 @@ def avvio(T, prep, device, limite, job, t0):
             model.set_trainable("f1")
             genitore = ST.firma(dict(T.tensori_di_stato(model)))
             if torch.device(device).type=="cuda":
-                cpu = I.O.ROOT/os.environ["TR_PRIOR"].split(":")[1]
+                cpu = I.O.ROOT/"33655"
                 init = leggi_json(cpu/(r["nome"]+"-inizio.json"))
                 ST.confronto(init["pesi"], genitore, "CPU-GPU genitore")
             y = D.imposti(model, es, device, budget)
@@ -240,7 +258,7 @@ def avvio(T, prep, device, limite, job, t0):
         st = ST.Stato(T, model, cfg, device)
         report.update(secondi_gruppi=time.perf_counter()-t, gruppi=st.gruppi, ordine=st.nomi)
         if torch.device(device).type=="cuda":
-            cpu = I.O.ROOT/os.environ["TR_PRIOR"].split(":")[1]
+            cpu = I.O.ROOT/"33655"
             init = leggi_json(cpu/(r["nome"]+"-inizio.json"))
             ST.confronto(init["gruppi"],st.nomi,"gruppi CPU-GPU")
             ST.confronto(init["inventario"],st.inv,"inventario CPU-GPU")
@@ -271,10 +289,29 @@ def avvio(T, prep, device, limite, job, t0):
             ricetta.registra_destinazione(run, r, cfg, pn)
             (run/"consumati.tsv").write_text(ST.prefisso(pn, fase, start))
         report.update(avvio=time.time()-t0, memoria_iniziale=D.memoria())
+        negativo = run/"parita-negativa.json"
         if start != limite:
-            T.addestra(model, proc, prep["scenes"], prep["pngs"], cfg, run, device, piano=pn, tecnico=ctrl)
+            esigi(not negativo.exists(), "cella già arrestata")
+            try:
+                T.addestra(model, proc, prep["scenes"], prep["pngs"], cfg, run, device, piano=pn, tecnico=ctrl)
+            except SoloTorre as exc:
+                esigi(start==8 and fase=="R2" and not ctrl.replica, "discordanza fuori bivio")
+                controlla_registri(run, pn, fase, 8)
+                esigi(ST.ultimo(run)==last and P.sha256_file(run/"passi.jsonl")==x["extra"]["passi"],
+                      "registri oltre il checkpoint")
+                P.write_new_json(negativo, dict(report=report, esito="inconcludente", passo=9,
+                                 diversi=exc.args[0], prova=ctrl.prova, riferimento=P.sha256_file(ctrl.rif)))
+                print("PARITÀ INCONCLUDENTE, arresto al passo 8", via, exc.args[0][:3], flush=True)
+                return 3
             controlla_registri(run, pn, fase, limite)
-        elif start == 24 and torch.device(device).type == "cuda" and not (run/"sonde.jsonl").exists():
+        elif (start==24 or (start==8 and fase=="R2" and negativo.is_file())) and (
+                torch.device(device).type=="cuda" and not (run/"sonde.jsonl").exists()):
+            if start==8:
+                esempi = ctrl.prepara(8, pn.lotti[8])
+                _, batches, token = ctrl.lotto(8, esempi)
+                diagnosi = D.ripeti_backward(T,st,batches[0],token[0]/sum(token))
+                P.write_new_json(run/"diagnosi.json", diagnosi)
+                ST.confronto(x["firma"], st.confine(start), "dopo diagnosi")
             D.sonde(T, st, es, device, ctrl.budget, lambda row:appendi(run/"sonde.jsonl",row))
             ST.confronto(x["firma"], st.confine(start), "dopo sonde")
         report.update(secondi=time.time()-t0, memoria_finale=D.memoria())
