@@ -70,8 +70,10 @@ def ultimo(run):
     if not os.path.lexists(f):
         return None
     controlla(f)
-    nome, digest = f.read_text().split()
-    esigi(Path(nome).name == nome and nome.startswith("passo-"), "puntatore")
+    raw = f.read_bytes()
+    nome, digest = raw.decode().split()
+    esigi(Path(nome).name == nome and nome.startswith("passo-") and len(digest)==64
+          and raw==(nome+" "+digest+"\n").encode(), "puntatore")
     return run/"checkpoint"/nome, digest
 
 
@@ -203,7 +205,7 @@ class Stato:
         self.master.ricopia()
         ripristina(s["rng"])
 
-    def carica(self, d, digest, pn, bivio=False):
+    def carica(self, d, digest, pn, bivio=False, *, limite_ripresa=None):
         x = verifica(d, digest)
         passo = x["passo"]
         fase = self.cfg["fase"]
@@ -212,8 +214,14 @@ class Stato:
         testo = prefisso(pn, x["fase"], passo)
         reg = d.parents[1]/"consumati.tsv"
         controlla(reg)
-        esigi(x["prefisso"] == P.sha256_text(testo) and
-              (reg.read_text().startswith(testo) if bivio else reg.read_text() == testo), "prefisso o cursore")
+        if limite_ripresa is not None:
+            from . import registri_tecnici
+            esigi(not bivio, "ripresa e bivio simultanei")
+            registri_tecnici.verifica(reg.parent,pn,fase,passo,digest,x,limite_ripresa)
+        else:
+            esigi(x["prefisso"] == P.sha256_text(testo) and
+                  (reg.read_bytes().startswith(testo.encode()) if bivio else reg.read_bytes()==testo.encode()),
+                  "prefisso o cursore")
         if not bivio:
             confronto(self.inv, x["inventario"], "inventario")
             confronto(self.fissi, x["fissi"], "fissi")

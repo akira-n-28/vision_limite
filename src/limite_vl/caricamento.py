@@ -227,12 +227,12 @@ def gpu() -> dict | None:
             **{k: str(getattr(p, k)) for k in ("uuid", "pci_bus_id") if getattr(p, k, None) is not None}}
 
 
-def carica_corrente(stato, checkpoint, digest, piano, *, bivio=False):
+def carica_corrente(stato, checkpoint, digest, piano, *, bivio=False, limite_ripresa=None):
     """Ripristino completo per inferenza imposta e training. Mai sovrapporre i soli adapter."""
     model = stato.model
     model.train()
     model.vision.eval()
     model.check_tied()
-    info = stato.carica(checkpoint, digest, piano, bivio)
+    info = stato.carica(checkpoint, digest, piano, bivio, limite_ripresa=limite_ripresa)
     model.check_tied()
     return info

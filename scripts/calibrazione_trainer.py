@@ -13,6 +13,7 @@ import calibrazione_ingresso as I
 import calibrazione_sonde as D
 from calibrazione_ingresso import P, S, K, esigi, leggi_json, leggi
 from limite_vl import caricamento, ricetta, stato_tecnico as ST, train_utils as U
+from limite_vl import registri_tecnici as R
 
 ROOT = I.O.ROOT.parent/"tecnica-57d61b9"
 LIMITI = dict(aggiornamenti=128, sonde=3, decode=512, backward=128)
@@ -133,7 +134,7 @@ class Controllo:
         return I.esempi(self.proc, self.prep, step, nomi)
 
     def salva_al(self, passo):
-        return passo in (self.metà, 24)
+        return passo in self.stato.cfg["salvataggi"]
 
     def inizio(self, step):
         self.verifica = step == self.metà
@@ -184,7 +185,8 @@ class Controllo:
                              campione=sum(min(2048,st.inv[n]["elementi"]) for n in nomi),
                              persi=sum(var[n][4] for n in nomi),
                              norme=[sum(var[n][i]**2 for n in nomi)**.5 for i in range(4)])
-        rec.update(ids=ids, lotto=S.LOTTI[step], gruppi=gruppi, variazioni=var, gradienti=self.norme,
+        rec.update(ids=ids, tentativo=self.report.get("tentativo",rec["tentativo"]),
+                   lotto=S.LOTTI[step], gruppi=gruppi, variazioni=var, gradienti=self.norme,
                    tagliato=rec["norma_gradiente"]>1)
         if self.gpu:
             self.eventi[1].record()
@@ -228,8 +230,12 @@ def avvio(T, prep, device, limite, job, t0):
     run = prep["percorsi"]["destinazione"]
     nuova = prep["rapporto"]["destinazione"]["stato"] == "nuova"
     fase, via = cfg["fase"], cfg["via"]
-    bivio = fase=="R2" and nuova
-    limite = 24 if limite is None else limite
+    esigi(not os.path.lexists(run/"parita-negativa.json"),"cella già arrestata")
+    last = ST.ultimo(run)
+    iniziale = last is None
+    bivio = fase=="R2" and iniziale
+    finale = cfg["salvataggi"][-1]
+    limite = finale if limite is None else limite
     esigi(limite in cfg["salvataggi"], "limite tecnico")
     random.seed(cfg["seme"])
     np.random.seed(cfg["seme"])
@@ -238,11 +244,6 @@ def avvio(T, prep, device, limite, job, t0):
         ric1 = S.specifica(via,"R1")
         ricetta.stato_destinazione(padre, ric1, ricetta.config_trainer(ric1), pn)
         last = ST.destinazione(padre, 4), r["bivio"]
-    elif nuova:
-        last = None
-    else:
-        last = ST.ultimo(run)
-        esigi(last is not None, "ripresa priva di checkpoint")
     model, proc, info = T.modello_reale(cfg, device, prep["percorsi"]["adapter_iniziale"])
     model.train()
     model.vision.eval()
@@ -271,20 +272,19 @@ def avvio(T, prep, device, limite, job, t0):
             ST.confronto(init["inventario"],st.inv,"inventario CPU-GPU")
         if last:
             t = time.perf_counter()
-            x = caricamento.carica_corrente(st, *last, pn, bivio=bivio)
+            x = caricamento.carica_corrente(st, *last, pn, bivio=bivio,limite_ripresa=None if bivio else limite)
             start = x["passo"]
             report.update(origine=last[1], lettura_verifica=time.perf_counter()-t)
             ST.confronto(prep["padre"], x["extra"]["padre"], "genitore")
             y = x["extra"]["imposti"]
-            if not bivio:
-                controlla_registri(run, pn, fase, start)
-                esigi(P.sha256_file(run/"passi.jsonl") == x["extra"]["passi"], "registro passi")
+            if bivio:
+                esigi(not st.opt.ottimizzatori["siglip2"].state,"momenti della torre al bivio")
         else:
             start = 0
             ST.confronto(genitore, st.confine(0)["pesi"], "pesi iniziali")
             esigi(all(not o.state for o in st.opt.ottimizzatori.values()), "stato iniziale")
         metà = cfg["salvataggi"][0]
-        esigi(start <= limite and (limite == start or limite == (metà if nuova else 24)), "sequenza tecnica")
+        esigi(start <= limite and (limite == start or limite == (metà if iniziale else finale)), "sequenza tecnica")
         ctrl = Controllo(T, prep, st, proc, device, start, limite, es, report)
         report.update(inizio=start, limite=limite, precisioni={})
         with D.precisioni(model, report["precisioni"]):
@@ -294,11 +294,17 @@ def avvio(T, prep, device, limite, job, t0):
             esigi(not os.path.lexists(ricetta.cartella_registrazione(run)), "registrazione interrotta")
             report["modalita"] = D.contributi(T, st, es, device)
             ricetta.registra_destinazione(run, r, cfg, pn)
-            (run/"consumati.tsv").write_text(ST.prefisso(pn, fase, start))
+        origine = last[1] if last else r["modello"]["adapter_iniziale"]["sha256"]
+        verifica = R.verifica(run,pn,fase,start,origine,None if iniziale else x,limite)
+        if not iniziale and start==metà and limite>start:
+            ST.controlla(ctrl.rif)
+            ST.confronto(leggi_json(ctrl.rif)["prima"],x["firma"],"riferimento prima del recupero")
+        report["recupero"] = R.allinea(run,verifica)
         report.update(avvio=time.time()-t0, memoria_iniziale=D.memoria())
         negativo = run/"parita-negativa.json"
         if start != limite:
             esigi(not negativo.exists(), "cella già arrestata")
+            report["tentativo"] = R.inizia(run,job,fase,start,origine,limite)
             try:
                 T.addestra(model, proc, prep["scenes"], prep["pngs"], cfg, run, device, piano=pn, tecnico=ctrl)
             except ScartoGradienti as exc:
@@ -311,16 +317,6 @@ def avvio(T, prep, device, limite, job, t0):
                 print("PARITÀ INCONCLUDENTE, arresto al passo", start, via, fase, exc.args[0][:3], flush=True)
                 return 3
             controlla_registri(run, pn, fase, limite)
-        elif (start==24 or (start==metà and negativo.is_file())) and (
-                torch.device(device).type=="cuda" and not (run/"sonde.jsonl").exists()):
-            if start==metà:
-                esempi = ctrl.prepara(start, pn.lotti[start])
-                _, batches, token = ctrl.lotto(start, esempi)
-                diagnosi = D.ripeti_backward(T,st,batches[0],token[0]/sum(token))
-                P.write_new_json(run/"diagnosi.json", diagnosi)
-                ST.confronto(x["firma"], st.confine(start), "dopo diagnosi")
-            D.sonde(T, st, es, device, ctrl.budget, lambda row:appendi(run/"sonde.jsonl",row))
-            ST.confronto(x["firma"], st.confine(start), "dopo sonde")
         report.update(secondi=time.time()-t0, memoria_finale=D.memoria())
         esito = run/f"esito-{job}-{start}-{limite}.json"
         if start != limite or not esito.exists():
