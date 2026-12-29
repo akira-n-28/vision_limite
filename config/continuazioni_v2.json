@@ -1,0 +1,21 @@
+{
+  "versione": 2,
+  "seme": 2026122902,
+  "assegnazione": "e89a20f3f6e7bd911a861ed99dbdde727af0ce9568bfcba6efd9b498ac008a09",
+  "future": "45a6b70bc305cbedd4aa15bb1aab9a8f7fe636fa3bcd3377dfb7e81c0c6729dc",
+  "fixture": "401595cb0dae754ef577423f4a3feafbd9ea5fe0d289ffe2f7bad3d468ff87b2",
+  "train": {"apertura":192,"pendenza":192,"storico":128},
+  "basi_sviluppo": 320000, "rosa": 18, "obiettivo": 8, "disegni_sviluppo": 5500,
+  "tentativi_singoli": 180000, "disegni_train": 14000, "serie": 32,
+  "dominio": "Tacche [-6,6] ammissibili. Vertice |h|<=4 |k|<=5. Differenze intere non nulle fino a 12, coefficienti dal 33652 o storici, altro ruolo storico. Vincoli G.problemi_matematici e renderer invariati.",
+  "ordine": "Prima 33652, sviluppo per ruolo a,m e parte train,fuori. Giri per valore e riduzione, preferenza per scale nuove su valori presenti, abbinamento per classe, segno, riduzione, somma, finestra, modulo, distanza, hash. Riserve irrevocabili. Singoli per strato nello stesso ordine poi storico, senza recuperi.",
+  "visivi_sviluppo": {"formule":12,"tabella":8,"spazio":8},
+  "visivi_train": {"formule":384,"tabella":320,"spazio":320},
+  "testo_sviluppo": {"scorte":8,"resto":8,"urne":16},
+  "testo_train": {"sistema":512,"quadratica":512,"scorte":512,"resto":512},
+  "tentativi_per_fonte": 9000,
+  "fonti": "Solo generatori interni e stili del pilota, DejaVu e MathText locali. Nessun input esterno, nessuna nuova attestazione di licenza per redistribuzione. Replay sintetico. Sistemi e quadratiche come v1, scorte 7..50 x 12..75 con sottrazione e divisione, resto di quadrato traslato, urne senza reinserimento solo sviluppo.",
+  "piano": "Primo multiplo di quattro disponibile per difetto, minimo fra geometrie e quarti di visivi e testi. Coppie intere. Due passaggi, rotazioni cicliche. Nessun recupero di quota.",
+  "selezione": "Per passaggio estremi token, patch, padding, lunghezza, area massima e lunghezza del testo. Alternanza passaggi. Poi 12 lotti contigui ordinari dal centro del primo passaggio senza estremi. Spareggio per indice. Ordinari esclusi dal calcolo degli estremi solo se gia scelti.",
+  "campione": "Primi due per strato a massima lunghezza delle risposte, una coppia per incrocio a minima distanza, prima coppia per compito visivo. Spareggio per ID."
+}

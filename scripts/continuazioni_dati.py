@@ -286,14 +286,15 @@ def marcatori(fonte,varianti,hashes):
     return fam,m|{"coppia/"+fam}|{"png/"+h for h in hashes}
 
 
-def visivi(out,used,storiche):
+def visivi(out,used,storiche,split=None):
     scarti = Counter()
-    for fonte,quota in CFG["visivi"].items():
+    cfg = A.V2 if split else CFG
+    for fonte,quota in cfg["visivi_"+split if split else "visivi"].items():
         n = 0
-        for j in range(CFG["tentativi_per_fonte"]):
+        for j in range(cfg["tentativi_per_fonte"]):
             if n==quota:
                 break
-            key = firma("altro",fonte,j)
+            key = A.chiave(split,fonte,j) if split else firma("altro",fonte,j)
             vs = altri(fonte,key,n)
             if not vs:
                 scarti[fonte+" campionamento"] += 1
@@ -317,7 +318,7 @@ def visivi(out,used,storiche):
                 yield record(fam,fonte,v["compito"],v["domanda"],v["gold"],h,spec=v,chiave=key)
             n += 1
         scarti[fonte+" coppie"] = n
-    P.write_new_json(out/"scarti-visivi.json",scarti)
+    P.write_new_json(out/("scarti-visivi"+("-"+split if split else "")+".json"),scarti)
 
 
 def produci(root,out,pool):
@@ -378,3 +379,177 @@ def verifica(out,dest):
     P.write_new_json(dest/"controlli.json",stat)
     print(stat,flush=True)
     return stat
+
+
+def problema(t,rng):
+    if t=="scorte":
+        a,b = rng.randint(7,50),rng.randint(12,75)
+        c,d = rng.randint(17,72),rng.randint(3,13)
+        n = a*b-c
+        return (f"From {a} crates of {b} tiles each, discard {c} tiles. How many full packs of {d} can be made?",
+                f"There are {a*b} tiles. After discarding, {n} remain. {n} = {n//d} * {d} + {n%d}.",n//d)
+    if t=="resto":
+        a,b,d = rng.randint(21,190),rng.randint(11,70),rng.randint(7,20)
+        n = a*a+b
+        return (f"Find the least nonnegative remainder of {a} squared plus {b} modulo {d}.",
+                f"The square is {a*a}. Adding gives {n} = {n//d} * {d} + {n%d}.",n%d)
+    if t=="urne":
+        a,b = rng.sample(range(3,20),2)
+        n = a+b
+        return (f"An urn has {a} red and {b} blue balls. Draw two uniformly without replacement. "
+                "What is the probability of one of each color?",
+                f"There are {n} balls. Count ordered draws: {n} * {n-1} = {n*(n-1)}. "
+                f"Both orders give 2 * {a} * {b} = {2*a*b} favorable draws.",Q(2*a*b,n*(n-1)))
+    esigi(t in ("sistema","quadratica"),"procedura esclusa")
+    return testo(t,rng)
+
+
+def identita(r):
+    """Verifica indipendente. Anche scambio delle equazioni e segno di y."""
+    t = r["compito"].split("/")[1]
+    q,rag = r["domanda"],r["reasoning_content"]
+    if t=="scorte":
+        a,b,c,d = numeri(r"From # crates of # tiles each, discard # tiles\. How many full packs of # can be made\?",q)
+        u,v,w,x,y,z = numeri(r"There are # tiles\. After discarding, # remain\. # = # \* # \+ #\.",rag)
+        esigi(u==sum([a]*b) and u-c==v==w==x*y+z and y==d and 0<=z<d,"divisione")
+        key = [sorted([a,b]),c,d]
+    elif t=="resto":
+        a,b,d = numeri(r"Find the least nonnegative remainder of # squared plus # modulo #\.",q)
+        u,v,w,y,x = numeri(r"The square is #\. Adding gives # = # \* # \+ #\.",rag)
+        esigi(u==a**2 and v==u+b==w*d+x and y==d and 0<=x<d and x==(pow(a,2,d)+b)%d,"resto")
+        key = [v,d]
+    elif t=="urne":
+        a,b = numeri(r"An urn has # red and # blue balls\. Draw two uniformly without replacement\. "
+                     r"What is the probability of one of each color\?",q)
+        z = numeri(r"There are # balls\. Count ordered draws: # \* # = #\. "
+                   r"Both orders give 2 \* # \* # = # favorable draws\.",rag)
+        n = a+b
+        tutti = [(i<a)!=(j<a) for i in range(n) for j in range(n) if i!=j]
+        esigi(z==(n,n,n-1,len(tutti),a,b,sum(tutti)),"estrazioni")
+        x = Q(sum(tutti),len(tutti))
+        key = sorted([a,b])
+    else:
+        f = verifica_testo(r)
+        if t!="sistema":
+            return f,{t+"/"+f}
+        a,c,b,d = map(int,re.findall(r"\d+",q))
+        return f,{"sistema/"+C.impronta(sorted([(a,c),(b,d)])),f"eliminazione/{a+b}/{c+d}"}
+    esigi(r["risposta"]==box(x) and r["png"] is None,"soluzione")
+    f = C.impronta([t,key])
+    return f,{t+"/"+f}
+
+
+def impronte_testo(r):
+    f,extra = identita(r)
+    esigi(r["famiglia"]==f,"famiglia testo")
+    return extra|{"testo/"+f,"domanda/"+C.impronta(r["domanda"])}
+
+
+def testi_v2(used,vietate,split,cfg=A.V2):
+    for tipo,n in cfg["testo_"+split].items():
+        for j in range(cfg["tentativi_per_fonte"]):
+            if not n:
+                break
+            q,rag,x = problema(tipo,synth.rng_for(A.chiave(split,tipo,j)))
+            r = record(None,"testo","testo/"+tipo,q,box(x),derivazione=rag,indice=j)
+            f,_ = identita(r)
+            r = record(f,"testo",r["compito"],q,box(x),derivazione=rag,indice=j)
+            marks = impronte_testo(r)
+            if marks&used or q in vietate or str(x) in re.findall(r"\d+",q):
+                continue
+            A.registra(used,marks)
+            n -= 1
+            yield r
+
+
+def base_testo(base,used):
+    fixture_v2(used)
+    for r in leggi(base/"candidato.jsonl")+leggi(base/"testo-chiavi.jsonl"):
+        if r["fonte"]=="testo":
+            used.update(impronte_testo(r))
+
+
+def verifica_v2(base,out,iniziali):
+    used = iniziali.copy()
+    base_testo(base,used)
+    riserva = leggi_json(out/"scale.json")
+    alloc = leggi_json(base/"assegnazione.json")
+    freq = dict(zip(A.TIPI,(G.APERTURE,G.PENDENZE)))
+    for nome in ("famiglie","riserve","geometrie"):
+        old = {r["famiglia"]:r for r in leggi(base/(nome+".jsonl"))}
+        for r in leggi(out/(nome+".jsonl")):
+            xs = list(map(G.da_specifica,r["specifiche"]))
+            t = r["tipo"]
+            markers = {"coppia/"+C.famiglia(xs)}
+            for i,h in zip(xs,r["png"],strict=True):
+                markers.update(A.indici(i,h))
+                esigi(P.sha256_file(out/"png"/(h+".png"))==h,"byte PNG")
+            esigi(sorted(markers)==r["impronte"] and r["famiglia"]==C.famiglia(xs),"identità grafico")
+            if r.get("origine","33652")=="33652":
+                rif = old.pop(r["famiglia"])
+                esigi(r==(dict(rif,origine="33652") if nome=="geometrie" else rif),"riuso alterato")
+            else:
+                A.registra(used,markers)
+            if nome=="geometrie":
+                i, = xs
+                A.train_ok(i,freq,alloc)
+                nuovi = [u for u in A.TIPI if A.valore(i,u) not in freq[u]]
+                esigi(nuovi==([] if t=="storico" else [t]),"strato")
+                for u in A.TIPI:
+                    esigi(A.misure(i,u)==r[u] and list(A.scala(r[u])) not in riserva[u],"scala riservata")
+                A.M.gold(i)
+            else:
+                A.coppia(*xs,t,freq,[A.M.gold(i) for i in xs])
+                esigi(A.parte(xs[1],t,freq,alloc)==r["parte"],"modulo")
+                if nome=="famiglie":
+                    used.update("sonda/"+C.impronta(A.sonda(i,t)) for i in xs)
+        esigi(not old,"originale mancante")
+    totali = {}
+    for split in ("sviluppo","train"):
+        rows = leggi(out/("altri-"+split+".jsonl"))
+        for a,b in zip(rows[::2],rows[1::2],strict=True):
+            vs = [r["meta"]["spec"] for r in (a,b)]
+            hs = [a["png"],b["png"]]
+            fam,marks = marcatori(a["fonte"],vs,hs)
+            A.registra(used,marks)
+            esigi(a["famiglia"]==b["famiglia"]==fam and hs[0]!=hs[1] and
+                  a["domanda"]==b["domanda"] and a["risposta"]!=b["risposta"],"coppia")
+            for r,v,h in zip((a,b),vs,hs):
+                esigi(sha256(resa(r["fonte"],v)).hexdigest()==h==P.sha256_file(out/"png"/(h+".png"))
+                      and (v["domanda"],v["gold"],v["compito"])==(r["domanda"],r["risposta"],r["compito"]),"resa")
+        for r in leggi(out/("testi-"+split+".jsonl")):
+            esigi(r["compito"].split("/")[1] in A.V2["testo_"+split],"procedura")
+            A.registra(used,impronte_testo(r))
+            rows.append(r)
+        totali[split] = Counter(r["compito"] for r in rows)
+    esigi(sorted(used)==leggi_json(out/"future.json"),"unione finale")
+    return dict(totali,impronte=len(used),geometrie=len(leggi(out/"geometrie.jsonl")),
+                famiglie=len(leggi(out/"famiglie.jsonl")),riserve=len(leggi(out/"riserve.jsonl")))
+
+
+def produci_v2(root,out,pool):
+    base,iniziali = A.pilota(root)
+    used = iniziali.copy()
+    base_testo(base,used)
+    A.grafici_v2(pool,base,out,used)
+    storico = mm(root,out,used)
+    vietate = {q for _,q,_ in recupero_pannelli.procedure()} | {r["calcolo"] for r in leggi(out/"visibili.jsonl")}
+    for split in ("sviluppo","train"):
+        scrivi(out/("altri-"+split+".jsonl"),list(visivi(out,used,storico,split)))
+        scrivi(out/("testi-"+split+".jsonl"),list(testi_v2(used,vietate,split)))
+    scrivi(out/"testo-chiavi.jsonl",leggi(base/"testo-chiavi.jsonl"))
+    P.write_new_json(out/"future.json",sorted(used))
+    stats = verifica_v2(base,out,iniziali)
+    P.write_new_json(out/"controlli.json",stats)
+    return stats
+
+
+def fixture_v2(used):
+    for t in ("sistema","quadratica","scorte","resto","urne"):
+        q,rag,x = problema(t,synth.rng_for("fixture"))
+        r = record(None,"testo","testo/"+t,q,box(x),derivazione=rag)
+        used.update(impronte_testo(dict(r,famiglia=identita(r)[0])))
+    alloc = {"apertura":{"1/3":{"parte":"train"}},"pendenza":{"3/4":{"parte":"train"}}}
+    for t in A.V2["train"]:
+        for _,_,i,_ in A.singoli((t,0,200,alloc,{u:set() for u in A.TIPI})):
+            used.update(C.indici(i))

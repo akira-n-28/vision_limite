@@ -197,10 +197,13 @@ def disegna(istanze):
     return "",png
 
 
-def seleziona(pool,rows,t,sviluppo,quota,usati):
+def seleziona(pool,rows,t,sviluppo,quota,usati,*,limite=None,priorita=None):
     """Valuta serie fisse, commette in ordine, mai nell'ordine di fine worker."""
-    limite = CFG["limite_disegni_per_tipo" if sviluppo else "limite_disegni_train_per_tipo"]
-    coda = iter(ordine(rows,t))
+    limite = limite or CFG["limite_disegni_per_tipo" if sviluppo else "limite_disegni_train_per_tipo"]
+    coda = ordine(rows,t)
+    if priorita:
+        coda.sort(key=priorita)
+    coda = iter(coda)
     scarti, validi, n = Counter(), [], 0
     while n<limite and len(validi)<quota:
         batch = []
@@ -357,3 +360,191 @@ def rileggi(out):
     return used,[dict(id=x,tipo=t,duplicati=[i for i,_ in group if i!=x],
                       **{k:conteggi[t,k,keys[x]["misure"][k]] for k in ("valore","rapporto","espressione")})
                  for group in sonde.values() for x,t in group]
+
+
+CONFIG2 = Path("config/continuazioni_v2.json")
+V2 = leggi_json(CONFIG2)
+
+
+def chiave(*args):
+    return C.impronta([V2["seme"], *args])
+
+
+def scala(m):
+    return abs(m["dx"]), abs(m["dy"]), abs(m["grezzo"])
+
+
+def pilota(root, *, png=True):
+    """Autentica gli archivi usati. Le copie leggere non sostituiscono il controllo dei PNG."""
+    from limite_vl.calibrazione import INDICI
+    prec = {}
+    for job,h in INDICI.items():
+        d = root/job
+        f = d/"indice.json"
+        esigi(f.resolve()==f and P.sha256_file(f)==h, "indice "+job)
+        idx = leggi_json(f)
+        esigi(idx["job"]==job and idx["ok"] is True and idx["precedenti"]==prec,"catena")
+        prec[job] = h
+        for nome,x in idx["files"].items():
+            if not png and nome.startswith("png/"):
+                continue
+            if job=="33652" or nome in ("contratto.json","controlli.json"):
+                f = d/nome
+                esigi(f.resolve()==f and f.stat().st_size==x["bytes"] and P.sha256_file(f)==x["sha256"],nome)
+    base = root/"33652"
+    for nome in ("assegnazione","future"):
+        esigi(P.sha256_file(base/(nome+".json"))==V2[nome],nome)
+    f = CONFIG2.with_name("continuazioni_fixture_mac.txt")
+    esigi(P.sha256_file(f)==V2["fixture"],"fixture")
+    used = set(leggi_json(base/"future.json"))
+    registra(used,set(f.read_text().splitlines()))
+    esigi(len(used)==95462,"unione pilota")
+    return base,used
+
+
+def differenze(t, valori):
+    # Raggruppare per coefficiente evita di pesare i valori per numero di traslazioni.
+    delta = defaultdict(list)
+    for v in valori:
+        for x in range(-2*G.R,2*G.R+1):
+            y = v*(x*x if t=="apertura" else x)
+            if x and y.denominator==1 and abs(y)<=2*G.R:
+                delta[v].append((x,int(y)))
+    return delta
+
+
+def singoli(arg):
+    from fractions import Fraction
+    t,lo,hi,alloc,riserva = arg
+    opzioni = []
+    for u,freq in zip(TIPI,(G.APERTURE,G.PENDENZE)):
+        valori = [s*Fraction(k) for k,v in alloc[u].items() if v["parte"]=="train" for s in (-1,1)]
+        dd = differenze(u,valori if t==u else freq)
+        punti = defaultdict(list)
+        for v,ds in dd.items():
+            for x,y in ds:
+                if (abs(x),abs(y),abs(x*x if u=="apertura" else x)) in riserva[u]:
+                    continue
+                for a in G.ASCISSE_PUNTI:
+                    if a+x not in G.ASCISSE_PUNTI or u=="apertura" and abs(a)>4:
+                        continue
+                    lim = 5 if u=="apertura" else G.R
+                    for b in range(max(-lim,-G.R-y),min(lim,G.R-y)+1):
+                        punti[v].append(((a,b),(a+x,b+y)))
+        opzioni.append(punti)
+    par,rette = opzioni
+    coeff = [(a,m) for a in par for m in rette if (m/a).denominator<=2]
+    rows = []
+    if not coeff:
+        return rows
+    for j in range(lo,hi):
+        k = chiave("singolo",t,j)
+        rng = G.synth.rng_for(k)
+        a,m = rng.choice(coeff)
+        v,p = rng.choice(par[a])
+        r,s = rng.choice(rette[m])
+        prod = v[0]**2+(v[1]-r[1]+m*r[0])/a
+        if prod.denominator>2 or abs(prod)>G.MAX_GOLD:
+            continue
+        i = G.Istanza(v,p,r,s,rng.choice(("f","g")),tuple(rng.sample(G.LETTERE_CASUALI,4)),G.stile(rng))
+        if not G.problemi_matematici(i):
+            rows.append((k,None,i,i))
+    return rows
+
+
+def sviluppo_v2(arg):
+    t,lo,hi,freq,used = arg
+    return [(k,y,a,b) for _,(k,y,a,b,*_) in M.candidati(
+        t,"sviluppo-"+str(V2["seme"]),hi,freq,used,Counter(),lo)]
+
+
+def grafici_v2(pool,base,out,used):
+    (out/"png").mkdir()
+    alloc = leggi_json(base/"assegnazione.json")
+    freq = {t:set(v) for t,v in zip(TIPI,(G.APERTURE,G.PENDENZE))}
+    fam,vis,keys,ris,train = [leggi(base/(n+".jsonl")) for n in
+                             ("famiglie","visibili","chiavi","riserve","geometrie")]
+    esigi((len(fam),len(ris),len(train))==(32,48,168),"pilota")
+    for r in fam+train:
+        xs = list(map(G.da_specifica,r["specifiche"]))
+        if len(xs)==2:
+            coppia(*xs,r["tipo"],freq,[M.gold(i) for i in xs])
+        else:
+            train_ok(xs[0],freq,alloc)
+            M.gold(xs[0])
+        esigi(set(r["impronte"])<=used,"riuso")
+        for h in r["png"]:
+            salva_png(out,h,(base/"png"/(h+".png")).read_bytes())
+    for r in train:
+        r["origine"] = "33652"
+    stat = {}
+    for t in TIPI:
+        n = V2["basi_sviluppo"]
+        rows = [r for blocco in pool.map(sviluppo_v2,[(t,j,min(j+20000,n),freq,used)
+                 for j in range(0,n,20000)]) for r in blocco if str(abs(valore(r[3],t))) in alloc[t]]
+        note = {scala(r[t]) for r in train}
+        visti = {r[t]["valore"] for r in train}
+        def priorita(m):
+            return (scala(m) in note,m["valore"] not in visti)
+        rose = {}
+        for p in PARTI:
+            validi,stat[t+"-"+p] = seleziona(pool,[r for r in rows if parte(r[3],t,freq,alloc)==p],
+                t,True,V2["rosa"],used,limite=V2["disegni_sviluppo"],
+                priorita=(lambda r:priorita(misure(r[3],t))) if p=="train" else None)
+            rose[p] = []
+            for r,raw in validi:
+                a,b = map(G.da_specifica,r["specifiche"])
+                coppia(a,b,t,freq,[M.gold(a),M.gold(b)])
+                m = misure(b,t)
+                r.update(tipo=t,parte=p,misure=m,blocco=alloc[t][m["modulo"]]["blocco"],origine="v2",
+                         finestra=G.finestra(b))
+                for h,png in zip(r["png"],raw,strict=True):
+                    salva_png(out,h,png)
+                rose[p].append(r)
+        usi = Counter()
+        for j in range(8,8+V2["obiettivo"]):
+            if not all(rose.values()):
+                break
+            def costo(pair):
+                a,b = pair
+                u,v = a["misure"],b["misure"]
+                return (priorita(u),*(x!=y for x,y in zip(classe(u),classe(v))),
+                    a["finestra"]!=b["finestra"],usi[u["modulo"]]+usi[v["modulo"]],
+                    abs(u["distanza"]-v["distanza"]),chiave(a["famiglia"],b["famiglia"]))
+            duo = min(((a,b) for a in rose["train"] for b in rose["fuori"]),key=costo)
+            for z,r in enumerate(duo):
+                rose[r["parte"]].remove(r)
+                usi[r["misure"]["modulo"]] += 1
+                ids = [chiave(r["famiglia"],n)[:24] for n in range(2)]
+                r.update(ids=ids,abbinamento=j,primario="somma")
+                fam.append(r)
+                for n,(s,h) in enumerate(zip(r["specifiche"],r["png"])):
+                    i = G.da_specifica(s)
+                    v,k = M.record(i,t,ids[n^((j+z)%2)],h)
+                    q = sonda(i,t)
+                    used.add("sonda/"+C.impronta(q))
+                    vis.append(dict(v,calcolo=q,senza_figura={op:G.premesse(i)+"\n"+G.domanda(i,op)
+                                                             for op in G.ALGEBRICI}))
+                    keys.append(dict(k,famiglia=r["famiglia"],nuovo=bool(n),coefficiente=str(valore(i,t)),
+                                     misure=misure(i,t),finestra=G.finestra(i),split="sviluppo"))
+        ris.extend(r for p in PARTI for r in rose[p])
+    for nome,rows in [("famiglie",fam),("riserve",ris),("visibili",vis),("chiavi",keys)]:
+        scrivi(out/(nome+".jsonl"),rows)
+    riserva = {t:{scala(r["misure"]) for r in fam if r["tipo"]==t and r["parte"]=="train"}
+               -{scala(r[t]) for r in train} for t in TIPI}
+    P.write_new_json(out/"scale.json",{k:sorted(v) for k,v in riserva.items()})
+    for t,quota in V2["train"].items():
+        n = V2["tentativi_singoli"]
+        rows = [r for blocco in pool.map(singoli,[(t,j,min(j+10000,n),alloc,riserva)
+                for j in range(0,n,10000)]) for r in blocco]
+        riusi = sum(r["tipo"]==t for r in train)
+        validi,s = seleziona(pool,rows,t,False,quota-riusi,used,limite=V2["disegni_train"])
+        stat["train-"+t] = dict(s,tentativi=n,riusi=riusi,deficit=quota-riusi-len(validi))
+        for r,(raw,) in validi:
+            i = G.da_specifica(r["specifiche"][0])
+            train_ok(i,freq,alloc)
+            M.gold(i)
+            salva_png(out,r["png"][0],raw)
+            train.append(dict(r,tipo=t,origine="v2",**{u:misure(i,u) for u in TIPI}))
+    scrivi(out/"geometrie.jsonl",sorted(train,key=lambda r:chiave("train",r["famiglia"])))
+    P.write_new_json(out/"resa.json",stat)
