@@ -1944,3 +1944,6 @@ time	job_id	job_name	status	note
 2026-12-29T02:20:52+01:00	33670	mv-tr-controllo	ok	sviluppo trainer-9e18747 13cd32fd070155d38cb1f866dd332de3eb81deb8 indice 102d0054b360bdb4966a142f8e5511965424ec1f6589c3d3111b7da95425a44e (uscita 0)
 2026-12-29T02:45:18+01:00	33671	mv-tr-memoria	ok	sviluppo trainer-9e18747 13cd32fd070155d38cb1f866dd332de3eb81deb8 indice 64e9ce35e6d8b8921ac5d24c7dfed7d0d4dd201ee69db92ecc4d27cb92e1f662 (uscita 0)
 2026-12-29T02:51:22+01:00	33672	mv-tr-riscontro	ok	sviluppo trainer-9e18747 13cd32fd070155d38cb1f866dd332de3eb81deb8 indice 9121515bf52ece47bad09fdd7586414f516e6e4059eb539c9a82cbaceb868ff5 (uscita 0)
+2026-12-29T03:30:32+01:00	33673	mv-bw-origini	ok	sviluppo backward-57d61b9 8c4a65fce8761f76477d2d3bd8aec1dfc362744b indice 7036f8112718e0777a1f6a802acad278e85c162d43af30e8f29612fdf32d6f16 (uscita 0)
+2026-12-29T03:43:45+01:00	33674	mv-bw-diagnosi	ok	sviluppo backward-57d61b9 8c4a65fce8761f76477d2d3bd8aec1dfc362744b indice f7b04c13caad13cb0edd12566816a65579762a8fb39230aec93774635041895c (uscita 0)
+2026-12-29T03:48:39+01:00	33675	mv-bw-integrita	ok	sviluppo backward-57d61b9 8c4a65fce8761f76477d2d3bd8aec1dfc362744b indice 23b410aaf1df1efb04ccaa0dbfc8c45b9442e66ffe4d89d28e1e77b6de1baa0f (uscita 0)
