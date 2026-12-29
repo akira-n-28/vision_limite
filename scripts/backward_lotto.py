@@ -189,6 +189,10 @@ def diagnosi(T,prep,ck,h,out,tipo):
             esigi(gruppi==[a["posizioni"] for a in r["micro"]] and
                   pesi==[a["peso"] for a in r["micro"]],"partizione storica")
         salva("origine",dict(ambiente=ambiente0,modello=info,passo=step,t=t,manifesto=h,**checks))
+        if tipo=="math":
+            import backward_matematica as M
+            base = I.O.ROOT/"33674"/(run.name+"-base") if (cfg["via"],cfg["fase"]) in (("diretto","R2"),("memoria","R0")) else None
+            return M.esamina(T,st,batches,pesi,budget,storico,salva,base)
         if tipo=="base":
             base = lotto(T,st,batches,pesi,budget,False,storico)
             salva("ordinario",base)

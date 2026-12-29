@@ -65,3 +65,58 @@ class Riferimento(unittest.TestCase):
             self.assertTrue(torch.are_deterministic_algorithms_enabled())
             raise RuntimeError()
         self.assertFalse(torch.are_deterministic_algorithms_enabled())
+
+class Matematica(unittest.TestCase):
+    def test_solo_modulo_selezionato_ripristino_e_errore(self):
+        import backward_matematica as M
+        class Att(torch.nn.Module):
+            def forward(self,x):
+                self.flag = M.backend()
+                return torch.nn.functional.scaled_dot_product_attention(x,x,x)
+        x = torch.randn(2,2,7,8,requires_grad=True)
+        a,b = Att(),Att()
+        prima = M.backend()
+        obs = {}
+        with M.circoscritta({"a":a},osservati=obs):
+            y = a(x)
+            b(x)
+            self.assertEqual(M.backend(),prima)
+            y.sum().backward()
+        self.assertEqual(prima,b.flag)
+        self.assertEqual([k for k,v in a.flag.items() if v],["math"])
+        self.assertEqual(list(obs),["a"])
+        with self.assertRaises((RuntimeError,IndexError)),M.circoscritta({"a":a}):
+            a(torch.ones(()))
+        self.assertEqual(prima,M.backend())
+        self.assertFalse(a._forward_hooks or a._forward_pre_hooks)
+
+    def test_interpolazione_antialias_e_gradiente(self):
+        import backward_matematica as M
+        for forma in ((5,8),(2,3)):
+            eventi = []
+            x = torch.randn(1,8,4,4,dtype=torch.double,requires_grad=True)
+            with M.interpolazione(eventi):
+                y = torch.nn.functional.interpolate(x,size=forma,mode="bilinear",align_corners=False,antialias=True)
+                dy = torch.randn_like(y)
+                y.backward(dy)
+            r = M.isola_interpolazione(eventi[0])
+            self.assertLess(r["uscita_fp64"]["massimo"],1e-13)
+            self.assertLess(r["gradiente_fp64"][0]["massimo"],1e-13)
+            self.assertEqual(len(set(r["repliche"])),1)
+            self.assertGreater((M.bilineare(x,dy)[1]-x.grad*2).norm(),.1)
+
+    def test_torre_senza_decoder(self):
+        import test_calibrazione as C
+        import backward_matematica as M
+        F = C.F
+        m = F.variante("A", lm=F.decoder_nuovo(), vision=F.siglip_piccolo().bfloat16(),
+                       vision_feature_block=24, vision_precision="bf16", projector_input_norm="layernorm-affine")
+        self.addCleanup(m.remove_hooks)
+        m.set_projector_matmul("bf16")
+        cfg = C.ricetta.config_trainer(C.S.specifica("diretto","R2","a"*64))
+        st = C.ST.Stato(C.T,m,cfg,"cpu")
+        prima = M.backend()
+        prova = M.esamina(C.T,st,[C.batch(C.piccoli()[::3])]*4,[.25]*4,lambda *a:None,[],lambda *a:None,None)
+        self.assertTrue(prova["ok"])
+        self.assertEqual(len(prova["siti"]),25)
+        self.assertEqual(prima,M.backend())

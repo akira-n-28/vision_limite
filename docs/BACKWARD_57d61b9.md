@@ -30,3 +30,31 @@ Zero aggiornamenti. Due processi di lettura sui due stati iniziali. A fine caten
 serve riesaminare causa, forme, operatori, massimi locali, stabilità e accuratezza
 prima di scrivere una politica per la calibrazione. Nessun permesso di training
 è emesso dal launcher diagnostico.
+
+## Seconda alternativa dopo il rifiuto del 33674
+
+La traccia del blocco 24 identifica il backward cuDNN e tre dQ sullo stesso grafo.
+Il flag stretto seleziona Flash nel caso isolato di Diretto. Sul lotto reale di R2
+Torch rifiuta upsample_bilinear2d_aa_backward_out_cuda. La verifica locale matematica
+riusa la prima coppia discriminante e le tre repliche iniziali del 33674, controllando
+i digest dei tensori, dY, maschera e layout. Il flag stretto resta spento durante
+questa seconda alternativa. Nessun altro intervento autorizzato.
+
+Verificare il nodo cuDNN nelle attenzioni di identica famiglia e forma dei blocchi
+0–24 di SigLIP2 e, per l'interazione in Memoria R2, nei lettori 3, 15, 27, 39.
+Abilitare MATH solo dentro tali moduli, mai nelle autoattenzioni del decoder.
+Verificare BMM, softmax, ripristino e otto attraversamenti per sito su due lotti
+senza strumentazione di cattura. Tre VJP per grafi nuovi, tre sul grafo condiviso,
+un riscaldamento e quattro tempi alternati contro il percorso storico. I criteri
+numerici e gli elementi attivi sono quelli già fissati. La verifica in Memoria R0
+dell'alternativa matematica serve per la composizione R2. La modalità stretta ha
+precedenza in R0 e R1 se supera tutti i controlli.
+
+Se rimane uno scarto sulla tabella posizionale dopo SDPA matematica, osservare
+anche l'interpolazione antialias della prima coppia di R2 e imporre tre volte
+lo stesso dY sull'operazione isolata. Usare come riscontro FP64 il prodotto per
+le due matrici di pesi triangolari separabili con centri dei pixel, supporto
+max(1, ingresso/uscita) e rinormalizzazione ai bordi. Per il gradiente usare
+il prodotto per le trasposte. Esigere tre firme identiche per ripetibilità
+e riportare errori assoluti e intervallo come diagnosi. Nessuna autorizzazione
+a cambiare l'interpolazione né ad accettare uno scarto su tale parametro.
