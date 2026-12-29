@@ -1957,3 +1957,4 @@ time	job_id	job_name	status	note
 2026-12-29T14:36:56+01:00	33691	mv-r2-spazio	ok	sviluppo r2-e0abdbb 6a7e2d0b89ba949f6869d2e819ca846e7a1ebab0 indice 9c0d8b7e89caf35f39bb8a9d9da5f87bdd12ec7ce25c184b69176e8da49712af (uscita 0)
 2026-12-29T15:18:28+01:00	33692	mv-r2-copie	ok	sviluppo r2-e0abdbb 6a7e2d0b89ba949f6869d2e819ca846e7a1ebab0 indice 9b4e7b8356b2f9a678ba06095cfdaf25181a13bada1fe7e6a90df8e9b37f6529 (uscita 0)
 2026-12-29T15:28:28+01:00	33693	mv-r2-finale	ok	sviluppo r2-e0abdbb 6a7e2d0b89ba949f6869d2e819ca846e7a1ebab0 indice 4b90971c06b4d69f6c51242bd3ad50bd78acaa0fb4420060ac5a2f7fbb35f450 (uscita 0)
+2026-12-29T16:43:13+01:00	33728	mv-p2-dati	failed	sviluppo preparazione-8471fb9 29febd04442ed1f2deb4602326b77c213c37513e /home/lebone/vision_limite/outputs/recupero-c3/33728 (uscita 1)
