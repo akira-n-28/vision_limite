@@ -276,7 +276,14 @@ class Incidente(unittest.TestCase):
         st = ST.Stato(T, m, ricetta.config_trainer(S.specifica("diretto","R2","1"*64)), "cpu")
         prima = ST.firma(dict(T.tensori_di_stato(m)))
         rng = ST.firma(ST.rng())
-        diag = CT.D.ripeti_backward(T, st, batch(piccoli()[::3]), .5)
+        es = piccoli()[::3]
+        data = dict(piano=None, percorsi=dict(destinazione=Path("fixture")),
+                    gruppi={8:[[0,1]]}, micro={S.LOTTI[8]:[dict(t=5,peso=1.)]})
+        ctrl = CT.Controllo(T, data, st, None, "cpu", 8, 8, es, {})
+        _, batches, token = ctrl.lotto(8, es)
+        self.assertFalse(ctrl.verifica)
+        self.assertFalse(ctrl.replica)
+        diag = CT.D.ripeti_backward(T, st, batches[0], token[0]/sum(token))
         self.assertEqual(diag["diversi"],[])
         self.assertEqual(prima, ST.firma(dict(T.tensori_di_stato(m))))
         self.assertEqual(rng, ST.firma(ST.rng()))

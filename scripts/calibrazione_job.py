@@ -22,7 +22,7 @@ import sviluppo_job as J
 
 OPS = ["mv-tr-controllo", "mv-tr-diretto", "mv-tr-c3", "mv-tr-memoria", "mv-tr-riscontro"]
 DURATE = [20, 25, 55, 55, 45]
-LEDGER = "87cd74f6f521b35bb82fe20fa8f1c93fc20322462b68b412c404a66e34e9850e"
+LEDGER = "c7b2dd584edaed0728ec4f6f2ffb9310b501bedec586248c4a24603f75719979"
 PIANO = "82b0aa2291f0af413326c5ff8565d9a65c97122af742c2c5f3b0ed97aa362007"
 
 
@@ -37,7 +37,7 @@ def controlla_job(via=None):
           e["RUN_PYTHON"]==sys.executable and e["HF_HUB_OFFLINE"]==e["TRANSFORMERS_OFFLINE"]=="1"
           and len(ids)==i and len(set(ids+[job]))==i+1 and all(j.isdigit() for j in ids+[job]), "ambiente")
     checkout()
-    links = J.legami(sha, ids, ops=OPS, firma=PIANO, ledger=LEDGER, righe=1937, limite="trainer-9e18747")
+    links = J.legami(sha, ids, ops=OPS, firma=PIANO, ledger=LEDGER, righe=1939, limite="trainer-9e18747")
     line = subprocess.check_output(["scontrol","show","job","-o",job], text=True)
     dati = dict(v.split("=",1) for v in line.split() if "=" in v)
     limiti = dict(Comment=sha,Partition="mat",Account="castelnuovo",QOS="castelnuovo_qos",
@@ -123,7 +123,8 @@ def ingresso(out):
 CPU = J.ROOT/"33655"
 INDICE = "ad86d2c09c533a1b554d78085eb0ca5cd2a22d4fac68a4cd57fe2a9f20659eb4"
 INCIDENTE = {
-    "operazioni.jsonl": "e715cf6bef2fc3f621e847a5c758a60a6197de926afdfcf00f008e3a91ed4e7c",
+    "operazioni.jsonl": "15b774233959ded71da1efa9b31614e02760daa183298dab4aaaed291e1e0b63",
+    "tecnica-diretto-R2/parita-negativa.json": "d06c8c200cb2a41fcf729ebafcf0cf02c1cc569831bef6cc59a1676204def0ee",
     "tecnica-diretto-R2/riferimento.json": "18ece28992aa4ef831d9f792b7ee5607e17fb120ef22a54eb03359fa06bb46b0",
     "tecnica-diretto-R2/checkpoint/passo-000008/continuazione.json":
         "8d3bffef988b7dd9ed347b82dc9304fb44c9038d47ba9a5dde342f54f74d6d5b",
@@ -138,7 +139,15 @@ def pregresso():
     esigi(all(P.sha256_file(ROOT/n)==h for n,h in INCIDENTE.items()), "incidente 33656")
     esigi(P.sha256_file(ROOT.parent/"logs/mv-tr-diretto-33656.err")==
           "cbfd93e077b13af9a3b79c98e6e6f57ef7a925152e2c70e9cb06fa6f70703c2f", "errore iniziale")
+    controllo = J.ROOT/"33660/indice.json"
+    esigi(P.sha256_file(controllo)=="9ff3088dce88cf7be9e8c4a7648aab7ff2e47b6be8ca7f77249614c234985275"
+          and P.sha256_file(ROOT.parent/"logs/mv-tr-diretto-33661.err")==
+          "d0f3b83b32b9f57fad0f02004ef177c78768411dc895f805670a34db65276abe", "diagnosi 33661")
+    for fase, info in leggi_json(controllo)["stats"]["conservati"].items():
+        run = ROOT/("tecnica-diretto-"+fase)
+        esigi(all(P.sha256_file(run/n)==h for n,h in info["file"].items()), "stato 33660")
     r2 = ROOT/"tecnica-diretto-R2"
+    esigi(not any((r2/n).exists() for n in ("diagnosi.json","sonde.jsonl")), "diagnosi già avviata")
     esigi(ST.ultimo(r2)==(ST.destinazione(r2,8),INCIDENTE[
           "tecnica-diretto-R2/checkpoint/passo-000008/continuazione.json"]), "origine ripresa")
 
@@ -149,7 +158,7 @@ def recupero():
     totali = Counter()
     for e in leggi(ROOT/"operazioni.jsonl"):
         totali[e["tipo"]] += e["n"]
-    esigi(totali==dict(aggiornamenti=56,sonde=4,decode=84),"bilancio incidente")
+    esigi(totali==dict(aggiornamenti=57,sonde=4,decode=96),"bilancio incidente")
     for nome,byte in leggi_json(CPU/"stima.json").items():
         if nome.startswith("tecnica-diretto") and nome!="tecnica-diretto-R2-24.riserva":
             continue
@@ -228,8 +237,10 @@ def gpu(via):
             print(cmd,flush=True)
             return subprocess.run(cmd).returncode
 
-        if via!="diretto":
-            esigi(esegui(8 if fase=="R2" else 4)==0, "prefisso")
+        if via=="diretto":
+            esigi(fase=="R2" and esegui(8)==0, "solo diagnosi dal checkpoint 8")
+            continue
+        esigi(esegui(8 if fase=="R2" else 4)==0, "prefisso")
         rc = esegui(24)
         if rc==3 and fase=="R2":
             esigi((ROOT/path.stem/"parita-negativa.json").is_file(), "manca il riscontro negativo")

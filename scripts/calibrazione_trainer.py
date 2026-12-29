@@ -113,6 +113,7 @@ class Controllo:
         self.run = prep["percorsi"]["destinazione"]
         self.fase = stato.cfg["fase"]
         self.metà = stato.cfg["salvataggi"][0]
+        self.verifica = False  # Anche la diagnosi senza step collaziona un lotto.
         self.replica = limite == self.metà and start < limite
         self.end = limite + int(self.replica)
         self.rif = self.run/"riferimento.json"
