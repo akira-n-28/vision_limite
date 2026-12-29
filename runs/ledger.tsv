@@ -1937,3 +1937,7 @@ time	job_id	job_name	status	note
 2026-12-29T00:57:57+01:00	33656	mv-tr-diretto	failed	sviluppo trainer-9e18747 8c0cf7b18f8464ea72123f38af46979415dbc4a1 /home/lebone/vision_limite/outputs/recupero-c3/33656 (uscita 1)
 2026-12-29T01:11:03+01:00	33660	mv-tr-controllo	ok	sviluppo trainer-9e18747 d934adb55646635bfddd10da4617a8534f376fed indice 9ff3088dce88cf7be9e8c4a7648aab7ff2e47b6be8ca7f77249614c234985275 (uscita 0)
 2026-12-29T01:17:28+01:00	33661	mv-tr-diretto	failed	sviluppo trainer-9e18747 d934adb55646635bfddd10da4617a8534f376fed /home/lebone/vision_limite/outputs/recupero-c3/33661 (uscita 1)
+2026-12-29T01:25:09+01:00	33665	mv-tr-controllo	ok	sviluppo trainer-9e18747 eaffc2e044062cfc4d3a2d5490aedcd655822ee3 indice e4d2b049c2950df394c8a9517cd967a984eb2b8bb7a3f8182f8f7952947b9803 (uscita 0)
+2026-12-29T01:29:10+01:00	33666	mv-tr-diretto	ok	sviluppo trainer-9e18747 eaffc2e044062cfc4d3a2d5490aedcd655822ee3 indice fcbe54142260ba13da06c3c1868a6087d356ac9f1ea402ad462a92a036a670c7 (uscita 0)
+2026-12-29T01:56:34+01:00	33667	mv-tr-c3	ok	sviluppo trainer-9e18747 eaffc2e044062cfc4d3a2d5490aedcd655822ee3 indice dc4b3346c0fe924d0f0a7decd2b07d075a64e50c8c3b5701eddb4c36c199c159 (uscita 0)
+2026-12-29T02:00:18+01:00	33668	mv-tr-memoria	failed	sviluppo trainer-9e18747 eaffc2e044062cfc4d3a2d5490aedcd655822ee3 /home/lebone/vision_limite/outputs/recupero-c3/33668 (uscita 1)
