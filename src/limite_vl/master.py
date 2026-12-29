@@ -64,7 +64,7 @@ class Master:
         # I primi 2048 punti a passo costante per tensore, anche su tabelle e norme.
         return {n:m.detach().reshape(-1)[::max(1, m.numel()//2048)][:2048] for n, m in self.pesi.items()}
 
-    def prima(self, gruppi):
+    def prima(self, gruppi, *, campiona=True):
         presenti = {n:m.grad for n, m in self.pesi.items() if m.grad is not None}
         norme = torch.stack(torch._foreach_norm(list(presenti.values()))).tolist() if presenti else []
         norm = dict(zip(presenti, norme))
@@ -75,7 +75,7 @@ class Master:
             for modulo in ("embeddings", "post_layernorm", *(f"encoder.layers.{i}" for i in range(25))):
                 if not any(x > 0 and n.startswith("vision."+modulo+".") for n, x in norm.items()):
                     raise ValueError("gradiente torre "+modulo)
-        return norm, {n:t.clone() for n, t in self.campione().items()}
+        return norm, {n:t.clone() for n, t in self.campione().items()} if campiona else {}
 
     def variazioni(self, prima):
         valori = []

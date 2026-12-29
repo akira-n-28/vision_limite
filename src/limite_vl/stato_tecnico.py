@@ -206,7 +206,7 @@ class Stato:
         self.master.ricopia()
         ripristina(s["rng"])
 
-    def carica(self, d, digest, pn, bivio=False, *, limite_ripresa=None):
+    def carica(self, d, digest, pn, bivio=False, *, limite_ripresa=None, storico=False):
         x = verifica(d, digest)
         passo = x["passo"]
         fase = self.cfg["fase"]
@@ -221,7 +221,10 @@ class Stato:
                   and passo<=calendario(cfg)["totale"],"seme, soglie o calendario")
         reg = d.parents[1]/"consumati.tsv"
         controlla(reg)
-        if limite_ripresa is not None:
+        if storico or (bivio and self.cfg.get("numerica",{}).get("scientifico")):
+            esigi(not (storico and bivio) and limite_ripresa is None,"lettura immutabile")
+            verifica_prefisso(d,x,pn,fork)
+        elif limite_ripresa is not None:
             from . import registri_tecnici
             esigi(not bivio, "ripresa e bivio simultanei")
             registri_tecnici.verifica(reg.parent,pn,fase,passo,digest,x,limite_ripresa,fork)
@@ -236,3 +239,17 @@ class Stato:
         self.importa(s, passo, bivio)
         confronto(x["firma"], self.confine(passo, bivio), "ripristino")
         return x
+
+
+def verifica_prefisso(d,x,pn,bivio):
+    run = d.parents[1]
+    fase,n = x["fase"],x["passo"]
+    offset = bivio if fase=="R2" else 0
+    testo = prefisso(pn,fase,n,bivio).encode()
+    for f in ("passi.jsonl","consumati.tsv"):
+        controlla(run/f)
+    righe = (run/"passi.jsonl").read_bytes().splitlines(keepends=True)[:n-offset]
+    esigi(len(righe)==n-offset and sha256(b"".join(righe)).hexdigest()==x["extra"]["passi"] and
+          (run/"consumati.tsv").read_bytes().startswith(testo) and sha256(testo).hexdigest()==x["prefisso"]
+          and all(json.loads(r)["ids"]==list(pn.lotti[i]) and json.loads(r)["passo"]==i
+                  for i,r in enumerate(righe,offset)),"prefisso storico")

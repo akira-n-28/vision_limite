@@ -98,7 +98,9 @@ def r2(via):
 
 
 def valida(r):
-    if "vincoli" in r:
+    if r.get("autorizzazione")==SCIENZA:
+        attesa = scientifica(r.get("via"),r.get("fase"),r["vincoli"],r.get("bivio"))
+    elif "vincoli" in r:
         attesa = candidato(r.get("via"),r.get("fase"),r["vincoli"],r.get("bivio"))
     elif "numerica" in r:
         if not isinstance(r["numerica"],dict):
@@ -127,6 +129,10 @@ def calendario(cfg):
 
 
 def candidato(via,fase,vincoli,bivio=None):
+    return _v2(via,fase,vincoli,bivio,False)
+
+
+def _v2(via,fase,vincoli,bivio,scientifico):
     """Le impronte dinamiche devono inoltre coincidere con l'ammissione CPU in guardia."""
     r = specifica(via,fase,bivio)
     h = lambda x:isinstance(x,str) and re.fullmatch("[0-9a-f]{64}",x)
@@ -137,7 +143,9 @@ def candidato(via,fase,vincoli,bivio=None):
     if not (all(isinstance(j,str) and j.isdigit() and int(j)>33693 for j in ids) and len(set(ids))==2
             and set(vincoli["indici"])==set(ids) and all(h(x) for x in vincoli["indici"].values())
             and all(h(vincoli[k]) for k in ("flusso","contratto","selezione"))
-            and len(lotti)==len(set(lotti))==24 and all(type(j)==int and 0<=j<1024 for j in lotti)):
+            and all(type(j)==int for j in lotti)
+            and (lotti==list(range(2048)) if scientifico else
+                 len(lotti)==len(set(lotti))==24 and all(0<=j<1024 for j in lotti))):
         raise ValueError("piano o provenienza")
     r.update(scopo="calibrazione tecnica 8471fb9",vincoli=vincoli,
              destinazione=BASE.replace("tecnica-9e18747",NUOVA)+"/"+r["nome"],
@@ -147,4 +155,24 @@ def candidato(via,fase,vincoli,bivio=None):
     r["corpus"] = dict(percorso=r["corpus"]["percorso"].replace("33652",ids[0]),indici=vincoli["indici"])
     r["piano"].update(seme=2026122902,lotti=lotti)
     r["addestramento"].update(contratto="continuazioni-v2",loss="chunked_ce")
+    return r
+
+
+SCIENZA = "scienza-360dec1"
+LUNGO = dict(totale=2048,bivio=256,comuni=102,torre=90)
+
+
+def scientifica(via,fase,vincoli,bivio=None):
+    if (not isinstance(vincoli,dict) or vincoli.get("lotti")!=list(range(2048)) or
+            not all(str(vincoli.get(k,"")).isdigit() and int(vincoli[k])>33741 for k in ("dati","piano"))):
+        raise ValueError("piano scientifico")
+    # Riusa la validazione dei digest v2. La calibrazione rifiuta ancora il piano lungo.
+    r = _v2(via,fase,vincoli,bivio,True)
+    nome = f"scienza-{via}-{fase}"
+    r.update(autorizzazione=SCIENZA,nome=nome,vincoli=vincoli,scopo="continuazione scientifica 360dec1",
+             destinazione=BASE.replace("tecnica-9e18747",SCIENZA)+"/"+nome)
+    r["piano"].update(seme=2026122903,lotti=vincoli["lotti"])
+    r["numerica"].update(calendario=LUNGO.copy(),dal=257 if fase=="R2" else 1,scientifico=True)
+    r["addestramento"].update(warmup_passi=102,salvataggi=[256,1024,2048] if fase=="R1" else [1024,2048],
+                              basi=dict(violetto=[1e-5,2048],siglip2=[2e-6,1792]))
     return r

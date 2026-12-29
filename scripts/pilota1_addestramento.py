@@ -495,6 +495,9 @@ def costruisci_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Para
     groups = gruppi_ottimizzatore(cfg, trainable)
     fused = torch.device(device).type == "cuda"
     adam_kw = dict(lr=cfg["lr"], betas=tuple(cfg["betas"]), eps=cfg["eps"], weight_decay=cfg["weight_decay"], fused=fused)
+    cal = cfg.get("numerica",{}).get("calendario")
+    if cal and (cfg["warmup_passi"]!=cal["comuni"] or total!=cal["totale"]):
+        raise ValueError("calendario comune incoerente")
     lam = lr_lambda(cfg, total)
     norms = set(norm_adapter(n for n, _ in trainable))
 
@@ -1751,7 +1754,8 @@ def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | Non
             raise ValueError("fase tecnica incompatibile")
         import calibrazione_trainer
         calibrazione_trainer.guardia(path, caricata[0], dest, job)
-        if fino_al_passo in (None, caricata[1]["salvataggi"][-1]) and not os.path.lexists(dest):
+        if ("autorizzazione" not in caricata[0] and fino_al_passo in (None, caricata[1]["salvataggi"][-1])
+                and not os.path.lexists(dest)):
             # Anche con un solo ingresso CLI la ripresa al bivio richiede un altro processo.
             import subprocess
             n = caricata[1]["salvataggi"][0]

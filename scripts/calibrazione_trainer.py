@@ -21,16 +21,19 @@ LIMITI = dict(aggiornamenti=240, decode=1024, backward=48, interpolazione=384)
 GIB = 1 << 30
 
 
-def dimensione(root):
+def dimensione(root,limite=210):
     totale = 0
     for p in root.rglob("*"):
         esigi(p.resolve()==p and (p.is_dir() or p.stat().st_nlink==1), "alias "+str(p))
         totale += max(p.stat().st_size, p.stat().st_blocks*512)
-    esigi(totale < 210*GIB, "spazio incrementale")
+    esigi(totale < limite*GIB, "spazio incrementale")
     return totale
 
 
 def guardia(path, r, dest, job):
+    if r.get("autorizzazione")==S.SCIENZA:
+        from continuazioni_job import autorizza
+        return autorizza(path,r,dest,job)
     from calibrazione_job import controlla_job
     esigi("vincoli" in r and S.valida(r)==r,"ricetta storica in sola lettura")
     controlla_job(r)
@@ -246,7 +249,7 @@ class Controllo:
         return gruppi, b, t
 
     def gradienti(self, step):
-        self.norme, self.prima = self.stato.master.prima(self.stato.gruppi)
+        self.norme, self.prima = self.stato.master.prima(self.stato.gruppi,campiona=getattr(self,'misura',True))
         if self.confronto or (not self.versione2 and step==4 and self.fase=="R2"):
             self.report["quinto"]["gradienti"] = ST.firma({n:p.grad for n,p in self.stato.trainable})
         if self.verifica:
@@ -291,18 +294,20 @@ class Controllo:
     def registra(self, step, rec, cons, steps_log, salva):
         st = self.stato
         ids = self.pn.lotti[step]
-        var = st.master.variazioni(self.prima)
+        scientifico = st.cfg.get("numerica",{}).get("scientifico",False)
+        campiona = not scientifico or self.misura
+        var = st.master.variazioni(self.prima) if campiona else {}
         gruppi = {}
         for k in st.nomi:
             nomi = sum(st.nomi[k], [])
             gruppi[k] = dict(lr=rec["lr_tensori"][nomi[0]], norma=sum(self.norme.get(n,0)**2 for n in nomi)**.5,
                              assenti=[n for n in nomi if n not in self.norme],
                              nulli=[n for n in nomi if self.norme.get(n)==0],
-                             invisibili=[n for n in nomi if var[n][1] and not var[n][3]],
+                             invisibili=[n for n in nomi if campiona and var[n][1] and not var[n][3]],
                              campione=sum(min(2048,st.inv[n]["elementi"]) for n in nomi),
-                             persi=sum(var[n][4] for n in nomi),
-                             visibili=sum(var[n][5] for n in nomi),
-                             norme=[sum(var[n][i]**2 for n in nomi)**.5 for i in range(4)])
+                             persi=sum(var[n][4] for n in nomi) if campiona else None,
+                             visibili=sum(var[n][5] for n in nomi) if campiona else None,
+                             norme=[sum(var[n][i]**2 for n in nomi)**.5 for i in range(4)] if campiona else None)
         rec.update(ids=ids, tentativo=self.report.get("tentativo",rec["tentativo"]),
                    lotto=self.prep.get("indici",S.LOTTI)[step], gruppi=gruppi, variazioni=var, gradienti=self.norme,
                    coefficiente=self.coefficiente,tagliato=rec["norma_gradiente"]>1)
@@ -349,6 +354,8 @@ class Controllo:
             parita(leggi_json(self.rif), self.prova, self.fase, st.cfg["via"])
             self.report["parita_bit"] = step+1
             self.report["sha_riferimento"] = P.sha256_file(self.rif)
+        if scientifico:
+            self.riduci(step,rec)
         cons.writelines(f"{step}\t{n}\n" for n in ids)
         cons.flush()
         steps_log.write(json.dumps(rec, allow_nan=False)+"\n")
@@ -359,12 +366,14 @@ class Controllo:
             os.fsync(steps_log.fileno())
             imposti = self.inferenza()
             t = time.perf_counter()
-            riserva = ROOT/f"{self.run.name}-{step+1}.riserva" if self.gpu else None
+            riserva = (self.run.parent if scientifico else ROOT)/f"{self.run.name}-{step+1}.riserva" if self.gpu else None
             h = st.salva(self.run, step+1, self.pn, dict(imposti=imposti, padre=self.prep["padre"],
                          numerica=st.cfg.get("numerica"),
                          passi=P.sha256_file(self.run/"passi.jsonl")), riserva)
             self.report.update(checkpoint=h, secondi_checkpoint=time.perf_counter()-t, picco_io=D.memoria())
-            if self.gpu:
+            if scientifico:
+                self.confine(step+1,h)
+            elif self.gpu:
                 self.report["disco"] = dimensione(ROOT)
         return True
 
@@ -372,11 +381,17 @@ class Controllo:
 def avvio(T, prep, device, limite, job, t0):
     cfg, pn, r = prep["cfg"], prep["piano"], prep["ricetta"]
     run = prep["percorsi"]["destinazione"]
+    scienza = r.get("autorizzazione")==S.SCIENZA
+    if scienza:
+        import continuazioni_scienza as CS
+        prep["spesa"] = CS.Spesa() if torch.device(device).type=="cuda" else None
     nuova = prep["rapporto"]["destinazione"]["stato"] == "nuova"
     fase, via = cfg["fase"], cfg["via"]
     esigi(not os.path.lexists(run/"parita-negativa.json"),"cella già arrestata")
     last = ST.ultimo(run)
     iniziale = last is None
+    if scienza:
+        esigi(nuova or not iniziale,"interruzione priva di stato durevole")
     bivio = fase=="R2" and iniziale
     finale = cfg["salvataggi"][-1]
     limite = finale if limite is None else limite
@@ -388,13 +403,14 @@ def avvio(T, prep, device, limite, job, t0):
         nuovo = "vincoli" in r
         esigi(S.valida(r)==r if nuovo else r==S.r2(via),"politica al bivio")
         base = run.parent if nuovo else run.parent.parent/S.radice_r1(via)
-        padre = base/S.specifica(via,"R1")["nome"]
+        ric_genitore = S.scientifica if scienza else S.candidato
+        padre = base/(ric_genitore(via,"R1",r["vincoli"]) if nuovo else S.specifica(via,"R1"))["nome"]
         ric1 = S.valida(leggi_json(padre/"ricetta.json"))
         esigi(ric1["via"]==via and ric1["fase"]=="R1" and
               ("numerica" in ric1)==("numerica" in r and not storico),"ricetta del bivio")
         ricetta.stato_destinazione(padre, ric1, ricetta.config_trainer(ric1), pn)
         if nuovo:
-            esigi(ric1==S.candidato(via,"R1",r["vincoli"]),"origine omonima")
+            esigi(ric1==ric_genitore(via,"R1",r["vincoli"]),"origine omonima")
         elif torch.device(device).type=="cuda":
             from calibrazione_job import origine
             esigi(origine(via,"R1",4,pn)==(ST.destinazione(padre,4),r["bivio"]),"indice R1")
@@ -412,23 +428,25 @@ def avvio(T, prep, device, limite, job, t0):
                   gpu=caricamento.gpu(), apertura=time.time()-t0)
     def budget(tipo,n):
         if torch.device(device).type=="cuda":
-            prenota(tipo,n,cella=run.name)
+            (prep["spesa"].prenota if scienza else prenota)(tipo,n,cella=run.name)
     try:
         if not last:
             model.set_trainable("f1")
             genitore = ST.firma(dict(T.tensori_di_stato(model)))
             if torch.device(device).type=="cuda":
                 cpu = I.O.ROOT/"33655"
-                init = leggi_json(cpu/(r["nome"]+"-inizio.json"))
+                init = leggi_json(cpu/(r["nome"].replace("scienza-","tecnica-")+"-inizio.json"))
                 ST.confronto(init["pesi"], genitore, "CPU-GPU genitore")
             y = (D.rileggi(T,model,cfg,es,device,budget) if "numerica" in cfg else
                  D.imposti(model, es, device, budget))
         t = time.perf_counter()
         st = ST.Stato(T, model, cfg, device)
+        if scienza:
+            prep["base"] = {n:p.clone() for n,p in st.master.campione().items()}
         report.update(secondi_gruppi=time.perf_counter()-t, gruppi=st.gruppi, ordine=st.nomi)
         if torch.device(device).type=="cuda":
             cpu = I.O.ROOT/"33655"
-            init = leggi_json(cpu/(r["nome"]+"-inizio.json"))
+            init = leggi_json(cpu/(r["nome"].replace("scienza-","tecnica-")+"-inizio.json"))
             ST.confronto(init["gruppi"],st.nomi,"gruppi CPU-GPU")
             ST.confronto(init["inventario"],st.inv,"inventario CPU-GPU")
         if last:
@@ -448,8 +466,11 @@ def avvio(T, prep, device, limite, job, t0):
             ST.confronto(genitore, st.confine(0)["pesi"], "pesi iniziali")
             esigi(all(not o.state for o in st.opt.ottimizzatori.values()), "stato iniziale")
         metà = cfg["salvataggi"][0]
-        esigi(start <= limite and (limite == start or limite == (metà if iniziale else finale)), "sequenza tecnica")
-        ctrl = Controllo(T, prep, st, proc, device, start, limite, es, report)
+        if scienza:
+            esigi(start<=limite==finale,"limite scientifico")
+        else:
+            esigi(start <= limite and (limite == start or limite == (metà if iniziale else finale)), "sequenza tecnica")
+        ctrl = (CS.Scientifico if scienza else Controllo)(T, prep, st, proc, device, start, limite, es, report)
         report.update(inizio=start, limite=limite, precisioni={})
         with D.precisioni(model, report["precisioni"]):
             report["imposti"] = ctrl.inferenza()
@@ -464,12 +485,14 @@ def avvio(T, prep, device, limite, job, t0):
             ricetta.registra_destinazione(run, r, cfg, pn)
         origine = last[1] if last else r["modello"]["adapter_iniziale"]["sha256"]
         verifica = R.verifica(run,pn,fase,start,origine,None if iniziale else x,limite,S.calendario(cfg)["bivio"])
-        if not iniziale and start==metà and limite>start:
+        if not scienza and not iniziale and start==metà and limite>start:
             ST.controlla(ctrl.rif)
             ST.confronto(leggi_json(ctrl.rif)["prima"],x["firma"],"riferimento prima del recupero")
         report["recupero"] = R.allinea(run,verifica)
         report.update(avvio=time.time()-t0, memoria_iniziale=D.memoria())
         negativo = run/"parita-negativa.json"
+        if scienza and fase=="R0" and not start:
+            CS.ce(ctrl,0)
         if start != limite:
             esigi(not negativo.exists(), "cella già arrestata")
             report["tentativo"] = R.inizia(run,job,fase,start,origine,limite)

@@ -136,7 +136,8 @@ def prepara(ric, cfg, paths):
         base = S.RADICE
     v = ric.get("vincoli")
     if v:
-        base = S.NUOVA
+        scientifico = ric.get("autorizzazione")==S.SCIENZA
+        base = S.SCIENZA if scientifico else S.NUOVA
         for j,h in v["indici"].items():
             esigi(P.sha256_file(O.ROOT/j/"indice.json")==h,"indice CPU")
     esigi(ck == ck.resolve() == Path(padre["percorso"]) and paths["corpus"] == O.ROOT/(v["dati"] if v else "33652")
@@ -145,7 +146,7 @@ def prepara(ric, cfg, paths):
     esigi(file_adapter.resolve() == file_adapter and P.sha256_file(file_adapter) == padre["file"][O.ADAPTER],
           "adapter")
     if v:
-        dati = leggi_v2(via,paths["corpus"],O.ROOT/v["piano"])
+        dati = leggi_v2(via,paths["corpus"],O.ROOT/v["piano"],scientifico=scientifico)
         x = leggi_json(O.ROOT/v["piano"]/"selezione.json")
         esigi(x["piano"]==v["flusso"] and dati["indici"]==v["lotti"] and
               all(v[k]==x[k] for k in ("contratto","selezione")),"vincoli")
