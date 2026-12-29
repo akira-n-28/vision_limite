@@ -18,10 +18,8 @@ shift 2
 mode=gpu
 case "$op" in
   mv-tr-controllo) n=0; mode=cpu ;;
-  mv-tr-diretto) n=1 ;;
-  mv-tr-c3) n=2 ;;
-  mv-tr-memoria) n=3 ;;
-  mv-tr-riscontro) n=4; mode=cpu ;;
+  mv-tr-memoria) n=1 ;;
+  mv-tr-riscontro) n=2; mode=cpu ;;
   *) exit 2 ;;
 esac
 [[ $# == "$n" ]] || exit 2

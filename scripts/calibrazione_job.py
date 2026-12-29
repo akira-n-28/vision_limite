@@ -20,9 +20,9 @@ from calibrazione_trainer import ROOT, I, P, S, ST, D, GIB, leggi_json, leggi, e
 from matrice_catena import checkout
 import sviluppo_job as J
 
-OPS = ["mv-tr-controllo", "mv-tr-diretto", "mv-tr-c3", "mv-tr-memoria", "mv-tr-riscontro"]
-DURATE = [20, 25, 55, 55, 45]
-LEDGER = "c7b2dd584edaed0728ec4f6f2ffb9310b501bedec586248c4a24603f75719979"
+OPS = ["mv-tr-controllo", "mv-tr-memoria", "mv-tr-riscontro"]
+DURATE = [25, 55, 40]
+LEDGER = "41bdb1bf0e568cbc38f406ff7330f3e810a8d8cc194d88869f55665f6487a95e"
 PIANO = "82b0aa2291f0af413326c5ff8565d9a65c97122af742c2c5f3b0ed97aa362007"
 
 
@@ -31,13 +31,13 @@ def controlla_job(via=None):
     op, sha, job = e["SLURM_JOB_NAME"], e["C3_SHA"], e["SLURM_JOB_ID"]
     ids = e["TR_PRIOR"].split(":")[1:]
     i = OPS.index(op)
-    gpu = 0 < i < 4
+    gpu = i == 1
     esigi(via is None or op=="mv-tr-"+via, "via")
     esigi(Path.cwd()==ROOT.parents[1] and e["OUTPUT_ROOT"]==str(ROOT.parent) and
           e["RUN_PYTHON"]==sys.executable and e["HF_HUB_OFFLINE"]==e["TRANSFORMERS_OFFLINE"]=="1"
           and len(ids)==i and len(set(ids+[job]))==i+1 and all(j.isdigit() for j in ids+[job]), "ambiente")
     checkout()
-    links = J.legami(sha, ids, ops=OPS, firma=PIANO, ledger=LEDGER, righe=1939, limite="trainer-9e18747")
+    links = J.legami(sha, ids, ops=OPS, firma=PIANO, ledger=LEDGER, righe=1943, limite="trainer-9e18747")
     line = subprocess.check_output(["scontrol","show","job","-o",job], text=True)
     dati = dict(v.split("=",1) for v in line.split() if "=" in v)
     limiti = dict(Comment=sha,Partition="mat",Account="castelnuovo",QOS="castelnuovo_qos",
@@ -122,34 +122,32 @@ def ingresso(out):
 
 CPU = J.ROOT/"33655"
 INDICE = "ad86d2c09c533a1b554d78085eb0ca5cd2a22d4fac68a4cd57fe2a9f20659eb4"
+PRECEDENTI = {
+    "33665":"e4d2b049c2950df394c8a9517cd967a984eb2b8bb7a3f8182f8f7952947b9803",
+    "33666":"fcbe54142260ba13da06c3c1868a6087d356ac9f1ea402ad462a92a036a670c7",
+    "33667":"dc4b3346c0fe924d0f0a7decd2b07d075a64e50c8c3b5701eddb4c36c199c159",
+}
 INCIDENTE = {
-    "operazioni.jsonl": "15b774233959ded71da1efa9b31614e02760daa183298dab4aaaed291e1e0b63",
-    "tecnica-diretto-R2/parita-negativa.json": "d06c8c200cb2a41fcf729ebafcf0cf02c1cc569831bef6cc59a1676204def0ee",
-    "tecnica-diretto-R2/riferimento.json": "18ece28992aa4ef831d9f792b7ee5607e17fb120ef22a54eb03359fa06bb46b0",
-    "tecnica-diretto-R2/checkpoint/passo-000008/continuazione.json":
-        "8d3bffef988b7dd9ed347b82dc9304fb44c9038d47ba9a5dde342f54f74d6d5b",
-    "tecnica-diretto-R2/passi.jsonl": "64cdc0a16e23f061c60d19ebcb9483681c95a5a781b87f47445a3afff12e3881",
-    "tecnica-diretto-R2/consumati.tsv": "47b6692e7737cee61c48c79ef58c49875542044421eaf39829709d62e905c4cc",
+    "operazioni.jsonl": "2eee27e6219273f7cc682edf3f5cc388ef9692e82f00bb1b6467d6424d835db9",
+    "tecnica-memoria-R0/riferimento.json": "50f5c939dfdb2e9f32272dae4c037ca4389716c81444bebd23466a350fb644c0",
+    "tecnica-memoria-R0/checkpoint/passo-000004/continuazione.json":
+        "5c0b7220e89770905e88077cef4628517c4e853ef3e8d3eb32b31a3b4812f8e9",
+    "tecnica-memoria-R0/passi.jsonl": "017babfeeec8ef45f1504633e53b19ead81b2771441fd12da4137c864971da7d",
+    "tecnica-memoria-R0/consumati.tsv": "6cb528275576ff86dae901fa3b8143ff9e9336be93a170147e1d6cb7736cda8e",
+    "tecnica-memoria-R0/esito-33668-0-4.json": "7fca1d66ab19cd0105351010a2e09e7bf25591e1dbc1cde43021d52fff0939a5",
 }
 
 
 def pregresso():
     esigi(P.sha256_file(CPU/"indice.json")==INDICE and J.prodotti(CPU)==leggi_json(CPU/"indice.json")["files"],
           "origine 33655")
-    esigi(all(P.sha256_file(ROOT/n)==h for n,h in INCIDENTE.items()), "incidente 33656")
-    esigi(P.sha256_file(ROOT.parent/"logs/mv-tr-diretto-33656.err")==
-          "cbfd93e077b13af9a3b79c98e6e6f57ef7a925152e2c70e9cb06fa6f70703c2f", "errore iniziale")
-    controllo = J.ROOT/"33660/indice.json"
-    esigi(P.sha256_file(controllo)=="9ff3088dce88cf7be9e8c4a7648aab7ff2e47b6be8ca7f77249614c234985275"
-          and P.sha256_file(ROOT.parent/"logs/mv-tr-diretto-33661.err")==
-          "d0f3b83b32b9f57fad0f02004ef177c78768411dc895f805670a34db65276abe", "diagnosi 33661")
-    for fase, info in leggi_json(controllo)["stats"]["conservati"].items():
-        run = ROOT/("tecnica-diretto-"+fase)
-        esigi(all(P.sha256_file(run/n)==h for n,h in info["file"].items()), "stato 33660")
-    r2 = ROOT/"tecnica-diretto-R2"
-    esigi(not any((r2/n).exists() for n in ("diagnosi.json","sonde.jsonl")), "diagnosi già avviata")
-    esigi(ST.ultimo(r2)==(ST.destinazione(r2,8),INCIDENTE[
-          "tecnica-diretto-R2/checkpoint/passo-000008/continuazione.json"]), "origine ripresa")
+    esigi(all(P.sha256_file(J.ROOT/j/"indice.json")==h for j,h in PRECEDENTI.items()), "indici 33665–67")
+    esigi(all(P.sha256_file(ROOT/n)==h for n,h in INCIDENTE.items()), "incidente 33668")
+    esigi(P.sha256_file(ROOT.parent/"logs/mv-tr-memoria-33668.err")==
+          "811975e2d03389974dbabe32a7472bcc0b360a5fb9381b52883b51d8b0408cfc", "arresto Memoria")
+    r0 = ROOT/"tecnica-memoria-R0"
+    esigi(ST.ultimo(r0)==(ST.destinazione(r0,4),INCIDENTE[
+          "tecnica-memoria-R0/checkpoint/passo-000004/continuazione.json"]), "origine ripresa")
 
 
 def recupero():
@@ -158,45 +156,49 @@ def recupero():
     totali = Counter()
     for e in leggi(ROOT/"operazioni.jsonl"):
         totali[e["tipo"]] += e["n"]
-    esigi(totali==dict(aggiornamenti=57,sonde=4,decode=96),"bilancio incidente")
+    esigi(totali==dict(aggiornamenti=119,sonde=12,decode=212),"bilancio incidente")
     for nome,byte in leggi_json(CPU/"stima.json").items():
-        if nome.startswith("tecnica-diretto") and nome!="tecnica-diretto-R2-24.riserva":
+        if not (nome.endswith("-R2-24.riserva") or
+                (nome.startswith("tecnica-memoria") and nome!="tecnica-memoria-R0-4.riserva")):
             continue
         st = (ROOT/nome).stat()
         esigi(st.st_size==byte and st.st_blocks*512>=byte,"riserva "+nome)
     for via in S.ORIGINI:
         for fase in ("R0","R1","R2"):
             f = ROOT/f"tecnica-{via}-{fase}.json"
-            if via!="diretto" and fase=="R2":
+            if via=="memoria" and fase=="R2":
                 f = CPU/f.name
             prep = T.prepara_ricetta(f)
+            nuova = via=="memoria" and fase!="R0"
             esigi(prep["piano"].identita()["sha256_piano_tsv"]==PIANO and
-                  (prep["rapporto"]["destinazione"]["stato"]=="nuova")== (via!="diretto"),"destinazione")
-    return dict(precedenti=INCIDENTE,indice=INDICE,conto=totali,
-                conservati=riepilogo("diretto",True,incidente=True),byte=C.dimensione(ROOT))
+                  (prep["rapporto"]["destinazione"]["stato"]=="nuova")==nuova,"destinazione")
+    for via,j in (("diretto","33666"),("c3","33667")):
+        ST.confronto(leggi_json(J.ROOT/j/"indice.json")["stats"],riepilogo(via,True),via)
+    return dict(precedenti=PRECEDENTI,incidente=INCIDENTE,indice=INDICE,conto=totali,
+                conservati=riepilogo("memoria",True,incidente=True),byte=C.dimensione(ROOT))
 
 
 def riepilogo(via, verifica_file=False, incidente=False):
     tab = {}
-    for fase in ("R0","R1","R2"):
+    for fase in (["R0"] if incidente else ["R0","R1","R2"]):
         run = ROOT/f"tecnica-{via}-{fase}"
         rec = leggi(run/"passi.jsonl")
         pn = I.selezione(via)["piano"]
         negativo = run/"parita-negativa.json"
-        parziale = fase=="R2" and (incidente or negativo.is_file())
-        ultimo = 8 if parziale else 24
+        metà = 8 if fase=="R2" else 4
+        parziale = incidente or negativo.is_file()
+        ultimo = metà if parziale else 24
         C.controlla_registri(run,pn,fase,ultimo)
         esigi(len(rec)==ultimo-(4 if fase=="R2" else 0), "passi fisici")
         esiti = [leggi_json(f) for f in run.glob("esito-*.json")]
-        metà = 8 if fase=="R2" else 4
         tentativi = [(4 if fase=="R2" else 0,metà)]
         if not parziale:
             tentativi += [(metà,24),(24,24)]
             esigi(any(e.get("parita_bit")==metà+1 for e in esiti), "parità")
         elif not incidente:
-            tentativi.append((8,8))
+            tentativi.append((metà,metà))
             x = leggi_json(negativo)
-            esigi(x["esito"]=="inconcludente" and x["passo"]==9 and x["diversi"] and
+            esigi(x["esito"]=="inconcludente" and x["passo"]==metà+1 and x["diversi"] and
                   x["riferimento"]==P.sha256_file(run/"riferimento.json") and (run/"diagnosi.json").is_file(),
                   "arresto non documentato")
         esigi(sorted((e["inizio"],e["limite"]) for e in esiti)==tentativi, "tentativi")
@@ -220,11 +222,11 @@ def riepilogo(via, verifica_file=False, incidente=False):
 
 
 def gpu(via):
-    if via=="diretto":
-        pregresso()
-    for fase in (["R2"] if via=="diretto" else ["R0","R1","R2"]):
+    esigi(via=="memoria", "solo recupero Memoria")
+    pregresso()
+    for fase in ("R0","R1","R2"):
         path = ROOT/f"tecnica-{via}-{fase}.json"
-        if fase=="R2" and via!="diretto":
+        if fase=="R2":
             r1 = ROOT/f"tecnica-{via}-R1"
             iniziale = next(r1.glob("esito-*-0-4.json"))
             digest = leggi_json(iniziale)["checkpoint"]
@@ -237,14 +239,13 @@ def gpu(via):
             print(cmd,flush=True)
             return subprocess.run(cmd).returncode
 
-        if via=="diretto":
-            esigi(fase=="R2" and esegui(8)==0, "solo diagnosi dal checkpoint 8")
-            continue
-        esigi(esegui(8 if fase=="R2" else 4)==0, "prefisso")
+        metà = 8 if fase=="R2" else 4
+        if fase!="R0":
+            esigi(esegui(metà)==0, "prefisso")
         rc = esegui(24)
-        if rc==3 and fase=="R2":
+        if rc==3:
             esigi((ROOT/path.stem/"parita-negativa.json").is_file(), "manca il riscontro negativo")
-            esigi(esegui(8)==0, "diagnosi indipendente senza aggiornamenti")
+            esigi(esegui(metà)==0, "diagnosi indipendente senza aggiornamenti")
         else:
             esigi(rc==0 and esegui(24)==0, "ripresa o rilettura")
     return riepilogo(via)
@@ -265,12 +266,13 @@ def main():
         C.dimensione(ROOT)
         if op==OPS[-1]:
             stats = {}
-            for j, via in zip(list(links)[1:],S.ORIGINI,strict=True):
+            esigi(all(P.sha256_file(J.ROOT/j/"indice.json")==h for j,h in PRECEDENTI.items()), "indici precedenti")
+            for via,j in (("diretto","33666"),("c3","33667"),("memoria",list(links)[1])):
                 stats[via] = riepilogo(via, True)
                 ST.confronto(leggi_json(J.ROOT/j/"indice.json")["stats"], stats[via], via)
             ST.confronto(leggi_json(CPU/"integrita.json"), I.integrita(), "genitori finali")
             eventi = leggi(ROOT/"operazioni.jsonl")
-            scarti = 1+sum(stats[v]["R2"]["parita"]=="inconcludente" for v in S.ORIGINI)
+            scarti = 2+sum(d["parita"]=="inconcludente" for v in S.ORIGINI for d in stats[v].values())
             fisici = sum(x["fisici"] for via in stats.values() for x in via.values())
             esigi(sum(e["n"] for e in eventi if e["tipo"]=="aggiornamenti")==fisici+9+scarti and
                   sum(e.get("replica",False) for e in eventi)==9, "operazioni")

@@ -261,12 +261,12 @@ class Incidente(unittest.TestCase):
                  gradienti={"vision.a":"a", "projector.x":"x"}, norma=3.)
         z = dict(y,gradienti={"vision.a":"b", "projector.x":"x"})
         CT.parita(y,y,"R2")
-        self.assertRaises(CT.SoloTorre,CT.parita,y,z,"R2")
+        self.assertRaises(CT.ScartoGradienti,CT.parita,y,z,"R2")
         for a,b,fase in [(y,z,"R1"),(y,dict(z,prima={}),"R2"),(y,dict(z,loss=3.),"R2"),
                          (y,dict(z,gradienti={"vision.a":"b","projector.x":"y"}),"R2")]:
             with self.assertRaises(ValueError) as err:
                 CT.parita(a,b,fase)
-            self.assertNotIsInstance(err.exception,CT.SoloTorre)
+            self.assertNotIsInstance(err.exception,CT.ScartoGradienti)
 
     def test_doppio_backward_senza_step(self):
         m = F.variante("A", lm=F.decoder_nuovo(), vision=F.siglip_piccolo().bfloat16(),
@@ -288,3 +288,31 @@ class Incidente(unittest.TestCase):
         self.assertEqual(prima, ST.firma(dict(T.tensori_di_stato(m))))
         self.assertEqual(rng, ST.firma(ST.rng()))
         self.assertTrue(all(p.grad is None for p in m.parameters()))
+
+    def test_scarto_memoria(self):
+        y = dict(prima={"rng":1}, ingressi={}, ids=[], loss=2., micro=[], lr={},
+                 gradienti={"projector.norm.weight":"a"}, norma=3.)
+        z = dict(y,gradienti={"projector.norm.weight":"b"})
+        for fase in ("R0","R1","R2"):
+            self.assertRaises(CT.ScartoGradienti,CT.parita,y,z,fase,"memoria")
+            with self.assertRaises(ValueError) as err:
+                CT.parita(y,dict(z,loss=3.),fase,"memoria")
+            self.assertNotIsInstance(err.exception,CT.ScartoGradienti)
+
+    def test_diagnosi_memoria(self):
+        from dataclasses import replace
+        for fase in ("R0","R1","R2"):
+            m = F.variante("A", lm=F.decoder_nuovo(), vision=F.siglip_piccolo().bfloat16(),
+                           vision_feature_block=24, vision_precision="bf16", projector_input_norm="layernorm-affine",
+                           vision_token_rows=False, memoria=[3,15,27,39], scala_lettori="rms")
+            self.addCleanup(m.remove_hooks)
+            m.set_projector_matmul("bf16")
+            r=S.specifica("memoria",fase,"1"*64 if fase=="R2" else None)
+            st=ST.Stato(T,m,ricetta.config_trainer(r),"cpu")
+            es=piccoli()[::3]
+            es[0]=replace(es[0],input_ids=es[1].input_ids.copy(),labels=es[1].labels.copy(),memory_start=0)
+            diag=CT.D.ripeti_backward(T,st,batch(es),.5)
+            self.assertEqual(diag["diversi"],[])
+            self.assertIn("projector.norm.weight",diag["delta"])
+            self.assertIn("lettore-39",diag["delta"])
+            self.assertTrue(all(p.grad is None for p in m.parameters()))

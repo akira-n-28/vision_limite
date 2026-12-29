@@ -190,11 +190,15 @@ def sonde(T, stato, es, device, budget, registra):
 
 
 def ripeti_backward(T, stato, b, peso):
-    """Due repliche senza step della prima coppia del passo 9, stato immutato."""
+    """Due repliche senza step della prima coppia del passo dopo la ripresa, stato immutato."""
     m = stato.model
     prima = ST.rng()
     esiti = []
     campioni = []
+    torre = stato.cfg["fase"]=="R2"
+    pesi = ["vision.embeddings.patch_embedding.weight","vision.embeddings.position_embedding.weight"] if torre else []
+    if m.readers:
+        pesi += ["projector.norm.weight","projector.norm.bias","readers.39.q.weight"]
     for _ in range(2):
         ST.ripristina(prima)
         m.zero_grad(set_to_none=True)
@@ -207,7 +211,11 @@ def ripeti_backward(T, stato, b, peso):
                     tracce[nome] = g.detach().flatten()[:4096].clone()
                 x.register_hook(grad)
             return hook
-        for i, layer in enumerate(m.vision.encoder.layers[:25]):
+        for sito, reader in m.readers.items():
+            hooks.append(reader.register_forward_hook(osserva("lettore-"+sito)))
+            for nome in ("q","k","v","o"):
+                hooks.append(getattr(reader,nome).register_forward_hook(osserva(sito+"-"+nome)))
+        for i, layer in enumerate(m.vision.encoder.layers[:25] if torre else []):
             hooks.append(layer.register_forward_hook(osserva(f"uscita-{i}")))
             hooks.append(layer.self_attn.register_forward_hook(osserva(f"attenzione-{i}")))
         try:
@@ -215,7 +223,7 @@ def ripeti_backward(T, stato, b, peso):
             stato.master.accumula()
             g = {n:p.grad for n,p in stato.trainable}
             esiti.append(dict(loss=float(loss), gradienti=ST.firma(g), tracce=ST.firma(tracce)))
-            for n in ("vision.embeddings.patch_embedding.weight","vision.embeddings.position_embedding.weight"):
+            for n in pesi:
                 tracce[n] = g[n].detach().clone()
             campioni.append(tracce)
         finally:
@@ -233,6 +241,6 @@ def ripeti_backward(T, stato, b, peso):
                         norma=float(d.norm()), riferimento=float(x.float().norm()))
     a,bis = esiti
     distinti = [n for n,h in a["gradienti"].items() if h!=bis["gradienti"][n]]
-    esigi(a["loss"]==bis["loss"] and all(n.startswith("vision.") for n in distinti),
-          "diagnosi oltre la torre")
+    esigi(a["loss"]==bis["loss"] and all(n in stato.gruppi for n in distinti),
+          "diagnosi con loss o gruppi divergenti")
     return dict(esiti=esiti, delta=delta, diversi=distinti)
