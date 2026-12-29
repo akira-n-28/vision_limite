@@ -415,7 +415,7 @@ def differenze(t, valori):
 
 def singoli(arg):
     from fractions import Fraction
-    t,lo,hi,alloc,riserva = arg
+    t,lo,hi,alloc,riserva,*nuovo = arg
     opzioni = []
     for u,freq in zip(TIPI,(G.APERTURE,G.PENDENZE)):
         valori = [s*Fraction(k) for k,v in alloc[u].items() if v["parte"]=="train" for s in (-1,1)]
@@ -438,7 +438,7 @@ def singoli(arg):
     if not coeff:
         return rows
     for j in range(lo,hi):
-        k = chiave("singolo",t,j)
+        k = (seme3("train","singolo",t,j) if nuovo else chiave("singolo",t,j))
         rng = G.synth.rng_for(k)
         a,m = rng.choice(coeff)
         v,p = rng.choice(par[a])
@@ -548,3 +548,116 @@ def grafici_v2(pool,base,out,used):
             train.append(dict(r,tipo=t,origine="v2",**{u:misure(i,u) for u in TIPI}))
     scrivi(out/"geometrie.jsonl",sorted(train,key=lambda r:chiave("train",r["famiglia"])))
     P.write_new_json(out/"resa.json",stat)
+
+
+CONFIG3 = CONFIG2.with_name("continuazioni_scienza.json")
+SCI = leggi_json(CONFIG3)
+
+
+def seme3(*args):
+    return C.impronta([SCI["seme"],*args])
+
+
+def spazi(i):
+    a,b,c = i.differenza()
+    esigi((b,c)==(-2*a*i.h-i.m,a*i.h**2+i.k-i.c) and b*b>4*a*c, "intersezione")
+    return dict(curve=(a,i.h,i.k,i.m,i.c),abc=(a,b,c),ab=(a,b),am=(a,i.m),hr=(i.h,i.m/a),
+                somma=-b/a,apertura=a,pendenza=i.m,h=i.h,
+                **{u+"_"+k:m[k] for u in TIPI for m in [misure(i,u)] for k in ("segno","rapporto","mcd")})
+
+
+def chiavi(i):
+    return {k:" ".join(map(str,v)) if isinstance(v,tuple) else str(v) for k,v in spazi(i).items()}
+
+
+def frequenze(geo):
+    f = defaultdict(Counter)
+    for r in geo:
+        for k,v in chiavi(G.da_specifica(r["specifiche"][0])).items():
+            f[k][v] += 1
+    return f
+
+
+def diversita(geo,famiglie):
+    prima,dopo = frequenze(geo[:512]),frequenze(geo)
+    esigi([len(prima[k]) for k in ("curve","abc","ab","am","hr","somma")]==[512,491,341,184,182,74],
+          "base 33735")
+    nuove = {k:len(set(dopo[k])-set(prima[k])) for k in prima}
+    # Lo sviluppo entra solo qui, a selezione già chiusa.
+    def ricorrenze(f):
+        membri = [dict(famiglia=r["famiglia"],png=h,
+                    **{k:v in f[k] for k,v in chiavi(G.da_specifica(s)).items()})
+                   for r in famiglie for h,s in zip(r["png"],r["specifiche"],strict=True)]
+        return dict(membri=membri,famiglie={r["famiglia"]:{k:sum(m[k] for m in membri
+                    if m["famiglia"]==r["famiglia"]) for k in f} for r in famiglie})
+    dati = {}
+    for nome,f in (("prima",prima),("dopo",dopo)):
+        dati[nome] = dict(frequenze=f,massimi={k:max(v.values()) for k,v in f.items()},**ricorrenze(f))
+    esigi([sum(r[k] for r in dati["prima"]["membri"]) for k in ("hr","somma")]==[110,127],"sviluppo 33735")
+    return dict(dati,aggiunte=nuove)
+
+
+def estensione(pool,base,out,used,geo):
+    alloc = leggi_json(base/"assegnazione.json")
+    ris = {t:set(map(tuple,v)) for t,v in leggi_json(out/"scale.json").items()}
+    esigi(ris==dict(apertura={(3,1,9)},pendenza=set()),"scale")
+    n = SCI["tentativi_singoli"]
+    freq = frequenze(geo)
+    code,stat = {},{}
+    for t in SCI["train"]:
+        blocchi = [(t,j,min(j+10000,n),alloc,ris,True) for j in range(0,n,10000)]
+        code[t] = [(k,i,chiavi(i)) for g in pool.map(singoli,blocchi) for k,_,i,_ in g]
+        stat[t] = Counter(tentativi=n,pool=len(code[t]),dominio=n-len(code[t]))
+    def costo(r):
+        k,_,x = r
+        return (freq["hr"][x["hr"]],freq["ab"][x["ab"]],freq["abc"][x["abc"]],
+                freq["am"][x["am"]],sum(freq[u][x[u]] for u in
+                ("h","apertura_segno","pendenza_segno","apertura_mcd","pendenza_mcd",
+                 "apertura_rapporto","pendenza_rapporto")),k)
+    while True:
+        attivo = False
+        for t,quota in SCI["train"].items():
+            s = stat[t]
+            limite = min(SCI["serie"],SCI["disegni_train"]-s["prove"])
+            if s["ammessi"]>=quota or not limite or not code[t]:
+                continue
+            attivo = True
+            batch = []
+            code[t].sort(key=costo,reverse=True)
+            while code[t] and len(batch)<limite:
+                k,i,x = code[t].pop()
+                if used&C.indici(i):
+                    s["parentela"] += 1
+                else:
+                    batch.append((k,i,x))
+            for (k,i,x),(err,png) in zip(batch,pool.map(disegna,[[i] for _,i,_ in batch]),strict=True):
+                s["prove"] += 1
+                if err or s["ammessi"]>=quota:
+                    s[err or "fine quota"] += 1
+                    continue
+                raw, = png
+                h = sha256(raw).hexdigest()
+                fam = C.famiglia([i])
+                marks = indici(i,h)|{"coppia/"+fam}
+                if used&marks:
+                    s["collisione"] += 1
+                    continue
+                M.gold(i)
+                registra(used,marks)
+                salva_png(out,h,raw)
+                geo.append(dict(chiave=k,y=None,famiglia=fam,impronte=sorted(marks),png=[h],
+                                specifiche=[G.specifica(i)],tipo=t,origine="360dec1",
+                                **{u:misure(i,u) for u in TIPI}))
+                for u,v in x.items():
+                    freq[u][v] += 1
+                s["ammessi"] += 1
+        if not attivo:
+            break
+    print("grafici",stat,flush=True)
+    scrivi(out/"geometrie.jsonl",geo)
+    P.write_new_json(out/"resa.json",stat)
+    copertura = diversita(geo,leggi(out/"famiglie.jsonl"))
+    P.write_new_json(out/"diversita.json",copertura)
+    print("aggiunte",copertura["aggiunte"],flush=True)
+    esigi(all(copertura["aggiunte"][k]>=n for k,n in SCI["minimi"].items()) and
+          all(stat[t]["ammessi"]==n for t,n in SCI["train"].items()),"deficit algebrico")

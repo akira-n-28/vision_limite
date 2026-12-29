@@ -306,15 +306,15 @@ def marcatori(fonte,varianti,hashes):
     return fam,m|{"coppia/"+fam}|{"png/"+h for h in hashes}
 
 
-def visivi(out,used,storiche,split=None):
+def visivi(out,used,storiche,split=None,*,estendi=False):
     scarti = Counter()
-    cfg = A.V2 if split else CFG
+    cfg = A.SCI if estendi else A.V2 if split else CFG
     for fonte,quota in cfg["visivi_"+split if split else "visivi"].items():
         n = 0
         for j in range(cfg["tentativi_per_fonte"]):
             if n==quota:
                 break
-            key = A.chiave(split,fonte,j) if split else firma("altro",fonte,j)
+            key = (A.seme3 if estendi else A.chiave)(split,fonte,j) if split else firma("altro",fonte,j)
             vs = altri(fonte,key,n)
             if not vs:
                 scarti[fonte+" campionamento"] += 1
@@ -428,6 +428,11 @@ def identita(r):
     """Verifica indipendente. Anche scambio delle equazioni e segno di y."""
     t = r["compito"].split("/")[1]
     q,rag = r["domanda"],r["reasoning_content"]
+    if t in ("statistica","cammini"):
+        import continuazioni_profondi as prof
+        f,meta = prof.verifica(r)
+        esigi(r["meta"]["analisi"]==meta,"profondità")
+        return f,{t+"/"+f}
     if t=="scorte":
         a,b,c,d = numeri(r"From # crates of # tiles each, discard # tiles\. How many full packs of # can be made\?",q)
         u,v,w,x,y,z = numeri(r"There are # tiles\. After discarding, # remain\. # = # \* # \+ #\.",rag)
@@ -697,3 +702,232 @@ def recupera_v2(root,out):
     campione(out)
     P.write_new_json(out/"controlli.json",stats)
     return stats
+
+
+CONGELATI = ("famiglie.jsonl","riserve.jsonl","visibili.jsonl","chiavi.jsonl","testo-chiavi.jsonl",
+             "testi-sviluppo.jsonl","altri-sviluppo.jsonl","scale.json")
+
+
+def autentica(root,*,leggeri=False):
+    """Segue i predecessori dal riscontro finale, senza riaprire copie, riserve tecniche o transitori."""
+    cfg = A.SCI
+    ref = cfg["indici"]
+    ultimo = root/"33741/indice.json"
+    esigi(P.sha256_file(ultimo)==ref["33741"],"33741")
+    attesi = dict(leggi_json(ultimo)["precedenti"],**{"33741":ref["33741"]})
+    links = {}
+    for j in map(str,range(33735,33742)):
+        f = root/j/"indice.json"
+        h = P.sha256_file(f)
+        esigi(f.resolve()==f and h==attesi[j]==ref.get(j,h),"origine "+j)
+        x = leggi_json(f)
+        esigi(x["job"]==j and x["ok"] is True and x["precedenti"]==links and
+              x["sha"]=="e35786987599342cd8443b43eefa3883f7b0354d","predecessori")
+        links[j] = h
+        if j in ("33735","33736","33737"):
+            for nome,e in x["files"].items():
+                if leggeri and nome.startswith("png/"):
+                    continue
+                p = root/j/nome
+                esigi(p.resolve()==p and p.stat().st_size==e["bytes"] and P.sha256_file(p)==e["sha256"],nome)
+    for k,j in (("future","33735"),("batteria","33736")):
+        esigi(P.sha256_file(root/j/(k+".json"))==cfg[k],k)
+    v = leggi_json(root/"33737/ammissione.json")
+    esigi(x["stats"]["ammissione"]==v and v["vincoli"]["indici"]=={k:links[k] for k in ("33735","33736")},
+          "origine tecnica")
+    used = leggi_json(root/"33735/future.json")
+    esigi(len(used)==118072 and used==sorted(set(used)),"esclusioni")
+    return set(used)
+
+
+def testi_scienza(used,split,stat):
+    import continuazioni_profondi as prof
+    cfg = A.SCI
+    quote = [(t,c,cfg["per_caso"][split]) for t,casi in cfg["profondi"].items() for c in casi]
+    if split=="train":
+        quote.extend((t,None,n) for t,n in cfg["testo_train"].items())
+    vietate = {q for _,q,_ in recupero_pannelli.procedure()}
+    for t,caso,n in quote:
+        s = stat[split+"/"+t+"/"+str(caso)] = Counter()
+        for j in range(cfg["tentativi_per_fonte"]):
+            if s["ammessi"]==n:
+                break
+            key = A.seme3("testo",split,t,caso,j)
+            rng = synth.rng_for(key)
+            s["tentativi"] += 1
+            dati = getattr(prof,t)(rng,caso,bool(s["ammessi"]%2)) if caso else problema(t,rng)
+            if not dati:
+                s["dominio"] += 1
+                continue
+            q,rag,x = dati
+            if str(x) in re.findall(r"\d+",q) or q in vietate:
+                s["copia"] += 1
+                continue
+            r = record(None,"testo","testo/"+t,q,box(x),derivazione=rag,indice=j,chiave=key,split=split)
+            if caso:
+                f,meta = prof.verifica(r)
+                esigi(meta["caso"]==caso and meta["intermedi"]>=3 and meta["catena"]>=2,"dipendenze")
+                r["meta"]["analisi"] = meta
+            else:
+                f,_ = identita(r)
+            r.update(famiglia=f,id=A.seme3(split,t,f)[:24])
+            m = impronte_testo(r)
+            if used&m:
+                s["equivalenza"] += 1
+                continue
+            A.registra(used,m)
+            s["ammessi"] += 1
+            yield r
+        esigi(s["ammessi"]==n,"deficit testo "+t)
+
+
+def fixture_scienza(used):
+    import continuazioni_profondi as prof
+    # Tutte le fixture nuove con contenuto matematico valido, comprese le simmetrie.
+    for w,h,a,b in [(6,8,(2,4),(3,3)),(5,6,(1,1),(1,4)),(7,8,(2,3),(4,5))]:
+        f = C.impronta(["cammini",prof.canonica(w,h,a,b)])
+        used.update({"testo/"+f,"cammini/"+f})
+    for t,casi in A.SCI["profondi"].items():
+        for caso in casi:
+            r = esempio_fixture(t,caso)
+            used.update(impronte_testo(r))
+
+
+def esempio_fixture(t,caso):
+    import continuazioni_profondi as prof
+    for j in range(100):
+        z = getattr(prof,t)(synth.rng_for(A.seme3("fixture",t,caso,j)),caso,False)
+        if z:
+            q,rag,x = z
+            if str(x) in re.findall(r"\d+",q):
+                continue
+            r = record(None,"testo","testo/"+t,q,box(x),derivazione=rag)
+            r["famiglia"],r["meta"]["analisi"] = prof.verifica(r)
+            return r
+    raise ValueError("fixture")
+
+
+def controllo_ce(testi,controlli):
+    def chiave(r):
+        return r["compito"],r["meta"]["analisi"]["caso"]
+    def ordina(rows):
+        return sorted(rows,key=lambda r:A.seme3("diagnostica",r["id"]))
+    selezione = []
+    nuovi = [r for r in testi if "analisi" in r["meta"]]
+    for k in sorted(set(map(chiave,controlli))):
+        for split,rows in [("controllo",controlli),("train",nuovi)]:
+            campione = ordina([r for r in rows if chiave(r)==k])[:4]
+            esigi(len(campione)==4,"gruppi CE")
+            selezione.extend(dict(r,split=split) for r in campione)
+    esigi(len(selezione)==len({r["famiglia"] for r in selezione})==32,"controlli")
+    return selezione
+
+
+def verifica_scienza(base,old,out):
+    cfg = A.SCI
+    used = set(leggi_json(old/"future.json"))
+    fixture_scienza(used)
+    for n in CONGELATI:
+        esigi((old/n).read_bytes()==(out/n).read_bytes(),"congelato "+n)
+    for f in (old/"png").iterdir():
+        esigi(P.sha256_file(out/"png"/f.name)==f.stem,"riuso PNG")
+    geo,vis,txt,ctrl = [leggi(out/(k+".jsonl")) for k in ("geometrie","altri-train","testi-train","controlli-ce")]
+    for k,v,n in (("geometrie",geo,512),("altri-train",vis,2048),("testi-train",txt,2048)):
+        esigi(v[:n]==leggi(old/(k+".jsonl")) and len(v)==2*n,"originali "+k)
+    esigi(leggi(out/"ce.jsonl")==controllo_ce(txt,ctrl) and len(ctrl)==16,"campione CE")
+    for r in ctrl+txt[2048:]:
+        esigi(r["meta"]["split"]==("controllo" if r in ctrl else "train"),"split testo")
+        A.registra(used,impronte_testo(r))
+    esigi(len({r["id"] for r in ctrl+vis+txt})==8208 and len({r["domanda"] for r in ctrl+txt})==4112,"ID")
+    alloc = leggi_json(base/"assegnazione.json")
+    freq = dict(zip(A.TIPI,(G.APERTURE,G.PENDENZE)))
+    scale = leggi_json(out/"scale.json")
+    for r in geo[512:]:
+        i, = map(G.da_specifica,r["specifiche"])
+        h, = r["png"]
+        A.train_ok(i,freq,alloc)
+        A.M.gold(i)
+        esigi([u for u in A.TIPI if A.valore(i,u) not in freq[u]]==([] if r["tipo"]=="storico" else [r["tipo"]])
+              and all(r[u]==A.misure(i,u) and list(A.scala(r[u])) not in scale[u] for u in A.TIPI),"ruoli")
+        err,raw = A.disegna([i])
+        esigi(not err and sha256(raw[0]).hexdigest()==h==P.sha256_file(out/"png"/(h+".png")),"resa grafico")
+        f = C.famiglia([i])
+        marks = A.indici(i,h)|{"coppia/"+f}
+        esigi(f==r["famiglia"] and sorted(marks)==r["impronte"],"geometria")
+        A.registra(used,marks)
+    for a,b in zip(vis[2048::2],vis[2049::2],strict=True):
+        vs = [r["meta"]["spec"] for r in (a,b)]
+        hs = [a["png"],b["png"]]
+        fam,marks = marcatori(a["fonte"],vs,hs)
+        esigi(a["famiglia"]==b["famiglia"]==fam and hs[0]!=hs[1] and a["domanda"]==b["domanda"]
+              and a["risposta"]!=b["risposta"],"coppia")
+        A.registra(used,marks)
+        for r,v,h in zip((a,b),vs,hs):
+            esigi(sha256(resa(r["fonte"],v)).hexdigest()==h==P.sha256_file(out/"png"/(h+".png"))
+                  and (v["domanda"],v["gold"],v["compito"])==(r["domanda"],r["risposta"],r["compito"]),"resa")
+    esigi(sorted(used)==leggi_json(out/"future.json"),"unione ricalcolata")
+    copertura = A.diversita(geo,leggi(out/"famiglie.jsonl"))
+    esigi(copertura==leggi_json(out/"diversita.json") and
+          all(copertura["aggiunte"][k]>=n for k,n in cfg["minimi"].items()),"diversità")
+    esigi(Counter(r["tipo"] for r in geo[512:])==cfg["train"] and
+          Counter(r["compito"] for r in vis[2048:])==Counter(leggi_json(old/"controlli.json")["train"])-
+          Counter({"testo/"+t:512 for t in cfg["testo_train"]}),"quote visive")
+    esigi(Counter(r["compito"].split("/")[1] for r in txt)==
+          dict({t:640 for t in cfg["testo_train"]},statistica=768,cammini=768),"quote testi")
+    return dict(geometrie=len(geo),visivi=len(vis),testi=len(txt),impronte=len(used),aggiunte=copertura["aggiunte"])
+
+
+def produci_scienza(root,out,pool):
+    import shutil
+    used = autentica(root)
+    base,iniziali = A.pilota(root)
+    old = root/"33735"
+    esigi(verifica_v2(base,old,iniziali)==leggi_json(old/"controlli.json"),"riscontro 33735")
+    fixture_scienza(used)
+    for n in CONGELATI:
+        shutil.copyfile(old/n,out/n)
+    shutil.copytree(old/"png",out/"png")
+    stat = {}
+    ctrl = list(testi_scienza(used,"controllo",stat))
+    scrivi(out/"controlli-ce.jsonl",ctrl)
+    txt = leggi(old/"testi-train.jsonl")+list(testi_scienza(used,"train",stat))
+    scrivi(out/"testi-train.jsonl",txt)
+    scrivi(out/"ce.jsonl",controllo_ce(txt,ctrl))
+    P.write_new_json(out/"scarti-testi.json",stat)
+    A.estensione(pool,base,out,used,leggi(old/"geometrie.jsonl"))
+    storiche = mm(root,out,used)
+    vis = leggi(old/"altri-train.jsonl")+list(visivi(out,used,storiche,"train",estendi=True))
+    scrivi(out/"altri-train.jsonl",vis)
+    P.write_new_json(out/"future.json",sorted(used))
+    stats = verifica_scienza(base,old,out)
+    P.write_new_json(out/"controlli.json",stats)
+    campione_scienza(out,vis,txt)
+    return stats
+
+
+def campione_scienza(out,vis,txt):
+    geo = leggi(out/"geometrie.jsonl")
+    foto = []
+    for j in (0,1):
+        for t in A.SCI["train"]:
+            g = [r for r in geo[512*j:512*(j+1)] if r["tipo"]==t]
+            for f in (lambda r:-sum(len(x["reasoning_content"]) for x in algebra(r,0,1)),
+                      lambda r:min(r[u]["distanza"] for u in A.TIPI)):
+                r = min(g,key=lambda r:(f(r),r["famiglia"]))
+                foto.append(dict(png=r["png"][0],id=r["famiglia"],tipo=t,nuovo=j))
+        v = vis[j*2048:(j+1)*2048]
+        for t in sorted({r["compito"] for r in v}):
+            k = next(i for i,r in enumerate(v) if r["compito"]==t)
+            foto.extend(dict(png=r["png"],id=r["id"],tipo=t,nuovo=j) for r in v[k:k+2])
+    scrivi(out/"campione.jsonl",foto)
+    scrivi(out/"tracce.jsonl",tracce(txt))
+
+
+def tracce(txt):
+    rows = []
+    for t,casi in A.SCI["profondi"].items():
+        for caso in casi:
+            g = [r for r in txt if r["meta"].get("analisi",{}).get("caso")==caso]
+            for f in (lambda r:-len(r["reasoning_content"]),lambda r:Q(r["risposta"][7:-1])):
+                rows.append(min(g,key=lambda r:(f(r),r["id"])))
+    return rows

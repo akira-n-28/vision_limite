@@ -1,0 +1,27 @@
+{
+ "versione": "360dec1-1", "seme": 2026122903,
+ "indici": {
+   "33643":"b9e7512aa59a3dc863d23e42842f7d4c37e67734f2bc3d9c655d12f5e43d0b1c",
+   "33735":"d9d29958107e92cea846af7eced82804a0f9d022d1f7e55a081fc2e03882fc71",
+   "33736":"f39c0f375f0e9b82b1ef1b615b29a53f7fc5d7557f601274095f4e4c22e3ce79",
+   "33737":"f74020b20fc26dfd451e98540d4c6b8bcddf401951bcf00a81c167034a84afe8",
+   "33741":"389da98ff4046741158f83d82cb9f18319ff2b9d7ff704188766fba23f67780f"
+ },
+ "future":"a99c0fdcd610a5a060f0cc116d86d7c52d8f532f7eb86d8d38de1872cfd58834",
+ "batteria":"fda74ff52ee8324cf7395f4e5ae1ecb6d1722e58677dbdd11355f093b96a45f9",
+ "fonti":"Generatori interni del pilota e di questo commit, nessun materiale esterno. Restano le condizioni del progetto e dei font DejaVu di Matplotlib già ammessi. Replay esclusivamente sintetico.",
+ "dominio":"Come config/continuazioni_v2.json, 33652 per i moduli e 33735 per scale, sviluppo, riserve, esclusioni, train inalterato. Non riaprire mm-1 come fonte.",
+ "train":{"apertura":192,"pendenza":192,"storico":128},
+ "minimi":{"curve":512,"abc":256,"ab":64,"hr":16},
+ "tentativi_singoli":180000,"disegni_train":12000,"serie":32,
+ "ordine":"Dopo fixture e controlli, serie di 32 per strato ciclico. Priorità dinamica sulle frequenze train di hr, ab, abc, am, segni, ascisse, riduzioni e rapporti, spareggio per hash del candidato. Fonti restanti per split, tipo e indice crescente. Nessun recupero di quota. Blocco se manca anche una soglia.",
+ "visivi_train":{"formule":384,"tabella":320,"spazio":320},
+ "testo_train":{"sistema":128,"quadratica":128,"scorte":128,"resto":128},
+ "tentativi_per_fonte":12000,
+ "profondi":{"statistica":["trasferimento","iniziale"],"cammini":["ordinati","incomparabili"]},
+ "per_caso":{"controllo":4,"train":384},
+ "dominio_testi":"Punteggi interi positivi, gruppi 8..32, flussi 2..6, medie date 15..80. Alternare totale e media. Reticoli 5..14 per lato, due ostacoli interni, ordine e simmetrie normalizzati. Tre intermedi necessari con dipendenza, conservazione e sostituzione o DP. Rifiutare soluzioni copiate, ambigue, impossibili o equivalenti.",
+ "piano":"Quartine stratificate a rotazione sfalsata su quattro finestre per passaggio. Ogni 64, un testo storico e un nuovo per lotto, quattro fonti storiche e otto casi nuovi bilanciati per hash. Quote di token testo [0.15,0.30] e algebra principale.",
+ "campione":"Massima lunghezza e minima distanza dei grafici per strato, prima coppia per compito e provenienza. Per ciascun sottocaso testuale traccia più lunga e minimo risultato. Spareggio per ID.",
+ "intermedia":"Solo 1024, pannelli del mandato §6, greedy batch 1, 3072 inclusivo, 256 richieste, 262144 token. CE 16+16 a target imposti. Esiti per famiglia a EOS secondo v2 e parser matematico indipendente."
+}
