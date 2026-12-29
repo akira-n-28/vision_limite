@@ -188,7 +188,8 @@ class Transizione(unittest.TestCase):
             res = read.carica(*ck(back,4),pn,storico=True)
             for base in ["vision.","language_model."]:
                 self.assertTrue(any(avant[n]!=v for n,v in res["firma"]["pesi"].items() if n.startswith(base)))
-            self.assertEqual(CS.D.rileggi(T,read.model,read.cfg,es[::3],"cpu",lambda *a:None),res["extra"]["imposti"])
+            with CS.stretta():
+                self.assertEqual(CS.D.rileggi(T,read.model,read.cfg,es[::3],"cpu",lambda *a:None),res["extra"]["imposti"])
             self.assertRaises(ValueError,read.carica,*ck(back,4),pn)
             (back/"consumati.tsv").write_bytes(b"passo\tscena\n")
             self.assertRaises(ValueError,read.carica,*ck(back,4),pn,storico=True)

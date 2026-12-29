@@ -17,7 +17,7 @@ class Voto(unittest.TestCase):
             self.assertTrue(x["solo_formato"])
             self.assertFalse(self.valuta(s,False)["matematico"])
         for s in [r"<think>\boxed{1/2}</think>",r"\boxed{1/2}\boxed{1/2}",
-                  r"\boxed{1/2} or 4",r"Answer: 2. Thus \boxed{1/2}",r"</think>\boxed{1/2}",
+                  r"\boxed{1/2} or 4",r"Final answer = $\frac{3}{2}$. \boxed{1/2}",r"Answer: 2. Thus \boxed{1/2}",r"</think>\boxed{1/2}",
                   r"<think><think></think>\boxed{1/2}",r"\boxed{\frac{3}{0}}",r"\boxed{1/2 + 0}"]:
             self.assertFalse(self.valuta(s)["matematico"],s)
         x = self.valuta("<think>\n2x = 3.\n</think>\n\n"+r"\boxed{1/2}")

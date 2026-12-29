@@ -6,6 +6,7 @@ import time
 
 import torch
 
+from backward_lotto import stretta
 import calibrazione_trainer as CT
 from calibrazione_trainer import D,I,K,P,R,S,ST,esigi,leggi,leggi_json
 
@@ -120,7 +121,8 @@ def ce(ctrl,n):
         e,_,target = K.verifica_v2(ctrl.proc,r,None)
         es.append((e,I.C.segmenti(ctrl.proc.tokenizer,r,target)))
     ctrl.budget("ce",32,passo=n)
-    esiti = misura_ce(ctrl.T,ctrl.stato.model,es,ctrl.device)
+    with stretta():
+        esiti = misura_ce(ctrl.T,ctrl.stato.model,es,ctrl.device)
     passi = {s["origine"]:s["lotto"]+1 for s in ctrl.prep["stats"].values()}
     rows = [dict(x,id=r["id"],split=r["split"],compito=r["compito"],caso=r["meta"]["analisi"]["caso"],
                  consumo=passi.get(r["id"]),gia_visto=passi.get(r["id"],2049)<=n,
@@ -159,6 +161,10 @@ class Scientifico(CT.Controllo):
     def budget(self,tipo,n,**info):
         if self.gpu:
             self.spesa.prenota(tipo,n,cella=self.run.name,**info)
+
+    def inferenza(self):
+        with stretta():
+            return super().inferenza()
 
     def inizio(self,step):
         self.ce,self.forme = [],[]

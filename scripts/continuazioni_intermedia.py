@@ -138,6 +138,9 @@ def conclusione(s):
                         r"\b[^.!?\n]*\d|(?:^|[.!?\n])\s*[\$\\(\[]*[+-]?\d+\s*[\$\\)\]]*[.!?]?(?:\s|$)",
                         prima) and not re.search(r"(?:=|:)\s*[\$\\(\[]*[+-]?\d+[\$\\)\]]*\s*[.,]?\s*$",prima),
           "conclusione concorrente")
+    esigi(not re.search(r"(?i)(?:\b(?:answer|solution|answering|result|final|conclusion|risultato|risposta|gives)\b"
+                        r"|(?:^|\n)\s*\w\s*=)\s*(?:is|equals|=|:)?\s*[\\$\[(]*"
+                        r"(?:[+-]?\d|[+-]?\\?d?frac\{)",prima),"altra risposta esterna")
     return K.razionale(q[1]),m[1]
 
 
@@ -167,3 +170,194 @@ def voto(tok,tokens,stop,r):
         v["motivo"] = str(e)
     v["solo_formato"] = v["matematico"] and not v["corretto"]
     return v
+
+
+PURO = "scienza-c3-R0"
+
+
+def fisiche(rows,celle):
+    indicizza(rows)
+    esigi(set(celle)=={f"scienza-{v}-R{j}" for v in ("c3","diretto","memoria") for j in range(3)} and
+          Counter(r["condizione"] for r in rows)=={"somma":16,"puro":16},"pannelli autorizzati")
+    return {(nome,r["condizione"],r["id"]):r for nome in celle for r in rows
+            if r["condizione"]=="somma" or not nome.endswith("R0") or nome==PURO}
+
+
+def pannello(x):
+    import continuazioni_scienza as CS
+    root = CS.I.O.ROOT
+    v = x["vincoli"]
+    b = root/v["piano"]
+    p = leggi_json(b/"intermedia.json")
+    esigi(p==x["pannello"] and p["passo"]==1024 and p["massimo"]==3072 and
+          P.sha256_file(b/"ingressi.jsonl")==p["input"] and p["parser"]==P.sha256_file(Path(__file__)) and
+          p["v2"]==P.sha256_file(Path(K.__file__)),"protocollo congelato")
+    return root/v["dati"],leggi(b/"ingressi.jsonl"),p["coppie"]
+
+
+def singola(out,nome,d,richieste,x,verifica,spesa,politica):
+    import torch
+    import time
+    import batteria_inferenza as F
+    import continuazioni_scienza as CS
+    import pilota1_addestramento as T
+    t0 = time.monotonic()
+    run = CS.ROOT/nome
+    prep = T.prepara_ricetta(run/"ricetta.json")
+    cfg = prep["cfg"]
+    via = cfg["via"]
+    esigi(prep["ricetta"]["vincoli"]==x["vincoli"] and prep["ricetta"]["nome"]==nome,"ricetta")
+    device = torch.device("cuda:0")
+    m,proc,_ = T.modello_reale(cfg,device,prep["percorsi"]["adapter_iniziale"])
+    st = CS.ST.Stato(T,m,cfg,device)
+    h = verifica["celle"][nome]["1024"]
+    meta = st.carica(CS.ST.destinazione(run,1024),h["manifesto"],prep["piano"],storico=True)
+    esigi(meta["sha256"]==h["stato"] and meta["passo"]==1024 and
+          meta["extra"]["numerica"]==cfg["numerica"],"stato a 1024")
+    es = CS.CT.coppia(prep,proc)
+    imp = CS.D.rileggi(T,m,cfg,es,device,lambda tipo,n:spesa.prenota(tipo,n,cella=nome))
+    CS.ST.confronto(meta["extra"]["imposti"],imp,"rilettura 1024")
+    del st,prep,es
+    m.eval()
+    lm = m.language_model
+    esigi(lm.head_precision_mode=="oracle_exact" and lm.config._attn_implementation=="sdpa" and
+          next(lm.parameters()).dtype==torch.bfloat16 and lm.config.max_position_embeddings==F.contesto()
+          and lm.generation_config.eos_token_id in (151643,[151643]) and
+          lm.generation_config.num_beams in (None,1) and proc.memory==(via=="memoria"),"politica")
+    politica_locale = dict(config=lm.config.to_json_string(),generazione=lm.generation_config.to_dict(),
+                           testa=lm.head_precision_mode,attenzione=lm.config._attn_implementation,
+                           batch=1,cache=True,greedy=True,limite=3072,template=proc.tokenizer.chat_template)
+    if politica:
+        CS.ST.confronto(politica,politica_locale,"politica comune")
+    else:
+        politica.update(politica_locale)
+        P.write_new_json(out/"politica.json",politica)
+    if nome.endswith("R0"):
+        pesi = {k:v for k,v in meta["fissi"].items() if k.startswith("language_model.")}
+        esigi(C.impronta(dict(pesi=pesi,logit=imp["fp32"]["richieste"]["testo"]))==verifica["puro"],
+              "puro comune")
+    P.write_new_json(out/(nome+".json"),dict(firma=h,imposti=imp,politica=C.impronta(politica),
+                                              secondi_lettura=time.monotonic()-t0))
+    obs = F.Osservatore()
+    try:
+        with T.prodotti_in_valutazione(m,cfg):
+            for cond in ("somma","puro"):
+                puro = cond=="puro"
+                if puro:
+                    m.remove_hooks()
+                    esigi(not F.L.hook(lm),"hook nel puro")
+                for i,r in enumerate(r for r in richieste if r["condizione"]==cond):
+                    if spesa.totali["token"]+3072>CS.TETTI["token"]:
+                        return False
+                    e,firma = richiesta(d,r,proc)
+                    esigi(firma==r["prompt"][via] and len(e)+3072<=lm.config.max_position_embeddings,"prompt")
+                    b = F.I.left_pad([e])
+                    spec = dict(modello="puro" if puro else via,compito="esatto" if puro else "integrata",
+                                cella=via+"-"+cfg["fase"],png=r["png"],limite=3072)
+                    F.I.coerente(spec,b)
+                    identita = dict(cella=nome,passo=r["id"])
+                    spesa.prenota("richieste",1,**identita)
+                    y = F.genera(obs,lm if puro else m,proc,spec,b,F.impronte(b),not puro and i==0)
+                    n = len(y["g"]["token_ids"])
+                    CS.CT.appendi(out/"grezzi.jsonl",dict(cella=nome,id=r["id"],condizione=cond,checkpoint=h,
+                                 prompt=firma,lotto=F.impronte(b),**y))
+                    spesa.prenota("restituzione",n,effettivi=n,**identita)
+                    print(nome,cond,i+1,n,spesa.totali,flush=True)
+    finally:
+        m.remove_hooks()
+    return True
+
+
+def genera(out,x,verifica):
+    import gc
+    import torch
+    import continuazioni_scienza as CS
+    import backward_lotto as L
+    d,rows,_ = pannello(x)
+    piano = fisiche(rows,verifica["celle"])
+    spesa = CS.Spesa()
+    esigi(len(piano)==256 and spesa.verifica()==verifica["spesa"] and not spesa.totali["richieste"],
+          "budget iniziale")
+    politica = {}
+    with L.stretta():
+        for nome in verifica["celle"]:
+            richieste = [r for (c,_,_),r in piano.items() if c==nome]
+            if not singola(out,nome,d,richieste,x,verifica,spesa,politica):
+                break
+            gc.collect()
+            torch.cuda.empty_cache()
+    g = leggi(out/"grezzi.jsonl")
+    esigi([(r["cella"],r["condizione"],r["id"]) for r in g]==list(piano)[:len(g)] and
+          len(g)==spesa.totali["richieste"] and not spesa.in_corso and
+          sum(len(r["g"]["token_ids"]) for r in g)==spesa.totali["token"],"copertura")
+    mancanti = list(piano)[len(g):]
+    P.write_new_json(out/"mancanti.json",mancanti)
+    return dict(spesa=spesa.verifica(),mancanti=len(mancanti),completa=not mancanti)
+
+
+def bilancio(a,b):
+    esigi(a.keys()==b.keys(),"unità diverse")
+    return dict(prima=sum(a.values()),dopo=sum(b.values()),delta=sum(b.values())-sum(a.values()),
+                guadagnati=[i for i in a if b[i] and not a[i]],persi=[i for i in a if a[i] and not b[i]],
+                invariati=[i for i in a if a[i]==b[i]])
+
+
+def confronti(esiti,coppie,rows):
+    idx = {(e["cella"],e["id"]):e for e in esiti}
+    figure = [i for pair in coppie for i in pair]
+    esigi(len(idx)==len(esiti)==256 and len(figure)==len(set(figure))==16 and
+          set(figure)=={r["id"] for r in rows if r["condizione"]=="somma"},"denominatori")
+    result = []
+    for via in ("c3","memoria","diretto"):
+        for voto in ("corretto","matematico"):
+            def visuale(f):
+                return {idx[f,a]["famiglia"]:idx[f,a][voto] and idx[f,b][voto] for a,b in coppie}
+            for j in (1,2):
+                nome = f"scienza-{via}-R{j}"
+                prima = nome[:-1]+str(j-1)
+                a,b = visuale(prima),visuale(nome)
+                esigi(len(a)==len(b)==8 and all(idx[n,i]["famiglia"]==idx[n,k]["famiglia"]
+                      for n in (nome,prima) for i,k in coppie),"famiglie")
+                result.append(dict(cella=nome,riferimento=prima,compito="somma",voto=voto,**bilancio(a,b)))
+                for t in (*TESTI,"tutto"):
+                    ids = [r["id"] for r in rows if r["condizione"]=="puro" and
+                           (t=="tutto" or r["compito"]=="testo/"+t)]
+                    esigi(len(ids)==(16 if t=="tutto" else 4),"testo")
+                    a,b = [{i:idx[n,i][voto] for i in ids} for n in (PURO,nome)]
+                    result.append(dict(cella=nome,riferimento=PURO,compito="testo/"+t,voto=voto,**bilancio(a,b)))
+    return result
+
+
+def punteggio(out,x,verifica,cartella):
+    import batteria_inferenza as F
+    import continuazioni_scienza as CS
+    d,rows,coppie = pannello(x)
+    ctx = fisiche(rows,verifica["celle"])
+    keys = chiavi(d,d.parent/"33736",rows)
+    g = leggi(cartella/"grezzi.jsonl")
+    mancanti = leggi_json(cartella/"mancanti.json")
+    esigi([list(k) for k in list(ctx)[len(g):]]==mancanti,"richieste mancanti")
+    spesa = CS.Spesa().verifica()
+    esigi(spesa==leggi_json(cartella/"indice.json")["stats"]["spesa"] and
+          spesa["richieste"]==len(g) and spesa["token"]==sum(len(e["g"]["token_ids"]) for e in g),"spesa")
+    proc = F.loader.processore("siglip2")
+    esiti = []
+    for e in g:
+        n,c,i = e["cella"],e["condizione"],e["id"]
+        r = ctx.pop((n,c,i))
+        via = n.split("-")[1]
+        esigi(e["prompt"]==r["prompt"][via] and e["checkpoint"]==verifica["celle"][n]["1024"] and
+              e["controllo"]["finiti"] and e["controllo"]["passi"]==e["g"]["passi"],"provenienza")
+        y = e["g"]
+        F.valida(proc,y,3072,e["prompt"]["lunghezza"])
+        ref = keys[c,i]
+        esiti.append(dict(cella=n,id=i,condizione=c,compito=r["compito"],famiglia=ref.get("famiglia"),
+                     gold=ref["risposta"],passi=y["passi"],secondi=y["tempo_s"],
+                     **voto(proc.tokenizer,y["token_ids"],y["arresto"],ref)))
+    esigi([list(k) for k in ctx]==mancanti,"copertura")
+    scrivi(out/"esiti.jsonl",esiti)
+    if not mancanti:
+        scrivi(out/"confronti.jsonl",confronti(esiti,coppie,rows))
+        scrivi(out/"rinvii.jsonl",[dict(id=r["id"],originale=PURO,celle=[n for n in verifica["celle"]
+               if n.endswith("R0")],identita=verifica["puro"]) for r in rows if r["condizione"]=="puro"])
+    return dict(completezza=not mancanti,spesa=spesa,mancanti=mancanti,risposte=len(esiti))

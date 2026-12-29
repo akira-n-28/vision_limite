@@ -59,20 +59,20 @@ def controlla_job(via=None):
     return links, dict(limiti, AllocTRES=dati["AllocTRES"])
 
 
-def riserva(out, stime):
+def riserva(out, stime,root=ROOT):
     # La stessa allocazione diventa stato.pt con rename sullo stesso volume.
     totale = sum(stime.values())
-    esigi(totale+C.dimensione(ROOT) < 210*GIB and shutil.disk_usage(ROOT).free > totale+4*GIB, "spazio")
+    esigi(totale+C.dimensione(root) < 210*GIB and shutil.disk_usage(root).free > totale+4*GIB, "spazio")
     P.write_new_json(out/"stima.json", stime)
     for nome, n in stime.items():
-        path = ROOT/nome
+        path = root/nome
         with path.open("xb") as f:
             os.posix_fallocate(f.fileno(), 0, n)
             os.fsync(f.fileno())
         s = path.stat()
         print("riserva", path, n, s.st_blocks*512, flush=True)
         esigi(s.st_size == n and s.st_blocks*512 >= n, "riserva non fisica")
-    return C.dimensione(ROOT)
+    return C.dimensione(root)
 
 
 def locale(prova,forma):

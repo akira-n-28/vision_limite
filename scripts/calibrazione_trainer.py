@@ -437,8 +437,9 @@ def avvio(T, prep, device, limite, job, t0):
                 cpu = I.O.ROOT/"33655"
                 init = leggi_json(cpu/(r["nome"].replace("scienza-","tecnica-")+"-inizio.json"))
                 ST.confronto(init["pesi"], genitore, "CPU-GPU genitore")
-            y = (D.rileggi(T,model,cfg,es,device,budget) if "numerica" in cfg else
-                 D.imposti(model, es, device, budget))
+            with CS.stretta() if scienza else nullcontext():
+                y = (D.rileggi(T,model,cfg,es,device,budget) if "numerica" in cfg else
+                     D.imposti(model, es, device, budget))
         t = time.perf_counter()
         st = ST.Stato(T, model, cfg, device)
         if scienza:

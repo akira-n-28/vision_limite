@@ -158,8 +158,9 @@ def prepara(ric, cfg, paths):
         esigi(P.sha256_file(Path("src/limite_vl")/n) == h, "contratto "+n)
     for n, h in contratto["file"].items():
         esigi(P.sha256_file(caricamento.snapshot_violetto()/n) == h, "snapshot "+n)
-    pngs = {}
-    for h in {r["png"] for r in dati["scenes"] if r["png"]}:
+    # Il lettore v2 ha già verificato i byte e il percorso di ogni PNG.
+    pngs = dati["pngs"] if v and scientifico else {}
+    for h in {r["png"] for r in dati["scenes"] if r["png"]} - pngs.keys():
         f = paths["corpus"]/"png"/(h+".png")
         esigi(f.resolve() == f and sha256(raw := f.read_bytes()).hexdigest() == h, "PNG "+h)
         pngs[h] = raw

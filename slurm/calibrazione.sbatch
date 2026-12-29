@@ -22,6 +22,15 @@ case "$op" in
   mv-p2-c3) n=4 ;;
   mv-p2-memoria) n=5 ;;
   mv-p2-fine) n=6; mode=cpu ;;
+  mv-sc-dati) n=0; mode=cpu ;;
+  mv-sc-token) n=1; mode=cpu ;;
+  mv-sc-spazio) n=2; mode=cpu ;;
+  mv-sc-c3) n=3 ;;
+  mv-sc-memoria) n=4 ;;
+  mv-sc-diretto) n=5 ;;
+  mv-sc-controllo) n=6; mode=cpu ;;
+  mv-sc-intermedia) n=7 ;;
+  mv-sc-esiti) n=8; mode=cpu ;;
   *) exit 2 ;;
 esac
 [[ $# == "$n" ]] || exit 2
@@ -34,17 +43,25 @@ out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
 export SEED=2026122902 CONFIG_PATH=config/continuazioni_v2.json TOKENIZERS_PARALLELISM=false
 export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=4
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib" PYTHONHASHSEED=0
+protocollo=preparazione-8471fb9
+ingresso=scripts/calibrazione_job.py
+if [[ $op == mv-sc-* ]]; then
+    protocollo=scienza-360dec1
+    ingresso=scripts/continuazioni_job.py
+    export SEED=2026122903 CONFIG_PATH=config/continuazioni_scienza.json
+    if [[ $mode == cpu ]]; then export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1; fi
+fi
 [[ $(git rev-parse HEAD) == "$sha" && $(git branch --show-current) == tesi/c3-essenziale ]]
 [[ ! -e "$out" && ! -L "$out" && $HF_HUB_OFFLINE == 1 && $TRANSFORMERS_OFFLINE == 1 ]]
 esito_trainer() {
     local code=$? digest
     if [[ $code == 0 && -f $out/indice.json ]]; then
         digest=$(sha256sum "$out/indice.json") || exit 1
-        ledger_note ok "sviluppo preparazione-8471fb9 $sha indice ${digest%% *} (uscita 0)" || exit 1
+        ledger_note ok "sviluppo $protocollo $sha indice ${digest%% *} (uscita 0)" || exit 1
         exit 0
     fi
     if [[ $code == 0 ]]; then code=1; fi
-    ledger_note failed "sviluppo preparazione-8471fb9 $sha $out (uscita $code)"
+    ledger_note failed "sviluppo $protocollo $sha $out (uscita $code)"
     exit "$code"
 }
 trap esito_trainer EXIT
@@ -56,4 +73,10 @@ if [[ $op == mv-p2-spazio ]]; then
     [[ -z ${SLURM_JOB_GPUS:-} && -z ${SLURM_STEP_GPUS:-} ]]
     PYTHONPATH=src:scripts:tests srun "$RUN_PYTHON" -B -m unittest -v test_calibrazione.Ripresa test_preparazione.NumericaV2
 fi
-srun "$RUN_PYTHON" -u -B scripts/calibrazione_job.py
+if [[ $op == mv-sc-spazio ]]; then
+    [[ -z ${SLURM_JOB_GPUS:-} && -z ${SLURM_STEP_GPUS:-} ]]
+    srun env PYTHONPATH=src:scripts:tests "$RUN_PYTHON" -B -m unittest -v test_scienza_trainer.Transizione
+fi
+printf ' %q' srun "$RUN_PYTHON" -u -B "$ingresso"
+echo
+srun "$RUN_PYTHON" -u -B "$ingresso"
