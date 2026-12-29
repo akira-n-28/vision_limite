@@ -405,7 +405,8 @@ def completa(links):
         esigi(esegui(r["addestramento"]["salvataggi"][0])==0,"riferimento")
         rc = esegui(24)
         if rc==3:
-            esigi((ROOT/r["nome"]/"parita-negativa.json").is_file(),"parità")
+            C.verifica_arresto(ROOT/r["nome"],I.selezione(via)["piano"],fase,via,
+                               r["addestramento"]["salvataggi"][0],os.environ["SLURM_JOB_ID"])
         else:
             ultima = fase=="R2" or (fase=="R1" and "memoria-R2" not in permessi)
             esigi(rc==0 and esegui(24,ultima)==0,"ripresa e rilettura")

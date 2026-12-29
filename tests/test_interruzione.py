@@ -15,14 +15,14 @@ from test_calibrazione import CT, T, F, I, S, ST, ricetta, piccoli
 from limite_vl import registri_tecnici as R
 
 
-def processo(root,job,limite):
+def processo(root,job,limite,meta=1):
     r = S.tecnica("memoria","R0","stretta")
     cfg = ricetta.config_trainer(r)
-    cfg["salvataggi"] = [1,3]
+    cfg["salvataggi"] = [meta,meta+2]
     run = root/r["nome"]
     es = piccoli()[::3]
     es[0] = modifica(es[0],input_ids=es[1].input_ids.copy(),labels=es[1].labels.copy(),memory_start=0)
-    pn = S.Piano(S.SEME,1,8,1,(("a","b"),("c","d"),("e","f")))
+    pn = S.Piano(S.SEME,1,8,1,tuple((f"a{i}",f"b{i}") for i in range(meta+2)))
     m = F.variante("A", lm=F.decoder_nuovo(), vision=F.siglip_piccolo().bfloat16(),
                    vision_feature_block=24, vision_precision="bf16", projector_input_norm="layernorm-affine",
                    vision_token_rows=False,memoria=[3,15,27,39],scala_lettori="rms")
@@ -41,7 +41,7 @@ def processo(root,job,limite):
     with ricetta.esclusiva(run,job), patch.object(T,"modello_reale",return_value=(m,None,{})), \
             patch.object(I,"esempi",return_value=es), patch.object(os,"replace",pubblica):
         data = dict(piano=pn,ricetta=r,cfg=cfg,percorsi=dict(destinazione=run,adapter_iniziale=None),
-                    padre={},gruppi=[[[0,1]]]*3,micro={i:[dict(t=6,peso=1.)] for i in range(3)},
+                    padre={},gruppi=[[[0,1]]]*(meta+2),micro={i:[dict(t=6,peso=1.)] for i in S.LOTTI},
                     scenes=[dict(scena=n) for n in pn.flusso()],pngs={},
                     rapporto=dict(destinazione=ricetta.stato_destinazione(run,r,cfg,pn)))
         return CT.avvio(T,data,"cpu",limite,job,time.time())
@@ -52,6 +52,34 @@ def leggi(f):
 
 
 class Interruzione(unittest.TestCase):
+    def test_arresto_al_nove(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            run = root/"tecnica-memoria-R0"
+            self.assertEqual(processo(root,"inizio",8,8),0)
+            rif = run/"riferimento.json"
+            rif.rename(run/"continuo")
+            with self.assertRaises(ValueError):
+                processo(root,"manca",10,8)
+            (run/"continuo").rename(rif)
+            with patch.object(CT.Controllo,"prepara",side_effect=ValueError("errore dati al 9")):
+                with self.assertRaisesRegex(ValueError,"errore dati al 9"):
+                    processo(root,"dati",10,8)
+            self.assertFalse((run/"parita-negativa.json").exists())
+            originale = CT.Controllo.gradienti
+            def perturba(ctrl,step):
+                self.assertEqual(step,8)
+                ctrl.stato.master.pesi["projector.norm.weight"].grad[0] += 1
+                originale(ctrl,step)
+            with patch.object(CT.Controllo,"gradienti",perturba):
+                self.assertEqual(processo(root,"scarto",10,8),3)
+            x = leggi(run/"parita-negativa.json")
+            self.assertEqual(x["diversi"],["projector.norm.weight"])
+            self.assertEqual(len(CT.leggi(run/"passi.jsonl")),8)
+            self.assertEqual(len((run/"consumati.tsv").read_text().splitlines()),17)
+            self.assertEqual(ST.ultimo(run)[0],ST.destinazione(run,8))
+            print("Dati e riferimento mancante rifiutati, scarto effettivo al 9",x["diversi"])
+
     def test_crash_e_ripresa(self):
         def lancia(base,job,n,rc=0):
             p = subprocess.run([sys.executable,"-B",__file__,str(base),job,str(n)])

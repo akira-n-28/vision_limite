@@ -114,6 +114,43 @@ def parita(riferimento, prova, fase, via=None):
     ST.confronto(riferimento, prova, "passo successivo")
 
 
+def verifica_arresto(run, pn, fase, via, passo, job):
+    """Il solo codice di uscita non basta. Ripeti il confronto dai due prodotti."""
+    f = run/"parita-negativa.json"
+    ST.controlla(f)
+    x = leggi_json(f)
+    report = x["report"]
+    rif = run/"riferimento.json"
+    prova = run/("ripresa-"+report["tentativo"]+".json")
+    ck, h = ST.ultimo(run)
+    for path in (rif, prova, ck/"continuazione.json", run/"consumati.tsv", run/"tentativo.json"):
+        ST.controlla(path)
+    m = leggi_json(ck/"continuazione.json")
+    a,b = leggi_json(rif),leggi_json(prova)
+    controlla_registri(run,pn,fase,passo)
+    esigi(x["esito"]=="discordanza" and x["causa"]=="ScartoGradienti" and x["passo"]==passo+1
+          and report["job"]==job and report["inizio"]==passo and report["nome"]==run.name
+          and leggi_json(run/"tentativo.json")["id"]==report["tentativo"]
+          and ck==ST.destinazione(run,passo) and h==report["origine"]==P.sha256_file(ck/"continuazione.json")
+          and m["prefisso"]==P.sha256_file(run/"consumati.tsv")
+          and m["extra"]["passi"]==P.sha256_file(run/"passi.jsonl")
+          and x["riferimento"]==P.sha256_file(rif) and report["ripresa"]==P.file_entry(prova)
+          and x["prova"]==b and a["prima"]==m["firma"] and a["ids"]==list(pn.lotti[passo]),
+          "origine o registri arresto")
+    for d in (a,b):
+        esigi(all(d.get(k) for k in ("prima","ingressi","gradienti","micro","lr","dopo","inferenza","variazioni"))
+              and "coefficiente" in d and "norma" in d
+              and set(d["gradienti"])==set(d["prima"]["stato"]["master"])
+              and d["dopo"]["stato"]["passo"]==passo+1, "confronto incompleto")
+        json.dumps(d,allow_nan=False)
+    try:
+        parita(a,b,fase,via)
+    except ScartoGradienti as err:
+        esigi(err.args[0]==x["diversi"],"causa discordante")
+        return
+    raise ValueError("arresto senza divergenza")
+
+
 class Controllo:
     def __init__(self, T, prep, stato, proc, device, start, limite, es, report):
         self.T, self.prep, self.stato, self.proc = T, prep, stato, proc
@@ -343,15 +380,16 @@ def avvio(T, prep, device, limite, job, t0):
             report["tentativo"] = R.inizia(run,job,fase,start,origine,limite)
             try:
                 T.addestra(model, proc, prep["scenes"], prep["pngs"], cfg, run, device, piano=pn, tecnico=ctrl)
-            except ValueError as exc:
-                if start!=metà or ctrl.replica or not ctrl.verifica:
+            except ScartoGradienti as exc:
+                if start!=metà or ctrl.replica or not ctrl.verifica or "ripresa" not in report:
                     raise
                 controlla_registri(run, pn, fase, start)
                 esigi(ST.ultimo(run)==last and P.sha256_file(run/"passi.jsonl")==x["extra"]["passi"],
                       "registri oltre il checkpoint")
-                P.write_new_json(negativo, dict(report=report, esito="inconcludente", passo=start+1,
+                P.write_new_json(negativo, dict(report=report, esito="discordanza", causa=type(exc).__name__, passo=start+1,
                                  diversi=exc.args[0], prova=ctrl.prova, riferimento=P.sha256_file(ctrl.rif)))
-                print("PARITÀ INCONCLUDENTE, arresto al passo", start, via, fase, exc.args[0][:3], flush=True)
+                verifica_arresto(run,pn,fase,via,start,job)
+                print("PARITÀ NEGATIVA, arresto al passo", start, via, fase, exc.args[0][:3], flush=True)
                 return 3
             controlla_registri(run, pn, fase, limite)
         elif start==24 and os.getenv("BW_SONDA")==run.name and ctrl.gpu:
