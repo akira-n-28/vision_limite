@@ -465,7 +465,7 @@ def grafici_v2(pool,base,out,used):
     fam,vis,keys,ris,train = [leggi(base/(n+".jsonl")) for n in
                              ("famiglie","visibili","chiavi","riserve","geometrie")]
     esigi((len(fam),len(ris),len(train))==(32,48,168),"pilota")
-    for r in fam+train:
+    for r in fam+ris+train:
         xs = list(map(G.da_specifica,r["specifiche"]))
         if len(xs)==2:
             coppia(*xs,r["tipo"],freq,[M.gold(i) for i in xs])

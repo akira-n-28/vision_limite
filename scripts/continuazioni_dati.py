@@ -570,6 +570,7 @@ def produci_v2(root,out,pool):
 
 
 def fixture_v2(used):
+    used.update(leggi_json(A.CONFIG2.with_name("continuazioni_recupero.json"))["lettore_mac"])
     for t in ("sistema","quadratica","scorte","resto","urne"):
         q,rag,x = problema(t,synth.rng_for("fixture"))
         r = record(None,"testo","testo/"+t,q,box(x),derivazione=rag)
@@ -664,3 +665,35 @@ def campione(out):
             esempi.extend(dict(png=r["png"],tipo=r["compito"],id=r["id"]) for r in (a,b))
             visti.add(a["compito"])
     scrivi(out/"campione.jsonl",esempi)
+
+
+def recupera_v2(root,out):
+    """Riprende solo la produzione chiusa prima dell'errore nel controllo delle riserve."""
+    cfg = leggi_json(A.CONFIG2.with_name("continuazioni_recupero.json"))
+    d = root/("."+cfg["job"]+".part")
+    base,iniziali = A.pilota(root)
+    esigi(d.resolve()==d and cfg["file"]["protocollo.json"]==P.sha256_file(out/"protocollo.json")
+          and cfg["file"]["ambiente.json"]==P.sha256_file(out/"ambiente.json"),"protocollo transitorio")
+    (out/"png").mkdir()
+    for nome,digest in cfg["file"].items():
+        f = d/nome
+        esigi(f.resolve()==f and P.sha256_file(f)==digest,nome)
+        if nome not in ("ambiente.json","protocollo.json","future.json"):
+            with (out/nome).open("xb") as dest:
+                dest.write(f.read_bytes())
+    storiche = {h for r in leggi(base/"riserve.jsonl") for h in r["png"]}
+    hashes = [h for n in ("geometrie","famiglie","riserve") for r in leggi(out/(n+".jsonl")) for h in r["png"]]
+    hashes.extend(r["png"] for s in ("train","sviluppo") for r in leggi(out/("altri-"+s+".jsonl")))
+    esigi(len(hashes)==len(set(hashes)) and len(storiche)==96 and storiche<=set(hashes),"PNG o riserve")
+    for h in hashes:
+        f = (base if h in storiche else d)/"png"/(h+".png")
+        esigi(f.resolve()==f and sha256(raw:=f.read_bytes()).hexdigest()==h,"PNG del transitorio")
+        A.salva_png(out,h,raw)
+    used = set(leggi_json(d/"future.json"))
+    A.registra(used,set(cfg["lettore_mac"]))
+    P.write_new_json(out/"future.json",sorted(used))
+    P.write_new_json(out/"recupero.json",dict(cfg,riserva33652=sorted(storiche),png=len(hashes)))
+    stats = verifica_v2(base,out,iniziali)
+    campione(out)
+    P.write_new_json(out/"controlli.json",stats)
+    return stats

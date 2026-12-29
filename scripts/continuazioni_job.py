@@ -1,5 +1,4 @@
 """Ingresso offline. Solo dati, tokenizer, collator e riscontro indipendente."""
-from concurrent.futures import ProcessPoolExecutor
 import os
 from pathlib import Path
 import platform
@@ -22,10 +21,10 @@ import continuazioni_contratto as T
 from continuazioni_grafici import CONFIG2 as CONFIG, V2 as CFG, P, esigi, originale
 
 OPS = ["mv-p2-dati","mv-p2-token","mv-p2-spazio","mv-p2-diretto","mv-p2-c3","mv-p2-memoria","mv-p2-fine"]
-DURATE = [65,45,25,54,54,54,25]
+DURATE = [20,45,25,54,54,54,25]
 LIMITI = [f"{n//60:02}:{n%60:02}:00" for n in DURATE]
-LEDGER = "38838e88c0b62696665556ab882bc3b6c81647711d4d0c91d0f323c2c0488dcb"
-RIGHE = 1959
+LEDGER = "c96a67f92b48755083d886a22478a62d27c0bd1f0ba6bf7c5ecb2957bc2abbf2"
+RIGHE = 1960
 PIANO = P.sha256_file(CONFIG)
 
 
@@ -69,8 +68,7 @@ def main(op,sha,ids):
     P.write_new_json(tmp/"protocollo.json",CFG)
     print(sha,op,ids,risorse,ambiente,flush=True)
     if op==OPS[0]:
-        with ProcessPoolExecutor(max_workers=8) as pool:
-            stats = B.produci_v2(J.ROOT,tmp,pool)
+        stats = B.recupera_v2(J.ROOT,tmp)
     elif op==OPS[1]:
         stats = T.simula_v2(J.ROOT/ids[0],tmp,B.leggi_json(J.ROOT/"33653/contratto.json"))
     esigi(sum(f.stat().st_blocks*512 for f in tmp.rglob("*")) < 2**31,"spazio preparazione")
