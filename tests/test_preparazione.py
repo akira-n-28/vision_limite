@@ -85,3 +85,50 @@ class ContrattoV2(unittest.TestCase):
         self.assertTrue(r["coerente"] and not r["solver"])
         for err in ("?",G.premesse(a).split(". ")[0]):
             self.assertFalse(K.trasferisci(err,"?")["richieste"])
+
+
+class PianoV2(unittest.TestCase):
+    def test_omissione_inversione_coppia_ordine_hash_modalita(self):
+        from copy import deepcopy
+        import continuazioni_contratto as T
+        geo,vis,txt = [],[],[]
+        for j,i in enumerate(A.fixture()):
+            s = G.specifica(i)
+            s["stile"].update(width=576,height=576)
+            geo.append(dict(specifiche=[s],famiglia=C.famiglia([i]),png=[str(j)]))
+        for j in range(16):
+            vis.append(B.record("v"+str(j//2),"spazio","spazio/lato","?",str(j%2),"v"+str(j)))
+            txt.append(B.record("t"+str(j),"testo","testo/resto",str(j),B.box(j),derivazione="..."))
+        p = T.piano_v2(geo,vis,txt)
+        self.assertEqual(p,T.piano_v2(geo[::-1],vis,txt[::-1]))
+        for k in range(8):
+            q = deepcopy(p)
+            a = q[0]
+            if k==0:
+                a.pop()
+            elif k==1:
+                a[1] = a[0]
+            elif k==2:
+                q[4][3]["meta"]["op"] = a[3]["meta"]["op"]
+            elif k==3:
+                a[4]["famiglia"] = "errata"
+            elif k==4:
+                a[0],a[1] = a[1],a[0]
+            elif k==5:
+                a[5]["contenuto"] = ""
+            elif k==6:
+                a[6]["png"] = "x"
+            else:
+                a[2]["domanda"] = a[3]["domanda"]
+            with self.assertRaises(ValueError):
+                T.verifica_piano(q)
+        with self.assertRaises(ValueError):
+            T.piano_v2(geo,vis[:-1],txt)
+
+    def test_estremi_dopo_bivio(self):
+        import continuazioni_contratto as T
+        rows = [dict.fromkeys(("token","patch","padding","lunghezza","area","testo"),i) for i in range(1024)]
+        x = T.scegli(rows)
+        self.assertEqual(x[:6],[511,1023,510,1022,509,1021])
+        self.assertEqual(len(set(x)),24)
+        self.assertEqual(x[12:],list(range(256,268)))

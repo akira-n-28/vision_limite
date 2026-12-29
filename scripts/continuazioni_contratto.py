@@ -13,7 +13,7 @@ VIE = ("c3","diretto","memoria")
 NUMERI = ("prompt","svolgimento","risposta","delimitatori","eos","utili","lunghezza","patch","padding")
 
 
-def processori(out):
+def processori(out,storico=None):
     snap = caricamento.snapshot_violetto()
     idx = leggi_json(Path("docs/contratto/sonda-1.json"))["identita"]
     esigi(snap.resolve()==Path(idx["snapshot"]).resolve(),"snapshot")
@@ -23,8 +23,11 @@ def processori(out):
     template = (snap/"chat_template.jinja").read_text()
     esigi(all(p.tokenizer.chat_template==template and p.patch_order=="rows" for p in procs.values())
           and leggi_json(snap/"generation_config.json")["eos_token_id"]==pr.EOS_ID,"template o stop")
-    P.write_new_json(out/"contratto.json",dict(versione=1,snapshot=str(snap),file=idx["file_sha256"],
-        template=template,stop=pr.EOS_ID,prefill="",delimitatori=pr.THINK_TOKENS,
+    if storico:
+        esigi(all(storico[k]==v for k,v in dict(snapshot=str(snap),file=idx["file_sha256"],
+              template=template,stop=151643).items()),"contratto 33653")
+    P.write_new_json(out/"contratto.json",dict(versione=2 if storico else 1,snapshot=str(snap),file=idx["file_sha256"],
+        template=template,stop=pr.EOS_ID,prefill={"brevi":pr.F1_PREFILL,"soluzioni":""} if storico else "",delimitatori=pr.THINK_TOKENS,
         prompt="apply_chat_template(add_generation_prompt=True)",coda="nuova",
         sorgenti={n:P.sha256_file(Path("src/limite_vl")/n) for n in
                   ("processing.py","collator.py","train_utils.py","continuazioni.py")}))
@@ -245,3 +248,159 @@ def riscontro(d,token,out):
         nome = h+".png"
         (out/"rese"/nome).write_bytes((d/"png"/nome).read_bytes())
     return stats
+
+
+def contenuto(r):
+    return C.impronta([r[k] for k in ("png","domanda","reasoning_content","risposta")])
+
+
+def piano_v2(geometrie,visivi,testi):
+    import continuazioni_dati as B
+    coppie = defaultdict(list)
+    for r in visivi:
+        coppie[r["famiglia"]].append(r)
+    for g in coppie.values():
+        esigi(len(g)==2 and g[0]["domanda"]==g[1]["domanda"] and g[0]["png"]!=g[1]["png"]
+              and g[0]["risposta"]!=g[1]["risposta"],"coppia incompleta")
+    n = min(len(geometrie),len(visivi)//4,len(testi)//4)//4*4
+    esigi(n>0,"piano vuoto")
+    geo = sorted(geometrie,key=lambda r:A.chiave("train",r["famiglia"]))[:n]
+    testi = sorted(testi,key=lambda r:A.chiave("testo",r["id"]))[:4*n]
+    visivi = [r for f in sorted(coppie,key=lambda f:A.chiave("visivo",f))[:2*n] for r in coppie[f]]
+    lotti = []
+    for p in (1,2):
+        viste = [list(B.algebra(g,j,p)) for j,g in enumerate(geo)]
+        for k in range(n):
+            blocco,giro = divmod(k,4)
+            lotto = [viste[4*blocco+(z+giro)%4][z] for z in range(4)]
+            j = len(lotti)*2
+            lotto += visivi[j:j+2]+testi[j:j+2]
+            rows = []
+            for pos,r in enumerate(lotto):
+                h = contenuto(r)
+                rows.append(dict(r,versione=2,origine=r.get("origine",r["id"]),contenuto=h,
+                                 passaggio=p,id=A.chiave(len(lotti),pos,h)[:24]))
+            lotti.append(rows)
+    verifica_piano(lotti)
+    return lotti
+
+
+def verifica_piano(lotti):
+    import continuazioni_dati as B
+    copertura = defaultdict(dict)
+    origini,fam,frequenze = set(),{},Counter()
+    for j,g in enumerate(lotti):
+        p = 1+int(j>=len(lotti)//2)
+        esigi(len(g)==8 and [r["compito"] for r in g[:4]]==["algebra/"+c for c in B.D.COMPITI]
+              and len({r["famiglia"] for r in g[:4]})==4,"rotazione")
+        a,b = g[4:6]
+        esigi(a["famiglia"]==b["famiglia"] and a["png"]!=b["png"] and a["risposta"]!=b["risposta"]
+              and a["domanda"]==b["domanda"] and a["famiglia"] not in fam,"coppia")
+        for z,r in enumerate(g):
+            f,h = r["famiglia"],contenuto(r)
+            esigi(r["passaggio"]==p and r["contenuto"]==h and r["id"]==A.chiave(j,z,h)[:24]
+                  and (z>=6)==(r["png"] is None)==(r["fonte"]=="testo") and
+                  (z<4)==(r["fonte"]=="algebra") and r["origine"] not in origini,"ordine o modalità")
+            origini.add(r["origine"])
+            frequenze[h] += 1
+            esigi(fam.setdefault(f,r["fonte"])==r["fonte"],"famiglia")
+            if z<4:
+                esigi((p,z) not in copertura[f],"vista ripetuta")
+                copertura[f][p,z] = r
+            if z>=6:
+                esigi(r["compito"].split("/")[1] in A.V2["testo_train"],"procedura")
+    esigi(len(copertura)*2==len(lotti) and len(fam)==7*len(copertura),"molteplicità")
+    for g in copertura.values():
+        esigi(len(g)==8 and len({r["png"] for r in g.values()})==1 and
+              g[1,0]["meta"]["ruolo"]!=g[2,0]["meta"]["ruolo"] and
+              g[1,1]["contenuto"]==g[2,1]["contenuto"],"viste e punto")
+        for p in (1,2):
+            a,b = g[p,2],g[p,3]
+            esigi({a["meta"]["op"],b["meta"]["op"]}==set(G.ALGEBRICI) and
+                  a["meta"]["op"]==g[3-p,3]["meta"]["op"] and
+                  "\n" not in a["domanda"] and b["domanda"].startswith(g[p,1]["risposta"]+"\n"),"inversione")
+    esigi(Counter(frequenze.values())=={1:14*len(copertura),2:len(copertura)},"ripetizioni nascoste")
+
+
+def scegli(lotti):
+    esigi(len(lotti)>=24 and len(lotti)%2==0,"servono 24 lotti")
+    n = len(lotti)//2
+    presi = []
+    for campo in ("token","patch","padding","lunghezza","area","testo"):
+        for p in (0,1):
+            presi.append(max((j for j in range(p*n,(p+1)*n) if j not in presi),
+                             key=lambda j:lotti[j][campo]))
+    inizi = [j for j in range(len(lotti)-11) if not set(range(j,j+12))&set(presi)]
+    if not inizi:
+        return presi+[j for j in range(len(lotti)) if j not in presi][:12]
+    base = min(inizi,key=lambda j:abs(j-n//2))
+    return presi+list(range(base,base+12))
+
+
+def riepilogo_v2(rows):
+    gruppi = defaultdict(list)
+    for r in rows:
+        for p in (0,r["passaggio"]):
+            for t in ("tutto",r["compito"],r["fonte"] if r["fonte"] in ("algebra","testo") else "altro"):
+                gruppi[r["via"],p,t].append(r)
+    for (via,p,t),g in gruppi.items():
+        tot = gruppi[via,p,"tutto"]
+        utili = sum(r["utili"] for r in g)
+        yield dict(via=via,passaggio=p,compito=t,esposizioni=len(g),unici=len({r["contenuto"] for r in g}),
+                   famiglie=len({r["famiglia"] for r in g}),utili=utili,quota=utili/sum(r["utili"] for r in tot),
+                   media=sum(r["quota_lotto"] for r in g)/(len(tot)//8),griglie=Counter(str(r["griglie"]) for r in g),
+                   misure={k:[sum(r[k] for r in g),max(r[k] for r in g)] for k in NUMERI})
+
+
+def simula_v2(d,out,storico):
+    import continuazioni_dati as B
+    import calibrazione_ingresso as I
+    procs = processori(out,storico)
+    B.sviluppo_separato(d,out)
+    for r in leggi(d/"visibili.jsonl")+leggi(d/"altri-sviluppo.jsonl"):
+        im = carica(d,r)
+        for proc in procs.values():
+            pixel(K.prompt_v2(proc,r.get("somma") or r["domanda"],r.get("compito","algebra/figura"),im),im)
+    lotti = piano_v2(*(leggi(d/(n+".jsonl")) for n in ("geometrie","altri-train","testi-train")))
+    scrivi(out/"piano.jsonl",lotti)
+    rows,parti,schede = [],[],[]
+    for j,g in enumerate(lotti):
+        ims = [carica(d,r) for r in g]
+        valori = {}
+        for via,proc in procs.items():
+            es,stats = [],[]
+            for r,im in zip(g,ims,strict=True):
+                e,st,target = K.verifica_v2(proc,r,im)
+                pixel(e,im)
+                es.append(e)
+                info = {k:r[k] for k in ("id","famiglia","compito","fonte","png","passaggio","contenuto","origine")}
+                stats.append(dict(info,via=via,lotto=j,target=C.impronta(target),input=C.impronta(e.input_ids.tolist()),**st))
+            micro = partizione(es,stats,2,True)
+            gruppi = I.coppie(stats,micro)
+            den = sum(x["t"] for x in micro)
+            for gruppo in gruppi:
+                for i in gruppo:
+                    stats[i].update(padding=max(len(es[k]) for k in gruppo)-len(es[i]),quota_lotto=stats[i]["utili"]/den)
+            valori[via] = stats
+            K.confronta(valori["c3"],stats)
+            rows.extend(stats)
+            parti.append(dict(via=via,lotto=j,micro=micro))
+        schede.append(dict(token=den,patch=sum(r["patch"] for r in stats),
+            padding=max(sum(r["padding"] for r in v) for v in valori.values()),
+            lunghezza=max(r["lunghezza"] for r in valori["c3"]),area=max(r["patch"] for r in stats),
+            testo=max(r["lunghezza"] for r in stats if not r["png"])))
+        if j%100==0:
+            print("CPU",j,flush=True)
+    scrivi(out/"per-id.jsonl",rows)
+    scrivi(out/"lotti.jsonl",parti)
+    scrivi(out/"misure.jsonl",list(riepilogo_v2(rows)))
+    selezione = scegli(schede)
+    x = dict(lotti=selezione,schede=schede,totale=len(lotti),piano=P.sha256_file(out/"piano.jsonl"),
+             contratto=P.sha256_file(out/"contratto.json"),selezione=C.impronta([lotti[j] for j in selezione]))
+    P.write_new_json(out/"selezione.json",x)
+    # Il lettore del trainer deve poter ricostruire anche la parte fuori calibrazione.
+    for via,proc in procs.items():
+        prep = I.leggi_v2(via,d,out,completo=True)
+        for j,ids in enumerate(prep["piano"].lotti):
+            I.esempi(proc,prep,j,ids)
+    return dict(passi=len(lotti),selezione=selezione)

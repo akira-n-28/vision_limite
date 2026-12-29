@@ -115,14 +115,14 @@ def esempi(proc, dati, passo, nomi):
     for n in nomi:
         r = dati["record"][n]
         im = None if r["png"] is None else K.dati.immagine(dati["pngs"][r["png"]])
-        e, stat, target = K.verifica(proc, r, im)
+        e, stat, target = (K.verifica_v2 if dati.get("versione")==2 else K.verifica)(proc, r, im)
         C.pixel(e, im)
         row = dati["stats"][n]
         esigi(n == r["id"] == row["id"] and C.C.impronta(e.input_ids.tolist()) == row["input"] and
               C.C.impronta(target) == row["target"] and all(row[k] == v for k, v in stat.items()), "ingresso "+n)
         es.append(e)
         rows.append(row)
-    esigi(coppie(rows, dati["micro"][S.LOTTI[passo]]) == dati["gruppi"][passo], "partizione")
+    esigi(coppie(rows, dati["micro"][dati.get("indici",S.LOTTI)[passo]]) == dati["gruppi"][passo], "partizione")
     return es
 
 
@@ -153,3 +153,38 @@ def prepara(ric, cfg, paths):
     stato = ricetta.stato_destinazione(dest, ric, cfg, dati["piano"])
     return dict(**dati, ricetta=ric, cfg=cfg, percorsi=paths, pngs=pngs, padre=padre,
                 record={r["id"]:r for r in dati["scenes"]}, rapporto=dict(destinazione=stato))
+
+
+def leggi_v2(via,d,b,*,completo=False):
+    x = leggi_json(b/"selezione.json")
+    esigi(x["piano"]==P.sha256_file(b/"piano.jsonl") and x["contratto"]==P.sha256_file(b/"contratto.json")
+          and x["lotti"]==C.scegli(x["schede"]),"piano, contratto o selezione")
+    lotti = leggi(b/"piano.jsonl")
+    C.verifica_piano(lotti)
+    esigi(len(lotti)==x["totale"] and C.C.impronta([lotti[j] for j in x["lotti"]])==x["selezione"],"selezione")
+    indici = list(range(len(lotti))) if completo else x["lotti"]
+    insieme = set(indici)
+    per = defaultdict(list)
+    for r in leggi(b/"per-id.jsonl"):
+        if r["lotto"] in insieme:
+            per[r["via"],r["lotto"]].append(r)
+    micro = {r["lotto"]:r["micro"] for r in leggi(b/"lotti.jsonl") if r["via"]==via}
+    stats,scene,gruppi,pngs = {},[],[],{}
+    for j in indici:
+        g = per[via,j]
+        for v in S.ORIGINI:
+            K.confronta(g,per[v,j])
+        gruppi.append(coppie(g,micro[j]))
+        for r,s in zip(lotti[j],g,strict=True):
+            esigi(all(r[k]==s[k] for k in ("id","famiglia","compito","png","passaggio","contenuto")),"record")
+            stats[r["id"]] = s
+            scene.append(dict(r,scena=r["id"]))
+            h = r["png"]
+            if h and h not in pngs:
+                f = d/"png"/(h+".png")
+                esigi(f.resolve()==f and sha256(raw:=f.read_bytes()).hexdigest()==h,"PNG")
+                pngs[h] = raw
+    esigi(len(stats)==len(scene)==8*len(indici),"ID")
+    pn = S.Piano(C.A.V2["seme"],1,8,1,tuple(tuple(r["id"] for r in lotti[j]) for j in indici))
+    return dict(piano=pn,scenes=scene,stats=stats,gruppi=gruppi,micro=micro,indici=indici,
+                versione=2,pngs=pngs,record={r["id"]:r for r in scene})
