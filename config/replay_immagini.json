@@ -1,0 +1,29 @@
+{
+ "versione":"replay-5e0b483", "base":"5e0b483aae77977dc698d10dd66ea9f0de3a5c70",
+ "ledger":"895c4cb8765c5a10b11ea464433d3cdbd54af6276dcbd0f52e3961007ce1ba71",
+ "finale":"ea7c73ad6e24288e35a6ee066712d6e00472d91c478642288c3752665a3a9af5",
+ "voto":"fd448d15b92d7cc5ffe3ea0c37efaae8fa9f4c1a5ae1ab7dbf6834b8dde5ef57",
+ "batteria":"04ef799128adef8344d5a1873320b522ac651a1b",
+ "33766":"152f25ff5146c9d83918b49c209cbb318b02265739870d83e469a525ccbb6d66",
+ "future":"f9608c1933abbbe7de4c00e37078c33e1ca92103beb63bc99aa3efda1f502c6f",
+ "piano":"43b51a6a1693390f4e59660cd15372bb6653ebcdd5e2836727d330e7d0e58b71",
+ "training":2026122903, "assegnazioni":2026123002,
+ "quote":{"sistema":10,"quadratica":10,"scorte":10,"resto":10,"statistica/iniziale":6,
+          "statistica/trasferimento":6,"cammini/ordinati":6,"cammini/incomparabili":6},
+ "micro":[[0,6],[1,7],[2,3],[4,5]],
+ "operazioni":["mv-ri-piano","mv-ri-parita","mv-ri-c3","mv-ri-memoria","mv-ri-diretto","mv-ri-verifica"],
+ "minuti":[85,30,70,70,70,65],
+ "tetti":{"passi":6144,"copie":3,"ce":384,"imposti":512,"libere":0,"gib":145},
+ "primario":"Per via, nuovo R1 meno storico, valore esterno a EOS con entrambi i grafici sui 48 abbinamenti, senza filtro sul puro. Transizioni appaiate e successo congiunto di puro, due estranei e due somme v2. Bianco separato.",
+ "controlli":"Guadagni e perdite per via, procedura e presenza nel replay. Puro 96, F64, prodotti P16 cambi e invarianti, altri 56, D8 punti esatti puro, coerente e distrattore 33747. Separare le perdite a decoder isolato da quelle a visione attiva. Famiglie condivise e un solo seme su sviluppo esplorato. Nessuna equivalenza o graduatoria.",
+ "diagnosi":"Voti congelati v2, storico ed esterno. Distinguere EOS vuoto, arresto entro quattro passi, limite, valore senza riquadro, doppio tag, altra domanda e coincidenza numerica. D8 storico 54/112 doppie aperture e singola chiusura, 52 suffissi corretti, solo diagnosi. Equivalenza del polinomio, rapporto formale di Viète, dominio reale e discriminante se esposto distinti. Δ negativo in 8/990 somme corrette. Δ non richiesto per Viète.",
+ "riuso":"Solo dopo identità di stato completo, domanda, token, pixel, griglia, precisione, politica e limite con i grezzi cumulativi 33765. Consuntivo degli scarti prima di nuova autorizzazione.",
+ "firme":{
+  "viste": "61ddfd0b040b21894e2b988a79d94b0cea49d2af5cac95382f89ce96eb879093",
+  "associazioni": "bb7e98bb5ab8d116a6d38bc543457772f7bfa9d46dede04418584c297c918939",
+  "abbinamenti": "9e43629c689137b4ce821ebca8d616aeab99ce60c0e58d3b880a147faa6bbc4c",
+  "sviluppo": "986ce56e0013b2740b8232191f82207b945c4d65b3bcf4abf0aae9ee9c0624f9",
+  "riferimenti": "4e6842b7c3f928f6d1b821cdb91c1601f8be6fa187a625e4d6bedd992eff06bf",
+  "bilanci": "dc694e10164975c94695a4cf5abbf93e1152dd80bdc9ee37bd32b808ec92fbbb"
+}
+}
