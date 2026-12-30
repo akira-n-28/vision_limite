@@ -100,9 +100,15 @@ def ammetti(out,links):
     return x
 
 
-def cella(links,via,fase,pesante=False):
-    r = J.risolta(links,via,fase)
-    run = ROOT/r["nome"]
+def cella(links,via,fase,pesante=False,*,replay=None):
+    if replay is None:
+        r = J.risolta(links,via,fase)
+        run = ROOT/r["nome"]
+    else:
+        r = S.valida(replay)
+        esigi(r["autorizzazione"]==S.REPLAY and r["via"]==via and fase=="R1" and r["replay"]["dose"]==1,
+              "controllo replay")
+        run = ROOT.parent/S.REPLAY/r["nome"]
     cfg = ricetta.config_trainer(r)
     v = r["vincoli"]
     lotti = leggi(ARCHIVIO/v["piano"]/"piano.jsonl")
@@ -146,7 +152,7 @@ def cella(links,via,fase,pesante=False):
             lr = dict(violetto=1e-5,siglip2=2e-6,normuon=6e-4,adamw=5e-5)[k]
             f = CS.fattore(j-256,1792,90) if k=="siglip2" else CS.fattore(j,2048,102)
             esigi(abs(g["lr"]/lr-f)<1e-15,"LR")
-    for n in ([0] if fase=="R0" else [])+[1024,2048]:
+    for n in ([0] if fase=="R0" or replay else [])+[1024,2048]:
         ce = leggi_json(run/f"ce-{n}.json")
         esigi(len(ce)==len({r["id"] for r in ce})==32 and sum(r["split"]=="train" for r in ce)==16 and
               all(sum(x["token"] for x in r["parti"].values())==r["token"] and

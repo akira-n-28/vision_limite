@@ -92,23 +92,39 @@ FIRMA = P.sha256_file(CONFIG3)
 BASE = "a3c622b2d0a697d3cc88b50e1a074196845c1de06eeacefc42deb13025932795"
 
 
-def guardia():
+def guardia(*, replay=None):
     e = os.environ
     op,sha,job = e["SLURM_JOB_NAME"],e["C3_SHA"],e["SLURM_JOB_ID"]
     ids = e["TR_PRIOR"].split(":")[1:]
-    i = CATENA.index(op)
-    gpu = i in (3,4,5,7)
-    esigi(e["SEED"]==str(SCI["seme"]) and e["CONFIG_PATH"]==str(CONFIG3) and
+    if replay:
+        ops,minuti = replay["operazioni"],replay["minuti"]
+        i = ops.index(op)
+        gpu = 1<=i<=4
+        config,seme = Path("config/replay_immagini.json"),replay["training"]
+        firma,base,righe,limite = P.sha256_file(config),replay["ledger"],1981,S.REPLAY
+    else:
+        ops,minuti = CATENA,MINUTI
+        i = ops.index(op)
+        gpu = i in (3,4,5,7)
+        config,seme = CONFIG3,SCI["seme"]
+        firma,base,righe,limite = FIRMA,BASE,1967,S.SCIENZA
+    esigi(e["SEED"]==str(seme) and e["CONFIG_PATH"]==str(config) and
           Path.cwd()==J.ROOT.parents[1] and e["OUTPUT_ROOT"]==str(J.ROOT.parent) and
           e["RUN_PYTHON"]==sys.executable and e["HF_HUB_OFFLINE"]==e["TRANSFORMERS_OFFLINE"]=="1"
           and len(ids)==i and len(set(ids+[job]))==i+1 and all(j.isdigit() for j in ids+[job]),"ambiente")
     checkout()
     esigi(J.A.guardia.git("rev-parse","HEAD^{tree}").decode().strip()==e["R2_TREE"],"albero")
-    links = J.legami(sha,ids,ops=CATENA,firma=FIRMA,ledger=BASE,righe=1967,limite=S.SCIENZA)
+    links = J.legami(sha,ids,ops=ops,firma=firma,ledger=base,righe=righe,limite=limite)
+    if replay:
+        esigi(J.A.guardia.git("merge-base",sha,replay["base"]).decode().strip()==replay["base"],"base")
+        for j in ids:
+            x = leggi_json(J.ROOT/j/"indice.json")
+            esigi(x["albero"]==e["R2_TREE"] and x["ledger"]==base and x["stats"]["ammesso"] is True,
+                  "predecessore "+j)
     line = subprocess.check_output(["scontrol","show","job","-o",job],text=True)
     dati = dict(v.split("=",1) for v in line.split() if "=" in v)
     limiti = dict(Comment=sha,Partition="mat",Account="castelnuovo",QOS="castelnuovo_qos",
-                  JobName=op,TimeLimit=f"{MINUTI[i]//60:02}:{MINUTI[i]%60:02}:00",
+                  JobName=op,TimeLimit=f"{minuti[i]//60:02}:{minuti[i]%60:02}:00",
                   Restarts="0",Requeue="0",WorkDir=str(Path.cwd()))
     tres = dict(t.split("=") for t in dati["AllocTRES"].split(","))
     esigi(all(dati[k]==v for k,v in limiti.items()) and tres["cpu"]=="8" and tres["mem"]=="96G" and
@@ -117,6 +133,9 @@ def guardia():
         esigi(torch.cuda.device_count()==1 and "H100 NVL" in torch.cuda.get_device_name(),"GPU")
     else:
         esigi(not e.get("SLURM_JOB_GPUS") and not torch.cuda.is_initialized(),"CPU")
+    if replay:
+        esigi(e["SLURM_JOB_NODELIST"]=="lagrange0" and int(e["SLURM_MEM_PER_NODE"])==98304,"risorse")
+        limiti.update(StartTime=dati["StartTime"],EndTime=dati["EndTime"])
     return links,dict(limiti,AllocTRES=dati["AllocTRES"])
 
 

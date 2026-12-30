@@ -152,6 +152,8 @@ class Replay(unittest.TestCase):
             for nome in ("ripresa","continuo"):
                 CT.controlla_registri(root/nome,pn,"R1",3,1)
             ck,h = ST.ultimo(root/"ripresa")
+            from replay_verifica import pesi
+            pesi(ck,ST.verifica(ck,h))
             (root/"ripresa/ricetta.json").write_text("{}")
             self.assertRaises(ValueError,ST.verifica,ck,h)
 

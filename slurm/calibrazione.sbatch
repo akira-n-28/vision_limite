@@ -22,6 +22,12 @@ case "$op" in
   mv-p2-c3) n=4 ;;
   mv-p2-memoria) n=5 ;;
   mv-p2-fine) n=6; mode=cpu ;;
+  mv-ri-piano) n=0; mode=cpu ;;
+  mv-ri-parita) n=1 ;;
+  mv-ri-c3) n=2 ;;
+  mv-ri-memoria) n=3 ;;
+  mv-ri-diretto) n=4 ;;
+  mv-ri-verifica) n=5; mode=cpu ;;
   mv-sc-dati) n=0; mode=cpu ;;
   mv-sc-token) n=1; mode=cpu ;;
   mv-sc-spazio) n=2; mode=cpu ;;
@@ -45,7 +51,12 @@ export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=4
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib" PYTHONHASHSEED=0
 protocollo=preparazione-8471fb9
 ingresso=scripts/calibrazione_job.py
-if [[ $op == mv-sc-* ]]; then
+if [[ $op == mv-ri-* ]]; then
+    protocollo=replay-5e0b483
+    ingresso=scripts/replay_job.py
+    export SEED=2026122903 CONFIG_PATH=config/replay_immagini.json
+    if [[ $mode == cpu ]]; then export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1; fi
+elif [[ $op == mv-sc-* ]]; then
     protocollo=scienza-360dec1
     ingresso=scripts/continuazioni_job.py
     export SEED=2026122903 CONFIG_PATH=config/continuazioni_scienza.json
