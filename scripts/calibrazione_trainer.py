@@ -31,6 +31,9 @@ def dimensione(root,limite=210):
 
 
 def guardia(path, r, dest, job):
+    if r.get("autorizzazione")==S.REPLAY:
+        from replay_job import autorizza
+        return autorizza(path,r,dest,job)
     if r.get("autorizzazione")==S.SCIENZA:
         from continuazioni_job import autorizza
         return autorizza(path,r,dest,job)
@@ -80,7 +83,8 @@ def dati_lotto(T, prep, step, es, device):
 
 
 def coppia(prep, proc):
-    es = I.esempi(proc, prep, 0, prep["piano"].lotti[0])
+    # Le sonde storiche usano sempre la prima microcoppia alla dose zero.
+    es = I.esempi(proc, prep, 0, prep["piano"].lotti[0], sonda=True)
     return [es[j] for j in prep["gruppi"][0][0]]
 
 
@@ -381,10 +385,16 @@ class Controllo:
 def avvio(T, prep, device, limite, job, t0):
     cfg, pn, r = prep["cfg"], prep["piano"], prep["ricetta"]
     run = prep["percorsi"]["destinazione"]
-    scienza = r.get("autorizzazione")==S.SCIENZA
+    replay = r.get("autorizzazione")==S.REPLAY
+    copia = replay and r["replay"]["dose"]==0
+    scienza = replay or r.get("autorizzazione")==S.SCIENZA
+    nome_cpu = f"tecnica-{r['via']}-{r['fase']}"
     if scienza:
         import continuazioni_scienza as CS
-        prep["spesa"] = CS.Spesa() if torch.device(device).type=="cuda" else None
+        prep["spesa"] = CS.Spesa(run.parent) if torch.device(device).type=="cuda" else None
+        if replay:
+            from replay_ingresso import carica_firme
+            carica_firme(prep)
     nuova = prep["rapporto"]["destinazione"]["stato"] == "nuova"
     fase, via = cfg["fase"], cfg["via"]
     esigi(not os.path.lexists(run/"parita-negativa.json"),"cella già arrestata")
@@ -395,7 +405,11 @@ def avvio(T, prep, device, limite, job, t0):
     bivio = fase=="R2" and iniziale
     finale = cfg["salvataggi"][-1]
     limite = finale if limite is None else limite
-    esigi(limite in cfg["salvataggi"], "limite tecnico")
+    if replay:
+        esigi(limite==(1 if copia else finale) and (nuova or (
+              not copia and last and last[0]==ST.destinazione(run,finale))),"solo avvio o rilettura finale")
+    else:
+        esigi(limite in cfg["salvataggi"], "limite tecnico")
     random.seed(cfg["seme"])
     np.random.seed(cfg["seme"])
     if bivio:
@@ -435,7 +449,7 @@ def avvio(T, prep, device, limite, job, t0):
             genitore = ST.firma(dict(T.tensori_di_stato(model)))
             if torch.device(device).type=="cuda":
                 cpu = I.O.ROOT/"33655"
-                init = leggi_json(cpu/(r["nome"].replace("scienza-","tecnica-")+"-inizio.json"))
+                init = leggi_json(cpu/(nome_cpu+"-inizio.json"))
                 ST.confronto(init["pesi"], genitore, "CPU-GPU genitore")
             with CS.stretta() if scienza else nullcontext():
                 y = (D.rileggi(T,model,cfg,es,device,budget) if "numerica" in cfg else
@@ -447,7 +461,7 @@ def avvio(T, prep, device, limite, job, t0):
         report.update(secondi_gruppi=time.perf_counter()-t, gruppi=st.gruppi, ordine=st.nomi)
         if torch.device(device).type=="cuda":
             cpu = I.O.ROOT/"33655"
-            init = leggi_json(cpu/(r["nome"].replace("scienza-","tecnica-")+"-inizio.json"))
+            init = leggi_json(cpu/(nome_cpu+"-inizio.json"))
             ST.confronto(init["gruppi"],st.nomi,"gruppi CPU-GPU")
             ST.confronto(init["inventario"],st.inv,"inventario CPU-GPU")
         if last:
@@ -468,7 +482,7 @@ def avvio(T, prep, device, limite, job, t0):
             esigi(all(not o.state for o in st.opt.ottimizzatori.values()), "stato iniziale")
         metà = cfg["salvataggi"][0]
         if scienza:
-            esigi(start<=limite==finale,"limite scientifico")
+            esigi(start<=limite==(1 if copia else finale),"limite scientifico")
         else:
             esigi(start <= limite and (limite == start or limite == (metà if iniziale else finale)), "sequenza tecnica")
         ctrl = (CS.Scientifico if scienza else Controllo)(T, prep, st, proc, device, start, limite, es, report)
@@ -492,7 +506,7 @@ def avvio(T, prep, device, limite, job, t0):
         report["recupero"] = R.allinea(run,verifica)
         report.update(avvio=time.time()-t0, memoria_iniziale=D.memoria())
         negativo = run/"parita-negativa.json"
-        if scienza and fase=="R0" and not start:
+        if scienza and (fase=="R0" or replay and not copia) and not start:
             CS.ce(ctrl,0)
         if start != limite:
             esigi(not negativo.exists(), "cella già arrestata")

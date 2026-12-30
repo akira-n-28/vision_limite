@@ -98,7 +98,10 @@ def r2(via):
 
 
 def valida(r):
-    if r.get("autorizzazione")==SCIENZA:
+    if r.get("autorizzazione")==REPLAY:
+        a = r.get("replay",{})
+        attesa = replay(r.get("via"),r["vincoli"],a.get("job"),a.get("dose"))
+    elif r.get("autorizzazione")==SCIENZA:
         attesa = scientifica(r.get("via"),r.get("fase"),r["vincoli"],r.get("bivio"))
     elif "vincoli" in r:
         attesa = candidato(r.get("via"),r.get("fase"),r["vincoli"],r.get("bivio"))
@@ -175,4 +178,23 @@ def scientifica(via,fase,vincoli,bivio=None):
     r["numerica"].update(calendario=LUNGO.copy(),dal=257 if fase=="R2" else 1,scientifico=True)
     r["addestramento"].update(warmup_passi=102,salvataggi=[256,1024,2048] if fase=="R1" else [1024,2048],
                               basi=dict(violetto=[1e-5,2048],siglip2=[2e-6,1792]))
+    return r
+
+
+REPLAY = "replay-5e0b483"
+
+
+def replay(via,vincoli,job,dose):
+    from .recupero_c3 import impronta
+    f = Path("config/replay_immagini.json")
+    c = json.loads(f.read_bytes())
+    if not (isinstance(job,str) and job.isdigit() and int(job)>33766 and type(dose)==int and dose in (0,1)
+            and c["versione"]==REPLAY and impronta(vincoli)==c["vincoli"] and vincoli["flusso"]==c["piano"]
+            and c["micro"]==[[0,6],[1,7],[2,3],[4,5]]):
+        raise ValueError("origine o dose del replay")
+    r = scientifica(via,"R1",vincoli)
+    nome = ("replay-" if dose else "parita-")+via+"-R1"
+    r.update(autorizzazione=REPLAY,nome=nome,scopo="R1 con grafico estraneo" if dose else "parità R1 passo 1",
+             destinazione="${OUTPUT_ROOT}/"+REPLAY+"/"+nome,
+             replay=dict(dose=dose,job=job,config=P.sha256_file(f),viste=c["firme"]["viste"],micro=c["micro"]))
     return r

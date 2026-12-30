@@ -46,9 +46,14 @@ def verifica_famiglie(rows):
     return len(fam)
 
 
-def coppie(rows, micro):
-    vis = [i for i, r in enumerate(rows) if r["patch"]]
-    txt = [i for i, r in enumerate(rows) if not r["patch"]]
+def coppie(rows, micro, *, canonico=False):
+    if canonico:
+        esigi([r["fonte"]=="testo" for r in rows]==[False]*6+[True]*2 and
+              all(r["patch"] for r in rows[:6]) and sum(bool(r["patch"]) for r in rows[6:])<=1,"ruoli")
+        vis,txt = range(6),[6,7]
+    else:
+        vis = [i for i, r in enumerate(rows) if r["patch"]]
+        txt = [i for i, r in enumerate(rows) if not r["patch"]]
     esigi(len(vis) == 6 and len(txt) == 2 and sum(r["fonte"] == "algebra" for r in rows) == 4, "mix")
     a, b, *altri = vis
     gruppi = [[a, txt[0]], [b, txt[1]], altri[:2], altri[2:]]
@@ -109,7 +114,7 @@ def selezione(via, root=O.ROOT):
     return dict(piano=pn, scenes=scene, stats=stats, gruppi=gruppi, micro=parti, token=dict(token))
 
 
-def esempi(proc, dati, passo, nomi):
+def esempi(proc, dati, passo, nomi, *, sonda=False):
     esigi(tuple(nomi) == dati["piano"].lotti[passo], "ordine prefetch")
     es, rows = [], []
     for n in nomi:
@@ -122,7 +127,12 @@ def esempi(proc, dati, passo, nomi):
               C.C.impronta(target) == row["target"] and all(row[k] == v for k, v in stat.items()), "ingresso "+n)
         es.append(e)
         rows.append(row)
-    esigi(coppie(rows, dati["micro"][dati.get("indici",S.LOTTI)[passo]]) == dati["gruppi"][passo], "partizione")
+    replay = "replay" in dati.get("ricetta",{})
+    esigi(coppie(rows, dati["micro"][dati.get("indici",S.LOTTI)[passo]],canonico=replay)
+          == dati["gruppi"][passo], "partizione")
+    if replay and not sonda:
+        import replay_ingresso
+        es = replay_ingresso.adatta(proc,dati,passo,es)
     return es
 
 
@@ -136,8 +146,8 @@ def prepara(ric, cfg, paths):
         base = S.RADICE
     v = ric.get("vincoli")
     if v:
-        scientifico = ric.get("autorizzazione")==S.SCIENZA
-        base = S.SCIENZA if scientifico else S.NUOVA
+        scientifico = ric.get("autorizzazione") in (S.SCIENZA,S.REPLAY)
+        base = ric["autorizzazione"] if scientifico else S.NUOVA
         for j,h in v["indici"].items():
             esigi(P.sha256_file(O.ROOT/j/"indice.json")==h,"indice CPU")
     esigi(ck == ck.resolve() == Path(padre["percorso"]) and paths["corpus"] == O.ROOT/(v["dati"] if v else "33652")
@@ -164,6 +174,9 @@ def prepara(ric, cfg, paths):
         f = paths["corpus"]/"png"/(h+".png")
         esigi(f.resolve() == f and sha256(raw := f.read_bytes()).hexdigest() == h, "PNG "+h)
         pngs[h] = raw
+    if ric.get("autorizzazione")==S.REPLAY:
+        import replay_ingresso
+        replay_ingresso.collega(ric,dati,O.ROOT/ric["replay"]["job"])
     stato = ricetta.stato_destinazione(dest, ric, cfg, dati["piano"])
     return dict(dati, ricetta=ric, cfg=cfg, percorsi=paths, pngs=pngs, padre=padre,
                 record={r["id"]:r for r in dati["scenes"]}, rapporto=dict(destinazione=stato))
@@ -192,7 +205,7 @@ def leggi_v2(via,d,b,*,completo=False,scientifico=False):
         g = per[via,j]
         for v in S.ORIGINI:
             K.confronta(g,per[v,j])
-        gruppi.append(coppie(g,micro[j]))
+        gruppi.append(coppie(g,micro[j],canonico=scientifico))
         for r,s in zip(lotti[j],g,strict=True):
             esigi(all(r[k]==s[k] for k in ("id","famiglia","compito","png","passaggio","contenuto")),"record")
             stats[r["id"]] = s

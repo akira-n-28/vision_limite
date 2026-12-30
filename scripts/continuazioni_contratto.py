@@ -67,8 +67,13 @@ def collate(es):
     return t
 
 
-def partizione(es,rows,capacita,comune=False):
-    if comune:
+def partizione(es,rows,capacita,comune=False,*,canone=None):
+    if canone is not None:
+        esigi(comune and capacita==2 and [r["fonte"]=="testo" for r in rows]==[False]*6+[True]*2
+              and canone==[[0,6],[1,7],[2,3],[4,5]],"ruoli del piano")
+        gruppi = canone
+        K.visione_utile(gruppi,rows)
+    elif comune:
         v = [j for j,r in enumerate(rows) if r["patch"]]
         t = [j for j,r in enumerate(rows) if not r["patch"]]
         ordine = [v[0],t[0],v[1],t[1],*v[2:]]

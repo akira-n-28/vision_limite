@@ -18,6 +18,8 @@ class Spesa:
     """Un solo scrittore sotto esclusiva. Eventi non chiusi restano addebitati per intero."""
     def __init__(self,root=ROOT):
         self.path = root/"operazioni.jsonl"
+        self.replay = root.name==S.REPLAY
+        self.fisici = Counter()
         self.totali = Counter()
         self.visti = set()
         self.in_corso = {}
@@ -30,6 +32,18 @@ class Spesa:
         t,n = x["tipo"],x["n"]
         esigi(type(n)==int and n>0 and x["job"].isdigit(),"consumo")
         k = (x["cella"],t,x.get("passo"))
+        if self.replay:
+            copia = k[0].startswith("parita-")
+            esigi(t in ("aggiornamenti","ce","decode") and
+                  k[0] in {f"{p}-{v}-R1" for v in S.ORIGINI for p in ("parita","replay")},"operazione replay")
+            if t=="aggiornamenti":
+                self.fisici[copia] += n
+                esigi(self.fisici[copia]<=(3 if copia else 6144) and x.get("tentativo") and
+                      1<=k[2]<=(1 if copia else 2048) and not x["replica"],"passo replay")
+            elif t=="ce":
+                esigi(not copia and self.totali[t]+n<=384,"CE replay")
+            else:
+                esigi(self.totali[t]+n<=512,"sonde replay")
         if t=="restituzione":
             key = (k[0],"richieste",k[2])
             esigi(self.in_corso.pop(key)==3072 and n<=3072 and n==x["effettivi"],"saldo")
@@ -129,6 +143,11 @@ def ce(ctrl,n):
                  input=I.C.C.impronta(e.input_ids.tolist()))
             for r,x,(e,_) in zip(dati,esiti,es,strict=True)]
     esigi(all((x["consumo"] is None)==(x["split"]=="controllo") for x in rows),"CE split")
+    if "viste" in ctrl.prep:
+        pos = {x["origine"]:x for x in ctrl.prep["viste"].values() if x["fonte"]=="testo"}
+        for r in rows:
+            x = pos.get(r["id"])
+            r.update(assegnazione=x["condizione"] if x else None,consumato=x["condizione"] if r["gia_visto"] else None)
     P.write_new_json(ctrl.run/f"ce-{n}.json",rows)
 
 
@@ -160,6 +179,8 @@ class Scientifico(CT.Controllo):
 
     def budget(self,tipo,n,**info):
         if self.gpu:
+            if "viste" in self.prep:
+                info["tentativo"] = self.report.get("tentativo")
             self.spesa.prenota(tipo,n,cella=self.run.name,**info)
 
     def inferenza(self):
@@ -175,6 +196,23 @@ class Scientifico(CT.Controllo):
             self.eventi[0].record()
         self.t0 = time.perf_counter()
 
+    def lotto(self,step,examples):
+        if "viste" in self.prep:
+            from replay_ingresso import firme
+            self.ingressi = firme(self.prep,step,examples)
+            esigi(self.ingressi==self.prep["attesi"][step],"firme di consumo")
+        result = super().lotto(step,examples)
+        if self.gpu and step==0 and "viste" in self.prep:
+            via = self.prep["ricetta"]["via"]
+            old = leggi_json(ROOT/f"scienza-{via}-R1/confronto-1.json")["ingressi"]
+            attuali = self.report["quinto"]["ingressi"]
+            diff = [i for i,(a,b) in enumerate(zip(old,attuali,strict=True)) if a!=b]
+            attesa = [self.prep["viste"][i]["pos"]-6 for i in self.pn.lotti[0]
+                      if self.prep["viste"][i]["donatore"] and self.prep["ricetta"]["replay"]["dose"]]
+            self.report["micro_diverse"] = diff
+            esigi(diff==attesa,"primo lotto, microcoppie diverse "+str(diff))
+        return result
+
     def gradienti(self,step):
         super().gradienti(step)
         esigi(len(self.norme)==len(self.stato.trainable),"gradiente mancante")
@@ -187,6 +225,8 @@ class Scientifico(CT.Controllo):
         n = step+1
         st = self.stato
         verifica_lr(st,n)
+        if "viste" in self.prep:
+            rec["ingressi"] = self.ingressi
         if self.confronto:
             x = self.report.pop("apertura_gruppi")
             x.update(ids=rec["ids"],norme=rec["gradienti"])
@@ -212,13 +252,20 @@ class Scientifico(CT.Controllo):
             residuo = (self.end-n)*sum(self.ordinari)/len(self.ordinari)
             print("proiezione passi residui cella (s)",n,residuo,rec["memoria"],flush=True)
             esigi(residuo<7200,"durata cella oltre allocazione")
+        if "viste" in self.prep and self.gpu and n in (16,64,256,512,1024,1536,1984):
+            rimane = int(os.environ["RI_FINE"])-time.time()
+            residuo = (self.end-n)*sum(self.ordinari)/len(self.ordinari)
+            margine = sum(145 for k in st.cfg["salvataggi"] if k>=n)+300
+            rec["previsione"] = dict(residuo=residuo,margine=margine,disponibile=rimane)
+            print("previsione",n,rec["previsione"],flush=True)
+            esigi(residuo+margine<rimane,"proiezione fuori tetto")
 
     def confine(self,n,h):
         self.report.setdefault("checkpoint_scientifici",{})[str(n)] = dict(
             manifesto=h,secondi=self.report["secondi_checkpoint"],memoria=self.report["picco_io"])
         if self.gpu:
             self.spesa.verifica()
-            CT.dimensione(ROOT,limite=244)
+            CT.dimensione(self.run.parent,limite=142 if "viste" in self.prep else 244)
         if n>self.fork:
             ce(self,n)
         if n<self.end:
