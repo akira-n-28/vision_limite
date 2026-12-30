@@ -1,0 +1,30 @@
+{
+ "base":"21a7b66d2718c8f707aac56af78e2c1adef0ef2d",
+ "ledger":"4598cbb88fb084945316c779d721d8192a65f4d4a5ecb22e6481e820d55d9628",
+ "training":"4fa546beec1e7b7d69d2605bbdd4dc62a1ef7b76",
+ "origini":{
+  "33746":"012d5b9e49c55e714455f9f79d24b8fdb131364a6df6ecf1c8df0cca6c4ace28",
+  "33747":"34f48768df772bec5f6203c0a21240dc504cb257f9825aa94a13905bb36690e3",
+  "33748":"0be9bd5ed1f01dc0119b3b529a2a45d27bd84ce99a91566a754946f3360d8350",
+  "33752":"68f309323e6a89c846a16c281220c5c5e8eac9044572b701c8379716d41120e3",
+  "33753":"0897502e05f24af961e018034fea1c9d3f8cf75da481213d8ee06441e8c5750e",
+  "33754":"b56862c3025a40b40fbf55cdf226d203c64e90b77cc648e08200ec20a10d92e4"
+ },
+ "nome":"batteria-21a7b66",
+ "criteri":"esterno-passaggi-1",
+ "piano":"f1f71dde046dca87faf1b0e589ee0fdcdc0634a46a4708997c50b01dd1424e97",
+ "stati":"209c830771a7dca8e9c8f1c8752c6d3d037bd0f16fd6f4c0dc4408ed3ff7f078",
+ "trasferimento":"546e5481c2e6ad6c4c8fd38b2b76a2ff5fd9caf34e32529362b98a9d6edeffcc",
+ "operazioni":["mv-f-ammissione","mv-f-nucleo","mv-f-raccordo","mv-f-diagnosi","mv-f-esiti"],
+ "minuti":[65,750,30,780,65],
+ "tetti":{"gpu":93600,"cpu":10800,"risposte":8208,"token":2600000,"imposti":1024,"gib":32},
+ "previsione":{"somma":362.17,"puro":450.61,"ordinata":4,"estrazione":47,"altri":16,"prodotto":362.17,
+   "estranea":512,"neutra":512,"coerente":300,"bianco":300,"distrattore":300,"punti":656,"differenze":656,
+   "calcolo":656,"originale":768,"corrente":768,"banca":768},
+ "arresto":"A ogni richiesta prenotare il massimo incluso EOS. Nessuna estensione. Almeno 300 secondi per la chiusura. Ricalcolo per blocco senza chiavi. Incompletezza esplicita se fuori tetto.",
+ "analisi":{"primario":"entrambe le somme a EOS v2 per famiglia F64","testo":"valore esterno a EOS, anche univoco",
+  "contrasti":[["R1","R0"],["R2","R1"],["R0","P"]],"seme":2026123001,"repliche":10000,
+  "unita":"famiglia, stessa estrazione stratificata per ruolo e assegnazione su tutte le celle",
+  "intervallo":"percentili lineari 2.5/97.5 descrittivi sul singolo seme",
+  "sensibilita":"esclusi D8 e T16, esclusione di un modulo entro ruolo alla volta"}
+}
