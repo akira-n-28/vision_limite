@@ -66,6 +66,7 @@ def passa(st,cfg,device,pn,consumati):
     v = cfg["variante"]
     g = A.genitore(v,f)
     padre = st.cfg
+    esigi(A.politica(cfg) == A.politica(padre), "politica al bivio")
     limite = A.LIMITI[g["fase"]]
     esigi(padre["tratto"]==g["fase"] and padre["variante"]==g["variante"] and
           all(cfg[k]==padre[k] for k in ("via","cpu","dati")) and pn.seme==padre["seme"]

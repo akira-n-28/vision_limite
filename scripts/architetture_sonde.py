@@ -190,8 +190,12 @@ def numeri(st,info,criteri,*,cartella=None):
     if cartella is not None:
         cartella.mkdir()
     cap = N.Cattura(normuon)
+    backend = normuon.stato_bf16()
+    atteso = (False, backend[1])
     with cap.attiva():
         yield
+    esigi(normuon.stato_bf16()==backend and all(c["backend_bf16"]==atteso for c in cap.chiamate),
+          "isolamento o esecuzione della politica")
     nomi = [n for n in sum(st.nomi["normuon"],[]) if st.master.pesi[n].grad is not None]
     chiamate = dict(zip(nomi,cap.chiamate,strict=True))
     registro = dict(chiamate=nomi, assenti=sorted(B.aggiunte(st.cfg["variante"])-prima.keys()),
@@ -215,7 +219,11 @@ def numeri(st,info,criteri,*,cartella=None):
                      rapporto=float(((rif-p).abs()/soglia).max()))
         else:
             c = chiamate[n]
-            asse = (c["r"]==1 and not g["shape_lr_mult"] and
+            associata = (g["polar_express"]==o.politica==normuon.RIDUZIONI_FP32 and
+                         c["id_nu"]==id(y["nu"]) and c["stessa_uscita"]
+                         and torch.equal(c["nu_dopo"],y["nu"])
+                         and torch.equal(c["nu_prima"],x.get("nu",torch.zeros_like(y["nu"]))))
+            asse = (associata and c["r"]==1 and not g["shape_lr_mult"] and
                     y["nu"].shape==(p.shape[0],) and y["nu"].dtype==torch.float32)
             if not asse:
                 errori.append("riduzione U "+n)
@@ -224,9 +232,6 @@ def numeri(st,info,criteri,*,cartella=None):
             if not ok:
                 errori.append("oracolo NorMuon "+n+" "+str(r.get("esiti","U nullo")))
             if cartella is not None:
-                associata = (c["id_nu"]==id(y["nu"]) and c["stessa_uscita"]
-                             and torch.equal(c["nu_dopo"],y["nu"])
-                             and torch.equal(c["nu_prima"],x.get("nu",torch.zeros_like(y["nu"]))))
                 sito = PE.conserva(cartella,n,nomi.index(n),associata,c,w,p,grad,g,x,y,r,traccia,
                                    valido and asse and ok)
                 sito.update(asse=asse,stato_valido=valido)

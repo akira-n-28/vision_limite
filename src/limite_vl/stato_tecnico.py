@@ -109,7 +109,15 @@ class Stato:
     def congelati(self):
         return {n:p for n,p in self.trainer.tensori_di_stato(self.model) if n not in self.master.pesi}
 
+    def verifica_politica(self):
+        if "tratto" in self.cfg:
+            from .architetture import politica
+            o = self.opt.ottimizzatori["normuon"]
+            esigi(o.politica == politica(self.cfg), "politica effettiva")
+            o.verifica_politica(o.param_groups)
+
     def contenuto(self, passo, comuni=False):
+        self.verifica_politica()
         parti = {}
         for k,o in self.opt.ottimizzatori.items():
             if comuni and k == "siglip2":
@@ -190,15 +198,22 @@ class Stato:
         nomi = [n for n in self.master.pesi if self.gruppi[n] in gruppi]
         esigi(s["passo"] == passo and list(s["master"]) == nomi and
               list(s["gruppi"]) == gruppi, "master o gruppi")
-        for n,t in s["master"].items():
-            m = self.master.pesi[n]
-            esigi(t.dtype == m.dtype and t.shape == m.shape, "master "+n)
-            m.copy_(t)
+        # Verificare anche la direzione corrente -> salvato prima della prima copia.
+        self.verifica_politica()
         for k,v in s["gruppi"].items():
             o = self.opt.ottimizzatori[k]
             esigi(v["nomi"] == self.nomi[k] and list(v["stati"]) == sum(self.nomi[k], []), "associazione "+k)
             for g, saved in zip(o.param_groups, v["gruppi"], strict=True):
-                esigi(all(g[a] == val for a,val in saved.items() if a != "lr"), "politica "+k)
+                esigi(g.keys()-{"params"} == saved.keys() and
+                      all(g[a] == val for a,val in saved.items() if a != "lr"), "politica "+k)
+        for n,t in s["master"].items():
+            m = self.master.pesi[n]
+            esigi(t.dtype == m.dtype and t.shape == m.shape, "master "+n)
+        for n,t in s["master"].items():
+            self.master.pesi[n].copy_(t)
+        for k,v in s["gruppi"].items():
+            o = self.opt.ottimizzatori[k]
+            for g, saved in zip(o.param_groups, v["gruppi"], strict=True):
                 g["lr"] = saved["lr"]
             for n, st in v["stati"].items():
                 m = self.master.pesi[n]

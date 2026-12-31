@@ -190,9 +190,15 @@ class Controllo(C.Controllo):
         st = self.stato
         verifica = self.f=="A" and self.modo in ("prefisso","diagnosi") and B.aggiunte(self.v)
         traccia = self.out/f"polare-{self.passo}" if self.modo=="diagnosi" else None
-        with S.numeri(st,self.variabili,COD["riferimenti"],cartella=traccia) if verifica else nullcontext():
-            yield
-            self.fase("fine_step")
+        st.verifica_politica()
+        backend = S.normuon.stato_bf16()
+        try:
+            with S.numeri(st,self.variabili,COD["riferimenti"],cartella=traccia) if verifica else nullcontext():
+                yield
+                self.fase("fine_step")
+        finally:
+            esigi(S.normuon.stato_bf16()==backend, "backend dopo NorMuon")
+            st.verifica_politica()
 
     def registra(self,step,rec,cons,steps_log,salva):
         st = self.stato

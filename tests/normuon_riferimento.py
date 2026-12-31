@@ -302,6 +302,21 @@ def aggiornamento(W: torch.Tensor, delta: torch.Tensor, eta: float, lam: float) 
 
 # ---------------------------------------------------------------- osservazione dell'implementazione
 
+@contextmanager
+def replica(c):
+    """Riproduce il backend osservato all'ingresso del polare, anche a step già concluso."""
+    mat = torch.backends.cuda.matmul
+    prima = (mat.allow_bf16_reduced_precision_reduction, mat.allow_bf16_reduced_precision_reduction_split_k)
+    atteso = c["backend_bf16"]
+    try:
+        if prima != atteso:
+            mat.allow_bf16_reduced_precision_reduction = atteso
+        yield
+    finally:
+        if prima != atteso:
+            mat.allow_bf16_reduced_precision_reduction = prima
+
+
 class Cattura:
     """Durante `NorMuon.step` avvolge `polar_express` e `normuon_direction` del modulo limite_vl.optim.normuon e ne
     registra ingressi e uscite, nell'ordine delle chiamate: G~ (ingresso di Polar Express), U (uscita), nu prima e dopo,
@@ -316,8 +331,9 @@ class Cattura:
         pe, nd = self.modulo.polar_express, self.modulo.normuon_direction
 
         def pe_spia(g):
+            stato = self.modulo.stato_bf16()
             u = pe(g)
-            self.chiamate.append({"G_tilde": g.detach().clone(), "U": u.detach().clone(), "id_uscita": id(u)})
+            self.chiamate.append({"backend_bf16": stato, "G_tilde": g.detach().clone(), "U": u.detach().clone(), "id_uscita": id(u)})
             return u
 
         def nd_spia(u, nu, beta2, r):
@@ -346,8 +362,9 @@ def confronto_passo(c: dict, G: torch.Tensor, B_prec: torch.Tensor, B_dopo: torc
     emul32 = polar_express_bf16_emulata(c["G_tilde"], torch.float32)
     esatto = polar_express_64(c["G_tilde"])
     import limite_vl.optim.normuon as modulo  # solo per rieseguire il codice del modulo iterazione per iterazione
-    per_op = confronto_per_operazione(modulo, c["G_tilde"], traccia=traccia, quadrato=quadrato)
-    per_iter = confronto_per_iterazione(modulo, c["G_tilde"])
+    with replica(c):
+        per_op = confronto_per_operazione(modulo, c["G_tilde"], traccia=traccia, quadrato=quadrato)
+        per_iter = confronto_per_iterazione(modulo, c["G_tilde"])
     red = riduzione_varianza(U, c["nu_prima"], c["beta2"], regola)
     upd_rif = aggiornamento(W_prec, c["delta"], eta, lam)
     upd = W_dopo.double() - W_prec.double()

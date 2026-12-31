@@ -4,6 +4,8 @@ from pathlib import Path
 
 from . import calibrazione as C, memoria as M, provenance as P
 
+from .optim.normuon import RIDUZIONI_FP32
+
 PRECOCI = ("C3", "Diretto", "M0", "Mxy", "Mg", "Mxyg")
 VIE = PRECOCI + ("Mxyg-B", "Mxyg-C")
 FASI = {"A": (1,8192), "B": (1,256), "C": (257,2048)}
@@ -11,7 +13,17 @@ SEME_A, SEME_BC, SVILUPPO = 2026123103, 2026122903, 2026123102
 PIANO_BC = "43b51a6a1693390f4e59660cd15372bb6653ebcdd5e2836727d330e7d0e58b71"
 VISTE = "57586d865dde52a288cf7a8320d18d7367ba9485cb0c7609b99fa5c25836485f"
 ARCHIVIO = "architetture-tecnica-ac79484/34003"
-RADICE = "architetture-diagnosi-2bc2095"
+RADICE = "normuon-calibrazione-c04fb0e"
+STORICHE = {"34003": ARCHIVIO, "34006": "architetture-diagnosi-2bc2095/34006"}
+
+
+def politica(cfg):
+    """Le ricette precedenti non hanno un campo di politica."""
+    valori = cfg.get("numerica", {})
+    nuova = "tratto" in cfg and cfg.get("cpu") not in STORICHE
+    if ("polar_express" in valori) != nuova or nuova and valori["polar_express"] != RIDUZIONI_FP32:
+        raise ValueError("politica numerica non ammessa")
+    return valori.get("polar_express")
 
 
 def via(v):
@@ -67,7 +79,7 @@ def specifica(v, fase):
     piano.update(epoche=1, esempi_per_passo=8, esempi_per_riga=1)
     return dict(formato="prospetto-ac79484/1", attivo=False, via=base, variante=v, tratto=fase,
                 intervallo=list(FASI[fase]), genitore=parent, modello=m, addestramento=a, piano=piano,
-                numerica=dict(determinismo=True, warn_only=False, soglie=C.SOGLIE.copy(),
+                numerica=dict(polar_express=RIDUZIONI_FP32, determinismo=True, warn_only=False, soglie=C.SOGLIE.copy(),
                               calendario=C.LUNGO.copy() if fase!="A" else
                               dict(totale=8192, comuni=410, bivio=8192, torre=0)))
 
@@ -100,7 +112,9 @@ def tecnica(v,fase,job,piano):
                                              origine="33551 a passo zero")
     nome = "copia-"+v+"-"+fase
     archivio = "${OUTPUT_ROOT}/"+ARCHIVIO
-    root = archivio if job=="34003" else "${OUTPUT_ROOT}/"+RADICE+"/"+job
+    if job in STORICHE:
+        del r["numerica"]["polar_express"]
+    root = "${OUTPUT_ROOT}/"+STORICHE.get(job, RADICE+"/"+job)
     r.update(formato=TECNICA,nome=nome,fase=REGIMI[fase],cpu=job,scopo="solo tecnica isolata",
              destinazione=root+"/copie/"+nome,corpus=dict(percorso=archivio+"/dati",manifest_sha256=piano),
              valutazione=dict(insiemi=None,valuta_ai_passi=[],intermedie=[],finali=[],max_nuovi_token=0,

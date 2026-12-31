@@ -512,11 +512,13 @@ def costruisci_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Para
         gruppi_effettivi(opt, trainable, groups)
         return opt, torch.optim.lr_scheduler.LambdaLR(opt, lam), groups
     from limite_vl.optim.normuon import NorMuon
+    from limite_vl.architetture import politica
 
     nm = cfg["ottimizzatore"]["normuon"]
     by_name = dict(trainable)
     muon = NorMuon([by_name[n] for n in nm["tensori"]], lr=nm["lr"], momentum=nm["momentum"], beta2=nm["beta2"],
-                   weight_decay=nm["weight_decay"], reduce=nm["reduce"], shape_lr_mult=nm["shape_lr_mult"])
+                   weight_decay=nm["weight_decay"], reduce=nm["reduce"], shape_lr_mult=nm["shape_lr_mult"],
+                   politica=politica(cfg))
     adam = torch.optim.AdamW(adam_params(lambda n: groups[n] == "adamw"), **adam_kw)
     parts = {"normuon": muon, "adamw": adam}
     funzioni = {"normuon": lam, "adamw": lam}

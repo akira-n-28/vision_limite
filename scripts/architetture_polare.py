@@ -66,9 +66,12 @@ def osserva(c, w, p, grad, g, x, y, r, traccia):
     """Mantiene il verdetto storico, anche quando il criterio descrittivo del 5% è falso."""
     r.update(gram=[p.shape[1]]*2,statistiche=y["nu"].numel())
     if not c["U"].count_nonzero():
+        with N.replica(c):
+            q = N.confronto_per_operazione(normuon,c["G_tilde"],traccia=traccia)
         if traccia is not None:
-            traccia["nullo"] = N.confronto_per_operazione(normuon,c["G_tilde"],traccia=traccia)
-        return torch.equal(w,p) and not c["delta"].count_nonzero()
+            traccia["nullo"] = q
+        return (q["ok"] and q["uguale_alla_fine_di_polar_express"] and torch.equal(w,p)
+                and not c["G_tilde"].count_nonzero() and not c["delta"].count_nonzero())
     q = N.confronto_passo(c,grad,x.get("B",torch.zeros_like(p)),y["B"],w,p,
                           g["momentum"],g["lr"],g["weight_decay"],traccia=traccia)
     r["esiti"] = N.esito_passo(q)
@@ -85,7 +88,8 @@ def conserva(cartella, nome, ordine, associata, c, w, p, grad, g, x, y, r, tracc
     for op in operazioni:
         if op["tipo"]=="prodotto":
             a,b = op["operandi"]
-            op.update(fp32=a.float()@b.float(), fp64=a.double()@b.double(), ripetizione=a@b)
+            with N.replica(c):
+                op.update(fp32=a.float()@b.float(), fp64=a.double()@b.double(), ripetizione=a@b)
     misure = misura(c,w,p,traccia)
     polare = {k:v for k,v in c.items() if not k.startswith("id_")}
     gruppo = {k:v for k,v in g.items() if k!="params"}

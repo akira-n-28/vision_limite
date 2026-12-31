@@ -1,0 +1,38 @@
+{
+ "politica": "riduzioni-fp32-v1",
+ "job": "34008",
+ "sha": "c74b7d4f42aafe0248ba859dcfe12ba2df8b4dc3",
+ "albero": "f8edd6f1daf4485b792b5f51f7969504a85a2aab",
+ "indice": "ede5919491d354bf2434373f6f0f07de8dae6c22b3b849fc0d61944135f6e788",
+ "firme": {
+  "ambiente.json": "907cbee8efd4c560623b86db05104f02af2efedc0fbabfa78d4ae25371748abd",
+  "avvio.json": "790a944038106a1f77b5f380b018aca45874348c0c49a2083b30d165ad75b5ec",
+  "costi.json": "90597936750f3df498ac6435398e0de729d86bb6dd743aeecdc92f9610752a89",
+  "protocollo.json": "29a84510f4636e1c356a765d272b6a8ed7818a50b7abb8042376a03fb7d67f67",
+  "quadrato.json": "8bc180e72c382bc1611d728a66390aa549a6451567e1ff7a41cc1a7b55d0b390",
+  "riduzioni.json": "08e3530b69482a05770c11545d3a4f6e775b49c626db121d01f771c70c02f695",
+  "storico.json": "892473fee13b3dfbb50c2b59ef7c673757ce0b18a18f764309eb9d891929cd35"
+ },
+ "confronto": {
+  "storico": {
+   "idoneo": false,
+   "storico_riprodotto": true,
+   "incompatibili": 499,
+   "parziali_esatte_incompatibili": 261
+  },
+  "riduzioni": {
+   "idoneo": true,
+   "storico_riprodotto": false,
+   "incompatibili": 0,
+   "parziali_esatte_incompatibili": 0
+  },
+  "quadrato": {
+   "idoneo": true,
+   "storico_riprodotto": false,
+   "incompatibili": 0,
+   "parziali_esatte_incompatibili": 0
+  }
+ },
+ "criterio": "Due idonee. Riduzioni più rapide in tutte le 24 coppie per ogni via, picchi non superiori. Cambio del solo flag BF16, una volta per step seriale, con ripristino anche su eccezione.",
+ "gpu_s": 54
+}

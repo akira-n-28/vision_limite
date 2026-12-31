@@ -162,3 +162,63 @@ class Prove(unittest.TestCase):
                 avanza(t,3)
                 ST.confronto(target,t.confine(4))
                 self.assertRaises(ValueError,A.confine_futuro,A.specifica(v,"C"),path,h)
+
+    def test_politica_prima_di_pesi_e_momenti(self):
+        import copy
+        s = self.nuova("Mxyg")
+        avanza(s,0)
+        sig = s.confine(1)
+        for valore in ("non-ammessa",None):
+            def muta(x):
+                if valore is None:
+                    del x["polar_express"]
+                else:
+                    x["polar_express"] = valore
+            r = ric("Mxyg","A")
+            muta(r["numerica"])
+            self.assertRaises(ValueError,R.config_trainer,r)
+            c = cfg("Mxyg","A")
+            muta(c["numerica"])
+            self.assertRaises(ValueError,T.costruisci_ottimizzatore,c,s.trainable,8192,"cpu")
+            x = copy.deepcopy(s.contenuto(1))
+            next(iter(x["master"].values())).fill_(99)
+            muta(x["gruppi"]["normuon"]["gruppi"][0])
+            self.assertRaisesRegex(ValueError,"politica",s.importa,x,1,False)
+            ST.confronto(sig,s.confine(1))
+            c = cfg("Mxyg","B")
+            muta(c["numerica"])
+            self.assertRaisesRegex(ValueError,"politica",I.passa,s,c,"cpu",piano("A"),"")
+        for job in ("34003","34006"):
+            r = A.tecnica("Mxyg","A",job,"a"*64)
+            self.assertIsNone(A.politica(R.config_trainer(r)))
+            r["numerica"]["polar_express"] = A.RIDUZIONI_FP32
+            self.assertRaises(ValueError,R.valida_ricetta,r)
+
+    def test_puntatore_avanzato_e_prefisso_storico(self):
+        pn = piano("A")
+        with tempfile.TemporaryDirectory() as d:
+            s = self.nuova("Mxyg")
+            run = Path(d).resolve()/"copia"
+            R.registra_destinazione(run,ric("Mxyg","A"),s.cfg,pn)
+            digests = []
+            for i in range(2):
+                avanza(s,i)
+                (run/"consumati.tsv").write_text(ST.prefisso(pn,"R0",i+1,2))
+                with (run/"passi.jsonl").open("a") as f:
+                    print(json.dumps(dict(passo=i,ids=pn.lotti[i])),file=f)
+                digests.append(s.salva(run,i+1,pn,dict(passi=ST.P.sha256_file(run/"passi.jsonl"))))
+            target = s.confine(2)
+            a,b = (ST.destinazione(run,i) for i in (1,2))
+            self.assertEqual(ST.ultimo(run),(b,digests[1]))
+            t = ST.Stato(T,s.model,s.cfg,"cpu")
+            self.assertRaises(ValueError,t.carica,b,digests[1],pn,storico=True,atteso=1)
+            t.carica(a,digests[0],pn,storico=True,atteso=1)
+            avanza(t,1)
+            ST.confronto(target,t.confine(2))
+            for nome in ("passi.jsonl","consumati.tsv"):
+                p = run/nome
+                raw = p.read_bytes()
+                p.write_bytes(b"x"+raw[1:])
+                with self.assertRaisesRegex(ValueError,"prefisso"):
+                    t.carica(a,digests[0],pn,storico=True,atteso=1)
+                p.write_bytes(raw)

@@ -1,6 +1,6 @@
 """Confronto offline su tensori, senza modello. Le alternative restano locali alla prova."""
 from collections import Counter
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from fractions import Fraction
 from itertools import permutations
 import json
@@ -94,18 +94,8 @@ def inventari(root):
     return pesi
 
 
-def stato():
-    return (MAT.allow_bf16_reduced_precision_reduction, MAT.allow_bf16_reduced_precision_reduction_split_k)
-
-
-@contextmanager
-def riduzioni():
-    prima = stato()
-    try:
-        MAT.allow_bf16_reduced_precision_reduction = (False, prima[1])
-        yield
-    finally:
-        MAT.allow_bf16_reduced_precision_reduction = prima
+stato = M.stato_bf16
+riduzioni = M.riduzioni_fp32
 
 
 def contesto(modo):

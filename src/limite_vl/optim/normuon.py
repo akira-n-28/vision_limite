@@ -26,6 +26,7 @@ unico peso) si ortogonalizzano per blocchi indicando `split=[righe_q, righe_k, r
 """
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 from typing import Iterable
 
 import torch
@@ -37,6 +38,26 @@ POLAR_EXPRESS_COEFFS: tuple[tuple[float, float, float], ...] = (
     (3.285753657755655, -2.3681294933425376, 0.46449024233003106),
     (2.3465413258596377, -1.7097828382687081, 0.42323551169305323),
 )
+
+
+RIDUZIONI_FP32 = "riduzioni-fp32-v1"
+
+
+def stato_bf16():
+    mat = torch.backends.cuda.matmul
+    return (mat.allow_bf16_reduced_precision_reduction, mat.allow_bf16_reduced_precision_reduction_split_k)
+
+
+@contextmanager
+def riduzioni_fp32():
+    """Una volta per step seriale. Il setter booleano da solo reimposterebbe split-K."""
+    mat = torch.backends.cuda.matmul
+    prima = stato_bf16()
+    try:
+        mat.allow_bf16_reduced_precision_reduction = (False, prima[1])
+        yield
+    finally:
+        mat.allow_bf16_reduced_precision_reduction = prima
 
 
 def polar_express(g: torch.Tensor) -> torch.Tensor:
@@ -86,10 +107,17 @@ class NorMuon(torch.optim.Optimizer):
 
     def __init__(self, params: Iterable, lr: float = 0.0027, momentum: float = 0.95, beta2: float = 0.9,
                  weight_decay: float = 1.2, wd_mult: float = 1.0, reduce: str = "auto",
-                 split: list[int] | None = None, shape_lr_mult: bool = False):
+                 split: list[int] | None = None, shape_lr_mult: bool = False,
+                 politica: str | None = None):
         defaults = dict(lr=lr, momentum=momentum, beta2=beta2, weight_decay=weight_decay, wd_mult=wd_mult,
                         reduce=reduce, split=split, shape_lr_mult=shape_lr_mult)
+        if politica is not None:
+            if politica != RIDUZIONI_FP32:
+                raise ValueError("politica NorMuon")
+            defaults["polar_express"] = politica
+        self.politica = politica
         super().__init__(params, defaults)
+        self.verifica_politica(self.param_groups)
         for group in self.param_groups:
             for p in group["params"]:
                 if p.ndim != 2:
@@ -98,6 +126,16 @@ class NorMuon(torch.optim.Optimizer):
                     raise ValueError("NorMuon richiede pesi master in fp32")
                 if group["split"] is not None and sum(group["split"]) != p.shape[0]:
                     raise ValueError(f"split {group['split']} non somma alle righe {p.shape[0]}")
+
+    def verifica_politica(self, gruppi):
+        for g in gruppi:
+            if ("polar_express" in g) != (self.politica is not None) or g.get("polar_express") != self.politica:
+                raise ValueError("politica del gruppo NorMuon assente o diversa")
+
+    def load_state_dict(self, state_dict):
+        self.verifica_politica(state_dict["param_groups"])
+        super().load_state_dict(state_dict)
+        self.verifica_politica(self.param_groups)
 
     @staticmethod
     def _reduce_dim(shape: torch.Size, reduce: str) -> int:
@@ -114,6 +152,12 @@ class NorMuon(torch.optim.Optimizer):
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
+        self.verifica_politica(self.param_groups)
+        with riduzioni_fp32() if self.politica is not None else nullcontext():
+            self._aggiorna()
+        return loss
+
+    def _aggiorna(self):
         for group in self.param_groups:
             lr, mu, beta2 = group["lr"], group["momentum"], group["beta2"]
             lam = group["weight_decay"] * group["wd_mult"]
@@ -150,4 +194,3 @@ class NorMuon(torch.optim.Optimizer):
                     mask = (delta * p) > 0
                     p.sub_(p * mask, alpha=lam * eta * eta)
                 p.sub_(delta, alpha=eta)
-        return loss

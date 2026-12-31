@@ -146,7 +146,7 @@ def confronta_ricetta(r,origine):
     A.valida_tecnica(origine)
     delta = ricetta.differenze(r,origine)
     esigi(origine["cpu"]=="34003" and r["corpus"]["manifest_sha256"]==COD["piano"] and
-          set(delta)=={"cpu","destinazione"},"ricetta diversa dalla sorgente")
+          set(delta)=={"cpu","destinazione","numerica.polar_express"},"ricetta diversa dalla sorgente")
     return delta
 
 
@@ -193,6 +193,9 @@ def ricette(out,h):
                 p,dtype=torch.float32,device="meta"))) for n,p in attivi]
             opt,sch,g = T.costruisci_ottimizzatore(c,param,c["numerica"]["calendario"]["totale"],"cpu")
             T.gruppi_effettivi(opt,param,g)
+            nm = opt.ottimizzatori["normuon"]
+            esigi(nm.politica==A.politica(c)==A.RIDUZIONI_FP32, "politica "+v+f)
+            nm.verifica_politica(nm.param_groups)
             cnt = Counter(g.values())
             esigi(cnt["violetto"]==599*int(f!="A") and cnt["siglip2"]==405*int(f=="C")
                   and all(t["gruppo"]==g[n] for n,t in inv.items()),"blocchi "+v+f)
