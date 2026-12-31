@@ -35,7 +35,7 @@ def innesta(m,cfg):
             reader.scala_lettori = "rms"
             reader.aggiungi(xy,gate)
     M.verifica_scala(m,cfg)
-    M.verifica_scala(m,vars(m.config))
+    M.verifica_scala(m,{k:x for k,x in vars(m.config).items() if x is not None})
     ST.confronto(r,ST.firma(ST.rng()),"RNG all'innesto")
     dopo = m.adapter_state_dict()
     esigi(set(dopo)==set(prima)|nuovi and all(dopo[n].dtype==torch.float32 and

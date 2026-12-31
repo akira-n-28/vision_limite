@@ -1123,7 +1123,8 @@ def _ciclo(model, processor, cfg, run, device, log, batches, start, end, trainab
                     if tecnico and "soglie" in cfg.get("numerica",{}):
                         fn = tecnico.per_riga(loss_fn)
                     perdite.append(forward_backward(model, batch, fn, modo if mista else None,
-                                                    visti_passo, dove, None if parti is None else pesi[i], profilo))
+                                                    visti_passo, dove, None if parti is None else pesi[i],
+                                                    tecnico if tecnico and "tratto" in cfg else profilo))
                     if tecnico:
                         tecnico.stato.master.accumula()
             if profilo is not None:
@@ -1167,7 +1168,8 @@ def _ciclo(model, processor, cfg, run, device, log, batches, start, end, trainab
                 profilo.fase("ottimizzatori")
             if tecnico:
                 tecnico.prenota(step)
-            opt.step()
+            with tecnico.aggiornamento() if tecnico and "tratto" in cfg else contextlib.nullcontext():
+                opt.step()
             if tecnico:
                 tecnico.stato.master.ricopia()
             if torch.device(device).type == "cuda":
@@ -1759,6 +1761,11 @@ def esegui_ricetta(path: Path, job: str, verifica: bool = False, out: Path | Non
     t0 = time.time()
     caricata = carica_ricetta(path)
     dest = ricette.percorsi(caricata[0], env)["destinazione"]
+    if "tratto" in caricata[0]:
+        if continua or any(x is not None for x in (profilo,device,env,fino_al_passo)):
+            raise ValueError("solo copia isolata dal job tecnico")
+        import architetture_copie
+        return architetture_copie.esegui(path,caricata,job)
     if "fase" in caricata[0]:
         if continua or profilo is not None:
             raise ValueError("fase tecnica incompatibile")

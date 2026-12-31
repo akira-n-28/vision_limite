@@ -1,0 +1,17 @@
+{
+ "base": "ac794843046f9bc6f15552a5f1149f98ccb75b08",
+ "ledger": "88bbb02759c7d29ff4e5b83c2a108f6a184403091f8c547b4638c7a4fecb1b2f",
+ "radice": "architetture-tecnica-ac79484",
+ "training": 2026123103,
+ "operazioni": ["mv-ai-piano","mv-ai-copie","mv-ai-verifica"],
+ "minuti": [155,115,20],
+ "limiti": {"passi":160,"esempi":256,"decode":1024},
+ "iniziali": "f3d2f0b4d43f2da2045733c0e5d590e05c3a29d0f878dd38a3c8cd6bd4431541",
+ "griglie": "0be9bd5ed1f01dc0119b3b529a2a45d27bd84ce99a91566a754946f3360d8350",
+ "finalita": "sole copie isolate, inutilizzabili come origini scientifiche",
+ "parita": "identita per bit a percorso uguale, incluse le sonde imposte di ripresa",
+ "riferimenti": {"u":"normuon_riferimento.esito_passo strutturale e FP32, prodotto scalare aggiornamento-direzione negativo, coseno positivo. Distanza tra BF16 e ricorsione ideale FP64 e superamenti storici del 5% descrittivi per U","w_rtol":0.00002,"w_atol":1e-10},
+ "stress": ["C3","Diretto","Mxyg"],
+ "carichi": "Massimo costo d'attenzione e massimo congiunto normalizzato di patch, celle, densita e supervisione per ogni tratto e modalita. Spareggio per indice.",
+ "arresti": ["primo errore","perdita di integrita","non finito","inattivita persistente","parita fallita","budget insufficiente"]
+}

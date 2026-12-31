@@ -1,5 +1,5 @@
 """Solo SigLIP2 tecnico con torre aperta. Il padding rimane nel grafo di Torch."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import inspect
 from functools import partial
 
@@ -92,13 +92,16 @@ def identici(x,y):
 
 
 @contextmanager
-def stretta(model, tracce=None, forme=None):
+def stretta(model, tracce=None, forme=None, *, gia_stretta=False):
     from backward_lotto import stretta as determinismo
     mod = model.vision.embeddings
     nome = "resize_positional_embeddings"
     esigi(isinstance(mod,Siglip2VisionEmbeddings) and model.training and mod.position_embedding.weight.requires_grad
           and nome not in vars(mod) and getattr(mod,nome) is NATIVO, "istanza SigLIP2 aperta")
-    with determinismo():
+    if gia_stretta:
+        esigi(torch.are_deterministic_algorithms_enabled() and
+              not torch.is_deterministic_algorithms_warn_only_enabled(),"determinismo iniziale")
+    with nullcontext() if gia_stretta else determinismo():
         setattr(mod,nome,partial(ridimensiona,tracce=tracce,forme=forme))
         try:
             yield

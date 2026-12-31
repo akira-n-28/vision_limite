@@ -92,11 +92,17 @@ FIRMA = P.sha256_file(CONFIG3)
 BASE = "a3c622b2d0a697d3cc88b50e1a074196845c1de06eeacefc42deb13025932795"
 
 
-def guardia(*, replay=None):
+def guardia(*, replay=None, copie=None):
     e = os.environ
     op,sha,job = e["SLURM_JOB_NAME"],e["C3_SHA"],e["SLURM_JOB_ID"]
     ids = e["TR_PRIOR"].split(":")[1:]
-    if replay:
+    if copie:
+        ops,minuti = copie["operazioni"],copie["minuti"]
+        i = ops.index(op)
+        gpu = i==1
+        config,seme = Path("config/architetture_tecnica.json"),copie["training"]
+        firma,base,righe,limite = P.sha256_file(config),copie["ledger"],1990,copie["radice"]
+    elif replay:
         ops,minuti = replay["operazioni"],replay["minuti"]
         i = ops.index(op)
         gpu = 1<=i<=4
@@ -115,8 +121,9 @@ def guardia(*, replay=None):
     checkout()
     esigi(J.A.guardia.git("rev-parse","HEAD^{tree}").decode().strip()==e["R2_TREE"],"albero")
     links = J.legami(sha,ids,ops=ops,firma=firma,ledger=base,righe=righe,limite=limite)
-    if replay:
-        esigi(J.A.guardia.git("merge-base",sha,replay["base"]).decode().strip()==replay["base"],"base")
+    if replay or copie:
+        origine = (replay or copie)["base"]
+        esigi(J.A.guardia.git("merge-base",sha,origine).decode().strip()==origine,"base")
         for j in ids:
             x = leggi_json(J.ROOT/j/"indice.json")
             esigi(x["albero"]==e["R2_TREE"] and x["ledger"]==base and x["stats"]["ammesso"] is True,
@@ -133,7 +140,7 @@ def guardia(*, replay=None):
         esigi(torch.cuda.device_count()==1 and "H100 NVL" in torch.cuda.get_device_name(),"GPU")
     else:
         esigi(not e.get("SLURM_JOB_GPUS") and not torch.cuda.is_initialized(),"CPU")
-    if replay:
+    if replay or copie:
         esigi(e["SLURM_JOB_NODELIST"]=="lagrange0" and int(e["SLURM_MEM_PER_NODE"])==98304,"risorse")
         limiti.update(StartTime=dati["StartTime"],EndTime=dati["EndTime"])
     return links,dict(limiti,AllocTRES=dati["AllocTRES"])
