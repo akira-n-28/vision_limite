@@ -1990,3 +1990,5 @@ time	job_id	job_name	status	note
 2026-12-31T08:15:43+01:00	33945	mv-rb-voto	ok	sviluppo replay-batteria-8d0c76f 496f913d9906002d0e802210c8d9b18dfc12b35c indice 1b7ac62e7844622f33f53c1ded1e9cb8ecf88367d6e2e84b2abd978c6d0ae389 (uscita 0)
 2026-12-31T13:01:09+01:00	34003	mv-ai-piano	ok	sviluppo architetture-tecnica-ac79484 45d34ab49a0f43d2f7d7088e9cb3a7f85f990627 indice 36433d75d5dcd5eb9d575f4b5044371391460c213f246808dcbd4606b9d6434b (uscita 0)
 2026-12-31T13:16:38+01:00	34004	mv-ai-copie	failed	sviluppo architetture-tecnica-ac79484 45d34ab49a0f43d2f7d7088e9cb3a7f85f990627 /home/lebone/vision_limite/outputs/recupero-c3/34004 (uscita 1)
+2026-12-31T13:48:23+01:00	34006	mv-rm-origini	ok	sviluppo architetture-diagnosi-2bc2095 0044c421cbe61ef6f7170643ca29819661da49b7 indice 88f6883364eab553a0d806fb0bb9dcaefa3751807c812da10bb1f88ce03e9273 (uscita 0)
+2026-12-31T13:50:45+01:00	34007	mv-rm-mxy	failed	sviluppo architetture-diagnosi-2bc2095 0044c421cbe61ef6f7170643ca29819661da49b7 /home/lebone/vision_limite/outputs/recupero-c3/34007 (uscita 1)
