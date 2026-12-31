@@ -99,8 +99,10 @@ def guardia(*, replay=None, copie=None):
     if copie:
         ops,minuti = copie["operazioni"],copie["minuti"]
         i = ops.index(op)
-        gpu = i==1
-        config,seme = Path("config/architetture_tecnica.json"),copie["training"]
+        tensori = op=="mv-nm-tensori"
+        gpu = tensori or i==1
+        config = Path("config/normuon_confronto.json" if tensori else "config/architetture_tecnica.json")
+        seme = copie["training"]
         firma,base,righe,limite = P.sha256_file(config),copie["ledger"],copie["righe"],copie["radice"]
     elif replay:
         ops,minuti = replay["operazioni"],replay["minuti"]

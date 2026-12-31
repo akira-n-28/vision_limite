@@ -17,6 +17,7 @@ shift 2
 [[ ${SLURM_RESTART_COUNT:-0} == 0 && $SLURM_JOB_ID =~ ^[1-9][0-9]*$ ]] || exit 2
 mode=gpu
 case "$op" in
+  mv-nm-tensori) n=0 ;;
   mv-rm-origini) n=0; mode=cpu ;;
   mv-rm-mxy) n=1 ;;
   mv-p2-spazio) n=2; mode=cpu ;;
@@ -53,7 +54,12 @@ export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=4
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib" PYTHONHASHSEED=0
 protocollo=preparazione-8471fb9
 ingresso=scripts/calibrazione_job.py
-if [[ $op == mv-rm-* ]]; then
+if [[ $op == mv-nm-tensori ]]; then
+    protocollo=normuon-confronto-c04fb0e
+    ingresso=scripts/normuon_confronto.py
+    export SEED=2026123103 CONFIG_PATH=config/normuon_confronto.json
+    export PYTHONPATH=src:scripts:tests CUBLAS_WORKSPACE_CONFIG=:4096:8
+elif [[ $op == mv-rm-* ]]; then
     protocollo=architetture-diagnosi-2bc2095
     ingresso=scripts/architetture_job.py
     export SEED=2026123103 CONFIG_PATH=config/architetture_tecnica.json

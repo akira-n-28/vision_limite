@@ -1,0 +1,17 @@
+{
+ "base": "c04fb0e84a9cd6e118971ed39c27c1e7f62ff615",
+ "ledger": "78ae7007b36e0ad94b188f811c2a41feb8ca3565198d13f813cc640adad7dce6",
+ "righe": 1994,
+ "radice": "normuon-confronto-c04fb0e",
+ "training": 2026123103,
+ "operazioni": ["mv-nm-tensori"],
+ "minuti": [20],
+ "sha_34007": "0044c421cbe61ef6f7170643ca29819661da49b7",
+ "arresto": "2b15ebfab55737de119c89b6045316319969712dcfbb2e1c3133e5620d393774",
+ "indice_34006": "88f6883364eab553a0d806fb0bb9dcaefa3751807c812da10bb1f88ce03e9273",
+ "forme": [[256,10],[256,1280],[1280,1280],[1280,2560],[1280,4608],[2560,4608]],
+ "passi_pesi": {"C3":10240,"Diretto":10240,"M0":10240,"Mxy":10240,"Mg":10240,"Mxyg":10240,"Mxyg-B":2048,"Mxyg-C":1792},
+ "riscaldamento": 8, "ripetizioni": 24, "chiamate": [16,8,4,4,3,2],
+ "scelta": "Storico solo negativo. Escludere scarti incompatibili, controlli per operazione falliti, non determinismo o stato esterno mutato. Fra idonei preferire vantaggio ponderato ripetibile senza penalita per via o picchi sensibili. A parita quadrato FP32.",
+ "modelli": 0, "passi": 0, "corpus": false
+}

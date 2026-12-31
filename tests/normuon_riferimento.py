@@ -196,7 +196,7 @@ def _mm(p: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
     return _bf16(p.double() @ q.double())
 
 
-def confronto_per_operazione(modulo, G_tilde: torch.Tensor, *, traccia=None) -> dict:
+def confronto_per_operazione(modulo, G_tilde: torch.Tensor, *, traccia=None, quadrato=None) -> dict:
     """Controllo strutturale di Polar Express del modulo. Le iterate X_0..X_5 vengono dal codice del modulo
     (iterate_del_modulo). Una replica in bf16 delle righe 3-12 esegue ogni iterazione dall'iterata precedente del modulo
     e deve dare la stessa iterata bit per bit (così la replica è il codice del modulo); poi ogni operazione della replica
@@ -227,7 +227,7 @@ def confronto_per_operazione(modulo, G_tilde: torch.Tensor, *, traccia=None) -> 
         x = xs[k - 1].to(torch.bfloat16)
         alta = x.shape[0] > x.shape[1]
         A = x.mT @ x if alta else x @ x.mT
-        AA = A @ A
+        AA = A @ A if quadrato is None else quadrato(A)
         bA, cAA = b * A, c * AA
         P = bA + cAA
         PX = x @ P if alta else P @ x
@@ -336,7 +336,7 @@ class Cattura:
 
 
 def confronto_passo(c: dict, G: torch.Tensor, B_prec: torch.Tensor, B_dopo: torch.Tensor, W_prec: torch.Tensor,
-                    W_dopo: torch.Tensor, mu: float, eta: float, lam: float, regola: str = "auto", *, traccia=None) -> dict:
+                    W_dopo: torch.Tensor, mu: float, eta: float, lam: float, regola: str = "auto", *, traccia=None, quadrato=None) -> dict:
     """Confronto a ingressi uguali di un passo dell'implementazione (chiamata catturata c, buffer e pesi prima e dopo)
     con il riferimento: ogni stadio riceve gli ingressi che l'implementazione ha usato davvero, così uno scarto si
     attribuisce allo stadio in cui nasce. Valori: errori relativi in Frobenius."""
@@ -346,7 +346,7 @@ def confronto_passo(c: dict, G: torch.Tensor, B_prec: torch.Tensor, B_dopo: torc
     emul32 = polar_express_bf16_emulata(c["G_tilde"], torch.float32)
     esatto = polar_express_64(c["G_tilde"])
     import limite_vl.optim.normuon as modulo  # solo per rieseguire il codice del modulo iterazione per iterazione
-    per_op = confronto_per_operazione(modulo, c["G_tilde"], traccia=traccia)
+    per_op = confronto_per_operazione(modulo, c["G_tilde"], traccia=traccia, quadrato=quadrato)
     per_iter = confronto_per_iterazione(modulo, c["G_tilde"])
     red = riduzione_varianza(U, c["nu_prima"], c["beta2"], regola)
     upd_rif = aggiornamento(W_prec, c["delta"], eta, lam)
