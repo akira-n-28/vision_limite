@@ -1,0 +1,22 @@
+{
+  "attivo": false,
+  "seme": 2026123102,
+  "split": "sviluppo",
+  "storico": "33943/politica.json",
+  "generazione": {"greedy": true, "batch": 1, "cache": true, "testa": "oracle_exact", "breve": 128, "ordinata": 64, "lungo": 3072, "troncamento": "insuccesso e segnalazione separata"},
+  "voto": {
+    "storico": "finale_voto invariato e separato",
+    "breve": "EOS e stringa esterna esatta dopo strip, prefill chiuso mascherato",
+    "lungo_nuovo": "Un think non vuoto, solo boxed esterno con intero o frazione canonica e EOS. Astensione per forma non leggibile. Conta come insuccesso nel denominatore.",
+    "composizione": "Entrambe le letture, astensione, compensazione, calcolo simbolico dai soli valori letti, integrata e premesse esatte separati",
+    "Q": "32 famiglie con bersaglio e invariante corretti su entrambi i PNG",
+    "J": "48 famiglie con puro, G sui due estranei e S sulle due somme v2. Bianco separato.",
+    "disaggregati": ["G/32", "G/16 fuori replay", "puro/96", "P16", "spazio per asse", "cambio", "invarianza", "fatti", "funzioni", "equazione", "rapporto", "dominio reale", "discriminante se scritto"]
+  },
+  "primari_descrittivi": {"Q": "((Mxy-M0)+(Mxyg-Mg))/2", "J": "((Mg-M0)+(Mxyg-Mxy))/2"},
+  "secondari": ["Mxy-M0", "Mxyg-Mg", "Mg-M0", "Mxyg-Mxy", "Mxyg-Mxy-Mg+M0", "Mxyg-Mxyg-B", "Mxyg-B-Mxyg-C", "Mxyg-C-M0"],
+  "esterni": ["C3", "Diretto"],
+  "incertezza": {"unita": "famiglia appaiata", "discordanti": true, "bootstrap": 10000, "strati_Q": "ordine intestazioni", "strati_J": "procedura", "indici_condivisi": true, "percentili": [2.5, 97.5], "seme": 2026123102},
+  "segnale_nette_vs_M0": {"Q_o_J_almeno": 4, "perdite_oltre": {"J": 2, "S": 2, "puro": 2, "P16": 1, "G_fuori": 1}, "segnala_derivazioni": true},
+  "impiego": "Un solo seme. Nessuna selezione, graduatoria o non inferiorità. Traiettoria fissa a fine A e B. Stati correlati."
+}
