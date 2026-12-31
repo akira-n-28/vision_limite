@@ -122,7 +122,19 @@ def pianifica(src,stati,pol):
                 esigi(h==f["candidato"],"chiave storica "+r["uso"])
             (riusi if rinvio else nuove).append(r)
             logiche.append(dict(r,storica=rinvio))
-    nuove.sort(key=lambda r:(r["blocco"],CELLE.index(r["dest"]),r["png"] is None))
+    # Nell'apertura si esaurisce la visione prima del puro. Non ordinare i
+    # membri per digest del prompt, che può invertire l'ordine del pannello.
+    sequenza = []
+    for a in src["coppie"]:
+        sequenza.extend((k,a["id"]) for k in (*VISTE,"puro"))
+        sequenza.extend(("somma",u) for u in a["membri"])
+    for g in src["pan"]["P16"]:
+        sequenza.extend((k,u) for k in ("somma","prodotto") for u in g)
+    for g in src["pan"]["D8"]:
+        sequenza.extend((k,u) for k in ("coerente","distrattore","punti") for u in g)
+    pos = {k:j for j,k in enumerate(sequenza)}
+    nuove.sort(key=lambda r:(r["blocco"],CELLE.index(r["dest"]),r["png"] is None,
+                             pos.get((r["condizione"],r["id"]),len(pos))))
     esigi(len({r["uso"] for r in logiche})==len({r["fisica"] for r in logiche})==3024
           and len(riusi)==1080 and sum(r["blocco"]==0 for r in riusi)==108
           and Counter(r["blocco"] for r in nuove)==dict(enumerate(CFG["nuove"]))

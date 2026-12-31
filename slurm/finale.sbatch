@@ -22,6 +22,9 @@ case "$op" in
   mv-f-raccordo) n=2 ;;
   mv-f-diagnosi) n=3; mode=gpu ;;
   mv-f-esiti) n=4 ;;
+  mv-rb-piano) n=0 ;;
+  mv-rb-inferenza) n=1; mode=gpu ;;
+  mv-rb-voto) n=2 ;;
   *) exit 2 ;;
 esac
 [[ $# == "$n" ]] || exit 2
@@ -35,6 +38,13 @@ cd "$PROJECT_ROOT"
 source slurm/prologue.sh
 out="$OUTPUT_ROOT/recupero-c3/$SLURM_JOB_ID"
 export SEED=2026123001 CONFIG_PATH=config/continuazioni_finale.json TOKENIZERS_PARALLELISM=false
+nome=batteria-21a7b66
+prove=(test_finale_voto test_finale_piano test_finale_registro)
+if [[ $op == mv-rb-* ]]; then
+    export SEED=2026123101 CONFIG_PATH=config/replay_batteria.json
+    nome=replay-batteria-8d0c76f
+    prove+=(test_r1_piano test_r1_stati test_r1_job)
+fi
 export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=4
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib" PYTHONHASHSEED=0
 [[ $(git rev-parse HEAD) == "$sha" && $(git rev-parse 'HEAD^{tree}') == "$R2_TREE" ]]
@@ -44,11 +54,11 @@ esito_finale() {
     local code=$? digest
     if [[ $code == 0 && -f $out/indice.json ]]; then
         digest=$(sha256sum "$out/indice.json") || exit 1
-        ledger_note ok "sviluppo batteria-21a7b66 $sha indice ${digest%% *} (uscita 0)" || exit 1
+        ledger_note ok "sviluppo $nome $sha indice ${digest%% *} (uscita 0)" || exit 1
         exit 0
     fi
     if [[ $code == 0 ]]; then code=1; fi
-    ledger_note failed "sviluppo batteria-21a7b66 $sha $out (uscita $code)"
+    ledger_note failed "sviluppo $nome $sha $out (uscita $code)"
     exit "$code"
 }
 trap esito_finale EXIT
@@ -61,7 +71,7 @@ if [[ $mode == cpu ]]; then
     [[ -z ${SLURM_JOB_GPUS:-} && -z ${SLURM_STEP_GPUS:-} ]]
 fi
 if [[ $n == 0 ]]; then
-    srun env PYTHONPATH=src:scripts:tests "$RUN_PYTHON" -B -m unittest -v test_finale_voto test_finale_piano test_finale_registro
+    srun env PYTHONPATH=src:scripts:tests "$RUN_PYTHON" -B -m unittest -v "${prove[@]}"
 fi
 printf ' %q' srun "$RUN_PYTHON" -u -B scripts/finale_job.py "$@"
 echo

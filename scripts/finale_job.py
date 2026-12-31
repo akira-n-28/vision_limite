@@ -30,9 +30,18 @@ from finale_registro import CFG,CONFIG
 from limite_vl import ricetta
 from matrice_catena import checkout
 
+ENV = os.environ
+R1 = ENV.get("SLURM_JOB_NAME","").startswith("mv-rb-")
+if R1:
+    from r1_piano import CFG,CONFIG
 OPS = CFG["operazioni"]
 FIRMA = P.sha256_file(CONFIG)
-ENV = os.environ
+
+
+def durata_slurm(s):
+    giorni,_,ora = s.rpartition("-")
+    h,m,sec = map(int,ora.split(":"))
+    return (24*int(giorni or 0)+h)*3600+m*60+sec
 
 
 def ambiente(gpu):
@@ -65,7 +74,7 @@ def controlla(i,ids,incidenti):
     esigi(git("merge-base",sha,CFG["base"]).decode().strip()==CFG["base"],"base")
     base = git("show","HEAD:runs/ledger.tsv")
     attuale = Path("runs/ledger.tsv").read_bytes()
-    esigi(sha256(base).hexdigest()==CFG["ledger"] and len(base.splitlines())==1976 and attuale.startswith(base)
+    esigi(sha256(base).hexdigest()==CFG["ledger"] and len(base.splitlines())==(1987 if R1 else 1976) and attuale.startswith(base)
           and not git("ls-files","--others","--exclude-standard"),"ledger")
     links = {}
     prefix = f"sviluppo {CFG['nome']} {sha} "
@@ -93,8 +102,7 @@ def controlla(i,ids,incidenti):
     limiti = dict(Comment=sha,Partition="mat",Account="castelnuovo",QOS="castelnuovo_qos",
                   JobName=OPS[i],Restarts="0",Requeue="0",WorkDir=str(Path.cwd()))
     tres = dict(t.split("=") for t in dati["AllocTRES"].split(","))
-    ore,minuti,s = map(int,dati["TimeLimit"].split(":"))
-    durata = ore*3600+minuti*60+s
+    durata = durata_slurm(dati["TimeLimit"])
     gpu = i in (1,3) and ENV.get("FIN_SOLO_CPU","0")!="1"
     esigi(all(dati[k]==v for k,v in limiti.items()) and tres["cpu"]=="8" and tres["mem"]=="96G" and
           int(tres.get("gres/gpu",0))==int(gpu) and int(ENV["SLURM_CPUS_PER_TASK"])==8 and
@@ -107,12 +115,12 @@ def controlla(i,ids,incidenti):
               OPS.index(a["op"])<=i and a["precedenti"]==dict(list(links.items())[:OPS.index(a["op"])]),
               "incidente con origine diversa")
     if not incidenti:
-        R.risorse([("gpu" if j in (1,3) else "cpu",m*60,None) for j,m in enumerate(CFG["minuti"])])
+        R.risorse([("gpu" if j in (1,3) else "cpu",m*60,None) for j,m in enumerate(CFG["minuti"])],CFG["tetti"])
     else:
         # Il Mac riconcilia sacct e gli impegni residui prima di qualsiasi nuovo invio.
         saldi = json.loads(ENV["FIN_SALDI"])
         esigi(set(saldi)==set(incidenti+ids),"allocazioni precedenti")
-        R.risorse([*saldi.values(),("gpu" if gpu else "cpu",durata,None)])
+        R.risorse([*saldi.values(),("gpu" if gpu else "cpu",durata,None)],CFG["tetti"])
     return links,dict(limiti,**{k:dati[k] for k in ("AllocTRES","TimeLimit","StartTime","EndTime")}),gpu
 
 
@@ -124,16 +132,19 @@ def gruppo(file):
     import backward_lotto
     out = ROOT/ENV["SLURM_JOB_ID"]
     esigi(file.parent==out and file.resolve()==file and P.sha256_file(file)==ENV["FIN_GRUPPO"]
-          and ENV["SLURM_JOB_NAME"] in (OPS[1],OPS[3]),"blocco")
+          and ENV["SLURM_JOB_NAME"] in OPS[1::2],"blocco")
     x = leggi_json(file)
     esigi(x["job"]==out.name and x["sha"]==ENV["C3_SHA"] and x["piano"]==FIRMA,"provenienza")
     c = x["cella"]
-    reg = R.Registro(out,[ROOT/j for j in x["precedenti"]])
+    reg = R.Registro(out,[ROOT/j for j in x["precedenti"]],CFG)
+    if R1:
+        esigi(x["catena"]==reg.catena and x["certificato"]["cella"]==c and
+              reg.spesa["imposti"]+8<=CFG["tetti"]["imposti"],"ricevuta o sonde")
     def addebita(tipo,n):
         reg.imposti(c,tipo,n)
     blocco = x["blocco"]
     pref = f"{blocco}-{c}"
-    with backward_lotto.stretta(), M.sessione(c,x["stato"],x["politica"],addebita) as modello:
+    with backward_lotto.stretta(), M.sessione(c,x["stato"],x["politica"],addebita,x.get("certificato")) as modello:
         Z.pubblica(out/("carico-"+pref+".json"),modello.info)
         print("Carico",c,blocco,modello.info["secondi"],flush=True)
         for j,r in enumerate(x["richieste"]):
@@ -300,7 +311,10 @@ def main():
         Z.pubblica(out/"protocollo.json",CFG)
         Z.pubblica(out/"avvio.json",dict(job=out.name,op=OPS[i],sha=ENV["C3_SHA"],albero=ENV["R2_TREE"],
                                          precedenti=links,incidenti=incidenti,slurm=slurm,piano=FIRMA))
-        if i==0:
+        if R1:
+            import r1_job
+            stats = r1_job.esegui(i,out,ds,incidenti,fine,gpu)
+        elif i==0:
             stats = O.ammetti(out)
         elif i in (1,3):
             stats = produzione(out,ds,incidenti,fine,gpu)
@@ -309,9 +323,10 @@ def main():
         else:
             stats = chiudi(out,ds,incidenti)
         esigi(controlla(i,ids,incidenti)==(links,slurm,gpu),"mutazione")
-        n = sum(M.CS.CT.dimensione(f,limite=29) for j in ids+incidenti+[out.name]
+        soglia = CFG["tetti"]["gib"]-3
+        n = sum(M.CS.CT.dimensione(f,limite=soglia) for j in ids+incidenti+[out.name]
                 for f in (ROOT/j,ROOT/(".tmp-"+j)) if f.exists())
-        esigi(n<29<<30 and (gpu or not torch.cuda.is_initialized()),"spazio o dispositivo")
+        esigi(n<soglia<<30 and (gpu or not torch.cuda.is_initialized()),"spazio o dispositivo")
         ix = dict(job=out.name,op=OPS[i],sha=ENV["C3_SHA"],albero=ENV["R2_TREE"],ok=stats["ammesso"],
                   precedenti=links,incidenti=incidenti,piano=FIRMA,ledger=CFG["ledger"],slurm=slurm,
                   stats=stats,files=J.prodotti(out),byte=n,secondi=time.monotonic()-start)

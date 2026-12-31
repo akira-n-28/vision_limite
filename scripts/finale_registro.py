@@ -14,13 +14,13 @@ CFG = leggi_json(CONFIG)
 TETTI = CFG["tetti"]
 
 
-def risorse(allocazioni):
+def risorse(allocazioni,tetti=TETTI):
     usati = Counter()
     for classe,limite,effettivo in allocazioni:
         esigi(classe in ("cpu","gpu") and limite>0 and
               (effettivo is None or 0<=effettivo<=limite),"allocazione")
         usati[classe] += limite if effettivo is None else effettivo
-    esigi(all(n<=TETTI[k] for k,n in usati.items()),"tetti Slurm")
+    esigi(all(n<=tetti[k] for k,n in usati.items()),"tetti Slurm")
     return dict(usati)
 
 
@@ -30,7 +30,7 @@ def capienza(d,fine,limite=0):
 
 
 class Registro:
-    def __init__(self,out,precedenti=()):
+    def __init__(self,out,precedenti=(),cfg=CFG):
         self.out = out
         self.dirs = [*precedenti,out]
         self.spesa = Counter(token=0,imposti=0,risposte=0)
@@ -38,7 +38,8 @@ class Registro:
         self.aperti = {}
         self.chiusi = {}
         self.eventi = []
-        self.catena = CFG["base"]
+        self.catena = cfg["base"]
+        self.tetti = cfg["tetti"]
         esigi(len(set(self.dirs))==len(self.dirs),"job duplicato")
         for d in self.dirs:
             p = d/"spesa.jsonl"
@@ -74,7 +75,7 @@ class Registro:
             self.spesa["token"] -= a["n"]-n
             self.spesa["risposte"] += 1
             self.chiusi[h] = x
-        esigi(all(n<=TETTI[k] for k,n in self.spesa.items()),"tetto cumulativo")
+        esigi(all(n<=self.tetti[k] for k,n in self.spesa.items()),"tetto cumulativo")
         self.catena = impronta(x)
         self.eventi.append(x)
 
@@ -98,7 +99,7 @@ class Registro:
               "output presente")
         esigi(not self.aperti or (set(self.aperti)=={h} and incidente),"prenotazione aperta")
         capienza(self.out,fine,n)
-        if self.spesa["token"]+n>TETTI["token"] or self.spesa["risposte"]>=TETTI["risposte"]:
+        if self.spesa["token"]+n>self.tetti["token"] or self.spesa["risposte"]>=self.tetti["risposte"]:
             raise TimeoutError("quota residua")
         self.scrivi("apri",h,n,tentativo=self.tentativi[h]+1,uso=r["uso"],identita=impronta(r),incidente=incidente)
 
@@ -123,6 +124,11 @@ class Registro:
 
     def verifica(self,piano,recupero=False):
         records = Z.rileggi([d/"risposte" for d in self.dirs],piano)
+        for x in self.eventi:
+            if x["tipo"]=="apri":
+                h = x["fisica"]
+                esigi(h in piano and x["identita"]==impronta(piano[h]) and x["uso"]==piano[h]["uso"]
+                      and x["n"]==piano[h]["limite"],"prenotazione estranea")
         for h,x in records.items():
             esigi(x["identita"]==impronta(piano[h]) and x["uso"]==piano[h]["uso"],"richiesta alterata")
             if recupero and h in self.aperti:
@@ -130,7 +136,7 @@ class Registro:
             esigi(h in self.chiusi and self.chiusi[h]["digest"]==impronta(x) and
                   self.chiusi[h]["n"]==len(x["g"]["token_ids"]),"risposta o saldo alterato")
         esigi(records.keys()==self.chiusi.keys() and len(records)==self.spesa["risposte"],"file mancante")
-        esigi([h for h in piano if h in records]==list(piano)[:len(records)],"lacuna o duplicato")
+        esigi(list(self.chiusi)==list(piano)[:len(records)],"lacuna o duplicato")
         if self.aperti:
             esigi(recupero and list(self.aperti)==list(piano)[len(records):len(records)+1],"lavoro non chiuso")
         return records
