@@ -1,4 +1,5 @@
 from dataclasses import replace
+import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -62,8 +63,19 @@ class Copie(unittest.TestCase):
             info = {}
             for n,p in ts:
                 p.grad = None if not i and ".3." in n else torch.zeros_like(p) if not i else torch.randn_like(p)*.0001
-            with S.numeri(st,info,J.COD["riferimenti"]):
-                o.step()
+            with tempfile.TemporaryDirectory() as d:
+                cartella = Path(d)/"polare"
+                with S.numeri(st,info,J.COD["riferimenti"],cartella=cartella):
+                    o.step()
+                registro = json.loads((cartella/"verifica.json").read_bytes())
+                self.assertEqual(len(registro["assenti"]),0 if i else 2)
+                self.assertEqual(len(registro["siti"]),4 if i else 3)
+                for sito in registro["siti"]:
+                    self.assertTrue(sito["associata"] and sito["storico"])
+                    self.assertTrue(all(sito["misure"][k] for k in ("riesecuzione","iterata","replica")))
+                    self.assertEqual(sito["forma"],[256,10])
+                    self.assertEqual(len(sito["operazioni"]),43)
+                    self.assertEqual(sito["misure"]["segno"], True if i else None)
             sch.step()
             for n,p in ts:
                 if n in info:
@@ -83,7 +95,25 @@ class Copie(unittest.TestCase):
         x = S.sonde(*args,zero=True)
         self.assertEqual(len(x),4)
         self.assertEqual(prima,st.confine(0))
+        def conta():
+            return [(t.training,len(t._forward_hooks)) for t in st.model.modules()]
+        modi = conta()
+        with patch.object(st.model,"forward",side_effect=RuntimeError("iniettato")):
+            self.assertRaisesRegex(RuntimeError,"iniettato",S.sonde,*args,zero=True)
+        self.assertEqual(conta(),modi)
+        self.assertEqual(prima,st.confine(0))
         S.perturba(*args)
+
+    def test_ripristina_coefficienti_e_distanza_zero(self):
+        m = S.normuon
+        coeff = m.POLAR_EXPRESS_COEFFS
+        with patch.object(m,"polar_express",side_effect=RuntimeError("iniettato")):
+            self.assertRaises(RuntimeError,S.N.iterate_del_modulo,m,torch.ones(256,10))
+        self.assertIs(m.POLAR_EXPRESS_COEFFS,coeff)
+        x = torch.tensor([2.**-133,-2.**-133,1.,-0.],dtype=torch.bfloat16)
+        y = torch.tensor([0.,2.**-133,1.+2.**-7,0.],dtype=torch.bfloat16)
+        self.assertEqual(S.PE.distanza(x,y).tolist(),[1,2,1,0])
+        self.assertEqual(S.N._ulp_max(x[:1],y[:1]),0.)
 
     def test_ciclo_intero_e_micro(self):
         class Fixture(X.Controllo):
@@ -104,6 +134,40 @@ class Copie(unittest.TestCase):
 
         from backward_lotto import stretta
         with tempfile.TemporaryDirectory() as d,stretta():
+            st = self.nuova("Mxy")
+            run = Path(d)/"diagnosi"
+            run.mkdir()
+            pn = piano("A")
+            (run/"consumati.tsv").write_text(ST.prefisso(pn,"R0",0))
+            ctl = Fixture(st,None,pn,[dict(indice=i) for i in range(3)],{},"cpu",0,3,"diagnosi",run,run)
+            mm = S.N._mm
+            def errore(a,b):
+                e = mm(a,b)
+                if e.count_nonzero():
+                    e[0,0] += 1
+                return e
+            funzioni = S.normuon.polar_express,S.normuon.normuon_direction,S.normuon.POLAR_EXPRESS_COEFFS
+            def osservatori():
+                return [(t.training,len(t._forward_hooks)) for t in st.model.modules()]
+            prima = osservatori()
+            rng = ST.firma(ST.rng())
+            with patch.object(S.N,"_mm",errore),self.assertRaisesRegex(ValueError,"oracolo NorMuon"):
+                T.addestra(st.model,None,[dict(scena=i) for i in pn.flusso()],{},st.cfg,run,"cpu",
+                           piano=pn,tecnico=ctl)
+            self.assertEqual(prima,osservatori())
+            ST.confronto(rng,ST.firma(ST.rng()))
+            self.assertEqual(funzioni,(S.normuon.polar_express,S.normuon.normuon_direction,S.normuon.POLAR_EXPRESS_COEFFS))
+            self.assertEqual(len(X.leggi(run/"tentativi.jsonl")),2)
+            self.assertEqual(len(X.leggi(run/"passi.jsonl")),1)
+            self.assertEqual((run/"consumati.tsv").read_text(),ST.prefisso(pn,"R0",1))
+            prova = json.loads((run/"polare-2/verifica.json").read_bytes())
+            self.assertIn("oracolo NorMuon",prova["primo_errore"])
+            self.assertEqual(len(prova["siti"]),4)
+            for sito in prova["siti"]:
+                self.assertFalse(sito["storico"])
+                self.assertFalse(sito["operazioni"][3]["storico"])
+                self.assertEqual(sito["file"]["sha256"],J.P.sha256_file(sito["file"]["path"]))
+                self.assertTrue(sito["misure"]["riesecuzione"])
             for f in "ABC":
                 s = self.nuova("M0")
                 if f!="A":

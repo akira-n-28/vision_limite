@@ -7,6 +7,7 @@ import numpy as np
 from PIL import Image
 import torch
 
+import architetture_polare as PE
 import calibrazione_sonde as D
 import normuon_riferimento as N
 from limite_vl import (memoria as M, innesti as B, stato_tecnico as ST, continuazioni as K,
@@ -176,7 +177,7 @@ def adam(p,g,prima,dopo,grad):
 
 
 @contextmanager
-def numeri(st,info,criteri):
+def numeri(st,info,criteri,*,cartella=None):
     prima = {}
     for n in sorted(B.aggiunte(st.cfg["variante"])):
         p = st.master.pesi[n]
@@ -186,16 +187,23 @@ def numeri(st,info,criteri):
         g, = [g for g in o.param_groups if any(w is p for w in g["params"])]
         prima[n] = (p.detach().clone(),p.grad.detach().clone(),o,g,
                     {k:a.clone() if torch.is_tensor(a) else a for k,a in o.state.get(p,{}).items()})
+    if cartella is not None:
+        cartella.mkdir()
     cap = N.Cattura(normuon)
     with cap.attiva():
         yield
     nomi = [n for n in sum(st.nomi["normuon"],[]) if st.master.pesi[n].grad is not None]
     chiamate = dict(zip(nomi,cap.chiamate,strict=True))
+    registro = dict(chiamate=nomi, assenti=sorted(B.aggiunte(st.cfg["variante"])-prima.keys()),
+                    siti=[], primo_errore=None)
+    errori = []
     for n,(w,grad,o,g,x) in prima.items():
         p = st.master.pesi[n].detach()
         y = o.state[st.master.pesi[n]]
-        esigi(int(y["step"])==int(x.get("step",0))+1 and torch.isfinite(p).all()
-              and all(torch.isfinite(t).all() for t in y.values() if torch.is_tensor(t)),"aggiornamento "+n)
+        valido = int(y["step"])==int(x.get("step",0))+1 and bool(torch.isfinite(p).all()) and all(
+            torch.isfinite(t).all() for t in y.values() if torch.is_tensor(t))
+        if not valido:
+            errori.append("aggiornamento "+n)
         r = info[n] = dict(passo=int(y["step"]),gradiente=float(grad.norm()),prima=float(w.norm()),
                            dopo=float(p.norm()),delta=float((w-p).norm()),lr=g["lr"])
         if n.endswith(".w"):
@@ -207,20 +215,24 @@ def numeri(st,info,criteri):
                      rapporto=float(((rif-p).abs()/soglia).max()))
         else:
             c = chiamate[n]
-            esigi(c["r"]==1 and not g["shape_lr_mult"] and
-                  y["nu"].shape==(p.shape[0],) and y["nu"].dtype==torch.float32,"riduzione U")
-            r.update(gram=[p.shape[1]]*2,statistiche=y["nu"].numel())
-            if c["U"].count_nonzero():
-                q = N.confronto_passo(c,grad,x.get("B",torch.zeros_like(p)),y["B"],w,p,
-                                      g["momentum"],g["lr"],g["weight_decay"])
-                r["esiti"] = N.esito_passo(q)
-                r["confronto"] = q
-                # La ricorsione ideale in FP64 non arrotonda le cinque iterazioni.
-                # Riportiamo anche ogni superamento del 5% storico, distinto dalla parità
-                # operazione per operazione e dalla verifica di segno dell'aggiornamento.
-                controlli = {k:v for k,v in r["esiti"].items() if k!="ortogonalizzazione_contro_fp64"}
-                esigi(all(controlli.values()) and math.isfinite(q["ortogonalizzazione_contro_fp64"])
-                      and q["coseno_U_fp64"]>0 and float(((p-w)*c["delta"]).sum())<0,
-                      "oracolo NorMuon "+str(r["esiti"]))
-            else:
-                esigi(torch.equal(w,p) and not c["delta"].count_nonzero(),"U nullo")
+            asse = (c["r"]==1 and not g["shape_lr_mult"] and
+                    y["nu"].shape==(p.shape[0],) and y["nu"].dtype==torch.float32)
+            if not asse:
+                errori.append("riduzione U "+n)
+            traccia = {} if cartella is not None else None
+            ok = PE.osserva(c,w,p,grad,g,x,y,r,traccia)
+            if not ok:
+                errori.append("oracolo NorMuon "+n+" "+str(r.get("esiti","U nullo")))
+            if cartella is not None:
+                associata = (c["id_nu"]==id(y["nu"]) and c["stessa_uscita"]
+                             and torch.equal(c["nu_dopo"],y["nu"])
+                             and torch.equal(c["nu_prima"],x.get("nu",torch.zeros_like(y["nu"]))))
+                sito = PE.conserva(cartella,n,nomi.index(n),associata,c,w,p,grad,g,x,y,r,traccia,
+                                   valido and asse and ok)
+                sito.update(asse=asse,stato_valido=valido)
+                registro["siti"].append(sito)
+    if cartella is not None:
+        registro["primo_errore"] = errori[0] if errori else None
+        PE.pubblica(cartella,registro)
+    if errori:
+        raise ValueError(errori[0])

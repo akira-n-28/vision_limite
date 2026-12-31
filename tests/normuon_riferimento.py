@@ -196,7 +196,7 @@ def _mm(p: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
     return _bf16(p.double() @ q.double())
 
 
-def confronto_per_operazione(modulo, G_tilde: torch.Tensor) -> dict:
+def confronto_per_operazione(modulo, G_tilde: torch.Tensor, *, traccia=None) -> dict:
     """Controllo strutturale di Polar Express del modulo. Le iterate X_0..X_5 vengono dal codice del modulo
     (iterate_del_modulo). Una replica in bf16 delle righe 3-12 esegue ogni iterazione dall'iterata precedente del modulo
     e deve dare la stessa iterata bit per bit (così la replica è il codice del modulo); poi ogni operazione della replica
@@ -204,18 +204,24 @@ def confronto_per_operazione(modulo, G_tilde: torch.Tensor) -> dict:
     xs = iterate_del_modulo(modulo, G_tilde)
     ops: dict[str, list[dict]] = {}
 
-    def registra(nome, x, e, tipo):
+    def registra(nome, x, e, tipo, *operandi):
         ops.setdefault(nome, []).append({"tipo": tipo, "errore": errore_relativo(x, e) if float(e.double().norm()) else 0.0,
                                          "elementi_diversi": int((x.double() != e.double()).sum()),
                                          "ulp_max": _ulp_max(x, e)})
+        if traccia is not None:
+            traccia["operazioni"].append(dict(k=k, nome=nome, operandi=operandi, replica=x,
+                                               riferimento=e, **ops[nome][-1]))
 
+    k = 0
+    if traccia is not None:
+        traccia.update(iterate=xs, operazioni=[])
     g = G_tilde.to(torch.bfloat16)
     norma = g.norm()
     den = 1.02 * norma + 1e-6
     x0 = g / den
-    registra("norma", norma, _bf16(torch.linalg.vector_norm(g.double())), "norma")
-    registra("1,02 norma + 1e-6", den, _el(lambda t: t + 1e-6, _el(lambda t: t * 1.02, norma)), "elemento")
-    registra("X / denominatore", x0, _el(lambda a, b: a / b, g, den), "elemento")
+    registra("norma", norma, _bf16(torch.linalg.vector_norm(g.double())), "norma", g)
+    registra("1,02 norma + 1e-6", den, _el(lambda t: t + 1e-6, _el(lambda t: t * 1.02, norma)), "elemento", norma)
+    registra("X / denominatore", x0, _el(lambda a, b: a / b, g, den), "elemento", g, den)
     replica_uguale = [bool(torch.equal(x0.double(), xs[0]))]
     for k, (a, b, c) in enumerate(COEFFICIENTI, 1):
         x = xs[k - 1].to(torch.bfloat16)
@@ -227,14 +233,15 @@ def confronto_per_operazione(modulo, G_tilde: torch.Tensor) -> dict:
         PX = x @ P if alta else P @ x
         aX = a * x
         X = aX + PX
-        registra("A = X^T X o X X^T", A, _mm(x.mT, x) if alta else _mm(x, x.mT), "prodotto")
-        registra("A @ A", AA, _mm(A, A), "prodotto")
-        registra("b * A", bA, _el(lambda t: t * b, A), "elemento")
-        registra("c * (A @ A)", cAA, _el(lambda t: t * c, AA), "elemento")
-        registra("bA + cA^2", P, _el(lambda s, t: s + t, bA, cAA), "elemento")
-        registra("X P o P X", PX, _mm(x, P) if alta else _mm(P, x), "prodotto")
-        registra("a * X", aX, _el(lambda t: t * a, x), "elemento")
-        registra("aX + PX", X, _el(lambda s, t: s + t, aX, PX), "elemento")
+        registra("A = X^T X o X X^T", A, _mm(x.mT, x) if alta else _mm(x, x.mT), "prodotto",
+                 *((x.mT, x) if alta else (x, x.mT)))
+        registra("A @ A", AA, _mm(A, A), "prodotto", A, A)
+        registra("b * A", bA, _el(lambda t: t * b, A), "elemento", A, b)
+        registra("c * (A @ A)", cAA, _el(lambda t: t * c, AA), "elemento", AA, c)
+        registra("bA + cA^2", P, _el(lambda s, t: s + t, bA, cAA), "elemento", bA, cAA)
+        registra("X P o P X", PX, _mm(x, P) if alta else _mm(P, x), "prodotto", *((x, P) if alta else (P, x)))
+        registra("a * X", aX, _el(lambda t: t * a, x), "elemento", x, a)
+        registra("aX + PX", X, _el(lambda s, t: s + t, aX, PX), "elemento", aX, PX)
         replica_uguale.append(bool(torch.equal(X.double(), xs[k])))
     sintesi = {}
     for nome, righe in ops.items():
@@ -244,9 +251,12 @@ def confronto_per_operazione(modulo, G_tilde: torch.Tensor) -> dict:
     t = TOLLERANZE["bf16_prodotto"]
     ok = {nome: (s["elementi_diversi"] == 0 if s["tipo"] == "elemento" else s["ulp_max"] <= 1.0 if s["tipo"] == "norma"
                  else s["errore_max"] <= t) for nome, s in sintesi.items()}
+    finale = modulo.polar_express(G_tilde).double()
+    if traccia is not None:
+        traccia.update(riesecuzione=finale)
     return {"replica_uguale_al_modulo": replica_uguale, "operazioni": sintesi, "esiti": ok,
             "ok": all(replica_uguale) and all(ok.values()),
-            "uguale_alla_fine_di_polar_express": bool(torch.equal(xs[-1], modulo.polar_express(G_tilde).double()))}
+            "uguale_alla_fine_di_polar_express": bool(torch.equal(xs[-1], finale))}
 
 
 # ---------------------------------------------------------------- righe 13-19
@@ -307,14 +317,15 @@ class Cattura:
 
         def pe_spia(g):
             u = pe(g)
-            self.chiamate.append({"G_tilde": g.detach().clone(), "U": u.detach().clone()})
+            self.chiamate.append({"G_tilde": g.detach().clone(), "U": u.detach().clone(), "id_uscita": id(u)})
             return u
 
         def nd_spia(u, nu, beta2, r):
             prima = nu.detach().clone()
             d = nd(u, nu, beta2, r)
             self.chiamate[-1].update({"nu_prima": prima, "nu_dopo": nu.detach().clone(), "delta": d.detach().clone(),
-                                      "r": r, "beta2": beta2})
+                                      "r": r, "beta2": beta2, "id_nu": id(nu),
+                                      "stessa_uscita": id(u) == self.chiamate[-1]["id_uscita"]})
             return d
 
         self.modulo.polar_express, self.modulo.normuon_direction = pe_spia, nd_spia
@@ -325,7 +336,7 @@ class Cattura:
 
 
 def confronto_passo(c: dict, G: torch.Tensor, B_prec: torch.Tensor, B_dopo: torch.Tensor, W_prec: torch.Tensor,
-                    W_dopo: torch.Tensor, mu: float, eta: float, lam: float, regola: str = "auto") -> dict:
+                    W_dopo: torch.Tensor, mu: float, eta: float, lam: float, regola: str = "auto", *, traccia=None) -> dict:
     """Confronto a ingressi uguali di un passo dell'implementazione (chiamata catturata c, buffer e pesi prima e dopo)
     con il riferimento: ogni stadio riceve gli ingressi che l'implementazione ha usato davvero, così uno scarto si
     attribuisce allo stadio in cui nasce. Valori: errori relativi in Frobenius."""
@@ -335,7 +346,7 @@ def confronto_passo(c: dict, G: torch.Tensor, B_prec: torch.Tensor, B_dopo: torc
     emul32 = polar_express_bf16_emulata(c["G_tilde"], torch.float32)
     esatto = polar_express_64(c["G_tilde"])
     import limite_vl.optim.normuon as modulo  # solo per rieseguire il codice del modulo iterazione per iterazione
-    per_op = confronto_per_operazione(modulo, c["G_tilde"])
+    per_op = confronto_per_operazione(modulo, c["G_tilde"], traccia=traccia)
     per_iter = confronto_per_iterazione(modulo, c["G_tilde"])
     red = riduzione_varianza(U, c["nu_prima"], c["beta2"], regola)
     upd_rif = aggiornamento(W_prec, c["delta"], eta, lam)

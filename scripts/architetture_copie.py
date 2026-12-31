@@ -106,6 +106,7 @@ class Controllo(C.Controllo):
         return self.modo=="prefisso" and f"{self.v}-{self.f}-{n}.riserva" in J.riserve()
 
     def inizio(self,step):
+        self.passo = step+1
         self.ce,self.forme,self.tracce,self.variabili = [],[],{},{}
         self.orologi = L.verifica(self.stato,step)
         self.eventi,self.scarti,self.check = [],{},{}
@@ -168,8 +169,9 @@ class Controllo(C.Controllo):
     @contextmanager
     def aggiornamento(self):
         st = self.stato
-        verifica = self.f=="A" and self.modo=="prefisso" and B.aggiunte(self.v)
-        with S.numeri(st,self.variabili,COD["riferimenti"]) if verifica else nullcontext():
+        verifica = self.f=="A" and self.modo in ("prefisso","diagnosi") and B.aggiunte(self.v)
+        traccia = self.out/f"polare-{self.passo}" if self.modo=="diagnosi" else None
+        with S.numeri(st,self.variabili,COD["riferimenti"],cartella=traccia) if verifica else nullcontext():
             yield
             self.fase("fine_step")
 
