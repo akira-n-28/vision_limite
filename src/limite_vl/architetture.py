@@ -79,3 +79,55 @@ def valida(r):
 
 def prospetti():
     return [specifica(v,f) for f in FASI for v in VIE if v in PRECOCI or f>=v[-1]]
+
+
+TECNICA = "architetture-copie-ac79484/1"
+REGIMI = dict(A="R0",B="R1",C="R2")
+LIMITI = dict(A=16,B=2,C=4)
+
+
+def tecnica(v,fase,job,piano):
+    """I contatori sono quelli delle copie. I lotti 257 e 258 provano i carichi di C."""
+    import re
+    if not (isinstance(job,str) and job.isdigit() and int(job)>33945 and isinstance(piano,str)
+            and re.fullmatch("[0-9a-f]{64}",piano)):
+        raise ValueError("ammissione tecnica")
+    r = specifica(v,fase)
+    del r["attivo"],r["intervallo"]
+    origine = specifica(v if v in PRECOCI else "M0","A")["genitore"]
+    r["modello"]["adapter_iniziale"] = dict(percorso=origine["percorso"],sha256=origine["sha256"],
+                                             origine="33551 a passo zero")
+    nome = "copia-"+v+"-"+fase
+    root = "${OUTPUT_ROOT}/"+RADICE+"/"+job
+    r.update(formato=TECNICA,nome=nome,fase=REGIMI[fase],cpu=job,scopo="solo tecnica isolata",
+             destinazione=root+"/copie/"+nome,corpus=dict(percorso=root+"/dati",manifest_sha256=piano),
+             valutazione=dict(insiemi=None,valuta_ai_passi=[],intermedie=[],finali=[],max_nuovi_token=0,
+                              generazione_batch=1))
+    r["addestramento"]["salvataggi"] = [LIMITI[fase]]
+    if fase!="A":
+        r["genitore"]["passo"] = LIMITI[r["genitore"]["fase"]]
+        r["numerica"]["calendario"].update(bivio=2,durata_torre=1792)
+    r["piano"]["lotti"] = list(range(16)) if fase=="A" else [0,1,256,257]
+    return r
+
+
+def valida_tecnica(r):
+    a = tecnica(r["variante"],r["tratto"],r["cpu"],r["corpus"]["manifest_sha256"])
+    if json.dumps(r,sort_keys=True)!=json.dumps(a,sort_keys=True):
+        raise ValueError("copia, origine o calendario non autorizzato")
+    return r
+
+
+def confine_futuro(r,cartella,digest):
+    """Risolve soltanto il confine richiesto per digest esplicito, mai ULTIMO."""
+    from . import stato_tecnico as ST
+    from .recupero_c3 import esigi
+    g = valida(r)["genitore"]
+    if r["tratto"]=="A":
+        raise ValueError("A usa il 33551")
+    x = ST.verifica(cartella,digest)
+    padre = json.loads((cartella.parents[1]/"ricetta.json").read_bytes())
+    esigi(padre.get("prospetto")==specifica(g["variante"],g["fase"])
+          and x["passo"]==g["passo"] and x["fase"]==REGIMI[g["fase"]] and x["via"]==r["via"]
+          and x.get("variante")==g["variante"] and padre.get("formato")!=TECNICA,"genitore futuro")
+    return x

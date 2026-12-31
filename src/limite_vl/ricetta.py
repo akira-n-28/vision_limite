@@ -168,7 +168,9 @@ def controlla_memoria(m):
 def valida_ricetta(ric: dict) -> dict:
     """Struttura, tipi, sha256, percorsi, destinazione e valori ammessi in questo intervento. Il resto (valori di
     ottimizzatore, architettura, pacchetti) lo controlla pilota1_addestramento.valida_config sulla config_trainer."""
-    from . import calibrazione
+    from . import calibrazione, architetture
+    if isinstance(ric, dict) and ric.get("formato") == architetture.TECNICA:
+        return architetture.valida_tecnica(ric)
     if isinstance(ric, dict) and ric.get("formato") == calibrazione.FASE:
         return calibrazione.valida(ric)
     return _valida(ric, preparazione=False)
@@ -244,6 +246,9 @@ def config_trainer(ric: dict) -> dict:
     if "fase" in ric:
         valida_ricetta(ric)
         tecnica = dict(fase=ric["fase"], via=ric["via"], basi=a["basi"], salvataggi=a["salvataggi"])
+        if "tratto" in ric:
+            tecnica.update(tratto=ric["tratto"], cpu=ric["cpu"], dati=ric["corpus"]["manifest_sha256"],
+                           modo_piano=p["modo"])
         if "numerica" in ric:
             tecnica["numerica"] = copy.deepcopy(ric["numerica"])
     return {**tecnica, "formato": FORMATO_TRAINER, "encoder": m["encoder"], "seme": p["seme"], "epoche": p["epoche"],

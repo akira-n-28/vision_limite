@@ -169,6 +169,8 @@ class Stato:
         x = dict(versione=1, passo=passo, fase=self.cfg["fase"], via=self.cfg["via"], file=metadati(run),
                  prefisso=P.sha256_text(consumo), firma=sig, fissi=self.fissi, inventario=self.inv, extra=extra,
                  byte=f.stat().st_size, sha256=P.sha256_file(f), scrittura=scrittura)
+        if "tratto" in self.cfg:
+            x.update(variante=self.cfg["variante"],tratto=self.cfg["tratto"],cpu=self.cfg["cpu"])
         x["verifica_file"] = perf_counter()-t
         ident = tmp/"continuazione.json"
         ricetta._scrivi(ident, json.dumps(x, allow_nan=False)+"\n")
@@ -206,10 +208,17 @@ class Stato:
         self.master.ricopia()
         ripristina(s["rng"])
 
-    def carica(self, d, digest, pn, bivio=False, *, limite_ripresa=None, storico=False):
+    def carica(self, d, digest, pn, bivio=False, *, limite_ripresa=None, storico=False, atteso=None):
         x = verifica(d, digest)
         passo = x["passo"]
         fase = self.cfg["fase"]
+        if atteso is not None:
+            esigi(passo==atteso,"confine diverso")
+        if "tratto" in self.cfg or "tratto" in x:
+            r = ricetta.valida_ricetta(json.loads((d.parents[1]/"ricetta.json").read_bytes()))
+            esigi(not bivio and all(x.get(k)==self.cfg.get(k)==r.get(k) for k in ("tratto","variante","cpu"))
+                  and ricetta.config_trainer(r)==self.cfg==json.loads((d.parents[1]/"config.json").read_bytes()),
+                  "origine o variante della copia")
         esigi(x["via"] == self.cfg["via"] and (x["fase"] == fase if not bivio else
               fase == "R2" and x["fase"] == "R1" and passo == calendario(self.cfg)["bivio"]), "bivio o fase")
         fork = calendario(self.cfg)["bivio"]

@@ -64,11 +64,22 @@ class Master:
         # I primi 2048 punti a passo costante per tensore, anche su tabelle e norme.
         return {n:m.detach().reshape(-1)[::max(1, m.numel()//2048)][:2048] for n, m in self.pesi.items()}
 
-    def prima(self, gruppi, *, campiona=True):
+    def prima(self, gruppi, *, campiona=True, apertura=False):
         presenti = {n:m.grad for n, m in self.pesi.items() if m.grad is not None}
         norme = torch.stack(torch._foreach_norm(list(presenti.values()))).tolist() if presenti else []
         norm = dict(zip(presenti, norme))
+        if apertura:
+            from math import isfinite
+            from .memoria import SITI
+            alpha = {f"readers.{i}.alpha" for i in SITI}
+            if not (norm.keys()==gruppi.keys()==self.pesi.keys() and set(gruppi.values())=={"normuon","adamw"}
+                    and alpha <= norm.keys() and all(gruppi[n]=="adamw" and self.pesi[n].item()==0 for n in alpha)
+                    and all(isfinite(x) and (n in alpha or x==0 and not torch.count_nonzero(presenti[n]))
+                            for n,x in norm.items())):
+                raise ValueError("apertura non valida")
         for g in set(gruppi.values()):
+            if apertura and g=="normuon":
+                continue
             if not any(norm.get(n, 0) > 0 for n, k in gruppi.items() if k == g):
                 raise ValueError("gradiente assente o nullo "+g)
         if "siglip2" in gruppi.values():

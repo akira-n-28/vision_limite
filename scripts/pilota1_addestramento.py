@@ -526,7 +526,9 @@ def costruisci_ottimizzatore(cfg: dict, trainable: list[tuple[str, torch.nn.Para
             parts[base] = torch.optim.AdamW([p for n, p in trainable if groups[n] == base], **dict(adam_kw, lr=lr))
             cal = cfg.get("numerica",{}).get("calendario")
             if cal:
-                durata = cal["totale"]-(cal["bivio"] if base=="siglip2" else 0)
+                durata = cal["totale"]
+                if base=="siglip2":
+                    durata = cal.get("durata_torre", durata-cal["bivio"])
                 salita = cal["torre" if base=="siglip2" else "comuni"]
                 funzioni[base] = lr_lambda(dict(cfg,warmup_passi=salita),durata)
             else:

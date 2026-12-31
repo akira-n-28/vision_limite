@@ -102,14 +102,21 @@ class Reader(nn.Module):
         self.o = linear(width,width,bias=False)
         self.alpha = nn.Parameter(torch.zeros((),dtype=torch.float32))
 
-        if (coordinate_chiavi or gate_dinamico) and scala_lettori != "rms":
+        self.u = self.w = None
+        self.aggiungi(coordinate_chiavi, gate_dinamico)
+
+    def aggiungi(self, coordinate_chiavi, gate_dinamico):
+        if self.u is not None or self.w is not None:
+            raise ValueError("estensione duplicata")
+        if (coordinate_chiavi or gate_dinamico) and self.scala_lettori != "rms":
             raise ValueError("estensioni solo con RMS")
         # Il costruttore su meta non estrae numeri casuali.
-        self.u = None
         if coordinate_chiavi:
-            self.u = linear(10, self.k.out_features, bias=False, device="meta")
+            self.u = type(self.k)(10, self.k.out_features, bias=False, device="meta")
             self.u.weight = nn.Parameter(self.k.weight.new_zeros(self.k.out_features, 10))
-        self.w = nn.Parameter(self.q.weight.new_zeros(width)) if gate_dinamico else None
+            self.u.matmul = self.k.matmul
+        if gate_dinamico:
+            self.w = nn.Parameter(self.q.weight.new_zeros(self.q.in_features))
 
     @property
     def prodotti(self):
