@@ -1985,3 +1985,6 @@ time	job_id	job_name	status	note
 2026-12-31T01:06:56+01:00	33921	mv-ri-memoria	ok	sviluppo replay-5e0b483 eca7e07fc6adae5fbdfc3a04e4062ed9a3037f2b indice 1762a7d23316d8c1a631e705cbc2c1a9f5c8aa7d3eb0299776080a7ad1e791f4 (uscita 0)
 2026-12-31T01:37:44+01:00	33922	mv-ri-diretto	ok	sviluppo replay-5e0b483 eca7e07fc6adae5fbdfc3a04e4062ed9a3037f2b indice 8567a3cf60ae70a57dde84ba2e2667ee3bbb669c3ae5426c2a6ff036b57d0355 (uscita 0)
 2026-12-31T01:49:43+01:00	33923	mv-ri-verifica	ok	sviluppo replay-5e0b483 eca7e07fc6adae5fbdfc3a04e4062ed9a3037f2b indice 36f92b24345636e42d112ebb54a7f1e466ca62f1e5c4a8ad34b40b983d99eac9 (uscita 0)
+2026-12-31T02:33:21+01:00	33943	mv-rb-piano	ok	sviluppo replay-batteria-8d0c76f 496f913d9906002d0e802210c8d9b18dfc12b35c indice ca711b65b40e1710d7622a3283ab756b60c3d7074e3b0b123d414d5ade52ae11 (uscita 0)
+2026-12-31T08:10:37+01:00	33944	mv-rb-inferenza	ok	sviluppo replay-batteria-8d0c76f 496f913d9906002d0e802210c8d9b18dfc12b35c indice 71b83516546de46d2fc454bf2a0a8e42b2278d83a663383d7a354ad5238d3b7d (uscita 0)
+2026-12-31T08:15:43+01:00	33945	mv-rb-voto	ok	sviluppo replay-batteria-8d0c76f 496f913d9906002d0e802210c8d9b18dfc12b35c indice 1b7ac62e7844622f33f53c1ded1e9cb8ecf88367d6e2e84b2abd978c6d0ae389 (uscita 0)
