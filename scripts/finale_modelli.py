@@ -57,12 +57,26 @@ def politica(lm,proc):
                 batch=1,cache=True,greedy=True,limite=3072,template=proc.tokenizer.chat_template)
 
 
-def carica(cella,stato,policy,addebita):
+def destinazione_r1(cella,stato,cert,tabella):
+    radice,nome,job = tabella[cella]
+    run = CS.ROOT.parent/radice/nome
+    esigi(cert["cella"]==cella and cert["job"]==job and cert["run"]==str(run)
+          and cert["identita"]==impronta(stato) and cert["manifesto"]==stato["checkpoint"]
+          and stato["passo"]==2048 and nome.endswith("-R1"),"scambio di stato "+cella)
+    return run
+
+
+def carica(cella,stato,policy,addebita,cert=None):
     t0 = monotonic()
     via,fase = cella.split("-")
     base = fase=="P"
-    nome = "scienza-"+(via+"-R0" if base else cella)
-    run = CS.ROOT/nome
+    if cert is None:
+        run = CS.ROOT/("scienza-"+(via+"-R0" if base else cella))
+    else:
+        from r1_piano import CFG
+        run = destinazione_r1(cella,stato,cert,CFG["stati"])
+        esigi(P.sha256_file(run/"ricetta.json")==cert["ricetta"],"ricetta R1")
+    nome = run.name
     prep = T.prepara_ricetta(run/"ricetta.json")
     cfg = prep["cfg"]
     adapter = prep["percorsi"]["adapter_iniziale"]
@@ -85,6 +99,10 @@ def carica(cella,stato,policy,addebita):
     else:
         st = ST.Stato(T,m,cfg,device)
         meta = st.carica(ST.destinazione(run,2048),stato["checkpoint"],prep["piano"],storico=True)
+        if cert is not None:
+            esigi(meta["sha256"]==cert["sha256"] and impronta(meta["firma"])==cert["firma"]
+                  and meta["extra"]["padre"]==prep["padre"] and len(meta["fissi"])==437
+                  and meta["fase"]=="R1" and prep["percorsi"]["destinazione"]==run,"origine R1")
         esigi(meta["passo"]==2048 and meta["prefisso"]==stato["prefisso"]
               and meta["extra"]["numerica"]==cfg["numerica"],"stato a 2048")
         del st
@@ -112,6 +130,10 @@ def carica(cella,stato,policy,addebita):
     info = dict(cella=cella,stato=stato,pesi=impronta(pesi),imposti=imp,politica=impronta(policy),
                 secondi=monotonic()-t0,allocati=torch.cuda.max_memory_allocated(),
                 riservati=torch.cuda.max_memory_reserved())
+    if cert is not None:
+        esigi(info["pesi"]==cert["pesi"] and impronta(imp)==cert["sonde"],"pesi e sonde R1")
+        info.update(certificato=cert,sha256=meta["sha256"],firma=impronta(meta["firma"]),
+                    decoder=decoder_firma(pesi,sonda),decoder_dtype=str(next(lm.parameters()).dtype))
     return m,proc,cfg,info
 
 
@@ -121,8 +143,8 @@ def controlla_decoder(pesi,sonda,stato):
 
 
 @contextmanager
-def sessione(cella,stato,policy,addebita):
-    m,proc,cfg,info = carica(cella,stato,policy,addebita)
+def sessione(cella,stato,policy,addebita,cert=None):
+    m,proc,cfg,info = carica(cella,stato,policy,addebita,cert)
     try:
         with T.prodotti_in_valutazione(m,cfg):
             prec = caricamento.precisione_effettiva(m)
@@ -160,7 +182,8 @@ class Percorso:
         b,sig = ingresso(self.proc,r,d,m.language_model.config.max_position_embeddings)
         ST.confronto(sig,r["contratto"],"ingresso effettivo")
         t = r["condizione"]
-        y = F.genera(self.osservatore,m.language_model if puro else m,self.proc,spec,b,sig["lotto"],t not in self.visti)
+        sonda = "certificato" in self.info or t not in self.visti
+        y = F.genera(self.osservatore,m.language_model if puro else m,self.proc,spec,b,sig["lotto"],sonda)
         self.visti.add(t)
         F.riposo(m)
         return dict(y,contratto=impronta(sig),stato=self.info["stato"],politica=self.info["politica"])
