@@ -1,0 +1,32 @@
+{
+ "nome":"replay-batteria-8d0c76f",
+ "base":"8d0c76fc0158f318694275a417337bd1203f9d76",
+ "ledger":"4eb99ab4460cba65fe05cddd864a18a1494a5fb567f77093d0aaf59623e3187b",
+ "replay":"eca7e07fc6adae5fbdfc3a04e4062ed9a3037f2b",
+ "33918":"6efef3e4a432e0be5ff996669536d3b43510aa33cba2030e1078f620d83bf509",
+ "33923":"36f92b24345636e42d112ebb54a7f1e466ca62f1e5c4a8ad34b40b983d99eac9",
+ "rinvii":"7367e8383621abad1c0f11224e3ff5477fc100f552ef145b25757e775b2aa6d8",
+ "stati":{
+  "c3-R1":["scienza-360dec1","scienza-c3-R1","33749"],
+  "c3-replay":["replay-5e0b483","replay-c3-R1","33920"],
+  "memoria-R1":["scienza-360dec1","scienza-memoria-R1","33750"],
+  "memoria-replay":["replay-5e0b483","replay-memoria-R1","33921"],
+  "diretto-R1":["scienza-360dec1","scienza-diretto-R1","33751"],
+  "diretto-replay":["replay-5e0b483","replay-diretto-R1","33922"]
+ },
+ "operazioni":["mv-rb-piano","mv-rb-inferenza","mv-rb-voto"],
+ "minuti":[75,1440,75],
+ "tetti":{"gpu":86400,"cpu":9000,"risposte":1944,"token":2000000,"imposti":512,"gib":24},
+ "blocchi":["12 abbinamenti interi","36 senza bianco","puri, F64 e bianchi residui","P16","D8","altri"],
+ "nuove":[324,756,456,96,144,168],
+ "stima":"Per stato e vista. Prima osservazione assente, 512 passi per bianco ed estranei, media R1 della via per gli altri. 36 ms per passo e 55 ms per richiesta, margine 15%, carichi con sonde almeno 85 s e 10 s di regia per sessione, riserva finale 300 s. Solo prefissi di blocchi.",
+ "analisi":{
+  "primario":"G = E0 E1, esterno a EOS su tutti i 48, nuovo meno storico per via in punti percentuali",
+  "congiunto":"P G S0 S1 con somme v2. Bianco separato. Stesse viste e coppie nei quattro voti paralleli.",
+  "contrasti":["P","G","PG","S","congiunto","B","(E0+E1)/2-P","B-P"],
+  "strati":"Procedura, presenza nel replay e strato visivo. T64 e S32 separati. F64, P16 cambio e invariante, D8 e altri per coppia.",
+  "seme":2026123101,"repliche":10000,
+  "intervallo":"Percentili lineari 2.5/97.5 descrittivi. NumPy PCG64, ordine 33918 entro procedura lessicografica, matrice 10000 x 6 x 8 comune.",
+  "diagnosi":"Lettura cieca prima delle chiavi. Suffisso dopo doppia apertura solo diagnostico. Equivalenza a scala, rapporti formali, dominio e discriminante sullo scritto. Coincidenze distinte da calcoli espliciti."
+ }
+}
