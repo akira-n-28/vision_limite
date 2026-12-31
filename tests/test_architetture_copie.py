@@ -67,9 +67,11 @@ class Copie(unittest.TestCase):
             self.assertRaises(ValueError,J.destinazione,dest)
             indice = dict(ok=True,origine=J.COD["origine"],job="35100",radice=str(J.BASE/"35100"),
                           stats=dict(ammesso=True,formato=A.TECNICA,piano=J.COD["piano"],ricette=21))
-            J.predecessore(indice)
+            indice.update(op=J.COD["operazioni"][0],scelta=J.COD["scelta"])
+            indice["stats"]["riservato"] = sum(J.riserve().values())
+            J.predecessore(indice,0,"35100","35100")
             indice["stats"]["ricette"] -= 1
-            self.assertRaises(ValueError,J.predecessore,indice)
+            self.assertRaises(ValueError,J.predecessore,indice,0,"35100","35100")
             f = dest/"primo.json"
             J.P.write_new_json(f,dict(x=1))
             J.P.write_new_json(dest/"indice.json",dict(ok=True,job=dest.name,files={f.name:J.P.file_entry(f)}))
@@ -220,3 +222,69 @@ class Copie(unittest.TestCase):
 
 
 del _Prove
+
+
+class Chiusura(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        base = Path(d.name).resolve()
+        self.orig = base/"34003"
+        self.archivio = base/"archivio"
+        self.cpu,self.gpu = base/"35100",base/"35101"
+        self.root = base/"copie"/self.cpu.name
+        self.sel = self.archivio/"selezione"
+        self.dati = self.archivio/"dati"
+        for p in (self.orig,self.cpu,self.gpu,self.root,self.sel,self.dati):
+            p.mkdir(parents=True)
+        for k,t in (("cieco.jsonl",self.orig),("piano.jsonl",self.dati),("stress.json",self.sel)):
+            J.P.write_new_json(t/k,{})
+        scrivi = J.P.write_new_json
+        scrivi(self.orig/"materiali.json",J.J.J.prodotti(self.dati))
+        scrivi(self.orig/"selezione.json",dict(files=J.J.J.prodotti(self.sel),stress={}))
+        h = J.P.sha256_file(self.dati/"piano.jsonl")
+        for spec in A.prospetti():
+            for d in (self.orig,self.cpu):
+                r = A.tecnica(spec["variante"],spec["tratto"],d.name,h)
+                scrivi(d/(r["nome"]+".json"),r)
+        scrivi(self.orig/"indice.json",dict(job="34003",sha="45d34ab49a0f43d2f7d7088e9cb3a7f85f990627",
+               ok=True,stats=dict(ammesso=True,piano=h),files=J.J.J.prodotti(self.orig)))
+        origine = J.P.sha256_file(self.orig/"indice.json")
+        for i,d in enumerate((self.cpu,self.gpu)):
+            x = dict(conto=dict(passi=151),processi=len(list(X.casi())),salvataggi=10) if i else dict(
+                ricette=21,riservato=sum(J.riserve().values()))
+            scrivi(d/"indice.json",dict(ok=True,origine=origine,job=d.name,op=J.COD["operazioni"][i],
+                radice=str(self.root),scelta=J.COD["scelta"],precedenti={self.cpu.name:"a"*64} if i else {},
+                stats=dict(ammesso=True,formato=A.TECNICA,piano=h,**x)))
+        scrivi(self.cpu/"stima.json",J.riserve())
+        self.enterContext(patch.multiple(J,BASE=self.root.parent,ARCHIVIO=self.archivio,ORIGINE=self.orig,
+                                         SELEZIONE=self.sel,ROOT=base))
+        self.enterContext(patch.dict(J.COD,origine=origine,piano=h,cieco=h))
+        self.enterContext(patch.object(J.PE,"certificato",return_value={}))
+        self.args = self.root,self.cpu,self.gpu
+
+    def test_archivio_separato_file_alterato_indice_mancante_predecessore(self):
+        J.basi_chiusura(*self.args)
+        f = self.sel/"stress.json"
+        raw = f.read_bytes()
+        f.write_bytes(raw+b" ")
+        self.assertRaisesRegex(ValueError,"archivio",J.basi_chiusura,*self.args)
+        f.write_bytes(raw)
+        p = self.gpu/"indice.json"
+        x = J.leggi_json(p)
+        p.rename(self.gpu/"assente")
+        self.assertRaises(ValueError,J.basi_chiusura,*self.args)
+        J.P.write_new_json(p,dict(x,radice=str(self.gpu)))
+        self.assertRaisesRegex(ValueError,"predecessore",J.basi_chiusura,*self.args)
+        self.assertRaises(ValueError,J.destinazione,self.root)
+        self.assertRaises(ValueError,J.predecessore,x,0,self.gpu.name,self.cpu.name)
+        x["stats"]["conto"]["passi"] = 150
+        self.assertRaises(ValueError,J.predecessore,x,1,self.gpu.name,self.cpu.name)
+
+    def test_senza_sacct_si_addebita_il_massimo(self):
+        links = {self.cpu.name:"a",self.gpu.name:"b"}
+        with patch.object(J.J,"guardia",return_value=(links,{})), patch.dict(J.ENV,CUBLAS_WORKSPACE_CONFIG=":4096:8"):
+            with patch.object(J.subprocess,"check_output",side_effect=FileNotFoundError):
+                self.assertEqual(J.guardia()[2],dict(cpu=6900,gpu=6054))
+            with patch.dict(J.COD,minuti=[55,120,60]), patch.object(J.subprocess,"check_output",return_value=""):
+                self.assertRaisesRegex(ValueError,"allocazioni",J.guardia)

@@ -74,6 +74,7 @@ def passa(st,cfg,device,pn,consumati):
     s = st.contenuto(limite)
     esigi(all(p.grad is None for p in st.master.pesi.values()),"gradienti pendenti")
     m = st.model
+    ereditati = ST.firma(m.adapter_state_dict())
     nuovi = innesta(m,cfg) if v!=g["variante"] else set()
     M.verifica_scala(m,cfg)
     if f=="B":
@@ -90,4 +91,8 @@ def passa(st,cfg,device,pn,consumati):
         for n,momenti in g["stati"].items():
             if f=="B" or k=="siglip2" or n in nuovi:
                 esigi(not momenti,"momenti anticipati "+n)
+            else:
+                esigi(bool(momenti),"momenti mancanti "+n)
+    ST.confronto(ereditati,ST.firma({n:p for n,p in m.adapter_state_dict().items() if n not in nuovi}),
+                 "collegamenti al bivio")
     return altro

@@ -14,7 +14,7 @@ shift 2
 [[ $sha == "${C3_SHA:?}" && $sha =~ ^[0-9a-f]{40}$ && $op == "$SLURM_JOB_NAME" ]] || exit 2
 [[ ${SLURM_RESTART_COUNT:-0} == 0 && $SLURM_JOB_ID =~ ^[1-9][0-9]*$ ]] || exit 2
 case "$op" in
-  mv-nm-tensori|mv-rm-origini|mv-rm-mxy|mv-ri-piano|mv-ri-parita|mv-ri-c3|mv-ri-memoria|mv-ri-diretto|mv-ri-verifica)
+  mv-nm-tensori|mv-nm-origini|mv-nm-copie|mv-nm-chiusura|mv-ri-piano|mv-ri-parita|mv-ri-c3|mv-ri-memoria|mv-ri-diretto|mv-ri-verifica)
     exec bash /home/lebone/vision_limite/slurm/calibrazione.sbatch "$op" "$sha" "$@" ;;
   mv-p2-dati) n=0 ;;
   mv-p2-token) n=1 ;;

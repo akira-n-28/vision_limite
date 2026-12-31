@@ -18,8 +18,9 @@ shift 2
 mode=gpu
 case "$op" in
   mv-nm-tensori) n=0 ;;
-  mv-rm-origini) n=0; mode=cpu ;;
-  mv-rm-mxy) n=1 ;;
+  mv-nm-origini) n=0; mode=cpu ;;
+  mv-nm-copie) n=1 ;;
+  mv-nm-chiusura) n=2; mode=cpu ;;
   mv-p2-spazio) n=2; mode=cpu ;;
   mv-p2-diretto) n=3 ;;
   mv-p2-c3) n=4 ;;
@@ -59,8 +60,8 @@ if [[ $op == mv-nm-tensori ]]; then
     ingresso=scripts/normuon_confronto.py
     export SEED=2026123103 CONFIG_PATH=config/normuon_confronto.json
     export PYTHONPATH=src:scripts:tests CUBLAS_WORKSPACE_CONFIG=:4096:8
-elif [[ $op == mv-rm-* ]]; then
-    protocollo=architetture-diagnosi-2bc2095
+elif [[ $op == mv-nm-* ]]; then
+    protocollo=normuon-calibrazione-c04fb0e
     ingresso=scripts/architetture_job.py
     export SEED=2026123103 CONFIG_PATH=config/architetture_tecnica.json
     export PYTHONPATH=src:scripts:tests CUBLAS_WORKSPACE_CONFIG=:4096:8

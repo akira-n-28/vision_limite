@@ -210,6 +210,9 @@ class Prove(unittest.TestCase):
             target = s.confine(2)
             a,b = (ST.destinazione(run,i) for i in (1,2))
             self.assertEqual(ST.ultimo(run),(b,digests[1]))
+            import architetture_job as J
+            for path,h in zip((a,b),digests,strict=True):
+                J.rileggi(path,h,pn)
             t = ST.Stato(T,s.model,s.cfg,"cpu")
             self.assertRaises(ValueError,t.carica,b,digests[1],pn,storico=True,atteso=1)
             t.carica(a,digests[0],pn,storico=True,atteso=1)

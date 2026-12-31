@@ -1,23 +1,52 @@
 {
- "base": "2bc2095ecee0aea3f61fe88a6267ded61ccd3220",
- "ledger": "5293a800f82ff9393f07dea241a68d8f03dd331568824f7736ef8ebcab36279b",
- "righe": 1992,
- "radice": "architetture-diagnosi-2bc2095",
+ "base": "c04fb0e84a9cd6e118971ed39c27c1e7f62ff615",
+ "ledger": "16337451b29b8508ec3f5963b83770b3a6e1617ed4227d60c15fb29c7f54ff84",
+ "righe": 1995,
+ "radice": "normuon-calibrazione-c04fb0e",
  "origine": "36433d75d5dcd5eb9d575f4b5044371391460c213f246808dcbd4606b9d6434b",
  "piano": "8e4abda793762e559b276e9f58f54dc8d00199f037dff1efbe62da5994c58d97",
  "cieco": "ea0cc7e874c75d5d7da309407f7b64ecd6600792634003c2d80f1581cb83b2e3",
  "zero": "e6643bece4512dd422b14643bdec440256fa9fdbe1a442aa3b37dedc89c67b66",
  "a1": "6e7d13d62e570eb906f2fc6a422a31edec5fa9b7d01e3c35cf0dc9b46c80e63b",
  "training": 2026123103,
- "operazioni": ["mv-rm-origini","mv-rm-mxy"],
- "minuti": [30,15],
- "limiti": {"passi":2,"esempi":9,"decode":10},
+ "operazioni": [
+  "mv-nm-origini",
+  "mv-nm-copie",
+  "mv-nm-chiusura"
+ ],
+ "minuti": [
+  55,
+  100,
+  60
+ ],
+ "limiti": {
+  "passi": 151,
+  "esempi": 256,
+  "decode": 1024
+ },
  "iniziali": "f3d2f0b4d43f2da2045733c0e5d590e05c3a29d0f878dd38a3c8cd6bd4431541",
  "griglie": "0be9bd5ed1f01dc0119b3b529a2a45d27bd84ce99a91566a754946f3360d8350",
  "finalita": "sole copie isolate, inutilizzabili come origini scientifiche",
  "parita": "identita per bit a percorso uguale, incluse le sonde imposte di ripresa",
- "riferimenti": {"u":"normuon_riferimento.esito_passo strutturale e FP32, prodotto scalare aggiornamento-direzione negativo, coseno positivo. Distanza tra BF16 e ricorsione ideale FP64 e superamenti storici del 5% descrittivi per U","w_rtol":0.00002,"w_atol":1e-10},
- "stress": ["C3","Diretto","Mxyg"],
+ "riferimenti": {
+  "u": "normuon_riferimento.esito_passo strutturale e FP32, prodotto scalare aggiornamento-direzione negativo, coseno positivo. Distanza tra BF16 e ricorsione ideale FP64 e superamenti storici del 5% descrittivi per U",
+  "w_rtol": 2e-05,
+  "w_atol": 1e-10
+ },
+ "stress": [
+  "C3",
+  "Diretto",
+  "Mxyg"
+ ],
  "carichi": "Massimo costo d'attenzione e massimo congiunto normalizzato di patch, celle, densita e supervisione per ogni tratto e modalita. Spareggio per indice.",
- "arresti": ["primo errore","perdita di integrita","non finito","inattivita persistente","parita fallita","budget insufficiente"]
+ "arresti": [
+  "primo errore",
+  "perdita di integrita",
+  "non finito",
+  "inattivita persistente",
+  "parita fallita",
+  "budget insufficiente"
+ ],
+ "programma": "c16d8880726f839914d615711a32f934a132bedbcb8b15e93dbb12dcf487e3b5",
+ "scelta": "b3cdd6b4a073888d868a73dbee6785954629ace454d0365a55d501a1838ec176"
 }

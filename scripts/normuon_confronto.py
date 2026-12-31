@@ -218,9 +218,13 @@ def passo(z, opzioni=None):
     if z["prima"]:
         opt.state[p] = {k: v.clone() if torch.is_tensor(v) else v for k,v in z["prima"].items()}
     p.grad = z["gradiente"].clone()
+    prima = stato()
     with N.Cattura(M).attiva() as spy:
         opt.step()
     c, = spy.chiamate
+    if opzioni:
+        esigi(opt.politica == opt.param_groups[0]["polar_express"] == M.RIDUZIONI_FP32 and
+              c["backend_bf16"] == (False,prima[1]) and prima == stato(), "politica effettiva")
     y = opt.state[p]
     esigi(c["stessa_uscita"] and c["id_nu"] == id(y["nu"]) and y["step"] == z["dopo"]["step"]
           and c["r"] == 1 and c["nu_dopo"].shape == (256,) and c["nu_dopo"].dtype == torch.float32
@@ -236,7 +240,8 @@ def controlla_passo(z, modo, opzioni=None):
     t = {}
     kw = dict(traccia=t, quadrato=quadrato if modo == "quadrato" else None)
     if y["step"] == 1:
-        q = N.confronto_per_operazione(M, c["G_tilde"], **kw)
+        with N.replica(c):
+            q = N.confronto_per_operazione(M, c["G_tilde"], **kw)
         esiti = dict(operazioni=q["ok"], zero=p.equal(w) and not any(
             x.count_nonzero() for x in (grad, y["B"], y["nu"], c["delta"], c["U"], c["G_tilde"])))
         confronto = q

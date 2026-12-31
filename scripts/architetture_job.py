@@ -13,6 +13,7 @@ import torch
 
 import architetture_ingresso as I
 import architetture_orologi as L
+import architetture_precisione as PE
 import batteria_inferenza as F
 import calibrazione_job as H
 import continuazioni_job as J
@@ -40,19 +41,23 @@ def guardia():
     i = len(links)
     esigi(COD["radice"]==A.RADICE and COD["training"]==A.SEME_A and
           ENV["CUBLAS_WORKSPACE_CONFIG"]==":4096:8","configurazione")
-    conto = dict(cpu=0,gpu=0)
+    esigi(P.sha256_file(PE.SCELTA)==COD["scelta"],"scelta")
+    conto = dict(cpu=0,gpu=leggi_json(PE.SCELTA)["gpu_s"])
     for j in range(i+1):
         sec = COD["minuti"][j]*60
         if j<i:
             job = list(links)[j]
             r = leggi_json(ROOT/job/"indice.json")
-            predecessore(r)
+            predecessore(r,j,job,next(iter(links)))
             try:
                 line = subprocess.check_output(["sacct","-nXP","-j",job,"--format=JobID,State,ElapsedRaw"],text=True)
             except (subprocess.CalledProcessError,FileNotFoundError):
                 line = ""  # impegno integrale in assenza di consuntivo
             for x in line.splitlines():
-                n,state,elapsed = x.strip().split("|")
+                parti = x.strip().split("|")
+                if len(parti)!=3:
+                    continue
+                n,state,elapsed = parti
                 if n==job:
                     esigi(state in ("COMPLETED","RUNNING","COMPLETING"),"passato non positivo")
                     if state=="COMPLETED" and elapsed.isdigit():
@@ -62,10 +67,19 @@ def guardia():
     return links,risorse,conto
 
 
-def predecessore(r):
-    esigi(r["ok"] is True and r["stats"]["ammesso"] is True and r["stats"]["formato"]==A.TECNICA
-          and r["origine"]==COD["origine"] and r["stats"]["piano"]==COD["piano"]
-          and r["radice"]==str(BASE/r["job"]) and r["stats"]["ricette"]==21,"identità predecessore")
+def predecessore(r,ruolo,job,cpu):
+    from architetture_copie import casi
+    stats = r["stats"]
+    esigi(ruolo in (0,1) and r["job"]==job and r["op"]==COD["operazioni"][ruolo]
+          and r["ok"] is True and stats["ammesso"] is True and stats["formato"]==A.TECNICA
+          and r["origine"]==COD["origine"] and stats["piano"]==COD["piano"]
+          and r["scelta"]==COD["scelta"] and r["radice"]==str(BASE/cpu),"identità predecessore")
+    if ruolo==0:
+        esigi(cpu==job and stats.get("ricette")==21 and stats.get("riservato")==sum(riserve().values()),
+              "ammissione CPU")
+    else:
+        esigi(cpu!=job and list(r["precedenti"])==[cpu] and stats.get("conto",{}).get("passi")==151
+              and stats.get("processi")==len(list(casi())) and stats.get("salvataggi")==10,"prove GPU")
 
 
 def destinazione(root):
@@ -86,11 +100,10 @@ def autentica():
 
 
 def storico(k):
-    # Solo confronti diagnostici. Nessun checkpoint o indice del job fallito.
-    f = {"zero":ROOT/"34004/M0.json","a1":ARCHIVIO/"copie/copia-Mxy-A/passi.jsonl"}[k]
-    ST.controlla(f)
-    esigi(P.sha256_file(f)==COD[k],"riferimento 34004 "+k)
-    return leggi_json(f)
+    d = ROOT/"34007"
+    stop = PE.C.autenticato(d/"arresto.json",PE.C.COD["arresto"])
+    nome = {"zero":"Mxy-zero.json","a1":"A1.json","campi":"parita.json"}[k]
+    return leggi_json(PE.C.originale(d,stop["files"],nome))
 
 
 def sorgenti():
@@ -153,6 +166,7 @@ def confronta_ricetta(r,origine):
 def ricette(out,h):
     differenze_origine = {}
     cfg = {}
+    politiche = {}
     common = {}
     for p in A.prospetti():
         v,f = p["variante"],p["tratto"]
@@ -196,6 +210,7 @@ def ricette(out,h):
             nm = opt.ottimizzatori["normuon"]
             esigi(nm.politica==A.politica(c)==A.RIDUZIONI_FP32, "politica "+v+f)
             nm.verifica_politica(nm.param_groups)
+            politiche[v+"-"+f] = nm.politica
             cnt = Counter(g.values())
             esigi(cnt["violetto"]==599*int(f!="A") and cnt["siglip2"]==405*int(f=="C")
                   and all(t["gruppo"]==g[n] for n,t in inv.items()),"blocchi "+v+f)
@@ -205,6 +220,8 @@ def ricette(out,h):
         m.remove_hooks()
         del m,proc
         gc.collect()
+    esigi(len(politiche)==21,"copertura della politica")
+    P.write_new_json(out/"politiche.json",politiche)
     scrivi(out/"calendario.jsonl",list(L.intero(T)))
 
 
@@ -232,24 +249,23 @@ def griglie(views,forme,out):
                      effettive=sorted(conti.items()),nuove=nuove))
 
 
-def verifica_lotti(out,ctx,*,diagnosi):
+def verifica_lotti(out,ctx):
     """Rilegge i soli lotti autorizzati. Profili, righe e piano sono già sigillati."""
     procs = I.C.processori(out,storico=leggi_json(ROOT/"33747/contratto.json"))
     png = {p.name:p.read_bytes() for p in SELEZIONE.iterdir() if len(p.name)==64}
     risultati = {}
-    for tipo in (["a"] if diagnosi else ["a","bc"]):
+    for tipo in ("a","bc"):
         piano = leggi(ARCHIVIO/"dati/piano.jsonl" if tipo=="a" else ROOT/"33747/piano.jsonl")
-        for via in (["memoria"] if diagnosi else ["c3","memoria"]):
+        for via in ("c3","memoria"):
             chiave = tipo+"-"+via
             catalogo = leggi_json(SELEZIONE/(chiave+".json"))
             profili = leggi(ORIGINE/("profili-"+chiave+".jsonl"))
             righe = leggi(ORIGINE/("righe-"+chiave+".jsonl"))
-            indici = set(range(2 if diagnosi else 16)) if tipo=="a" else {0,1,256,257}
+            indici = set(range(16)) if tipo=="a" else {0,1,256,257}
             for f,g in ([("A",profili)] if tipo=="a" else [("B",profili[:256]),("C",profili[256:])]):
                 attesi = leggi_json(SELEZIONE/"stress.json")[via+f]
                 esigi(stress(g)==attesi,"stress")
-                if not diagnosi:
-                    indici.update(attesi)
+                indici.update(attesi)
             risultati[chiave] = {}
             for n in sorted(indici):
                 b = catalogo[str(n)]
@@ -275,7 +291,8 @@ def ammetti(out,root):
     root.mkdir(parents=True)
     (root/"copie").mkdir()
     ix = autentica()
-    for k in ("zero","a1"):
+    PE.certificato(ROOT,COD["scelta"])
+    for k in ("zero","a1","campi"):
         storico(k)
     P.write_new_json(out/"snapshot.json",sorgenti())
     I.riscontro(ROOT,ROOT,out)
@@ -284,11 +301,11 @@ def ammetti(out,root):
     ctx = F.contesto()
     esigi(ctx==ix["stats"]["contesto"],"contesto")
     ricette(out,COD["piano"])
-    verifica_lotti(out,ctx,diagnosi=True)
+    verifica_lotti(out,ctx)
     for k in ["snapshot.json","contratto.json","riscontro-bc.json","griglie-bc.jsonl","calendario.jsonl",
               "forme.json","differenze.json",*("inventario-"+v+".json" for v in A.VIE)]:
         esigi(P.sha256_file(out/k)==ix["files"][k]["sha256"],"differenza da 34003 "+k)
-    stime = {"diagnosi.riserva": GIB//16}
+    stime = riserve()
     esigi(sum(stime.values())+H.C.dimensione(root)<116*GIB,"quota")
     H.riserva(out,stime,root)
     return dict(piano=COD["piano"],ricette=21,contesto=ctx,riservato=sum(stime.values()))
@@ -300,15 +317,26 @@ def esegui(root,out,cpu,limiti):
     programma = programma_ammesso()
     massimo = sum(x[-1] for x in programma)
     esigi(massimo==COD["limiti"]["passi"],"numero passi")
-    autentica()
+    ix = autentica()
+    esigi(leggi_json(cpu/"stima.json")==riserve() and len(riserve())==10,"dieci riserve")
     esigi(shutil.disk_usage(root).free>4*GIB,"margine transitorio")
     for nome,size in leggi_json(cpu/"stima.json").items():
         f = root/nome
         ST.controlla(f)
         esigi(f.stat().st_size==size and f.stat().st_blocks*512>=size,"riserva "+nome)
     ST.confronto(leggi_json(cpu/"snapshot.json"),sorgenti(),"origini prima delle copie")
+    verifica_lotti(out,ix["stats"]["contesto"])
+    for k in ("lettore.json","contratto.json"):
+        esigi(P.sha256_file(out/k)==P.sha256_file(cpu/k),"lettore "+k)
+    for p in cpu.glob("copia-*.json"):
+        r,c,_ = T.carica_ricetta(p)
+        confronta_ricetta(r,leggi_json(ORIGINE/p.name))
+        esigi(A.politica(c)==A.RIDUZIONI_FP32,"politica "+p.name)
+    cfg = T.carica_ricetta(cpu/"copia-Mxy-A.json")[1]
+    PE.preventivo(ROOT,out,COD["scelta"],cfg)
     termine = datetime.fromisoformat(limiti["EndTime"]).timestamp()
     P.write_new_json(out/"programma.json",programma)
+    esigi(P.sha256_file(out/"programma.json")==COD["programma"], "programma 34004")
     for nome,v,f,modo,n in programma:
         esigi(time.time()+60+4*n<termine and conto(out).get("passi",0)+n<=massimo,"margine")
         cmd = [sys.executable,"-u","-B","scripts/pilota1_addestramento.py","ricetta",str(cpu/f"copia-{v}-{f}.json")]
@@ -321,44 +349,141 @@ def esegui(root,out,cpu,limiti):
         p.check_returncode()
         esigi(leggi_json(out/(nome+".json"))["caso"]==nome,"copia incompleta")
     esigi(conto(out)["passi"]==massimo,"consuntivo")
-    return dict(conto=conto(out),processi=len(programma),piano=COD["piano"])
+    salvi = leggi(out/"salvataggi.jsonl")
+    esigi(len(salvi)==10 and {f"{x['variante']}-{x['tratto']}-{x['passo']}.riserva" for x in salvi}
+          == set(riserve()) and not list(root.glob("*.riserva")), "salvataggi")
+    return dict(conto=conto(out),processi=len(programma),piano=COD["piano"],salvataggi=len(salvi))
+
+
+def basi_chiusura(root,cpu,gpu):
+    esigi(root==BASE/cpu.name and root.resolve()==root and ARCHIVIO!=root, "radice della catena")
+    for j,d in enumerate((cpu,gpu)):
+        indice = d/"indice.json"
+        ST.controlla(indice)
+        predecessore(leggi_json(indice),j,d.name,cpu.name)
+    autentica()
+    PE.certificato(ROOT,COD["scelta"])
+    esigi(leggi_json(cpu/"stima.json")==riserve() and not list(root.glob("*.riserva")), "riserve")
+    for r in A.prospetti():
+        p = "copia-"+r["variante"]+"-"+r["tratto"]+".json"
+        confronta_ricetta(leggi_json(cpu/p),leggi_json(ORIGINE/p))
+
+
+def rileggi(path,digest,pn):
+    # Il file è autenticato prima del mmap. Un solo stato alla volta.
+    ck = ST.verifica(path,digest)
+    ST.verifica_prefisso(path,ck,pn,2)
+    s = torch.load(path/"stato.pt",weights_only=True,mmap=True,map_location="cpu")
+    ST.confronto(ck["firma"]["stato"],ST.firma(s),"stato riletto")
+    esigi(all(g["polar_express"]==A.RIDUZIONI_FP32 for g in s["gruppi"]["normuon"]["gruppi"]),
+          "politica salvata")
+    for n,t in s["master"].items():
+        dtype = {"torch.float32":torch.float32,"torch.bfloat16":torch.bfloat16}[ck["inventario"][n]["dtype"]]
+        esigi(ST.firma(t.to(dtype))==ck["firma"]["pesi"][n],"peso riletto "+n)
+    return ck
 
 
 def chiudi(root,out,cpu,gpu):
-    from architetture_copie import casi,conto,confronti
-    prodotti = {}
-    esigi(J.J.prodotti(root/"selezione")==leggi_json(cpu/"selezione.json")["files"] and
-          J.J.prodotti(root/"dati")==leggi_json(cpu/"materiali.json"),"immutabilità")
+    from architetture_copie import casi,conto,confronti,piano,confronta_a1
+    basi_chiusura(root,cpu,gpu)
+    ST.confronto(leggi_json(cpu/"snapshot.json"),sorgenti(),"origini finali")
+    programma = list(casi())
+    esigi(P.sha256_file(gpu/"programma.json")==COD["programma"] and
+          leggi_json(gpu/"programma.json")==[list(x) for x in programma] and
+          leggi_json(gpu/"preventivo.json")["ok"] and leggi_json(gpu/"parita.json")==storico("campi")
+          and confronta_a1(leggi_json(gpu/"A1.json"),storico("a1"))==storico("campi")["campi"],"programma")
+    for n in (1,2):
+        esigi(len(leggi_json(gpu/f"Mxy-riscontro-{n}.json"))==4,"Mxy")
+    totali,spese = Counter(),Counter()
+    for x in leggi(gpu/"operazioni.jsonl"):
+        totali.update(x["spesa"])
+        spese[x["caso"]] += x["spesa"].get("passi",0)
+        esigi(totali==x["totale"] and all(n<=COD["limiti"][k] for k,n in totali.items()),"spesa")
+    processi = leggi(gpu/"processi.jsonl")
+    esigi([x["nome"] for x in processi]==[c[0] for c in programma] and
+          all(x["ritorno"]==0 for x in processi) and processi[-1]["conto"]==totali, "processi")
+    selezione = leggi_json(SELEZIONE/"stress.json")
     verificati = 0
-    for nome,v,f,modo,n in casi():
+    piani = {}
+    for nome,v,f,modo,n in programma:
         report = leggi_json(gpu/(nome+".json"))
+        esigi(report["caso"]==nome and report["variante"]==v and report["modo"]==modo and
+              spese[nome]==n and int((root/("avvio-"+nome)).read_text())==report["pid"],"copia "+nome)
         if modo=="perturbazione":
+            esigi(all(report["zero"][k]!=report["zero"]["iniziale"] for k in ("U","w")),"perturbazioni")
             continue
+        if modo=="prefisso" and f=="A":
+            esigi(report["zero"]==leggi_json(gpu/(nome+"-zero.json")),"passo zero")
+            if v in ("Mxy","Mg","Mxyg"):
+                ST.confronto(leggi_json(gpu/"M0-zero.json"),report["zero"],"identità delle Memorie")
+        attese = [k for k in "ABC" if k>=f] if modo=="prefisso" else [f]
+        esigi(list(report["fasi"])==attese,"fasi "+nome)
         gruppi = 0
         for tratto,info in report["fasi"].items():
             run = root/"copie"/(f"copia-{v}-{tratto}" if modo=="prefisso" else nome)
             passi = leggi(run/"passi.jsonl")
             esigi(passi==leggi_json(gpu/(nome+"-"+tratto+"-passi.json")) and
-                  P.sha256_file(run/"passi.jsonl")==info["passi"] and
-                  P.sha256_file(run/"consumati.tsv")==info["prefisso"],"registri "+nome)
+                  P.sha256_file(run/"passi.jsonl")==info["passi"] and P.sha256_file(run/"consumati.tsv")==info["prefisso"]
+                  and leggi(run/"tentativi.jsonl")==[dict(passo=x["passo"],lotto=x["lotto"]) for x in passi],
+                  "registri "+nome)
             r = A.valida_tecnica(leggi_json(run/"ricetta.json"))
-            esigi(r==leggi_json(cpu/(r["nome"]+".json")) and r["variante"]==v and
+            c = ricetta.config_trainer(r)
+            sorgente = cpu/(r["nome"]+".json")
+            esigi(r==leggi_json(sorgente) and P.sha256_file(sorgente)==info["ricetta"]
+                  and c==leggi_json(run/"config.json") and r["variante"]==v and
                   r["tratto"]==tratto and len(passi)==info["fine"]-info["start"],"ricetta o passi")
+            via = "memoria" if r["via"]=="memoria" else "c3"
+            idx = None
+            if modo=="carico":
+                idx = ([0,1] if tratto=="C" else [])+selezione[via+tratto]
+            pn,dati = piano(c,SELEZIONE,idx)
+            if modo=="prefisso":
+                piani[v,tratto] = pn
+            esigi((run/"piano.tsv").read_text()==pn.tsv() and leggi_json(run/"piano.json")==pn.identita()
+                  and (run/"consumati.tsv").read_text()==ST.prefisso(pn,c["fase"],info["fine"],2),
+                  "consumi "+nome)
+            for i,x in enumerate(passi,info["start"]):
+                esigi(x["passo"]==i and x["lotto"]==dati[i]["indice"] and x["ids"]==list(pn.lotti[i])
+                      and x["trattato"]==dati[i]["firme"],"lotto "+nome)
+                if tratto=="C":
+                    esigi(len(x["forme_cuda"])==7,"griglie C")
+            if modo=="prefisso" and (tratto=="A" or v=="Mxyg-"+tratto) and B.aggiunte(v):
+                esigi(set(info["attivazione"])==B.aggiunte(v),"attività "+v)
+                for k,riga in info["attivazione"].items():
+                    x = passi[riga["passo"]-1-info["start"]]["aggiunte"][k]
+                    esigi(x["gradiente"]>0 and x["delta"]>0 and x["passo"]==riga["locale"] and
+                          all(b for a,b in x.get("esiti",{}).items() if a!="ortogonalizzazione_contro_fp64"),
+                          "primo aggiornamento "+k)
             confronti(root,modo,v,tratto,passi)
             gruppi += len(passi)
         esigi(gruppi==n,"passi "+nome)
         verificati += gruppi
-    for x in leggi(gpu/"salvataggi.jsonl"):
+    prodotti = {}
+    salvi = leggi(gpu/"salvataggi.jsonl")
+    riprese = leggi(gpu/"riprese.jsonl")
+    esigi(len(riprese)==15 and len({r["caso"] for r in riprese})==15, "riprese in processo nuovo")
+    for x in riprese:
+        ident, = [s for s in salvi if x["digest"]==s["digest"]]
+        esigi(all(x[k]==v for k,v in ident.items()) and x["pid"]!=leggi_json(gpu/(x["variante"]+".json"))["pid"]
+              and x["pid"]==leggi_json(gpu/(x["caso"]+".json"))["pid"],"origine della ripresa")
+    for x in salvi:
         v,f,n = x["variante"],x["tratto"],x["passo"]
         path = ST.destinazione(root/"copie"/f"copia-{v}-{f}",n)
-        ck = ST.verifica(path,x["digest"])
+        t = time.perf_counter()
+        ck = rileggi(path,x["digest"],piani[v,f])
         ident = f"{v}-{f}-{n}.riserva"
-        esigi(ck["byte"]<=riserve()[ident] and not (root/ident).exists(),"riserva")
-        prodotti[ident] = dict(file=str(path),byte=ck["byte"],sha256=ck["sha256"],indice=x["digest"])
-    esigi(set(prodotti)==set(riserve()) and verificati==conto(gpu)["passi"]==151,"completezza")
+        esigi(ck["byte"]<=riserve()[ident] and ck["byte"]==(path/"stato.pt").stat().st_size
+              and (ck["variante"],ck["tratto"],ck["passo"],ck["cpu"])==(v,f,n,cpu.name),"riserva o identità")
+        prodotti[ident] = dict(file=str(path/"stato.pt"),byte=ck["byte"],sha256=ck["sha256"],indice=x["digest"],
+                               master=len(ck["firma"]["stato"]["master"]),secondi=time.perf_counter()-t)
+        print(ident,prodotti[ident],flush=True)
+    esigi(len(salvi)==10 and set(prodotti)==set(riserve()) and verificati==conto(gpu)["passi"]==151,
+          "completezza")
     I.riscontro(ROOT,ROOT,out)
+    for k in ("riscontro-bc.json","griglie-bc.jsonl"):
+        esigi(P.sha256_file(cpu/k)==P.sha256_file(out/k),"riscontro finale "+k)
     P.write_new_json(out/"stati.json",prodotti)
-    return dict(conto=conto(gpu),stati=len(prodotti),passi=verificati)
+    return dict(conto=conto(gpu),stati=len(prodotti),passi=verificati,piano=COD["piano"])
 
 
 def main():
@@ -372,11 +497,12 @@ def main():
     cpu = ROOT/next(iter(links)) if i else out
     root = BASE/cpu.name
     info = dict(job=out.name,op=ENV["SLURM_JOB_NAME"],sha=ENV["C3_SHA"],albero=ENV["R2_TREE"],
-                origine=COD["origine"],radice=str(root),precedenti=links,slurm=risorse,piano=P.sha256_file(CFG),ledger=COD["ledger"],impegni=conto)
+                origine=COD["origine"],scelta=COD["scelta"],radice=str(root),precedenti=links,slurm=risorse,piano=P.sha256_file(CFG),ledger=COD["ledger"],impegni=conto)
     P.write_new_json(out/"avvio.json",info)
     P.write_new_json(out/"protocollo.json",COD)
     ambiente = R.ambiente(i==1)
     if i==1:
+        ambiente.update(matmul=PE.C.ambiente())
         esigi(ambiente["torch"]=="2.11.0+cu129" and ambiente["cuda"]=="12.9" and
               ambiente["gpu"]["nome"]=="NVIDIA H100 NVL","ambiente 34004")
     P.write_new_json(out/"ambiente.json",ambiente)
@@ -387,8 +513,9 @@ def main():
         elif i==1:
             stats = esegui(root,out,cpu,risorse)
         else:
-            raise ValueError("fase non ammessa")
-        byte = H.C.dimensione(BASE,limite=120)
+            esigi(i==2,"fase non ammessa")
+            stats = chiudi(root,out,cpu,ROOT/list(links)[1])
+        byte = H.C.dimensione(BASE,limite=120) + H.C.dimensione(ROOT/"34008",limite=1)
         for j in [*links,out.name]:
             for f in (ROOT/j,ROOT/(".tmp-"+j)):
                 byte += H.C.dimensione(f,limite=3)

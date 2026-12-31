@@ -34,7 +34,7 @@ def casi():
 
 
 def programma_ammesso():
-    return [("Mxy","Mxy","A","diagnosi",2)]
+    return list(casi())
 
 
 def confronta_a1(rec,atteso):
@@ -43,7 +43,7 @@ def confronta_a1(rec,atteso):
     def valori(x):
         return {k:v for k,v in x.items() if k not in esclusi}
     x = valori(json.loads(json.dumps(rec,allow_nan=False)))
-    ST.confronto(valori(atteso),x,"A1 34004")
+    ST.confronto(valori(atteso),x,"A1 34007")
     esigi(x["loss"]==2.6280500888824463 and x["lotto"]==x["passo"]==0 and
           {n for n,g in x["gradienti"].items() if g}=={f"readers.{i}.alpha" for i in A.M.SITI} and
           set(x["aggiunte"])==B.aggiunte("Mxy") and
@@ -106,6 +106,7 @@ class Controllo(C.Controllo):
         self.sono_nuovi = B.aggiunte(self.v) if self.v=="Mxyg-"+self.f else set()
         self.disabilitati = self.sono_nuovi if modo=="senza" else set()
         self.raw,self.risultati,self.attivi = {},[],set()
+        self.verificati = set()
         self.consistenza = self.v in ("M0","Mxyg-B","Mxyg-C") and modo!="carico" and self.f!="A"
 
     def prepara(self,step,nomi):
@@ -188,14 +189,30 @@ class Controllo(C.Controllo):
     @contextmanager
     def aggiornamento(self):
         st = self.stato
-        verifica = self.f=="A" and self.modo in ("prefisso","diagnosi") and B.aggiunte(self.v)
-        traccia = self.out/f"polare-{self.passo}" if self.modo=="diagnosi" else None
+        aggiunte = B.aggiunte(self.v)
+        verifica = (self.modo in ("prefisso","diagnosi") and aggiunte and
+                    (self.f=="A" or self.sono_nuovi and self.verificati!=aggiunte))
+        mxy = self.v=="Mxy" and self.f=="A" and self.passo<=2
+        traccia = None
+        if verifica and mxy:
+            traccia = self.out/f"polare-{self.passo}"
+        elif verifica and self.sono_nuovi:
+            traccia = self.out/f"polare-{self.v}-{self.passo}"
+        guasto = self.out/f"scarto-{self.v}-{self.f}-{self.passo}"
         st.verifica_politica()
         backend = S.normuon.stato_bf16()
         try:
-            with S.numeri(st,self.variabili,COD["riferimenti"],cartella=traccia) if verifica else nullcontext():
+            with S.numeri(st,self.variabili,COD["riferimenti"],cartella=traccia,guasto=guasto) if verifica else nullcontext():
                 yield
                 self.fase("fine_step")
+            if verifica:
+                if self.gpu and mxy:
+                    J.PE.verifica_mxy(J.ROOT,self.out,self.passo,traccia)
+                for n,x in self.variabili.items():
+                    if x["gradiente"]>0 and n not in self.verificati:
+                        esigi(x["delta"]>0, "nessun incremento "+n)
+                        self.verificati.add(n)
+            self.fase("fine_verifica")
         finally:
             esigi(S.normuon.stato_bf16()==backend, "backend dopo NorMuon")
             st.verifica_politica()
@@ -221,14 +238,19 @@ class Controllo(C.Controllo):
             lettori=self.tracce,aggiunte=self.variabili,forme_cuda=self.forme,scarti=self.scarti,
             variazioni=var,memoria=S.D.memoria(),tempi=secondi,
             alpha={k:float(r.alpha.detach()) for k,r in st.model.readers.items()})
-        if self.modo=="diagnosi" and self.gpu and n==1:
+        for nome in self.variabili:
+            lavoro = st.master.lavoro[nome]
+            esigi(torch.equal(lavoro,st.master.pesi[nome].to(lavoro.dtype)), "ricopia "+nome)
+        if self.gpu and self.modo=="prefisso" and self.v=="Mxy" and self.f=="A" and n==1:
             P.write_new_json(self.out/"A1.json",rec)
             campi = confronta_a1(rec,J.storico("a1"))
             prova = leggi_json(self.out/"polare-1/verifica.json")
             esigi(not prova["assenti"] and len(prova["siti"])==4 and all(
                 t["associata"] and t["storico"] and t["misure"]["riesecuzione"] and
                 t["misure"]["replica"] for t in prova["siti"]),"traccia A1")
-            P.write_new_json(self.out/"parita.json",dict(campi=campi,a1=COD["a1"],zero=COD["zero"]))
+            parita = dict(campi=campi,a1=COD["a1"],zero=COD["zero"])
+            esigi(len(campi)==35 and parita==J.storico("campi"),"35 campi A1")
+            P.write_new_json(self.out/"parita.json",parita)
         if self.prova:
             self.check.update(loss=rec["loss"],ce=ce,input=rec["trattato"],coeff=self.coefficiente,
                               pesi=comuni(st,n,set(),False))
@@ -262,7 +284,13 @@ def sonda(st,proc,run,out,*,zero=False,perturba=False):
     def budget(**kw):
         conto(out,**kw)
     args = st.model,proc,righe,files,"cuda",budget
-    return S.perturba(*args) if perturba else S.sonde(*args,zero=zero)
+    torch.cuda.synchronize()
+    start = time.perf_counter()
+    risultato = S.perturba(*args) if perturba else S.sonde(*args,zero=zero)
+    torch.cuda.synchronize()
+    C.appendi(out/"sonde.jsonl",dict(caso=os.environ["AI_CASO"],tratto=st.cfg["tratto"],zero=zero,
+              perturbazione=perturba,secondi=time.perf_counter()-start))
+    return risultato
 
 
 def controlla(st,n):
@@ -279,8 +307,10 @@ def carica(cpu,root,out,v,f,n):
     ident, = [x for x in leggi(out/"salvataggi.jsonl") if (x["variante"],x["tratto"],x["passo"])==(v,f,n)]
     model,proc,_ = J.modello(c,"cuda")
     st = ST.Stato(T,model,c,"cuda")
+    avvio = time.perf_counter()-t
     st.carica(d,ident["digest"],pn,storico=True,atteso=n)
-    C.appendi(out/"riprese.jsonl",dict(**ident,rilettura=time.perf_counter()-t,pid=os.getpid()))
+    C.appendi(out/"riprese.jsonl",dict(**ident,rilettura=time.perf_counter()-t,apertura=avvio,
+              pid=os.getpid(),caso=os.environ["AI_CASO"]))
     return st,proc,pn,ST.prefisso(pn,c["fase"],n,2)
 
 
@@ -297,6 +327,8 @@ def esegui(path,caricata,job):
     completati = [x[0] for x in programma if (out/(x[0]+".json")).exists()]
     nome,v,f,modo,numero = programma[len(completati)]
     r,c,h = caricata
+    esigi(leggi_json(out/"preventivo.json")["ok"] and P.sha256_file(out/"programma.json")==COD["programma"],
+          "prove preventive")
     esigi(nome==caso and r["cpu"]==cpu.name and path==cpu/f"copia-{v}-{f}.json"
           and h==leggi_json(cpu/"indice.json")["files"][path.name]["sha256"]
           and J.J.J.prodotti(sel)==leggi_json(J.ORIGINE/"selezione.json")["files"],"caso non ammesso")
@@ -314,15 +346,15 @@ def esegui(path,caricata,job):
     else:
         model,proc,_ = J.modello(c,"cuda")
         st = ST.Stato(T,model,c,"cuda")
-        if modo in ("prefisso","perturbazione","diagnosi"):
+        if modo in ("prefisso","perturbazione"):
             report["zero"] = sonda(st,proc,root/"copie"/r["nome"],out,zero=True,perturba=modo=="perturbazione")
             if modo=="perturbazione":
                 P.write_new_json(out/(nome+".json"),report)
                 return 0
             P.write_new_json(out/(nome+"-zero.json"),report["zero"])
-            if modo=="diagnosi":
-                ST.confronto(J.storico("zero")["zero"],report["zero"],"passo zero M0 34004")
-            elif v in ("Mxy","Mg","Mxyg"):
+            if v=="Mxy":
+                ST.confronto(J.storico("zero"),report["zero"],"passo zero Mxy 34007")
+            if v in ("Mxy","Mg","Mxyg"):
                 ST.confronto(leggi_json(out/"M0.json")["zero"],report["zero"],"passo zero "+v)
     report["apertura"] = time.perf_counter()-t0
     stress = leggi_json(sel/"stress.json")
@@ -341,7 +373,7 @@ def esegui(path,caricata,job):
         if modo=="replica":
             start = A.LIMITI[tratto]-1
         fine = A.LIMITI[tratto] if modo=="prefisso" else start+numero
-        run = ricetta.percorsi(r)["destinazione"] if modo in ("prefisso","diagnosi") else root/"copie"/nome
+        run = ricetta.percorsi(r)["destinazione"] if modo=="prefisso" else root/"copie"/nome
         esigi(run.parent==root/"copie" and not os.path.lexists(run),"destinazione isolata")
         files = {p.name:p.read_bytes() for p in sel.iterdir() if len(p.name)==64}
         info = report["fasi"][tratto] = dict(start=start,fine=fine,ricetta=h,indici=[b["indice"] for b in dati],
@@ -362,11 +394,18 @@ def esegui(path,caricata,job):
                 info["primo_gradiente"] = {k:next((x["passo"]+1 for x in righe if
                     x["gradienti"].get(k,0)>0),None) for k in sorted(richiesti)}
                 esigi(richiesti<=ctl.attivi,"inattivi "+str(richiesti-ctl.attivi))
-                for s,t in st.model.readers.items():
-                    valori = [x["lettori"][s][0] for x in righe]
+            if modo=="prefisso" and (tratto=="A" or ctl.sono_nuovi) and st.model.sites:
+                esigi(ctl.verificati==B.aggiunte(v), "aggiunta senza verifica attiva")
+                info["attivazione"] = {}
+                for k in sorted(ctl.verificati):
+                    prima = next(x for x in righe if x["aggiunte"].get(k,{}).get("gradiente",0)>0)
+                    esigi(prima["variazioni"][k][3]>0, "nessuna variazione al cast "+k)
+                    info["attivazione"][k] = dict(passo=prima["passo"]+1, locale=prima["aggiunte"][k]["passo"])
+                for sito,t in st.model.readers.items():
+                    valori = [a for x in righe for a in x["lettori"][sito]]
                     esigi(any(a["scrittura"]>0 for a in valori) and
                           (t.u is None or any(a["cast"]>0 for a in valori)) and
-                          (t.w is None or any(a["scarto"]>0 for a in valori)),"attività "+s)
+                          (t.w is None or any(a["scarto"]>0 for a in valori)), "lettore inattivo "+sito)
             confronti(root,modo,v,tratto,righe)
             P.write_new_json(out/(nome+"-"+tratto+"-passi.json"),righe)
             del ctl

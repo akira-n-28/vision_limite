@@ -177,7 +177,7 @@ def adam(p,g,prima,dopo,grad):
 
 
 @contextmanager
-def numeri(st,info,criteri,*,cartella=None):
+def numeri(st,info,criteri,*,cartella=None,guasto=None):
     prima = {}
     for n in sorted(B.aggiunte(st.cfg["variante"])):
         p = st.master.pesi[n]
@@ -227,10 +227,13 @@ def numeri(st,info,criteri,*,cartella=None):
                     y["nu"].shape==(p.shape[0],) and y["nu"].dtype==torch.float32)
             if not asse:
                 errori.append("riduzione U "+n)
-            traccia = {} if cartella is not None else None
+            traccia = {} if cartella is not None or guasto is not None else None
             ok = PE.osserva(c,w,p,grad,g,x,y,r,traccia)
             if not ok:
                 errori.append("oracolo NorMuon "+n+" "+str(r.get("esiti","U nullo")))
+            if errori and cartella is None and guasto is not None:
+                cartella = guasto
+                cartella.mkdir()
             if cartella is not None:
                 sito = PE.conserva(cartella,n,nomi.index(n),associata,c,w,p,grad,g,x,y,r,traccia,
                                    valido and asse and ok)
