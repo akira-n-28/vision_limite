@@ -33,6 +33,25 @@ def casi():
             yield "carico-"+v+"-"+f,v,f,"carico",2
 
 
+def programma_ammesso():
+    return [("Mxy","Mxy","A","diagnosi",2)]
+
+
+def confronta_a1(rec,atteso):
+    esclusi = {"ora","secondi","secondi_ottimizzatore","secondi_dati","memoria",
+               "memoria_picco_byte","memoria_riservata_picco_byte","tempi"}
+    def valori(x):
+        return {k:v for k,v in x.items() if k not in esclusi}
+    x = valori(json.loads(json.dumps(rec,allow_nan=False)))
+    ST.confronto(valori(atteso),x,"A1 34004")
+    esigi(x["loss"]==2.6280500888824463 and x["lotto"]==x["passo"]==0 and
+          {n for n,g in x["gradienti"].items() if g}=={f"readers.{i}.alpha" for i in A.M.SITI} and
+          set(x["aggiunte"])==B.aggiunte("Mxy") and
+          all(r["passo"]==1 and r["gradiente"]==r["delta"]==0 for r in x["aggiunte"].values()),
+          "apertura Mxy")
+    return sorted(x)
+
+
 def conto(out,**kw):
     p = out/"operazioni.jsonl"
     t = Counter()
@@ -196,6 +215,14 @@ class Controllo(C.Controllo):
             lettori=self.tracce,aggiunte=self.variabili,forme_cuda=self.forme,scarti=self.scarti,
             variazioni=var,memoria=S.D.memoria(),tempi=secondi,
             alpha={k:float(r.alpha.detach()) for k,r in st.model.readers.items()})
+        if self.modo=="diagnosi" and self.gpu and n==1:
+            P.write_new_json(self.out/"A1.json",rec)
+            campi = confronta_a1(rec,J.storico("a1"))
+            prova = leggi_json(self.out/"polare-1/verifica.json")
+            esigi(not prova["assenti"] and len(prova["siti"])==4 and all(
+                t["associata"] and t["storico"] and t["misure"]["riesecuzione"] and
+                t["misure"]["replica"] for t in prova["siti"]),"traccia A1")
+            P.write_new_json(self.out/"parita.json",dict(campi=campi,a1=COD["a1"],zero=COD["zero"]))
         if self.prova:
             self.check.update(loss=rec["loss"],ce=ce,input=rec["trattato"],coeff=self.coefficiente,
                               pesi=comuni(st,n,set(),False))
@@ -223,7 +250,7 @@ class Controllo(C.Controllo):
         print(self.run.name,n,rec["lotto"],rec["secondi"],rec["memoria"],flush=True)
 
 def sonda(st,proc,run,out,*,zero=False,perturba=False):
-    cartella = run.parents[1]/"selezione"
+    cartella = J.SELEZIONE
     righe = leggi_json(cartella/"a-c3.json")["0"]["records"][:2]
     files = {r["png"]:(cartella/r["png"]).read_bytes() for r in righe}
     def budget(**kw):
@@ -241,7 +268,7 @@ def carica(cpu,root,out,v,f,n):
     t = time.perf_counter()
     r,c,_ = T.carica_ricetta(cpu/f"copia-{v}-{f}.json")
     run = ricetta.percorsi(r)["destinazione"]
-    pn,_ = piano(c,root/"selezione")
+    pn,_ = piano(c,J.SELEZIONE)
     d = ST.destinazione(run,n)
     ident, = [x for x in leggi(out/"salvataggi.jsonl") if (x["variante"],x["tratto"],x["passo"])==(v,f,n)]
     model,proc,_ = J.modello(c,"cuda")
@@ -258,15 +285,15 @@ def esegui(path,caricata,job):
     esigi(len(links)==1 and job==os.environ["SLURM_JOB_ID"],"fase GPU")
     cpu = J.ROOT/next(iter(links))
     root,out = J.BASE/cpu.name,J.ROOT/job
-    sel = root/"selezione"
+    sel = J.SELEZIONE
     caso = os.environ["AI_CASO"]
-    programma = list(casi())
+    programma = programma_ammesso()
     completati = [x[0] for x in programma if (out/(x[0]+".json")).exists()]
     nome,v,f,modo,numero = programma[len(completati)]
     r,c,h = caricata
     esigi(nome==caso and r["cpu"]==cpu.name and path==cpu/f"copia-{v}-{f}.json"
           and h==leggi_json(cpu/"indice.json")["files"][path.name]["sha256"]
-          and J.J.J.prodotti(sel)==leggi_json(cpu/"selezione.json")["files"],"caso non ammesso")
+          and J.J.J.prodotti(sel)==leggi_json(J.ORIGINE/"selezione.json")["files"],"caso non ammesso")
     marca = root/("avvio-"+nome)
     with marca.open("x") as stream:
         stream.write(str(os.getpid()))
@@ -281,12 +308,15 @@ def esegui(path,caricata,job):
     else:
         model,proc,_ = J.modello(c,"cuda")
         st = ST.Stato(T,model,c,"cuda")
-        if modo in ("prefisso","perturbazione"):
+        if modo in ("prefisso","perturbazione","diagnosi"):
             report["zero"] = sonda(st,proc,root/"copie"/r["nome"],out,zero=True,perturba=modo=="perturbazione")
             if modo=="perturbazione":
                 P.write_new_json(out/(nome+".json"),report)
                 return 0
-            if v in ("Mxy","Mg","Mxyg"):
+            P.write_new_json(out/(nome+"-zero.json"),report["zero"])
+            if modo=="diagnosi":
+                ST.confronto(J.storico("zero")["zero"],report["zero"],"passo zero M0 34004")
+            elif v in ("Mxy","Mg","Mxyg"):
                 ST.confronto(leggi_json(out/"M0.json")["zero"],report["zero"],"passo zero "+v)
     report["apertura"] = time.perf_counter()-t0
     stress = leggi_json(sel/"stress.json")
@@ -305,7 +335,7 @@ def esegui(path,caricata,job):
         if modo=="replica":
             start = A.LIMITI[tratto]-1
         fine = A.LIMITI[tratto] if modo=="prefisso" else start+numero
-        run = ricetta.percorsi(r)["destinazione"] if modo=="prefisso" else root/"copie"/nome
+        run = ricetta.percorsi(r)["destinazione"] if modo in ("prefisso","diagnosi") else root/"copie"/nome
         esigi(run.parent==root/"copie" and not os.path.lexists(run),"destinazione isolata")
         files = {p.name:p.read_bytes() for p in sel.iterdir() if len(p.name)==64}
         info = report["fasi"][tratto] = dict(start=start,fine=fine,ricetta=h,indici=[b["indice"] for b in dati],

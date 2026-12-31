@@ -17,9 +17,8 @@ shift 2
 [[ ${SLURM_RESTART_COUNT:-0} == 0 && $SLURM_JOB_ID =~ ^[1-9][0-9]*$ ]] || exit 2
 mode=gpu
 case "$op" in
-  mv-ai-piano) n=0; mode=cpu ;;
-  mv-ai-copie) n=1 ;;
-  mv-ai-verifica) n=2; mode=cpu ;;
+  mv-rm-origini) n=0; mode=cpu ;;
+  mv-rm-mxy) n=1 ;;
   mv-p2-spazio) n=2; mode=cpu ;;
   mv-p2-diretto) n=3 ;;
   mv-p2-c3) n=4 ;;
@@ -54,8 +53,8 @@ export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=4
 export MPLBACKEND=Agg MPLCONFIGDIR="$CACHE_ROOT/matplotlib" PYTHONHASHSEED=0
 protocollo=preparazione-8471fb9
 ingresso=scripts/calibrazione_job.py
-if [[ $op == mv-ai-* ]]; then
-    protocollo=architetture-tecnica-ac79484
+if [[ $op == mv-rm-* ]]; then
+    protocollo=architetture-diagnosi-2bc2095
     ingresso=scripts/architetture_job.py
     export SEED=2026123103 CONFIG_PATH=config/architetture_tecnica.json
     export PYTHONPATH=src:scripts:tests CUBLAS_WORKSPACE_CONFIG=:4096:8

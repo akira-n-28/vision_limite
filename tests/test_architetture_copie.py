@@ -39,16 +39,44 @@ class Copie(unittest.TestCase):
         self.assertLess(sum(J.riserve().values()),100*J.GIB)
         with tempfile.TemporaryDirectory() as d,patch.dict(X.os.environ,AI_CASO="fixture"):
             out = Path(d).resolve()
-            X.conto(out,passi=159)
-            X.conto(out,esempi=256,decode=1024)
+            lim = J.COD["limiti"]
+            X.conto(out,passi=lim["passi"]-1)
+            X.conto(out,esempi=lim["esempi"],decode=lim["decode"])
             self.assertRaises(ValueError,X.conto,out,passi=2)
             self.assertRaises(ValueError,X.conto,out,decode=1)
-            self.assertEqual(X.conto(out)["passi"],159)
+            self.assertEqual(X.conto(out)["passi"],lim["passi"]-1)
         g = [dict(griglie=[[4,12]] if i!=7 else [],png=i!=7) for i in range(8)]
         g[6]["griglie"] = [[12,4]]
         self.assertEqual(X.corrispondenza(g),[(4,12),(12,4)]+[(4,12)]*5)
         g[6]["png"] = False
         self.assertRaises(ValueError,X.corrispondenza,g)
+
+    def test_origine_mutata_predecessore_incompleto_destinazione_occupata(self):
+        self.assertEqual(sum(r[-1] for r in X.programma_ammesso()),J.COD["limiti"]["passi"])
+        for r in A.prospetti():
+            args = r["variante"],r["tratto"]
+            vecchia = A.tecnica(*args,"34003",J.COD["piano"])
+            nuova = A.tecnica(*args,"35100",J.COD["piano"])
+            J.confronta_ricetta(nuova,vecchia)
+            vecchia["genitore"]["passo"] += 1
+            self.assertRaises(ValueError,J.confronta_ricetta,nuova,vecchia)
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d).resolve()/"copia"
+            J.destinazione(dest)
+            dest.mkdir()
+            self.assertRaises(ValueError,J.destinazione,dest)
+            indice = dict(ok=True,origine=J.COD["origine"],job="35100",radice=str(J.BASE/"35100"),
+                          stats=dict(ammesso=True,formato=A.TECNICA,piano=J.COD["piano"],ricette=21))
+            J.predecessore(indice)
+            indice["stats"]["ricette"] -= 1
+            self.assertRaises(ValueError,J.predecessore,indice)
+            f = dest/"primo.json"
+            J.P.write_new_json(f,dict(x=1))
+            J.P.write_new_json(dest/"indice.json",dict(ok=True,job=dest.name,files={f.name:J.P.file_entry(f)}))
+            h = J.P.sha256_file(dest/"indice.json")
+            I.autentica(dest,h,[f.name])
+            f.write_text("{}")
+            self.assertRaises(ValueError,I.autentica,dest,h,[f.name])
 
     def test_ottimizzatori_reali_su_aggiunte(self):
         c = cfg("Mxyg","A")

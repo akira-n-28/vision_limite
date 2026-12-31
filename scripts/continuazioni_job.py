@@ -101,7 +101,7 @@ def guardia(*, replay=None, copie=None):
         i = ops.index(op)
         gpu = i==1
         config,seme = Path("config/architetture_tecnica.json"),copie["training"]
-        firma,base,righe,limite = P.sha256_file(config),copie["ledger"],1990,copie["radice"]
+        firma,base,righe,limite = P.sha256_file(config),copie["ledger"],copie["righe"],copie["radice"]
     elif replay:
         ops,minuti = replay["operazioni"],replay["minuti"]
         i = ops.index(op)

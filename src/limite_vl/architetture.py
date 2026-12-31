@@ -10,7 +10,8 @@ FASI = {"A": (1,8192), "B": (1,256), "C": (257,2048)}
 SEME_A, SEME_BC, SVILUPPO = 2026123103, 2026122903, 2026123102
 PIANO_BC = "43b51a6a1693390f4e59660cd15372bb6653ebcdd5e2836727d330e7d0e58b71"
 VISTE = "57586d865dde52a288cf7a8320d18d7367ba9485cb0c7609b99fa5c25836485f"
-RADICE = "architetture-tecnica-ac79484"
+ARCHIVIO = "architetture-tecnica-ac79484/34003"
+RADICE = "architetture-diagnosi-2bc2095"
 
 
 def via(v):
@@ -98,9 +99,10 @@ def tecnica(v,fase,job,piano):
     r["modello"]["adapter_iniziale"] = dict(percorso=origine["percorso"],sha256=origine["sha256"],
                                              origine="33551 a passo zero")
     nome = "copia-"+v+"-"+fase
-    root = "${OUTPUT_ROOT}/"+RADICE+"/"+job
+    archivio = "${OUTPUT_ROOT}/"+ARCHIVIO
+    root = archivio if job=="34003" else "${OUTPUT_ROOT}/"+RADICE+"/"+job
     r.update(formato=TECNICA,nome=nome,fase=REGIMI[fase],cpu=job,scopo="solo tecnica isolata",
-             destinazione=root+"/copie/"+nome,corpus=dict(percorso=root+"/dati",manifest_sha256=piano),
+             destinazione=root+"/copie/"+nome,corpus=dict(percorso=archivio+"/dati",manifest_sha256=piano),
              valutazione=dict(insiemi=None,valuta_ai_passi=[],intermedie=[],finali=[],max_nuovi_token=0,
                               generazione_batch=1))
     r["addestramento"]["salvataggi"] = [LIMITI[fase]]
