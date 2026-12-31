@@ -404,3 +404,90 @@ class Integrazione(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.load_adapter_state({**prior,"readers.3.alpha":v,"projector.fc1.bias":prior["projector.fc1.bias"]+1})
         self.assertTrue(f.stessi_tensori(prior,m.adapter_state_dict()))
+
+def variante(nome):
+    xy, gate = M.VARIANTI[nome]
+    m = f.modello(vision_aux=[], aux_reinjection="diretta", vision_token_rows=False,
+                  scala_lettori="rms", memoria=list(M.SITI), variante=nome,
+                  coordinate_chiavi=xy, gate_dinamico=gate).eval()
+    m.language_model.train()
+    return m
+
+
+class Innesti(unittest.TestCase):
+    def test_formula_indipendente_assi_gate_e_gradienti(self):
+        import math
+        torch.manual_seed(34)
+        r = M.Reader(40,V.ProjectorLinear,scala_lettori="rms",coordinate_chiavi=True,gate_dinamico=True)
+        with torch.no_grad():
+            r.alpha.fill_(-.35)
+            r.w.normal_(std=.12)
+            r.u.weight.normal_(std=.2)
+        h,z = [torch.randn(2,n,40,requires_grad=True) for n in (4,6)]
+        h.data[:,2].mul_(4)
+        mask = torch.tensor([[[0]*6,[1]*6,[1]*4+[0]*2,[1]*6]]*2).bool()
+        dims = [(2,3),(3,2)]
+        xy = torch.stack([M.coordinate(*hw,h.device) for hw in dims])
+        k,v = r.project(z,xy)
+        y = r(h,(k,v),mask)
+
+        def f1(j,n):
+            x = (2*j+1)/n-1
+            return [x,math.sin(math.pi*x),math.cos(math.pi*x),math.sin(2*math.pi*x),math.cos(2*math.pi*x)]
+        coords = torch.tensor([[f1(j,b)+f1(i,a) for i in range(a) for j in range(b)]
+                               for a,b in dims],dtype=torch.float64)
+        torch.testing.assert_close(xy.double(),coords,atol=6e-7,rtol=0)
+        def norm(t):
+            return t/(t.square().mean(-1,True)+1e-6).sqrt()
+        def heads(t):
+            return t.reshape(2,t.size(1),-1,4).transpose(1,2)
+        x = norm(z.double())
+        q = norm(heads(norm(h.double())@r.q.weight.double().T))
+        kk = norm(heads(x@r.k.weight.double().T+coords@r.u.weight.double().T))
+        vv = heads(x@r.v.weight.double().T)
+        scores = q@kk.repeat_interleave(5,1).transpose(2,3)/2
+        prob = scores.masked_fill(~mask[:,None],-1e30).softmax(-1)*mask[:,None]
+        branch = (prob@vv.repeat_interleave(5,1)).transpose(1,2).flatten(2)@r.o.weight.double().T
+        delta = (h.double().norm(dim=-1,keepdim=True)/40**.5).detach()*r.alpha.double().tanh()*branch
+        gate = 2/(1+torch.exp(-(norm(h.double())@r.w.double())[:,:,None]))
+        ref = h.double()+delta*gate
+        params = (h,z,*r.parameters())
+        grad = torch.randn_like(y)
+        got = torch.autograd.grad(y,params,grad)
+        want = torch.autograd.grad(ref,params,grad.double())
+        for a,b in zip((y,k,v,*got),(ref,kk,vv,*want),strict=True):
+            torch.testing.assert_close(a.double(),b.double(),atol=1e-5,rtol=1e-4)
+        self.assertTrue(all(g.norm()>0 for g in got))
+        self.assertTrue(torch.equal(y[:,0],h[:,0]))
+        self.assertGreater((y-r(h,r.project(z,xy.roll(5,-1)),mask)).abs().max().item(),.01)
+        self.assertGreater((ref-(h.double()+delta)*gate).abs().max().item(),.01)
+
+    @torch.no_grad()
+    def test_rng_zero_identita_e_config(self):
+        b = left_pad([esempio(),esempio(11,7,64)])
+        for nome in M.VARIANTI:
+            m = variante(nome)
+            try:
+                for r in m.readers.values():
+                    r.alpha.fill_(.5)
+                if nome == "M0":
+                    ref,rng,st = m(**b).hidden_states,torch.get_rng_state(),f.adapter_cpu(m)
+                self.assertTrue(torch.equal(rng,torch.get_rng_state()))
+                self.assertTrue(torch.equal(ref,m(**b).hidden_states))
+                m.set_projector_matmul("bf16")
+                self.assertTrue(all(r.u is None or r.u.matmul=="bf16" for r in m.readers.values()))
+                for k,v in m.adapter_state_dict().items():
+                    self.assertTrue(torch.equal(v,st[k]) if k in st else not v.count_nonzero())
+                with tempfile.TemporaryDirectory() as d:
+                    m.save_adapter(d)
+                    m.load_adapter(d)
+                    path = f.Path(d)/V.ADAPTER_CONFIG
+                    path.write_text(json.dumps(dict(json.loads(path.read_text()),
+                        variante="Mxyg-B" if nome=="Mxyg" else "Mxyg")))
+                    with self.assertRaises(ValueError):
+                        m.load_adapter(d,check_block=False)
+            finally:
+                m.remove_hooks()
+        cfg = dict(memoria=list(M.SITI),scala_lettori="rms",variante="Mg",gate_dinamico=True)
+        for kw in (dict(gate_dinamico=1),dict(memoria=None),dict(variante="Mxy"),dict(scala_lettori="originale")):
+            self.assertRaises(ValueError,M.opzioni,dict(cfg,**kw))

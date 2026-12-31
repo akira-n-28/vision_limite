@@ -42,7 +42,32 @@ def scala(cfg):
     return v
 
 
+VARIANTI = {"M0": (False, False), "Mxy": (True, False), "Mg": (False, True),
+            "Mxyg": (True, True), "Mxyg-B": (True, True), "Mxyg-C": (True, True)}
+OPZIONI = ("coordinate_chiavi", "gate_dinamico")
+
+
+def opzioni(cfg):
+    xy, gate = flags = tuple(cfg.get(k, False) for k in OPZIONI)
+    if any(type(x) is not bool for x in flags):
+        raise ValueError("opzioni dei lettori non booleane")
+    v = cfg.get("variante")
+    if any(flags) or v is not None and v not in ("C3", "Diretto"):
+        if (not cfg.get("memoria") or cfg.get("scala_lettori") != "rms"
+                or type(v) is not str or VARIANTI.get(v) != flags):
+            raise ValueError("variante Memoria incompatibile")
+    elif v is not None:
+        rami = cfg.get("rami_ausiliari", cfg.get("vision_aux"))
+        if cfg.get("memoria") or bool(rami) != (v == "C3"):
+            raise ValueError("via incompatibile con la variante")
+    return xy, gate
+
+
 def verifica_scala(model, cfg):
+    flags = opzioni(cfg)
+    if (cfg.get("variante") != model.config.variante or
+            any((r.u is not None, r.w is not None) != flags for r in model.readers.values())):
+        raise ValueError("variante dei lettori diversa dalla configurazione")
     attesa = scala(cfg)
     if any(r.scala != attesa for r in model.readers.values()):
         raise ValueError("scala dei lettori diversa dalla configurazione")
@@ -63,7 +88,7 @@ def rms(x):
 
 
 class Reader(nn.Module):
-    def __init__(self, width, linear, heads=10, kv_heads=2, *, scala_lettori=None):
+    def __init__(self, width, linear, heads=10, kv_heads=2, *, scala_lettori=None, coordinate_chiavi=False, gate_dinamico=False):
         super().__init__()
         if width%heads or heads%kv_heads:
             raise ValueError("dimensioni teste GQA")
@@ -77,6 +102,19 @@ class Reader(nn.Module):
         self.o = linear(width,width,bias=False)
         self.alpha = nn.Parameter(torch.zeros((),dtype=torch.float32))
 
+        if (coordinate_chiavi or gate_dinamico) and scala_lettori != "rms":
+            raise ValueError("estensioni solo con RMS")
+        # Il costruttore su meta non estrae numeri casuali.
+        self.u = None
+        if coordinate_chiavi:
+            self.u = linear(10, self.k.out_features, bias=False, device="meta")
+            self.u.weight = nn.Parameter(self.k.weight.new_zeros(self.k.out_features, 10))
+        self.w = nn.Parameter(self.q.weight.new_zeros(width)) if gate_dinamico else None
+
+    @property
+    def prodotti(self):
+        return "qkvou" if self.u is not None else "qkvo"
+
     @property
     def scala(self):
         return self.scala_lettori or ("rms" if self in _tecnici.get() else "originale")
@@ -85,12 +123,22 @@ class Reader(nn.Module):
         t = x.unflatten(-1,(-1,self.dim)).transpose(1,2)
         return (rms(t) if normalize else t).to(torch.bfloat16 if self.q.matmul=="bf16" else torch.float32)
 
-    def project(self, z):
+    def project(self, z, xy=None):
         x = rms(z)
-        return self.heads(self.k(x)), self.heads(self.v(x),False)
+        k = self.k(x)
+        if self.u is not None:
+            if xy is None or xy.shape != (*z.shape[:2], 10) or xy.dtype != torch.float32:
+                raise ValueError("coordinate delle chiavi")
+            k = k.float() + self.u(xy).float()
+        return self.heads(k), self.heads(self.v(x),False)
+
+    def gate(self, normalized):
+        with torch.autocast(device_type=normalized.device.type, enabled=False):
+            return 2 * torch.sigmoid(F.linear(normalized, self.w[None]))
 
     def forward(self, h, kv, mask):
-        q = self.heads(self.q(rms(h)))
+        normalized = rms(h)
+        q = self.heads(self.q(normalized))
         k,v = kv
         # Anche con backend privi di supporto alle righe interamente escluse:
         # una cella fittizia per quelle sole query, annullata prima del residuo.
@@ -100,6 +148,8 @@ class Reader(nn.Module):
                                            is_causal=False,enable_gqa=True)
         branch = self.o(y.transpose(1,2).flatten(2).float())
         residual = self.alpha.tanh() * branch.float()
+        if self.w is not None:
+            residual = residual * self.gate(normalized)
         if scala_rms(self):
             # modeling importa memoria all'avvio.
             from .modeling import reinjection_sum
@@ -123,10 +173,28 @@ class Bank:
         return visible[:,:,None] & self.cells[:,None,:]
 
 
-def bank(owner, features, lengths, layout, rows):
+def coordinate(h, w, device):
+    def asse(n):
+        u = 2 * (torch.arange(n, device=device, dtype=torch.float32) + .5) / n - 1
+        a = torch.pi * u
+        return torch.stack((u, a.sin(), a.cos(), (2*a).sin(), (2*a).cos()), -1)
+    x, y = asse(w), asse(h)
+    return torch.cat((x.expand(h, w, 5), y[:, None].expand(h, w, 5)), -1).flatten(0, 1)
+
+
+def bank(owner, features, lengths, layout, rows, grids=None):
     counts = [n//4 for n in lengths]
     pieces = iter(features.split(counts))
     padded = [next(pieces) if start>=0 else features[:0] for start,_,_ in rows]
     z = nn.utils.rnn.pad_sequence(padded,batch_first=True)
     cells = torch.arange(z.size(1),device=z.device)<z.new_tensor([len(p) for p in padded])[:,None]
-    return Bank(owner,{s:m.project(z) for s,m in owner.readers.items()},cells,layout)
+    # Le griglie sono già nell'ordine ripristinato da _encode_checked.
+    args = ()
+    if owner.config.coordinate_chiavi:
+        if grids is None or [h*w for h,w in grids] != lengths:
+            raise ValueError("griglie mancanti o diverse")
+        coords = iter(coordinate(h//2, w//2, z.device) for h,w in grids)
+        empty = z.new_empty((0,10), dtype=torch.float32)
+        args = (nn.utils.rnn.pad_sequence([next(coords) if s>=0 else empty for s,_,_ in rows],
+                                          batch_first=True),)
+    return Bank(owner,{s:m.project(z,*args) for s,m in owner.readers.items()},cells,layout)

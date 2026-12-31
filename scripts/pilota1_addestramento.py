@@ -344,14 +344,14 @@ def valida_config(cfg: dict) -> dict:
     return cfg
 
 
-def matrici_adapter(rami, memoria=()) -> list[str]:
+def matrici_adapter(rami, memoria=(), xy=False) -> list[str]:
     """Nomi delle matrici dell'adapter (proiettore e rami ausiliari), nell'ordine dei moduli."""
     from limite_vl.modeling import aux_spec
 
     names = ["projector.fc1.weight", "projector.fc2.weight"]
     for block, _ in aux_spec(rami):
         names += [f"aux_projectors.{block}.fc1.weight", f"aux_projectors.{block}.fc2.weight"]
-    names.extend(f"readers.{site}.{s}.weight" for site in memoria for s in "qkvo")
+    names.extend(f"readers.{site}.{s}.weight" for site in memoria for s in ("qkvou" if xy else "qkvo"))
     return names
 
 
@@ -369,7 +369,7 @@ def _controlli_rami(cfg: dict) -> dict[str, bool]:
     out = {"rami_ausiliari": True}
     if cfg["ottimizzatore"].get("tipo") == "normuon" and isinstance(cfg["ottimizzatore"].get("normuon"), dict):
         out["normuon_sulle_matrici"] = (sorted(cfg["ottimizzatore"]["normuon"].get("tensori", []))
-                                        == sorted(matrici_adapter(cfg["rami_ausiliari"], cfg.get("memoria",()))))
+                                        == sorted(matrici_adapter(cfg["rami_ausiliari"], cfg.get("memoria",()), cfg.get("coordinate_chiavi"))))
     return out
 
 
@@ -646,7 +646,7 @@ def sonda_prodotti(model):
 
     hooks = [m.register_forward_pre_hook(conta) for p in model.projector_modules().values() for m in (p.fc1, p.fc2)]
     hooks.extend(getattr(r,s).register_forward_pre_hook(conta)
-                 for r in getattr(model,"readers",{}).values() for s in "qkvo")
+                 for r in getattr(model,"readers",{}).values() for s in r.prodotti)
     try:
         yield visti
     finally:
@@ -728,6 +728,8 @@ def impronta(module: torch.nn.Module, completa: bool = False) -> dict[str, str]:
 def identita_checkpoint(run, d, model, opt):
     nomi = getattr(opt, "nomi_master", None) or {id(p):n for n,p in model.named_parameters()}
     scale = {}
+    if getattr(getattr(model, "config", None), "variante", None):
+        scale["variante"] = model.config.variante
     if getattr(getattr(model, "config", None), "scala_lettori", None) is not None:
         scale["scala_lettori"] = {s:r.scala for s,r in model.readers.items()}
     return {**scale, "gruppi":[[nomi[id(p)] for p in g["params"]] for g in opt.param_groups],
@@ -1453,7 +1455,9 @@ def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int |
     if digest != cfg["inizializzazione"]["adapter_sha256"]:
         raise ValueError(f"{path}: sha256 {digest[:16]} diverso da inizializzazione.adapter_sha256")
     vl = json.loads((cartella / ADAPTER_CONFIG).read_text(encoding="utf-8"))
-    from limite_vl.memoria import siti, scala
+    from limite_vl.memoria import siti, scala, opzioni
+    if opzioni(vl) != opzioni(cfg) or vl.get("variante") != cfg.get("variante"):
+        raise ValueError("variante iniziale")
     if scala(vl) != scala(cfg):
         raise ValueError("scala Memoria diversa dall’iniziale")
     if siti(vl.get("memoria"))!=siti(cfg.get("memoria")):
@@ -1463,7 +1467,11 @@ def verifica_inizializzazione(cfg: dict, cartella: Path, projector_hidden: int |
         pesi_iniziali = load_file(str(path))
         nomi = {f"readers.{s}.{x}" for s in cfg["memoria"] for x in
                 ("q.weight","k.weight","v.weight","o.weight","alpha")}
-        if (vl.get("vision_token_rows") is not False or vl.get("vision_feature_block")!=24
+        extra = {f"readers.{s}.{x}" for s in cfg["memoria"]
+                 for x, attivo in zip(("u.weight", "w"), opzioni(cfg)) if attivo}
+        nomi.update(extra)
+        if (any(pesi_iniziali[k].count_nonzero() for k in extra & pesi_iniziali.keys())
+                or vl.get("vision_token_rows") is not False or vl.get("vision_feature_block")!=24
                 or vl.get("vision_precision")!=cfg["vision_precision"]
                 or {n for n in pesi_iniziali if not n.startswith("projector.")}!=nomi
                 or any(t.dtype!=torch.float32 or not torch.isfinite(t).all()
@@ -1557,7 +1565,7 @@ def inizializza(path: Path, env=None) -> Path:
     # In preparazione si può omettere l'elenco deducibile dai rami. Se dichiarato lo controlla valida_config.
     opt = ric["addestramento"]["ottimizzatore"]
     if opt.get("tipo") == "normuon" and isinstance(opt.get("normuon"), dict):
-        opt["normuon"].setdefault("tensori", matrici_adapter(modello["rami_ausiliari"],modello.get("memoria",())))
+        opt["normuon"].setdefault("tensori", matrici_adapter(modello["rami_ausiliari"],modello.get("memoria",()), modello.get("coordinate_chiavi")))
     ricette.controlla_pesi(ric, pesi(modello))
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=f".{out.name}.") as tmp:

@@ -106,7 +106,8 @@ SEZIONI = {
                     "max_nuovi_token": int, "generazione_batch": int},
 }
 # Campi facoltativi per sezione, col loro tipo. Assenti, il trainer usa il valore storico (diagnostica a ogni passo).
-OPZIONALI = {"modello":{"memoria":list, "scala_lettori":str}, "addestramento": {"diagnostica_tensori_ogni_passi": int, "esempi_per_microbatch": int}}
+OPZIONALI = {"modello":{"memoria":list, "scala_lettori":str, "variante":str,
+                        "coordinate_chiavi":bool, "gate_dinamico":bool}, "addestramento": {"diagnostica_tensori_ogni_passi": int, "esempi_per_microbatch": int}}
 ADAPTER = {"percorso": str, "sha256": str, "origine": str}
 INSIEMI = {"percorso": str, "manifest_sha256": str}
 _NOME = re.compile(r"[a-z0-9][a-z0-9._-]*")
@@ -149,6 +150,9 @@ def microbatch_ammesso(esempi_per_passo: int, esempi_per_microbatch: int) -> boo
 
 
 def controlla_memoria(m):
+    if {"variante","coordinate_chiavi","gate_dinamico"} & m.keys():
+        from .memoria import opzioni
+        opzioni(m)
     if "scala_lettori" in m:
         from .memoria import scala
         scala(m)

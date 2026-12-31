@@ -114,7 +114,7 @@ def rileggi(T, m, cfg, es, device, budget):
     esigi(m.projector_matmul == "bf16" and len(es)==2 and bool(es[0].patches)
           and not es[1].patches, "coppia o training")
     strati = {p for x in m.projector_modules().values() for p in (x.fc1, x.fc2)}
-    strati.update(getattr(r, n) for r in m.readers.values() for n in "qkvo")
+    strati.update(getattr(r, n) for r in m.readers.values() for n in r.prodotti)
     nomi = {p:n for n,p in m.named_modules() if p in strati}
     out = {}
     for modo in ("bf16","fp32"):

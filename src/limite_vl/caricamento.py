@@ -89,11 +89,13 @@ def vl_config(cfg: dict, decoder_path: str, vision_path: str):
     (norma_rami, assente nei formati precedenti a F1/6 = "pre-shuffle", il comportamento originale)."""
     from .modeling import AUX_NORM_ORDER_LEGACY, VLConfig
 
-    from .memoria import scala
+    from .memoria import scala, opzioni
     scala(cfg)
+    xy, gate = opzioni(cfg)
     return VLConfig(decoder_path=decoder_path, vision_path=vision_path, vision_precision=cfg["vision_precision"],
                     projector_input_norm=cfg["projector_input_norm"], vision_feature_block=cfg.get("vision_feature_block"),
-                    scala_lettori=cfg.get("scala_lettori"),
+                    scala_lettori=cfg.get("scala_lettori"), variante=cfg.get("variante"),
+                    coordinate_chiavi=xy, gate_dinamico=gate,
                     memoria=cfg.get("memoria"), vision_token_rows="memoria" not in cfg,
                     vision_aux=cfg.get("rami_ausiliari") or None, aux_reinjection=cfg.get("reiniezione", "diretta"),
                     aux_norm_order=cfg.get("norma_rami", AUX_NORM_ORDER_LEGACY))
@@ -183,6 +185,8 @@ def info_modello(model, snap, violetto) -> dict:
                                                     model.vision_blocks - 1 if model.feature_block() is None
                                                     else model.feature_block())},
             "tf32_globale": {"matmul": torch.backends.cuda.matmul.allow_tf32, "cudnn": torch.backends.cudnn.allow_tf32}}
+    if getattr(model.config, "variante", None):
+        info["variante"] = model.config.variante
     if getattr(model,"sites",()):
         info["memoria"] = list(model.sites)
         info["scala_lettori"] = {s:r.scala for s,r in model.readers.items()}
@@ -212,7 +216,7 @@ def precisione_effettiva(model) -> dict:
             "encoder_calcolo": model.config.vision_precision, "prodotti_proiettori": model.projector_matmul,
             "prodotti_strati": {f"{k}.{s}": getattr(p, s).matmul for k, p in model.projector_modules().items()
                                 for s in ("fc1", "fc2")} | {
-                f"readers.{k}.{s}":getattr(r,s).matmul for k,r in getattr(model,"readers",{}).items() for s in "qkvo"},
+                f"readers.{k}.{s}":getattr(r,s).matmul for k,r in getattr(model,"readers",{}).items() for s in r.prodotti},
             "adapter": sorted({str(p.dtype) for n, p in model.named_parameters() if n in adapter})}
 
 

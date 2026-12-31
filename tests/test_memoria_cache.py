@@ -136,3 +136,44 @@ class Riscontro(unittest.TestCase):
                 finally:
                     if m is not None:
                         m.remove_hooks()
+
+    @torch.no_grad()
+    def test_coordinate_banca_mista_e_decode_imposto(self):
+        from dataclasses import replace
+        from contextlib import ExitStack
+        from test_memoria import variante, esempio
+        m = variante("Mxyg")
+        self.addCleanup(m.remove_hooks)
+        for reader in m.readers.values():
+            reader.alpha.fill_(.3)
+            reader.u.weight.normal_(std=.2)
+            reader.w.normal_(std=.1)
+        a = esempio()
+        b = replace(esempio(11), patches=f.esempio(96,64,7,[77],[1]).patches,
+                    grids=f.esempio(96,64,7,[77],[1]).grids)
+        c = esempio(10,8,64)
+        d = f.processing.Example(c.input_ids,c.labels)
+        x = f.left_pad([a,b,c,d])
+        y = m(**x).hidden_states
+        sub = m(**f.left_pad([esempio(seed=9),b,c,d])).hidden_states
+        self.assertTrue(torch.equal(y[1:],sub[1:]) and torch.equal(y[0,:5],sub[0,:5]))
+        self.assertFalse(torch.equal(y[0,5:],sub[0,5:]))
+        rev = m(**f.left_pad([d,c,b,a])).hidden_states
+        torch.testing.assert_close(y,rev.flip(0),atol=1e-5,rtol=1e-5)
+        calls = []
+        with ExitStack() as st:
+            for r in m.readers.values():
+                st.enter_context(r.u.register_forward_hook(lambda p,a,y:calls.append(a[0])))
+            past = m(**x,use_cache=True).past_key_values
+            bank = past._limite_bank
+            self.assertEqual(bank.cells.sum(1).tolist(),[6,6,4,0])
+            self.assertFalse(torch.equal(calls[0][0],calls[0][1]))
+            self.assertFalse(calls[0][2,4:].any() or calls[0][3].any())
+            token = torch.tensor([[44],[45],[46],[47]])
+            mask = torch.cat((x["attention_mask"],torch.ones_like(token)),1)
+            step = m(input_ids=token,attention_mask=mask,past_key_values=past,use_cache=True)
+            self.assertIs(bank,step.past_key_values._limite_bank)
+            self.assertEqual(len(calls),4)
+        full = m(**dict(x,attention_mask=mask,input_ids=torch.cat([x["input_ids"],token],1)))
+        torch.testing.assert_close(m.logits(step.hidden_states),m.logits(full.hidden_states[:,-1:]),
+                                   atol=1e-4,rtol=0)

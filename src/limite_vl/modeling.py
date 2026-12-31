@@ -168,6 +168,9 @@ class VLConfig:
     aux_norm_order: str = AUX_NORM_ORDER_DEFAULT
     memoria: list[int] | None = None
     scala_lettori: str | None = None
+    coordinate_chiavi: bool = False
+    gate_dinamico: bool = False
+    variante: str | None = None
 
 
 def aux_spec(spec, vision_blocks: int | None = None, feature_block: int | None = None,
@@ -518,6 +521,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
                                                input_norm=config.projector_input_norm)
         embed = language_model.get_input_embeddings()
         self.sites = memoria.siti(config.memoria)
+        xy, gate = memoria.opzioni(vars(config))
         if config.scala_lettori is not None:
             memoria.scala(vars(config))
         if self.sites and (config.vision_token_rows or config.vision_aux or self.patch_order!="rows"):
@@ -567,7 +571,8 @@ class LimiteVLForConditionalGeneration(nn.Module):
                 if not layers or s>=len(layers) or language_model.config.layer_types[s]!="full_attention":
                     raise ValueError("Memoria: sito non globale")
                 self.readers[str(s)] = memoria.Reader(width,ProjectorLinear,*heads,
-                                                      scala_lettori=config.scala_lettori)
+                                                      scala_lettori=config.scala_lettori,
+                                                      coordinate_chiavi=xy, gate_dinamico=gate)
             self._hooks = [language_model.model.register_forward_pre_hook(self._begin_memory, with_kwargs=True)]
             for s in self.sites:
                 self._hooks.append(layers[s].register_forward_hook(self._read_memory(str(s))))
@@ -668,7 +673,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
             raise ValueError(f"prodotti dei proiettori {matmul!r}, ammessi {PROJECTOR_MATMULS}")
         self._require_fp32_projectors("set_projector_matmul")
         layers = [m for p in self.projector_modules().values() for m in (p.fc1, p.fc2)]
-        layers.extend(m for r in self.readers.values() for m in (r.q,r.k,r.v,r.o))
+        layers.extend(getattr(r,n) for r in self.readers.values() for n in r.prodotti)
         if not all(isinstance(m, ProjectorLinear) and m.weight.dtype == torch.float32 for m in layers):
             raise ValueError("set_projector_matmul: fc1 e fc2 devono essere ProjectorLinear float32")
         for m in layers:
@@ -685,6 +690,9 @@ class LimiteVLForConditionalGeneration(nn.Module):
 
         self._require_fp32_projectors("save_adapter")
         cfg = asdict(self.config)
+        for k in (*memoria.OPZIONI, "variante"):
+            if not cfg[k]:
+                del cfg[k]
         if cfg["scala_lettori"] is None:
             del cfg["scala_lettori"]
         memoria.verifica_scala(self, cfg)
@@ -1141,7 +1149,7 @@ class LimiteVLForConditionalGeneration(nn.Module):
                  (e==-1 or (not l and s<e<=input_ids.size(1)))) for s,e,l in rows):
                 raise ValueError("associazione memoria non valida")
             features,_ = self._encode_checked(lengths,grids,pixel_values,pixel_attention_mask,spatial_shapes)
-            self._bank = memoria.bank(self,features,lengths,layout,rows)
+            self._bank = memoria.bank(self,features,lengths,layout,rows,grids)
             return
         if pixel_values is None:
             n_pad = int((input_ids == IMAGE_PAD_ID).sum())
