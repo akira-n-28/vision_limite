@@ -319,12 +319,19 @@ def blocchi(righe):
         for x in rows:
             chiave = (x["compito"],x["meta"].get("analisi",{}).get("caso")) if k=="replay" else (
                 x["meta"]["strato"] if k=="mm" else x["meta"]["indice"]%32 if k=="spazio" else
-                (x["meta"]["indice"]%512,x["ruolo"]) if k=="tabella" else x["passaggio"])
+                x["meta"]["indice"]%512 if k=="tabella" else x["passaggio"])
             strati[chiave].append(x)
         parti = [[],[]]
         for g in strati.values():
             if k in ("lettura","estrazione","figura","premesse"):
                 parti[g[0]["passaggio"]-1].extend(g)
+            elif k in ("tabella","spazio"):
+                # Una sola assegnazione per famiglia, anche per la seconda domanda.
+                fam = ordina({x["famiglia"] for x in g},"metà/"+k,str)
+                esigi(len(fam)%2==0,"strato famiglie dispari")
+                p = {f:i%2 for i,f in enumerate(fam)}
+                for x in g:
+                    parti[p[x["famiglia"]]].append(x)
             else:
                 esigi(len(g)%2==0,"strato dispari")
                 g = ordina(g,"metà",lambda r:r["id"])
@@ -349,6 +356,12 @@ def verifica_piano(lotti):
         esigi(Counter(b[0]["tipo"] for b in lotti[j:j+16])==QUOTE and all(len(b)==8 and
               len({r["tipo"] for r in b})==1 for b in lotti[j:j+16]),"blocco")
     esigi(lotti[0][0]["tipo"]=="figura","apertura")
+    for tipo in ("tabella","spazio"):
+        gruppi = [[r for r in flat[k:k+32768] if r["tipo"]==tipo] for k in (0,32768)]
+        esigi(not {r["famiglia"] for r in gruppi[0]} & {r["famiglia"] for r in gruppi[1]},"famiglia separata")
+        if tipo=="spazio":
+            esigi(all(Counter(r["risposta"] for r in g)==dict.fromkeys(("left","right","above","below"),512)
+                      for g in gruppi),"direzioni")
     pos = defaultdict(list)
     ordine = []
     for n,r in enumerate(flat):
