@@ -54,7 +54,13 @@ def algebra(r,j,giro=None):
                 famiglia=r["famiglia"],png=r["png"][0],split="train")
     viste = list(D.viste(base,j,j%2 ^ (j//8)%2))
     D.verifica_viste(viste)
-    for n in ((0,1,2,7) if giro is None else ((0,1,2,7) if giro==1 else (4,5,6,3))):
+    indici = (0,1,2,7) if giro in (None,1) else (4,5,6,3)
+    yield from da_viste(r,i,viste,indici,giro)
+
+
+def da_viste(r,i,viste,indici,giro):
+    """Serializza le viste già verificate, mantenendo ruolo e specifica del calendario."""
+    for n in indici:
         v = viste[n]
         op = v["meta"]["operazione"]
         risposta = v["target"]["VT"]
@@ -76,11 +82,11 @@ def algebra(r,j,giro=None):
                     compatta.append(linea)
                 rag = "\n".join(compatta)
             risposta = fine
-        row = record(r["famiglia"],"algebra",v["compito"],v["domanda"],risposta,base["png"],rag,
+        row = record(r["famiglia"],"algebra",v["compito"],v["domanda"],risposta,r["png"][0],rag,
                      op=op,ruolo=v["meta"]["ruolo"],sola_y=v["meta"]["sola_y"])
         if giro:
             row.update(versione=2,passaggio=giro,origine=v["scena"])
-        verifica_algebra(row,i,base["png"])
+        verifica_algebra(row,i,r["png"][0])
         yield row
 
 
